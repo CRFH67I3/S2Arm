@@ -179,7 +179,10 @@ namespace S2A.Dsh
             var names = ps.Select(Name).ToList();
             var plain = ps.Select(p => s_attr.Replace(p, "")).ToList();
             // 计算核本体改成内联函数，阶段内存由包装持有：本体里的提前返回（没东西可写的线程）回到包装，照样交输出。线程变量留在本体里：每线程调一次，同计算核
-            string src = msl[..m.Index] + "static inline __attribute__((always_inline)) void dm_stage_body(" + string.Join(", ", plain.Append($"threadgroup spvUnsafeArray<uint, {words}>& {mem}")) + ")\n{\n"
+            // 网格的本体与入口不许编译器自行融合乘加（fp contract off；任务阶段不出位置，不加）：本体把位置先写进阶段内存、入口再读出交 set_vertex，位置上的 invariant 管不到写入之前的运算；
+            //   缺省编译下 a * b + c 成 llvm.fmuladd，后端融不融看上下文，深度预通道与着色通道两支网格就可能差一个最低位（花瓣边上的白线）。
+            //   客体的 FFMA 本来就译成显式 fma()，关掉的只是客体分开写的 FMUL + FADD 被私自并成一条，同原硬件的算法
+            string src = msl[..m.Index] + (kind == "ms" ? "#pragma METAL fp contract(off)\n" : "") + "static inline __attribute__((always_inline)) void dm_stage_body(" + string.Join(", ", plain.Append($"threadgroup spvUnsafeArray<uint, {words}>& {mem}")) + ")\n{\n"
                 + (local.Length > 0 ? "    " + local + "\n" : "") + msl[(m.Index + m.Length)..];
             // 先提取阶段内存，再在本体插入护栏声明，保留原始计算核开头供匹配。
             src = GuardLoops(src);
