@@ -3694,8 +3694,9 @@ static struct { uint64_t ser, frame; uint8_t why; } g_drop_ring[DROP_RING]; stat
 static void drop_note(uint64_t ser, int why) { g_drop_ring[g_drop_next % DROP_RING].ser = ser; g_drop_ring[g_drop_next % DROP_RING].why = (uint8_t)why;
     g_drop_ring[g_drop_next % DROP_RING].frame = atomic_load(&g_cur_frame); g_drop_next++; }   // caller holds g_smu
 static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
-// Serial table generation: +1 when entries are added / removed or a packaged texture is replaced. Downstream caches (texture views, programs) record the generation at fetch time; if it is unchanged they can be used directly without another table lookup
-static _Atomic uint64_t g_ser_gen = 1;
+// Serial table generation: g_ser_gen advances when existing entries change, are replaced, or evicted (cached ID views must re-resolve).
+//   g_ser_new_gen advances when a brand-new serial enters g_by_serial: existing cached r->view entries cannot depend on it, so tex_fast / pool_seen_scan skip them.
+static _Atomic uint64_t g_ser_gen = 1, g_ser_new_gen = 1;
 // Textures shared by storage (non-packaged): key = memory pool + offset + texture description. An NVN texture object is only a descriptor; an object rebuilt over the same storage with the same description is the same texture;
 // SMBW rebuilds its transient render targets on new objects every frame and never Finalizes them, so building one per serial leaked about 13 MB of GPU memory per frame. Textures here are kept resident by the sharing table,
 // and when the serial table replaces / deletes them it only drops its reference (defer_obj_unref), never removing them from the residency set. Entries go when their pool is finalized (nvn_be_alias_drop_pool)
@@ -4334,8 +4335,19 @@ static void alias_orphan_pass(void) {
     tbuf_orphan_pass();
 }
 static __unsafe_unretained id serial_get(uint64_t k) { pthread_mutex_lock(&g_smu); __unsafe_unretained id o = hm_get_id(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
-static void serial_put(uint64_t k, id o) { pthread_mutex_lock(&g_smu); id old = hm_get_id(&g_by_serial, &k); if (old) { if (alias_has(old) || tbuf_view_has(old)) defer_obj_unref(old); else defer_obj_release(old); } ser_map_put_locked(SR_LIVE, &g_by_serial, k, o); g_ser_gen++; pthread_mutex_unlock(&g_smu); }
-static void serial_del_why(uint64_t k, int why) { pthread_mutex_lock(&g_smu); id old = hm_get_id(&g_by_serial, &k); if (old) { if (alias_has(old) || tbuf_view_has(old)) defer_obj_unref(old); else defer_obj_release(old); ser_map_del_locked(SR_LIVE, &g_by_serial, k); g_ser_gen++; drop_note(k, why); } pthread_mutex_unlock(&g_smu); }
+static void serial_put(uint64_t k, id o) {
+    pthread_mutex_lock(&g_smu);
+    id old = hm_get_id(&g_by_serial, &k);
+    int existed = old != nil || hm_get_id(&g_ghost, &k) != nil || hm_get_id(&g_ghost_active, &k) != nil;
+    if (old) { if (alias_has(old) || tbuf_view_has(old)) defer_obj_unref(old); else defer_obj_release(old); }
+    ser_map_put_locked(SR_LIVE, &g_by_serial, k, o);
+    if (existed) g_ser_gen++; else g_ser_new_gen++;
+    pthread_mutex_unlock(&g_smu);
+}
+static void serial_del_why_ex(uint64_t k, int why, int bump_gen) { pthread_mutex_lock(&g_smu); id old = hm_get_id(&g_by_serial, &k);
+    if (old) { if (alias_has(old) || tbuf_view_has(old)) defer_obj_unref(old); else defer_obj_release(old); ser_map_del_locked(SR_LIVE, &g_by_serial, k); if (bump_gen) g_ser_gen++; drop_note(k, why); }
+    pthread_mutex_unlock(&g_smu); }
+static void serial_del_why(uint64_t k, int why) { serial_del_why_ex(k, why, 1); }
 static void serial_del(uint64_t k) { serial_del_why(k, DR_OTHER); }   // nothing to drop: the texture ID caches stay valid
 // Texture serials owned by a live NVN texture object (TextureInitialize until Finalize or re-initialization, hle_nvn.c). Command records and texture pool registrations snapshot the
 // texture object (tex_snap in hle_nvn.c, nvn_be_reg_tex), so replay can resolve a texture the game has already finalized: Breath of the Wild records each frame's transient render targets
@@ -4380,13 +4392,16 @@ static void tex_put_locked(uint64_t k, id o) {   // caller owns g_smu
     id active = live ? nil : hm_get_id(&g_ghost_active, &k);
     nvn_hmap *m = live ? &g_by_serial : active && !hm_get_id(&g_ghost, &k) ? &g_ghost_active : &g_ghost;   // evicted from the ring earlier in this submission: replaced where it is held
     id old = hm_get_id(m, &k);
+    int evicted = 0;
+    int fresh_live = (m == &g_by_serial && !old && !hm_get_id(&g_ghost, &k) && !hm_get_id(&g_ghost_active, &k));
     if (old) { if (old != o) obj_drop(old); }
     else if (m == &g_ghost) {
         uint64_t *slot = &g_ghost_ring[g_ghost_next++ % NGHOST];
-        if (*slot) { id ev = hm_get_id(&g_ghost, slot); if (ev && ev != hm_get_id(&g_ghost_active, slot)) obj_drop(ev); ser_map_del_locked(SR_GHOST, &g_ghost, *slot); }   // still used by this submission: dropped when it ends
+        if (*slot) { id ev = hm_get_id(&g_ghost, slot); if (ev) { if (ev != hm_get_id(&g_ghost_active, slot)) obj_drop(ev); evicted = 1; } ser_map_del_locked(SR_GHOST, &g_ghost, *slot); }   // still used by this submission: dropped when it ends
         *slot = k; g_ghost_puts++;
     }
-    ser_map_put_locked(rev_tbl(m), m, k, o); g_ser_gen++;
+    ser_map_put_locked(rev_tbl(m), m, k, o);
+    if (fresh_live && !evicted) g_ser_new_gen++; else g_ser_gen++;
     if (m == &g_ghost && (active || (g_cb && on_sub_thread()))) ser_map_put_locked(SR_ACTIVE, &g_ghost_active, k, o);
 }
 static void tex_put(uint64_t k, id o) {
@@ -7946,7 +7961,8 @@ void nvn_be_tex_tick(uint64_t frame) {
     pi = i; pr = r;
 }
 void mtl_vc_drop(uint64_t ser);
-static void tex_final_drop(uint64_t ser) { serial_del_why(ser, DR_FINALIZED); mtl_vc_drop(ser); gpw_forget(ser); wd_release(ser); }   // a finalized texture nothing names any more
+static void tex_final_drop_ex(uint64_t ser, int bump_gen) { serial_del_why_ex(ser, DR_FINALIZED, bump_gen); mtl_vc_drop(ser); gpw_forget(ser); wd_release(ser); }   // a finalized texture nothing names any more
+static void tex_final_drop(uint64_t ser) { tex_final_drop_ex(ser, 1); }
 void nvn_be_tex_release(tex_t *t) {
     if (!t->serial) return;
     atomic_fetch_add(&g_tex_rel_n, 1);
@@ -7978,7 +7994,11 @@ void nvn_be_tex_release(tex_t *t) {
         ser_map_del_locked(SR_LIVE, &g_by_serial, t->serial); drop_note(t->serial, DR_FINALIZED);   // borrow-safe: the ghost ring keeps holder (tex_put_locked above), so a replay borrowing it this submission still has it
     }
     pthread_mutex_unlock(&g_smu);
-    tex_final_drop(t->serial);
+    uint64_t ser = t->serial;
+    tex_final_drop_ex(ser, 0);
+    // Re-check under g_rmu after unlock: if a pool registration raced to name ser while g_rmu was unlocked, bump g_ser_gen so its cached view re-resolves.
+    rmu_lock(); int late_held = serial_pool_named(ser); rmu_unlock();
+    if (late_held) { pthread_mutex_lock(&g_smu); g_ser_gen++; pthread_mutex_unlock(&g_smu); }
     // Idempotent: nvnTextureFinalize clears magic but NOT serial, so a repeated Finalize used to walk this whole path a second time
     //   (release counter inflated until "live" went negative). Zeroing the serial makes the second call return at the line above.
     t->serial = 0;
@@ -15199,7 +15219,7 @@ static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any
 // g_seen_todo) and put into the tables. The IDs shaders read are looked up again when a texture changed somewhere (g_ser_gen: storage swapped or taken over, a shared texture replaced
 // while its old one stays alive elsewhere, a target first written) or guest memory did (a CPU-written texture is checked against guest writes only when it is looked up, tex_by_id
 // view_pkg): what nothing retires or registers still reaches what shaders read within a submission. Shaders read a few hundred of the tens of thousands of IDs
-static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull, g_seen_ep = ~0ull;
+static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull, g_seen_new = ~0ull, g_seen_ep = ~0ull;
 static inline int pool_seen_dg_due(uint64_t dg, uint64_t ep) {
     return (g_cb && ep) ? (ep != g_seen_ep && dg != g_seen_dirty) : (dg != g_seen_dirty);
 }
@@ -15217,7 +15237,7 @@ static inline int pool_tabs_match(int id_, void *tv, uint64_t tr) {
     }
     return 1;
 }
-static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uint64_t ep) {
+static void pool_seen_word(unsigned i, int recheck, int dg_chg, int sg_chg, uint64_t sg, uint64_t ep) {
     for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
         int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
@@ -15254,6 +15274,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uin
         int id_ = (int)i * 32 + __builtin_ctz(bits);
         if (id_ < g_ntreg && g_treg[id_].ok) {
             const treg_t *r = &g_treg[id_];
+            if (!dg_chg && !sg_chg && r->view && r->view_ser == sg && pool_tabs_match(id_, r->view, r->view_rid)) continue;   // only g_ser_new_gen moved: already-cached views already synced in pool tables skip re-resolving
             if (!sg_chg && r->view && r->view_ser == sg && (!r->view_pkg || (g_cb && ep && r->view_ep == ep)) && pool_tabs_match(id_, r->view, r->view_rid)) continue;   // guest-memory dirty bumps only affect CPU-written textures not yet checked this epoch
             g_pool_upd_seen++;
             if (r->view && !pool_rw_covers(id_)) {
@@ -15266,14 +15287,14 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uin
 }
 static void pool_seen_scan(void) {
     if (!g_seen_ptr) return;
-    uint64_t dg = nvn_dirty_now(), sg = g_ser_gen, ep = g_pkg_epoch;
+    uint64_t dg = nvn_dirty_now(), sg = g_ser_gen, sng = g_ser_new_gen, ep = g_pkg_epoch;
     int new_sub = (g_seen_sub != g_sub_serial);
-    int dg_chg = pool_seen_dg_due(dg, ep), sg_chg = (sg != g_seen_ser);
-    int recheck = (dg_chg || sg_chg);
+    int dg_chg = pool_seen_dg_due(dg, ep), sg_chg = (sg != g_seen_ser), new_chg = (sng != g_seen_new);
+    int recheck = (dg_chg || sg_chg || new_chg);
     if (!new_sub && !recheck) return;
     g_seen_sub = g_sub_serial;
     if (dg_chg) { g_seen_dirty = dg; g_seen_ep = ep; }
-    g_seen_ser = sg;
+    g_seen_ser = sg; g_seen_new = sng;
     if (new_sub) {
         pool_walk_frame();
         pool_seen_fold();
@@ -15284,14 +15305,14 @@ static void pool_seen_scan(void) {
                 g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh;
                 if (!(g_seen_listed[i >> 5] & (1u << (i & 31)))) { g_seen_listed[i >> 5] |= 1u << (i & 31); g_seen_words[g_nseen_words++] = (uint16_t)i; }
             }
-            if (g_seen_todo[i] || (recheck && g_seen_done[i])) pool_seen_word(i, recheck, sg_chg, sg, ep);
+            if (g_seen_todo[i] || (recheck && g_seen_done[i])) pool_seen_word(i, recheck, dg_chg, sg_chg, sg, ep);
         }
     } else {
         for (uint32_t k = 0; k < g_nseen_words; ) {
             unsigned i = g_seen_words[k];
             if (!g_seen_done[i]) { g_seen_listed[i >> 5] &= ~(1u << (i & 31)); g_seen_words[k] = g_seen_words[--g_nseen_words]; continue; }
             k++;
-            pool_seen_word(i, 1, sg_chg, sg, ep);
+            pool_seen_word(i, 1, dg_chg, sg_chg, sg, ep);
         }
     }
     if (g_ph_dirty) ph_save_maybe(0, 0);
@@ -15520,7 +15541,7 @@ static int pool_gpu_settled(void) {
     if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
     if (g_pdirty[0].n || g_pdirty[1].n) return 0;
     if (atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return 0;   // pool_unwritten_scan
-    if (g_seen_buf && (g_seen_sub != g_sub_serial || pool_seen_dg_due(nvn_dirty_now(), g_pkg_epoch) || g_ser_gen != g_seen_ser)) return 0;   // pool_seen_scan
+    if (g_seen_buf && (g_seen_sub != g_sub_serial || pool_seen_dg_due(nvn_dirty_now(), g_pkg_epoch) || g_ser_gen != g_seen_ser || g_ser_new_gen != g_seen_new)) return 0;   // pool_seen_scan
     if (g_pleft.n && atomic_load(&g_cur_frame) != g_left_frame) return 0;   // pool_left_scan
     return 1;
 }
@@ -15538,7 +15559,7 @@ static void pool_session_reset(void) {
     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
     pool_dset_clear(&g_pleft);
     pool_dset_clear(&g_punwritten); pthread_mutex_lock(&g_smu); pu_index_clear_locked(); pthread_mutex_unlock(&g_smu);
-    memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull; g_seen_dirty = ~0ull; g_seen_ser = ~0ull; g_seen_ep = ~0ull;
+    memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull; g_seen_dirty = ~0ull; g_seen_ser = ~0ull; g_seen_new = ~0ull; g_seen_ep = ~0ull;
     if (g_seen_ptr) memset(g_seen_ptr, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
     g_psnap_gen++;
 }
