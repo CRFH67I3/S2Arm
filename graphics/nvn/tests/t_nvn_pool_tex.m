@@ -793,6 +793,48 @@ int main(void) { @autoreleasepool {
                    "㉖ 池表热路径缓存：slots(初=%d/扩=%d/COW=%d) seen=%d ptmax(前=%d/增=%d/删=%d) 脏批(栈=%d/堆=%d)",
                    slots_init_ok, slots_grow_ok, slots_cow_ok, seen_ok, max_before_ok, max_new_ok, max_drop_ok, stk_ok, heap_ok);
         }
+        // ㉗ 单提交高并发改表触发 >32 次 COW 时，PCOW_SLOTS=128 可全量接住并在栅栏推进后全部复用，不重新 newBuffer
+        {
+            g_walk_spent = 0; g_live_spent = 0; g_walk_req = 0;
+            texture_ex(395, 16, 16, 0, 504.5f);
+            REQUIRE(table_entry(395, 0, NULL) != g_ptab[0].dummy);
+            os_unfair_lock_lock(&g_rmu);
+            REQUIRE(g_ptab[0].used && g_ptab[0].n > 395 && g_ptab[0].buf != nil);
+            void *oa = g_ptab[0].obj[393], *ob = g_ptab[0].obj[395];
+            REQUIRE(oa != NULL && ob != NULL && oa != ob);
+            uint64_t rida = ((__bridge id<MTLTexture>)oa).gpuResourceID._impl;
+            uint64_t ridb = ((__bridge id<MTLTexture>)ob).gpuResourceID._impl;
+            pool_ent_put(0, 393, oa, rida);
+            uintptr_t seen[192]; int nseen = 0, reused = 0, fresh = 0;
+            seen[nseen++] = (uintptr_t)(__bridge void *)g_ptab[0].buf;
+            for (int k = 0; k < PCOW_SLOTS; k++) if (g_pcow[k].buf && nseen < 192) seen[nseen++] = (uintptr_t)(__bridge void *)g_pcow[k].buf;
+            uint64_t d0 = pin_done();
+            for (int r = 0; r < 48; r++) {
+                g_ptab[0].bound_fence = d0 + 1;
+                pool_ent_put(0, 393, (r & 1) ? oa : ob, (r & 1) ? rida : ridb);
+                uintptr_t p = (uintptr_t)(__bridge void *)g_ptab[0].buf;
+                int dup = 0; for (int k = 0; k < nseen; k++) if (seen[k] == p) { dup = 1; break; }
+                if (!dup && nseen < 192) seen[nseen++] = p;
+            }
+            os_unfair_lock_unlock(&g_rmu);
+            nvn_be_sub_begin(); uint64_t f1 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f1, 10000000000ull));
+            os_unfair_lock_lock(&g_rmu);
+            uint64_t d1 = pin_done();
+            REQUIRE(d1 > d0);
+            for (int r = 0; r < 48; r++) {
+                g_ptab[0].bound_fence = d1 + 1;
+                pool_ent_put(0, 393, (r & 1) ? oa : ob, (r & 1) ? rida : ridb);
+                uintptr_t p = (uintptr_t)(__bridge void *)g_ptab[0].buf;
+                int hit = 0; for (int k = 0; k < nseen; k++) if (seen[k] == p) { hit = 1; break; }
+                if (hit) reused++; else fresh++;
+            }
+            g_ptab[0].bound_fence = 0;
+            os_unfair_lock_unlock(&g_rmu);
+            nvn_be_sub_begin(); uint64_t f2 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f2, 10000000000ull));
+            VERIFY(reused == 48 && fresh == 0,
+                   "㉗ PCOW_SLOTS=128 复用 48 张写时拷贝表缓冲：复用 %d/48、新配 %d（期望 48/0）",
+                   reused, fresh);
+        }
     printf("%s t_nvn_pool_tex：%u 项，%u 项失败（追不到槽的句柄按编号读池：池表 + 已读位图 + 未写渲染目标不建 + 小贴图预建 + 表复用）\n", fails ? "✗" : "✓", checks, fails);
     return fails != 0;
 } }

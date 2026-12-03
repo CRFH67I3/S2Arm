@@ -14845,7 +14845,7 @@ static int pool_pin_retire(void *r) {   // res_remove (g_res_mu held): 1 = pinne
 }
 // Recycled COW buffers from pool_ent_put (caller holds g_rmu): buffers whose bound_fence has passed are already in the residency set,
 // so reusing them avoids per-COW MTLBuffer allocation and res_commit() on the submit thread.
-enum { PCOW_SLOTS = 32 };
+enum { PCOW_SLOTS = 128 };
 static struct { __strong id<MTLBuffer> buf; uint64_t fence; } g_pcow[PCOW_SLOTS];
 // Entry i of table ti names o (NULL: the dummy)
 static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
