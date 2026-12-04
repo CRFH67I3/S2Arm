@@ -112,6 +112,8 @@ static void warm_bump(const char *vk, const char *fk);   // 游戏登记着色�
 static void cloud_od_bump(const char *vk, const char *fk);   // 同一时刻：云端种子按需表里这一对的管线行交后台建（nvn_warm.h warm_od）
 
 static id<MTLDevice> g_dev;
+static const char *g_lib_xfp;   // 本款直连库印章里的翻译器指纹（inputs.tsv 的 xfp 行）；旧印章没有 = NULL
+static const char *fb_xfp(void);
 // 零拷贝缓冲一律从这里建（#1827）：Metal 的 currentAllocatedSize 把每个零拷贝缓冲按全长记一遍，同一段内存包几次记几次（11-20 本机：包 64 MB +64 MB、
 //   再包它的前半 +32 MB）。大池按块现包、加长时新旧块重叠、替下的旧块延后放，同一份游戏内存被成倍记进「GPU 已分配」；而这些缓冲的存储就是游戏内存 / 我们 mmap 的宿主内存，
 //   已在进程实占里。活着的零拷贝缓冲按建时的 allocatedSize 记进 g_nocopy_bytes，缓冲真正放掉时（Metal 调 deallocator）减回；浮层读数 = 设备总量 − 这一项（s2a_gpu_alloc_bytes）
@@ -9207,6 +9209,7 @@ static void shmap_load_once(void) {
     for (NSString *ln in [stamp componentsSeparatedByString:@"\n"]) {
         NSArray *c = [ln componentsSeparatedByString:@"\t"];
         if (c.count == 2 && [c[0] isEqual:@"game"]) st_game = c[1]; else if (c.count == 2 && [c[0] isEqual:@"inputs"]) st_inputs = c[1];
+        else if (c.count == 2 && [c[0] isEqual:@"xfp"]) g_lib_xfp = strdup([c[1] UTF8String]);   // 出这份库的翻译器指纹（dsh_batch 写进印章）：计算核超线程上限那条红行报它
     }
     if (!st_inputs) MLOG("【红】 shader library %s has no stamp (inputs.tsv): no full dmsh_build.py run made it as it is, so c1_full.tsv and cb_extent.tsv are not taken", g_msl_dir.UTF8String);
     else if (st_game && ![st_game isEqual:@(DM_GAME_ID)]) MLOG("【红】 shader library %s was built for game %s, not %s", g_msl_dir.UTF8String, st_game.UTF8String, DM_GAME_ID);
@@ -21590,7 +21593,9 @@ static void dispatch(const p_dispatch *dp) {
     if (!tg[0]) { RED_ONCE(29, "compute shader lacks threadgroup size reflection"); return; }
     if ((NSUInteger)tg[0] * (tg[1] ? tg[1] : 1) * (tg[2] ? tg[2] : 1) > ps.maxTotalThreadsPerThreadgroup && !(cs->logged & (1ull << 41))) {   // #2118：超管线上限派发是未定义行为（剔除核结果不对、物件不显示）；新出包的核带线程数声明（dsh MaxThreads）
         cs->logged |= 1ull << 41;
-        MLOG("【红】 compute pipeline %s: threadgroup %ux%ux%u exceeds the pipeline's limit of %lu threads (the kernel has no thread-count declaration: package built before the fix, update this game)", cs->key, tg[0], tg[1], tg[2], (unsigned long)ps.maxTotalThreadsPerThreadgroup);
+        // 12-04 #2513：原文断言「包是修复前出的、更新这款」，但这里只比了线程组与管线上限、没核库；玩家 0.6.13 重新导出仍见这行，读诊断的人据此误判包旧。
+        //   改成只报事实，并带本款直连库与本版的翻译器指纹：相同 = 这版翻译器对这个核没加上声明；不同 = 库出自别的翻译器
+        MLOG("【红】 compute pipeline %s: threadgroup %ux%ux%u exceeds the pipeline's limit of %lu threads, so the kernel in this library carries no matching thread-count declaration (#2118); this game's direct library was made by translator %s, this build's translator is %s", cs->key, tg[0], tg[1], tg[2], (unsigned long)ps.maxTotalThreadsPerThreadgroup, g_lib_xfp ? g_lib_xfp : "unknown (stamp without xfp)", fb_xfp() ? fb_xfp() : "unknown");
     }
     // A store the shader makes on its very first invocation only, before the others run on the Switch: the build takes it out of the shader (S.Dsh first_store; upstream reference
     //   implementation, MIT, c8521eeb / e07cba1c), as Apple's GPUs start workgroups in no order. The host makes it here, in order before this dispatch; an empty dispatch makes none.
