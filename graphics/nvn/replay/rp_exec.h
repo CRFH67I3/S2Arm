@@ -25,6 +25,8 @@ void nvn_be_read_texels_gpu_stats(uint64_t out[4]);   // rp_entry.c：ReadTexels
 nvn_gpu_buf rp_buf_for_null_storage(void);
 // 取 [addr, addr+len) 在后端的缓冲与偏移；自上次同步后写过的页在 c 这一段的 GPU 顺序里重传。0 = 地址不在任何池里（已记账）。线程：[提交]。
 int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off);
+uint64_t rp_buf_epoch(void);       // 同一段地址解析出的结果可能变了就加一（rp_buf.c）
+int rp_buf_reuse_ok(void);
 int rp_buf_resolve_multi(int n, const uint64_t *addr, const uint64_t *len, nvn_gpu_buf *buf, uint64_t *off, unsigned char *ok);   // 一次抢锁解析多段
 // 回放窗口 = 一次提交的回放（nvn_be_sub_begin → nvn_be_sub_commit，开窗口的线程是回放线程）。窗口开着时别的线程销毁池（MapVirtual 改 run、MemoryPoolFinalize），
 // 镜像缓冲不当场放（回放线程手里可能已有 rp_buf_resolve 取到、后端还没 cmd_ref 的句柄），推迟到窗口收尾；窗口外或同线程销毁照旧当场放。
@@ -79,6 +81,8 @@ static inline int rp_clip_scissor(const p_scissor *in, uint32_t w, uint32_t h, p
 }
 int rp_pass_begin(nvn_gpu_cmd c);     // 绘制前调：1 = 通道开着；0 = 开不了（已记账），跳过这笔
 void rp_pass_want_layered(nvn_gpu_cmd c, int layered);   // 绘制前调（prepare_draw 之前）：程序的顶点 / 几何阶段写层号 = 1，按分层通道开；与开着的通道不同就收掉重开
+void rp_pass_want_slice(nvn_gpu_cmd c, int slice);   // 选层折叠逐层画：下一笔只挂目标第 slice 层（< 0 不切层）；与开着的通道不同就收掉重开
+uint32_t rp_pass_layer_count(void);                  // 当前目标能逐层画几层（各附件从挂接层起可给层数的最小值；没有目标 0）
 // 开通道之前，落地实际绑定的贴图（含整池快照）上的待折清除。按宿主底图匹配，不限级 / 层。
 typedef struct rp_pass_read {
     nvn_gpu_tex tex;
@@ -86,6 +90,7 @@ typedef struct rp_pass_read {
     nvn_gpu_view view;  // 已绑定的实际视图。缺失时按整张图处理。
 } rp_pass_read;
 void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n);
+void rp_pass_flags_refresh(void);   // 重读每笔绘制要看的开关（开提交、换目标时调）
 int rp_pass_parked(void);   // 现在挂着几条待折清除（绘制路径的快路门：0 = 不必为读路径收集贴图）
 void rp_pass_end(nvn_gpu_cmd c);
 void rp_pass_flush(nvn_gpu_cmd c);    // 提交前 / 通道外操作前：落地待折清除并结束通道
@@ -128,6 +133,7 @@ int rp_pass_is_open(void);
 int rp_pass_draws(void);      // 当前通道已画的笔数（通道没开 = 0）
 int rp_pass_split_ok(void);   // 当前通道能否在两笔之间切开续开（见 rp_pass.c）
 const p_set_rt *rp_pass_target(void); // 当前目标（没设过 NULL）
+float rp_pass_rscale(void);            // 内部分辨率：当前开着的通道的比例（没开 / 原尺寸 = 1；rp_rscale.h）
 
 // ---------- 上屏（rp_present.c）----------
 void rp_present_set_surface(nvn_gpu_surface s, int display_hz);   // 平台件：窗口挂上（s 非空）/ 摘下（NULL）
@@ -153,11 +159,12 @@ int rp_pipe_fail_class(unsigned c, const char **reason, uint64_t *fails, uint64_
 enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_PERF_WAIT_N, RP_PERF_DONE_NS, RP_PERF_DONE_N, RP_PERF_PASSES, RP_PERF_PRESENT_NS,
        RP_PERF_D_PROG, RP_PERF_D_PREP, RP_PERF_D_TEX, RP_PERF_D_PIPE, RP_PERF_D_DYN, RP_PERF_D_BIND, RP_PERF_D_DRAW, RP_PERF_D_TAIL, RP_PERF_D_PASS, RP_PERF_D_PGET, RP_PERF_PB_VIEW, RP_PERF_PB_BAR, RP_PERF_PB_BE, RP_PERF_PB_MARK, RP_PERF_RES_LOCK, RP_PERF_RES_NEW, RP_PERF_RES_INIT, RP_PERF_RES_VIEWMAKE, RP_PERF_PB_SHADOW, RP_PERF_RES_SCAN, RP_PERF_RES_UP, RP_PERF_RES_UPN, RP_PERF_RES_ZERO, RP_PERF_RES_ZERON, RP_PERF_RES_MAKE, RP_PERF_RES_ZDEFER, RP_PERF_BIND_SLICE_HIT, RP_PERF_BIND_SKIP,   // 绑定：段内切片表命中的块数、整组沿用没发的阶段数
       
-       RP_PERF_P_DS, RP_PERF_P_DS_IDLE, RP_PERF_P_LOADC, RP_PERF_P_KPIX, RP_PERF_P_ONE, RP_PERF_P_CUT_XFER, RP_PERF_P_CUT_LONG, RP_PERF_P_CUT_CLEAR, RP_PERF_P_CUT_RT, RP_PERF_P_CUT_OP, RP_PERF_TEX_UP_N, RP_PERF_TEX_UP_KB, RP_PERF_TEX_UP_PART, RP_PERF_TEX_UP_ROWS, RP_PERF_BUF_SYNC_KB, RP_PERF_BUF_SYNC_DIRECT_KB, RP_PERF_FX_SUBS, RP_PERF_FX_EVENT, RP_PERF_FX_REPORT, RP_PERF_FX_OCC, RP_PERF_FX_GW, RP_PERF_FIN_SKIP,
+       RP_PERF_P_DS, RP_PERF_P_DS_IDLE, RP_PERF_P_LOADC, RP_PERF_P_KPIX, RP_PERF_P_ONE, RP_PERF_P_CUT_XFER, RP_PERF_P_CUT_LONG, RP_PERF_P_CUT_CLEAR, RP_PERF_P_CUT_RT, RP_PERF_P_CUT_OP, RP_PERF_TEX_UP_N, RP_PERF_TEX_UP_KB, RP_PERF_TEX_UP_PART, RP_PERF_TEX_UP_ROWS, RP_PERF_TEX_BL_PART, RP_PERF_TEX_BL_KB, RP_PERF_TEX_BL_SAME, RP_PERF_BUF_SYNC_KB, RP_PERF_BUF_SYNC_DIRECT_KB, RP_PERF_FX_SUBS, RP_PERF_FX_EVENT, RP_PERF_FX_REPORT, RP_PERF_FX_OCC, RP_PERF_FX_GW, RP_PERF_FIN_SKIP,
        RP_PERF_P_CONT, RP_PERF_P_CLEARONLY, RP_PERF_P_PARK, RP_PERF_BIND_FAST, RP_PERF_BIND_CONT, RP_PERF_TEX_EPOCH, RP_PERF_PC_HIT, RP_PERF_PC_MISS, RP_PERF_WAIT_FIN_N, RP_PERF_WAIT_FIN_NS, RP_PERF_WAIT_SYNC_N, RP_PERF_WAIT_SYNC_NS,
        RP_PERF_P_TINY_DS, RP_PERF_P_TINY_NODS, RP_PERF_P_TINY_KPIX,   // 0–1 笔通道里：挂深度模板的、不挂的、它们的百万像素和（看通道碎片化构成）
        RP_PERF_P_AREA, RP_PERF_P_AREA_KPIX,   // 用了缩小渲染区域的通道数、这些区域的千像素和（面积优化到底有没有真的缩下来）
        RP_PERF_P_SHADOW,   // 影子附件的通道数（深度 / 块压缩图经颜色视图当渲染目标，拷贝通道是我们加的）
+       RP_PERF_P_SHADOW_NEW, RP_PERF_P_SHADOW_SWAP, RP_PERF_P_SHADOW_REUSE,   // 影子图：新建（含首次）/ 其中槽里原有一张、因格式或尺寸不同被换掉 / 直接复用（rp_pass.c shadow_attach）
        RP_PERF_EXEC_DRAW_NS, RP_PERF_EXEC_OTHER_NS,   // 回放循环里绘制类命令 / 其余命令各花多久（开关 nvk_exec_tm）
        RP_PERF_DISP_N, RP_PERF_DISP_NS,               // 计算派发次数与耗时（其余命令里最贵的一项之一）
        RP_PERF_DISP_TOT_NS, RP_PERF_DISP_FLUSH_NS,    // 派发一次的总耗时、其中 rp_pass_flush（收通道 + 落地挂起清除）占多少
@@ -181,6 +188,10 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
        RP_PERF_KEEP_F_PG, RP_PERF_KEEP_F_BI, RP_PERF_KEEP_F_PIPESET, RP_PERF_KEEP_F_ITEMS,               // 继续：程序变 / base_instance 变 / 换过管线 / 逐项校验不过
        RP_PERF_SUB_PRE_NS, RP_PERF_SUB_EXEC_NS, RP_PERF_SUB_POST_NS, RP_PERF_WAIT_ALREADY_N, RP_PERF_GPU_BUSY_NS,   // 提交三段耗时 / 进等待时已完成 / GPU 忙区间
        RP_PERF_WAIT_FAKED_N,   // 实验开关 nvk_sync_lag 下「没真等」的等待次数（量重叠上限用，画面可能错）
+       RP_PERF_SPLIT_IDLE,     // 显卡空着时提早交的段数（nvk_split_idle）
+       RP_PERF_SPLIT_PASS,     // 显卡空着时在通道中间交的段数（nvk_split_pass）
+       RP_PERF_SPLIT_PASS_FB,  // 想在通道中间交、因为反馈快照沿用中没交的次数
+       RP_PERF_IDLE_GAME_NS, RP_PERF_IDLE_REPLAY_NS, RP_PERF_IDLE_SUBMIT_NS,   // 显卡空着的时间（CPU 侧估计）按原因分：等游戏发下一次提交 / 等回放录到交段 / 交后端（清空录制队列 + vkQueueSubmit）
        RP_PERF_TEX_LOG_N, RP_PERF_TEX_LOG_EV, RP_PERF_TEX_LOG_FALLBACK,   // CPU 贴图内容按脏页日志核对的次数 / 读到的事件数 / 日志不可用、退回整张逐页比的次数
        RP_PERF_TEX_UNARMED,    // CPU 贴图上传时有页加保护没落地（被并发的解保护挡住）：这次上传不算同步，下一次必重传
        RP_PERF_TEX_EPOCH_MISS, RP_PERF_TEX_CHECK_PAGES,   // CPU 贴图内容检查：本可按纪元跳过却没跳成的次数（已传过、没待重传、有跟踪句柄，但全局写代号 / 段号 / 映射代际变了）；逐页比对写代号的页数（每次调 nvn_dirty_since 记整个范围的页数，是上限：遇到脏页会提前停）
@@ -191,9 +202,16 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
        RP_PERF_P_CUT_BAR,      // 通道里有着色器写、其后游戏发了带顺序位的屏障，因此在下一笔绘制前结束的通道数（见 rp_pass.c rp_pass_barrier）
        RP_PERF_BUF_SYNC_GW_KB,   // 已登记 GPU 写覆盖整页，在途免同步的 KB
        RP_PERF_WAIT_EFX_TS, RP_PERF_WAIT_EFX_FX, RP_PERF_WAIT_EFX_GW, RP_PERF_WAIT_EFX_LATER,   // 本可放行、因待落地回写改成真等的 SyncWait：所等区间里带时间戳 / 带事件·别的计数器·遮挡 / 带显卡写缓冲的次数（一次可记多类）；所等区间里没有、只有之后的提交带回写的次数
+       RP_PERF_MIRROR_HOIST, RP_PERF_MIRROR_OVERLAP, RP_PERF_MIRROR_FALLBACK,   // 原本会关遍的镜像同步：前移、确认重叠、不具备前移条件
        RP_PERF_TEX_BYTE_EQUAL, RP_PERF_TEX_BYTE_CHANGED, RP_PERF_TEX_BYTE_SKIPPED,
        RP_PERF_SEG_MAIN, RP_PERF_SEG_PRE, RP_PERF_SEG_CUT_DRAWS, RP_PERF_SEG_CUT_PASS, RP_PERF_SEG_CUT_OCC, RP_PERF_SEG_SIDE, RP_PERF_SEG_LIGHT,   // 命令段按种类计：每次提交的主段 / 前置传输段 / 中途交段（按笔数、超长通道、第一次遮挡复位）/ 旁路段 / 补点亮栅栏的空段
        RP_PERF_SUBMIT_CPU_NS, RP_PERF_WAIT_CPU_NS, RP_PERF_SUB_TID_SAME, RP_PERF_SUB_TID_OTHER,   // 三条时间线：提交里本线程 CPU / 等 GPU（同步 + Finish）时本线程 CPU / 提交线程与上屏线程同 / 不同的次数
+       RP_PERF_P_TRIM, RP_PERF_LAND_PREFIX_N, RP_PERF_LAND_PREFIX_SAVED,
+       RP_PERF_P_THIN_CLR, RP_PERF_P_THIN_CLR_LOADS,   // 薄通道 b：纯清除通道改通道外清的个数、省掉的白载入面数（rp_pass.c thin_clear_outside）
+       RP_PERF_P_LAND_SUBMIT, RP_PERF_P_LAND_OUT, RP_PERF_P_LAND_READ, RP_PERF_P_LAND_ALIAS, RP_PERF_P_LAND_FULL,   // 挂起清除没被下一个通道吃掉、单独落地的组数，按原因：提交收尾 / 通道外操作 / 被读 / 换到别名目标 / 挂起表满   // 生效读数：clear-only 通道裁掉附件（nvk_clear_only_attachments）；计算写边界只回写前缀的次数与少回写的字节（nvk_land_bound）
+       RP_PERF_AR_GAP_NS, RP_PERF_AR_OVL1_NS, RP_PERF_AR_OVL2_NS, RP_PERF_WAIT_LATEST_N,   // 异步回放估算（docs/harmony/异步回放设计.md §4.1，只读）：同一线程两次提交之间游戏自己的墙钟 / 1 档可重叠 / 2 档上限 / 等的是最近一次提交的栅栏
+       RP_PERF_P_DSNONE, RP_PERF_P_DSNONE_KB,   // 深度按需（nvk_ds_none）：没挂深度模板附件的通道数 / 因此省掉的载入 + 保存千字节（按深度图那一级的像素数 × 每像素字节，rp_pass.c）
+       RP_PERF_D_TOTAL, RP_PERF_PSPLIT_NS,   // 一笔绘制 rp_draw 进门到出门的墙钟（九步之外还有多少）；绘制命令前 pass_split 的耗时（帧回放分项拆「绘制类命令」用，开 nvk_tm_full / nvk_exec_tm）
        RP_PERF_N };   // P_CONT：同目标续接命中的 SET_RT 次数；P_CLEARONLY：一笔绘制都没有的通道数；P_PARK：记进挂起表的待折清除条数；BIND_FAST：整组绑定直接沿用没重建；TEX_EPOCH：贴图内容检查按纪元跳过的次数；PC_HIT/MISS：后端开通道缓存命中 / 新建   /* FX_*：做完时要写回游戏内存的提交数，和各类回写的个数（事件 / 计数器报告 / 遮挡事件 / 显卡写缓冲） */   // TEX_UP_*：贴图整张上传的次数与千字节；BUF_SYNC_KB：池镜像同步的千字节   // P_*：通道的构成（见 rp_pass.c rp_pass_end）   // D_*：一笔绘制里各步（见 rp_draw.c）
 void rp_perf_add(int i, uint64_t v);
 // 分时读数抽样（#1103）：一笔绘制取 10 次时钟 + 9 次原子加、一次贴图解析取 3 次、一个通道取 5 次，世界稳态每帧合计约 2.2 万次取时钟，占回放线程约 3%。
@@ -229,9 +247,9 @@ void rp_pool_stats_end(void);     // 会话收尾：开着就再打一行（why=
 void rp_frame_take(uint64_t *exec_ns, uint64_t *draws, uint64_t *subs);   // 取走本帧的回放耗时 / 绘制笔数 / 提交次数（长帧日志用）
 // 逐帧分项账（长帧归因，开关 nvk_hitch_log）：5 秒窗口的 rp_perf 混了多帧，回答不了「这一帧的时间花在哪」。
 // 这一组只在帧边界由上屏线程取走一次（取即清零），累计点与 rp_perf 的 D_* 同源（见 rp_exec.c 的 fr_perf_project）。
-// 口径：取程序 / 开通道 / 取管线 / 绑定 / 后端绘制 / 收尾各占一笔绘制里的一段；「后端取与设」「管线缓存写盘」
-// 嵌套在取管线里，只细分显示、不再加进合计。
-enum { RP_FR_PROG, RP_FR_PASS, RP_FR_PIPE, RP_FR_PGET, RP_FR_BIND, RP_FR_DRAW, RP_FR_TAIL, RP_FR_PLC, RP_FR_N };
+// 口径：取程序 / 顶点流与索引 / 取贴图视图 / 开通道 / 取管线 / 动态状态 / 绑定 / 后端绘制 / 收尾依次占一笔绘制的整段，
+// 派发是一次计算派发的整段；「后端取与设」「管线缓存写盘」嵌套在取管线里，只细分显示、不再加进合计。
+enum { RP_FR_PROG, RP_FR_PREP, RP_FR_TEX, RP_FR_PASS, RP_FR_PIPE, RP_FR_PGET, RP_FR_DYN, RP_FR_BIND, RP_FR_DRAW, RP_FR_TAIL, RP_FR_DISP, RP_FR_PLC, RP_FR_N };
 int rp_fr_perf_on(void);   // 开关（nvk_hitch_log，进程内缓存一次，与长帧日志同一个值）：关着时帧级分项不做任何累计
 void rp_fr_perf_take(uint64_t out[RP_FR_N]);   // [上屏] 取走本帧分项并清零；每帧只调一次（与 rp_frame_take 同一个帧边界）
 int rp_hitch_line(char *b, size_t n, uint64_t gap_ns, uint64_t exec_ns, uint64_t draws, uint64_t subs, const uint64_t fr[RP_FR_N]);   // 长帧行（见 rp_exec.c）
@@ -243,11 +261,16 @@ void rp_draw_log_arm(int lines);   // 接下来的 lines 笔绘制（含被跳�
 
 // 资源同步用的段（见 rp_exec.c）：通常是先于主段提交的前置段；同一资源本次提交里第二次同步时结束当前通道、回到主段。
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub);
+// 把前置段先交出去，返回它的栅栏值；没有前置段 / 不在提交里 / 中间值用完 / 交失败返回 0。之后的传输另开前置段，仍排在本段之前（rp_res.c gland_sync 用）
+uint64_t rp_pre_flush(void);
+// 当前前置段（没有就开一个）；不在提交里或开不了返回 NULL（不像 rp_xfer_cmd 那样退回主段）
+nvn_gpu_cmd rp_pre_cmd(void);
 // 遮挡计数（rp_exec.c）：通道与绘制那边的接入点
 int rp_occl_active(void);               // 遮挡累计开启，独立于当前段是否已有槽。
 int rp_occl_want(void);                 // 开通道时：要不要声明遮挡计数
 // 当前提交整次做完后（所有段都做完、完成线程上）调 fn(arg, ok)，失败 / 没交成时 ok = 0；没有当前提交返回 0（调用方自己收尾）。线程：[提交]
 int rp_sub_defer(void (*fn)(void *arg, int ok), void *arg);
+int rp_occl_live(void);   // 正在计遮挡、且这段计数复位前有报告读它（首用跳过据此不跳，rp_exec.c）
 void rp_occl_pass_opened(int declared); void rp_occl_pass_closed(void);
 void rp_occl_pause(nvn_gpu_cmd c);      // 通道里按矩形清之前
 void rp_occl_draw(nvn_gpu_cmd c);       // 每笔绘制之前
@@ -280,14 +303,28 @@ int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len);
 int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source);
 int rp_post_gpu_write_ssbo(uint64_t addr, uint64_t len, uint64_t copy_len, nvn_gpu_buf mirror, uint64_t mirror_off);
 uint64_t rp_buf_gpu_write_note2(uint64_t addr, uint64_t len, uint64_t *pool_key, int *merged);
+void rp_buf_gpu_write_land_ex(uint64_t pool_key, uint64_t id, int ok, int late);
+void rp_buf_gpu_write_land_ex2(uint64_t pool_key, uint64_t id, int ok, const uint8_t *staged, int late); uint64_t rp_buf_land_check_stat(int i);
 int rp_rc_skip(void);                   // 条件渲染判成不画的那一段里
 enum { RP_NOTE_DS = 1, RP_NOTE_SHADER_WRITE = 2 };   // rp_pass_note_draw 的位
 void rp_pass_note_draw(int note);   // 一笔绘制进了当前通道（RP_NOTE_DS：这笔开着深度测试 / 深度写 / 模板测试；RP_NOTE_SHADER_WRITE：这笔的着色器写存储缓冲 / 存储图像）
+void rp_pass_ds_next(nvn_gpu_cmd c, int uses_ds);   // 下一次开通道的那一笔用不用深度模板（nvk_ds_none；用到而当前通道没挂深度就先收通道）
+int rp_pass_ds_attached(void);   // 当前通道挂着逻辑目标里的深度模板（nvk_ds_none 摘掉时为 0）：取管线的深度 / 模板格式跟着它
+void rp_pass_fs_next(int cand, uint32_t color_write_mask);   // 诊断 nvk_diag_fs_dontcare：下一次开通道的那一笔像全屏一笔
 int rp_pass_slot_attached(int i);   // 当前目标的颜色槽 i 真的挂了附件（有图，且不是重复挂的同一张）：管线描述按它给格式
+// 超集通道：rp_pass_superset_extra 给出「这笔写掩码之外、可以一起挂上」的颜色槽；
+// 调用方判过这笔不读那些槽的图后 rp_pass_superset_allow(1)，紧接着的 rp_pass_prepare_draw 就挂全部槽、不因写掩码变化收通道。
+uint8_t rp_pass_superset_extra(uint32_t color_write_mask, const void *rec);   // rec：本笔记录头（是命令流当前这条才往后规划）
+void rp_pass_superset_allow(int ok);
+const tex_t *rp_pass_slot_tex(int i);
+uint64_t rp_pass_superset_count(void);
+void rp_pass_reload_report(void);
+void rp_buf_mirror_hoist_report(char *b, size_t n);   // nvk_mirror_disjoint 退回原因分账（rp_buf.c）     // 诊断 nvk_diag_reload：上屏时打出最近一帧的通道序列与反复载入
 void rp_pass_slot_size(int i, uint32_t *w, uint32_t *h);   // 颜色槽 i 的视图尺寸（像素；块压缩基底配一块当一个像素的视图时按块数）
 void rp_pass_noatt_size(uint32_t *w, uint32_t *h);   // 当前是无附件通道时给它的帧缓冲尺寸（缺省视口 / 裁剪夹取用）；不是就不动 *w *h
 // 调试读回（rp_draw.c）：上屏线程登记，提交线程在一次提交收尾时执行；fence 是提交线程的时间线值，每读一张 +1
 void rp_debug_dump_request(uint64_t present_serial, uint64_t frame);
+void rp_capture_on_present(uint64_t shown);   // 逐笔抓帧（开关 nvk_capture_frame，rp_draw.c）
 void rp_debug_dump_poll(uint64_t *fence);
 
 // 并行回放（rp_split / nvk_split）：前缀走做 defer 类命令的 CPU 侧；skip_defer = 并行录制者模式（跳过 defer 类 CPU 侧）。
@@ -299,3 +336,13 @@ const struct rp_split_plan *rp_split_current_plan(void);
 // #653：无能力 / 段超 64 槽时沿用 guest_tick 的报告数（OOM 不伪造读数），取走清零。
 uint64_t rp_timestamp_fallback_take(void);
 double rp_gpu_frame_ms(uint64_t f);   // 第 f 帧的 GPU 时间（毫秒）；没有读数 -1（rp_gpu_time.h；nvn_be_gpu_ms 用）
+
+// 时间线打点（平台可选件，弱引用）：鸿蒙宿主在 DEBUG_S2A_HITRACE=1 时用 HiTrace 实现，其余平台 / 开关关着时地址为空或内部直接返回。
+// 只在宿主栈上调用（回放入口、等待、上屏都经切栈桩进来；后端完成线程、录制线程是宿主线程）。
+//   弱链接登记在 rp_exec.c（tools/weak_link_decl.py 只扫 replay/*.c，写在这里 Mac 上链不过）
+void s2a_trace_begin(const char *name) __attribute__((weak));
+void s2a_trace_end(void) __attribute__((weak));
+void s2a_trace_count(const char *name, long long v) __attribute__((weak));
+#define RP_TB(n) do { if (s2a_trace_begin) s2a_trace_begin(n); } while (0)
+#define RP_TE() do { if (s2a_trace_end) s2a_trace_end(); } while (0)
+#define RP_TC(n, v) do { if (s2a_trace_count) s2a_trace_count((n), (long long)(v)); } while (0)

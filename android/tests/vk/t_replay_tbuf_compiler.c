@@ -5,8 +5,10 @@
 #include "rp_shader.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_view_track_fixture.h"
 #include "rp_exec.h"
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
 #include "direct/compile_request.h"
 #include "direct/source_store.h"
@@ -26,6 +28,7 @@ static const char *case_dir;
 static prog_t guest_program; static uint8_t guest_keys[6][8], guest_stages[6];
 static p_set_rt target; static tex_t target_tex, buffer_tex; static pool_t pool; static nvn_gpu_view target_view;
 static _Alignas(4096) uint8_t guest[4096]; static nvn_gpu_cmd active_cmd; static int pass_open;
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 int g_s2a_logfd = 2; int s2a_nvn_rast_flip;
 uint64_t nvn_ga2ca(uint64_t a) { return a; }
 int nvn_dpool_base(const void *p, int tex) { (void)p; (void)tex; return 0; }
@@ -58,6 +61,7 @@ int rp_pool_find(uint64_t a, uint64_t n, const uint8_t **m, uint64_t *s) {
     if (s) *s = sizeof guest;
     return 1;
 }
+#include "replay_single_page_fixture.h"
 void rp_view_pin_begin(void) {}
 void rp_view_pin_end(void) {}
 nvn_gpu_view rp_view_by_id(int id, nvn_gpu_cmd c, tex_t *t) { (void)id; (void)c; if (t) memset(t, 0, sizeof *t); return NULL; }

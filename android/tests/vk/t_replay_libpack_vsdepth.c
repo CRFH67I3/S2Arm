@@ -11,8 +11,10 @@
 #include "nvk_session.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_draw_only_fixture.h"   // 回放核心按 S2Harmony 同步后的内部依赖（缓冲 / 视图沿用 / 线程计数）：照 t_replay_libpack_c0.c
 #include "rp_exec.h"
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
 #include "direct/compile_request.h"
 #include "direct/source_store.h"

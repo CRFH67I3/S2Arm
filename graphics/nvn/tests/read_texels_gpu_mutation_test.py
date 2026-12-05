@@ -27,7 +27,7 @@ EXEC = 'graphics/nvn/replay/rp_exec.c'
 mutations = [
     ('不等之前交的活', INC, [('if (prior && !nvn_gpu_ok(nvn_gpu_fence_wait(prior, 5000000000ull, &err)))', 'if (0 && prior && !nvn_gpu_ok(nvn_gpu_fence_wait(prior, 5000000000ull, &err)))')],
      'un_cnt("read_texels_gpu_wait") == 1'),
-    ('不拿提交锁', INC, [('    nvn_hle_submit_lock();\n    const uint64_t t0 = rt_now();', '    const uint64_t t0 = rt_now();')], 'g_rt_unlocks == g_rt_locks'),
+    ('不拿提交锁', INC, [('    rt_lock();\n    const uint64_t t0 = rt_now();', '    const uint64_t t0 = rt_now();')], 'g_rt_unlocks == g_rt_locks'),
     ('按紧排写 dst（不看行距）', INC, [('memcpy(dst + (size_t)z * img + (size_t)y * row, src +', 'memcpy(dst + (size_t)z * img + (size_t)y * (size_t)wb, src +')],
      'rt_rows_are(dst, 16, 0, 0, &sub, 12, 2)'),
     ('不按片距写 dst', INC, [('memcpy(dst + (size_t)z * img + (size_t)y * row, src +', 'memcpy(dst + (size_t)z * (size_t)ss + (size_t)y * row, src +')],

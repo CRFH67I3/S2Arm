@@ -17,8 +17,10 @@
 #include "rp_shader.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_draw_only_fixture.h"
 #include "rp_exec.h"
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
 #include "direct/compile_request.h"
 #include "direct/source_store.h"
@@ -100,6 +102,8 @@ uint64_t rp_tex_fact_sig(const uint64_t *h, int n, int b, int count) { (void)h; 
 void rp_tex_mark_gpu_written(const tex_t *t) { (void)t; }
 int rp_tex_debug_state(uint64_t s) { (void)s; return 0; }
 nvn_gpu_tex rp_tex_backend_by_serial(uint64_t s) { (void)s; return NULL; }
+// 独立夹具没有平台抓帧目录。
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 const p_set_rt *rp_pass_target(void) { return &target; }
 int rp_pass_slot_attached(int i) { return i == 0; }
 void rp_pass_slot_size(int i, uint32_t *w, uint32_t *h) { (void)i; *w = *h = 4; }

@@ -9,6 +9,7 @@ struct rp_state rp_S;
 uint64_t rp_tex_sep_gen[6];
 struct rp_target rp_R;
 uint8_t rp_pso_dirty, rp_dss_dirty, rp_args_dirty[6], rp_args_ubo[6];
+uint8_t rp_bind_dirty[6], rp_ubo_facts_live;
 static int ubo_dirty_split = -1;
 
 int rp_ubo_dirty_split_on(void) {
@@ -16,11 +17,14 @@ int rp_ubo_dirty_split_on(void) {
     return ubo_dirty_split;
 }
 static uint64_t g_push_seq;
+struct rp_ver rp_V; static uint64_t g_ver_seq;
+#define VER(f) (rp_V.f = ++g_ver_seq)
+static void ver_all_tex(void) { for (int i = 0; i < 6; i++) { VER(tex[i]); VER(samp[i]); } }
 
 int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c：描述符池的编号在宿主表里的起点
 
 static void args_dirty_all(void) { memset(rp_args_dirty, 1, sizeof rp_args_dirty); }
-void rp_dirty_all(void) { rp_pso_dirty = rp_dss_dirty = 1; args_dirty_all(); }
+void rp_dirty_all(void) { rp_pso_dirty = rp_dss_dirty = 1; args_dirty_all(); VER(all); }
 
 // 着色器来源消费的「当前有效图形阶段」与各阶段的键：OP_BIND_PROGRAM 按阶段窄化后的结果。
 uint32_t rp_shader_graphics_stages(void) {
@@ -39,7 +43,7 @@ static uint64_t g_tf_gen_ctr;
 void rp_state_reset(void) {
     ubo_dirty_split = -1;
     memset(rp_args_ubo, 0, sizeof rp_args_ubo);
-    memset(&rp_S, 0, sizeof rp_S); memset(&rp_R, 0, sizeof rp_R); for (int i = 0; i < 6; i++) rp_tex_sep_gen[i]++;
+    memset(&rp_S, 0, sizeof rp_S); memset(&rp_R, 0, sizeof rp_R); ver_all_tex(); for (int i = 0; i < 6; i++) { VER(ubo[i]); VER(ssbo[i]); VER(img[i]); } VER(vbuf); VER(dyn); for (int i = 0; i < 6; i++) rp_tex_sep_gen[i]++;
     for (int i = 0; i < 8; i++) rp_S.blend[i] = (blend_st){.target = (unsigned)i, .src_rgb = NVN_BLEND_FUNC_ONE, .dst_rgb = NVN_BLEND_FUNC_ZERO, .src_a = NVN_BLEND_FUNC_ONE, .dst_a = NVN_BLEND_FUNC_ZERO, .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD};
     rp_S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; rp_S.chmask.mask = 0xffffffffu;
     rp_S.ms.enable = 1;
@@ -70,17 +74,18 @@ static void bh_fresh(const p_bind_handles *b, int is_samp) {
 
 int rp_state_op(uint32_t op, const void *a, uint32_t size) {
     switch (op) {
-        case OP_SCISSOR: rp_R.sc = *(const p_scissor *)a; rp_R.has_sc = 1; return 1;
+        case OP_SCISSOR: if (!rp_R.has_sc || memcmp(&rp_R.sc, a, sizeof rp_R.sc)) VER(dyn);
+            rp_R.sc = *(const p_scissor *)a; rp_R.has_sc = 1; return 1;
         case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: { const p_push_const *pc = a; int c = pc->compute ? 1 : 0;
             const void *src = op == OP_PUSH_CONST ? (const void *)(pc + 1) : (const void *)(uintptr_t)((const p_push_const_ptr *)a)->data;
             if (pc->offset + pc->size > NVN2_PUSH_BYTES || !src) return 1;
             memcpy(rp_S.push[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] + pc->offset, src, pc->size); rp_S.push_ver[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] = ++g_push_seq;
-            if (c) rp_args_dirty[5] = 1; else memset(rp_args_dirty, 1, 5);
+            if (c) rp_args_dirty[5] = 1; else memset(rp_bind_dirty, 1, 5);   // 图形：推送常量不参与选程序，只要重发绑定
             return 1; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: { int tex = op == OP_SET_TEX_POOL, b = nvn_dpool_base(((const p_set_pool *)a)->pool, tex);
-            if (b != (tex ? rp_S.tex_base : rp_S.samp_base)) { if (tex) rp_S.tex_base = b; else rp_S.samp_base = b; args_dirty_all(); }
+            if (b != (tex ? rp_S.tex_base : rp_S.samp_base)) { if (tex) rp_S.tex_base = b; else rp_S.samp_base = b; args_dirty_all(); ver_all_tex(); }
             { const dpool_t *dp = ((const p_set_pool *)a)->pool; int n = dp ? dp->n : 0;
-              if (tex) { if (rp_S.tex_pool_n != n) { rp_S.tex_pool_n = n; rp_pso_dirty = 1; } } else if (rp_S.samp_pool_n != n) { rp_S.samp_pool_n = n; rp_pso_dirty = 1; } }   // 池容量是着色器编译事实
+              if (tex) { if (rp_S.tex_pool_n != n) { rp_S.tex_pool_n = n; rp_pso_dirty = 1; ver_all_tex(); } } else if (rp_S.samp_pool_n != n) { rp_S.samp_pool_n = n; rp_pso_dirty = 1; ver_all_tex(); } }   // 池容量是着色器编译事实
             return 1; }
         case OP_BIND_PROGRAM: { p_bind_program t; const p_bind_program *bp = bind_program_rec(a, size, &t);
             // 客体程序内存可在录制后释放，回放只保留录制时的序号和键。
@@ -129,26 +134,29 @@ int rp_state_op(uint32_t op, const void *a, uint32_t size) {
                 case 4: dst = &rp_S.poly; n = sizeof rp_S.poly; break;
                 case 5: dst = &rp_S.ds; n = sizeof rp_S.ds; break;
             }
-            if (dst && memcmp(dst, b->bytes, n)) { memcpy(dst, b->bytes, n); if (b->kind == 5) rp_dss_dirty = 1; else rp_pso_dirty = 1; }
+            if (dst && memcmp(dst, b->bytes, n)) { if (b->kind == 4 || b->kind == 5) VER(dyn); memcpy(dst, b->bytes, n); if (b->kind == 5) rp_dss_dirty = 1; else rp_pso_dirty = 1; }
             return 1; }
         case OP_BIND_VATTR: {
             const p_bind_vattr *b = a; va_st at[16]; if (b->n < 0 || b->n > 16) return 1;
             memcpy(at, b->st, 4 * (size_t)b->n); for (int i = 0; i < b->n; i++) at[i].fmt = nvn_vattr_fmt_canon(at[i].fmt);
-            if (rp_S.nattr != b->n || memcmp(rp_S.attr, at, 4 * (size_t)b->n)) { memcpy(rp_S.attr, at, 4 * (size_t)b->n); rp_S.nattr = b->n; rp_pso_dirty = 1; }
+            if (rp_S.nattr != b->n || memcmp(rp_S.attr, at, 4 * (size_t)b->n)) { memcpy(rp_S.attr, at, 4 * (size_t)b->n); rp_S.nattr = b->n; rp_pso_dirty = 1; VER(vbuf); }
             return 1; }
         case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (b->n < 0 || b->n > 16) return 1;
-            if (rp_S.nstream != b->n || memcmp(rp_S.stream, b->st, 8 * (size_t)b->n)) { memcpy(rp_S.stream, b->st, 8 * (size_t)b->n); rp_S.nstream = b->n; rp_pso_dirty = 1; }
+            if (rp_S.nstream != b->n || memcmp(rp_S.stream, b->st, 8 * (size_t)b->n)) { memcpy(rp_S.stream, b->st, 8 * (size_t)b->n); rp_S.nstream = b->n; rp_pso_dirty = 1; VER(vbuf); }
             return 1; }
         case OP_BIND_VBUF: { p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t);
-            if (b->first >= 0 && b->n >= 0 && b->first + b->n <= 16) memcpy(&rp_S.vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n);
+            if (b->first >= 0 && b->n >= 0 && b->first + b->n <= 16 && memcmp(&rp_S.vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n)) { VER(vbuf); memcpy(&rp_S.vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n); }
             return 1; }
         case OP_BIND_UBO: case OP_BIND_SSBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt);
             if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
                 p_bind_buf *d = op == OP_BIND_UBO ? &rp_S.ubo[b->stage][b->index] : &rp_S.ssbo[b->stage][b->index];
                 if (memcmp(d, b, sizeof *b)) {
+                    const int bind_only = op == OP_BIND_UBO && !rp_ubo_facts_live && (d->size != 0) == (b->size != 0);   // 常量缓冲只换地址 / 长度、有没有绑不变
+                    if (op == OP_BIND_UBO) VER(ubo[b->stage]); else VER(ssbo[b->stage]);
                     *d = *b;
                     if (op == OP_BIND_UBO && b->stage < RP_PROG_STAGES && rp_ubo_dirty_split_on())
                         rp_args_ubo[b->stage] = 1;
+                    else if (bind_only) rp_bind_dirty[b->stage] = 1;
                     else rp_args_dirty[b->stage] = 1;
                 }
             }
@@ -157,37 +165,42 @@ int rp_state_op(uint32_t op, const void *a, uint32_t size) {
             if (b->n < 0 || b->n > 32) { nvn_unimpl("rec", "bind_tex_count_overwritten", a); return 1; }
             bh_fresh(b, op == OP_BIND_SAMP);
             if (b->stage >= 0 && b->stage < 6 && b->first >= 0 && b->first + b->n <= RP_NTEX && memcmp(&rp_S.tex[b->stage][b->first], b->h, 8 * (size_t)b->n)) {
-                memcpy(&rp_S.tex[b->stage][b->first], b->h, 8 * (size_t)b->n); rp_args_dirty[b->stage] = 1;
+                memcpy(&rp_S.tex[b->stage][b->first], b->h, 8 * (size_t)b->n); rp_args_dirty[b->stage] = 1; VER(tex[b->stage]);
                 if (b->first + b->n > 128) rp_tex_sep_gen[b->stage]++; }   // 分离贴图槽（128 起）变了
             return 1; }
         case OP_BIND_SAMP: { const p_bind_handles *b = a; if (b->n < 0 || b->n > 32) return 1; bh_fresh(b, 1);
             if (b->stage >= 0 && b->stage < 6 && b->first >= 0 && b->first + b->n <= 128) {
                 for (int i = 0; i < b->n; ++i) {
                     int slot = b->first + i;
-                    if (!rp_S.samp_bound[b->stage][slot] || rp_S.samp[b->stage][slot] != b->h[i]) rp_args_dirty[b->stage] = 1;
+                    if (!rp_S.samp_bound[b->stage][slot] || rp_S.samp[b->stage][slot] != b->h[i]) { rp_args_dirty[b->stage] = 1; VER(samp[b->stage]); }
                     rp_S.samp_bound[b->stage][slot] = 1; rp_S.samp[b->stage][slot] = b->h[i];
                 }
             }
             return 1; }
         case OP_BIND_IMG: { const p_bind_handles *b = a; if (b->n < 0 || b->n > 32) return 1; bh_fresh(b, op == OP_BIND_SAMP);
             if (b->stage >= 0 && b->stage < 6 && b->first >= 0 && b->first + b->n <= 32) {
-                if (memcmp(&rp_S.img[b->stage][b->first], b->h, 8 * (size_t)b->n)) { memcpy(&rp_S.img[b->stage][b->first], b->h, 8 * (size_t)b->n); rp_args_dirty[b->stage] = 1; }
+                if (memcmp(&rp_S.img[b->stage][b->first], b->h, 8 * (size_t)b->n)) { memcpy(&rp_S.img[b->stage][b->first], b->h, 8 * (size_t)b->n); rp_args_dirty[b->stage] = 1; VER(img[b->stage]); }
             } else nvn_unimpl("rec", "bind_img_out_of_range", a);
             return 1; }
         case OP_STENCIL: { const p_stencil *b = a;
             if (b->which != 2) rp_dss_dirty = 1;
+            VER(dyn);   // 模板三个动态量：命令来得少，不逐项比
             for (int f = 0; f < 2; f++) if (b->face & (1 << f)) { if (b->which == 0) rp_S.st_vmask[f] = (uint32_t)b->value_mask; else if (b->which == 1) rp_S.st_wmask[f] = (uint32_t)b->mask; else rp_S.st_ref[f] = (uint32_t)b->ref; }
             return 1; }
-        case OP_POLY_OFFSET: rp_S.po = *(const p_poly_offset *)a; return 1;
+        case OP_POLY_OFFSET: if (memcmp(&rp_S.po, a, sizeof rp_S.po)) VER(dyn);
+            rp_S.po = *(const p_poly_offset *)a; return 1;
         case OP_VIEWPORTS: { const p_viewports *b = a; if (b->first < 0 || b->n < 0 || b->first + b->n > 16) return 1;
-            for (int i = 0; i < b->n; i++) { memcpy(rp_S.vp[b->first + i], b->v[i], 16); }
+            for (int i = 0; i < b->n; i++) { if (memcmp(rp_S.vp[b->first + i], b->v[i], 16)) VER(dyn); memcpy(rp_S.vp[b->first + i], b->v[i], 16); }
+            if (!rp_S.has_vp) VER(dyn);
             rp_S.has_vp = 1; return 1; }
-        case OP_DEPTH_RANGE: { const p_depth_range *b = a; rp_S.dr[0] = b->n; rp_S.dr[1] = b->f; return 1; }
+        case OP_DEPTH_RANGE: { const p_depth_range *b = a; if (memcmp(&rp_S.dr[0], &b->n, 4) || memcmp(&rp_S.dr[1], &b->f, 4)) VER(dyn); rp_S.dr[0] = b->n; rp_S.dr[1] = b->f; return 1; }
         case OP_DEPTH_CLAMP: { int on = ((const p_depth_clamp *)a)->on; if ((on != 0) != (rp_S.depth_clamp != 0)) rp_pso_dirty = 1;   // 原生接口里深度夹取是管线状态
             rp_S.depth_clamp = on; return 1; }
         case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; if (b->first < 0 || b->n < 0 || b->first + b->n > 16) return 1;
+            if (memcmp(rp_S.vp_sw[b->first], b->sw, 4 * (size_t)b->n)) VER(dyn);
             memcpy(rp_S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); return 1; }
-        case OP_BLEND_COLOR: memcpy(rp_S.blend_color, ((const p_blend_color *)a)->rgba, 16); return 1;
+        case OP_BLEND_COLOR: if (memcmp(rp_S.blend_color, ((const p_blend_color *)a)->rgba, 16)) VER(dyn);
+            memcpy(rp_S.blend_color, ((const p_blend_color *)a)->rgba, 16); return 1;
         case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) { rp_S.tf[b->index] = *b; rp_S.tf_reset |= 1u << b->index; rp_S.tf_gen = ++g_tf_gen_ctr; } return 1; }
         case OP_TF_STATE: { const p_tf_state *b = a;
             if (b->what == 0) { rp_S.tf_on = 1; rp_S.tf_ctl = b->ctl; memset(rp_S.tf_off, 0, sizeof rp_S.tf_off); rp_S.tf_reset = 0xF; } else rp_S.tf_on = b->what == 3;

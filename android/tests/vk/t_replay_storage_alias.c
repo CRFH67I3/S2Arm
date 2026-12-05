@@ -4,6 +4,7 @@
 #undef main
 #include "rp_exec.h"
 #include "rp_res.h"
+#include "replay_pre_cmd_fixture.h"
 
 void nvn_be_tex_cpu_inferred(const tex_t *t);
 int rp_tm_on;

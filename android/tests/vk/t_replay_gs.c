@@ -5,8 +5,10 @@
 #include "rp_shader.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_draw_only_fixture.h"
 #include "rp_exec.h"
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
 #include "direct/compile_request.h"
 #include "direct/source_store.h"
@@ -24,6 +26,7 @@ static char closure[128]; static int compile_calls;
 static const char *case_dir;
 static prog_t guest_program; static uint8_t guest_keys[6][8], guest_stages[6];
 static p_set_rt target; static tex_t target_tex; static nvn_gpu_view target_view;
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 int g_s2a_logfd = 2; int s2a_nvn_rast_flip;
 uint64_t rp_cpu_write_gen;
 uint64_t nvn_ga2ca(uint64_t a) { return a; }

@@ -5,6 +5,7 @@
 #undef main
 #include "rp_exec.h"
 #include "rp_res.h"
+#include "replay_pre_cmd_fixture.h"
 #include "nvn_tex.h"
 #include "nvn_dirty.h"
 #include "host/dm.h"

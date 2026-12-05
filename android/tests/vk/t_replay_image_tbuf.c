@@ -49,6 +49,7 @@ int nvn_dirty_tracking_unreliable(void) { return 0; }
 uint64_t nvn_dirty_now(void) { return 1; }
 const void *nvn_dirty_span(const void *a, size_t n) { (void)a; (void)n; return NULL; }
 long nvn_dirty_page_gens(const void *s, const void *a, size_t n, uint64_t *g, size_t cap) { (void)s; (void)a; (void)n; (void)g; (void)cap; return -1; }
+#include "replay_single_page_fixture.h"
 void nvn_dirty_protect(const void *a, size_t n) { (void)a; (void)n; }
 void rp_view_pin_begin(void) {}
 void rp_view_pin_end(void) {}

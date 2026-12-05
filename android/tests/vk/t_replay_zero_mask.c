@@ -6,6 +6,7 @@
 #include "vk_die.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_view_track_fixture.h"
 #include "rp_shader.h"
 #include "nvn_unimpl.h"
 #include "nvn_dirty.h"
@@ -54,6 +55,9 @@ void __wrap_nvn_gpu_draw(nvn_gpu_cmd c,const nvn_gpu_draw_args *a){emitted++;__r
 uint64_t nvn_ga2ca(uint64_t a){return a;}
 int nvn_dpool_base(const void *p,int t){(void)p;(void)t;return 0;}
 const prog_t *nvn_prog_snap_get(uint64_t s,uint8_t k[6][8],uint8_t *o,uint8_t t[6]){(void)s;(void)k;(void)o;(void)t;return NULL;}
+// 夹具只装载图形程序，抓帧目录也未配置。
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
+int rp_shader_resolve_compute(const struct rp_prog **out) { *out = NULL; return -1; }
 int rp_shader_resolve(const struct rp_shader_req *q,const struct rp_prog **o){(void)q;*o=&prog;return 0;}
 static int fixture_origin=1;
 int rp_depth_zero(void){return 0;}int rp_origin_lower_left(void){return fixture_origin;}
@@ -69,6 +73,13 @@ static uint64_t write_key,write_id;
 int rp_post_gpu_write(uint64_t a,uint64_t n){REQUIRE(!write_id);write_id=rp_buf_gpu_write_note(a,n,&write_key);REQUIRE(write_id);return 1;}
 int rp_pool_find(uint64_t a,uint64_t n,const uint8_t **m,uint64_t *s){uint64_t base=(uint64_t)(uintptr_t)guest;if(a<base||n>sizeof guest||a-base>sizeof guest-n)return 0;if(m)*m=guest;if(s)*s=sizeof guest;return 1;}
 // Deliberately untracked pool: use the replay core's conservative synchronization.
+int nvn_dirty_tracked(const void *addr, size_t len) { (void)addr; (void)len; return 0; }
+int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { (void)addr; (void)stamp; return len != 0; }
+long nvn_dirty_written_pages(const void *span, const void *addr, size_t len, uint64_t stamp,
+                             uint64_t *bits, size_t nbits) {
+    (void)span; (void)addr; (void)len; (void)stamp; (void)bits; (void)nbits;
+    return -1;
+}
 size_t nvn_dirty_page_size(void){return 4096;}uint64_t nvn_dirty_now(void){return 1;}
 uint64_t nvn_dirty_mapping_generation(void){return 1;}int nvn_dirty_tracking_unreliable(void){return 1;}
 const void *nvn_dirty_span(const void *a,size_t n){(void)a;(void)n;return NULL;}
@@ -94,6 +105,10 @@ void rp_tex_mark_gpu_written(const tex_t *t){(void)t;}int rp_tex_debug_state(uin
 nvn_gpu_tex rp_tex_backend_by_serial(uint64_t s){for(int i=0;i<3;i++)if(textures[i].serial==s)return images[i];return NULL;}
 int rp_tex_is_read(const tex_t *t,const rp_pass_read *reads,int n){(void)t;(void)reads;(void)n;REQUIRE(0);return 0;} // 此夹具没有采样或图像绑定。
 int rp_tex_storage_aliases(const tex_t *a,const tex_t *b){(void)a;(void)b;return 0;}
+int rp_tex_state(const tex_t *t) {
+    if (!t || !t->serial) return 0;
+    return rp_tex_backend_by_serial(t->serial) ? 2 : 1;
+}
 nvn_gpu_tex rp_tex_resolve(const tex_t *t,nvn_gpu_cmd c){(void)c;REQUIRE(t);nvn_gpu_tex g=rp_tex_backend_by_serial(t->serial);REQUIRE(g);return g;}
 nvn_gpu_view rp_view_for(const tex_t *t,const view_t *v,nvn_gpu_cmd c){(void)c;REQUIRE(t && !v);for(int i=0;i<3;i++)if(textures[i].serial==t->serial)return views[i];REQUIRE(0);return NULL;}
 nvn_gpu_view rp_view_for_attach(const tex_t *t,const view_t *v,nvn_gpu_cmd c){return rp_view_for(t,v,c);}
@@ -111,7 +126,16 @@ static void clear_color(int slot,int mask,float r,float g,float b) {
 }
 static void draw_mask(uint32_t mask) {
     rp_S.chmask.mask=mask;rp_pso_dirty=1;
-    p_draw dr={0};dr.prim=4;dr.count=3;dr.instances=1;rp_draw(active,&dr,NULL,&dr);
+    // 一次提交一个有结束标记的绘制记录，给通道规划器与命令循环相同的前瞻边界。
+    struct draw_record { op_hdr header; p_draw args; op_hdr end; };
+    const struct draw_record record = {
+        .header = { OP_DRAW, offsetof(struct draw_record, end) },
+        .args = { .prim = 4, .count = 3, .instances = 1 },
+        .end = { OP_END, sizeof(op_hdr) }
+    };
+    rp_draw_stream = &record.header;
+    rp_draw(active, &record.args, NULL, &record.header);
+    rp_draw_stream = NULL;
 }
 static unsigned attached(unsigned p) {
     REQUIRE(p<npass);unsigned mask=0;for(unsigned i=0;i<8;i++)if(passes[p].color[i].view)mask|=1u<<i;return mask;

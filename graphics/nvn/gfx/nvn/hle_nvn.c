@@ -1978,6 +1978,9 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // Released recordings wait SH_QUAR_FRAMES presented frames (or until more than SH_QUAR_CAP bytes wait) before their blocks are reused: the replay keeps record pointers within a
 // submission and the game only re-records memory the GPU is done with, so this is a margin, not a requirement
 #define SH_QUAR_FRAMES 2
+// 跨帧重叠（回放 nvk_sync_lag=6）时游戏比显卡领先一帧：它「以为显卡做完了」就覆盖旧录制的时刻也早一帧，隔离期要相应加长。
+//   回放核心在启用重叠时把它调大（rp_exec.c）；0 = 用 SH_QUAR_FRAMES。同步自 S2Harmony
+int s2a_hle_cmdshadow_quar_frames;
 #define SH_QUAR_CAP (256ull << 20)
 typedef struct sblk { struct sblk *next; uint32_t cls, pad; } sblk;   // block header; records follow
 typedef struct { uintptr_t lo, hi; } siv;
@@ -2089,7 +2092,7 @@ static void sh_free_rec(srec *r) {   // g_sh_mu held: blocks back to their class
 }
 static void sh_pump(void) {   // g_sh_mu held: reuse the blocks of recordings released long enough ago
     uint64_t f = dm_nvn_frame_count();
-    while (g_sh_qhead && (g_sh_qhead->frame + SH_QUAR_FRAMES <= f || g_sh_qbytes > SH_QUAR_CAP)) {
+    while (g_sh_qhead && (g_sh_qhead->frame + (uint64_t)(s2a_hle_cmdshadow_quar_frames > 0 ? s2a_hle_cmdshadow_quar_frames : SH_QUAR_FRAMES) <= f || g_sh_qbytes > SH_QUAR_CAP)) {
         srec *r = g_sh_qhead; g_sh_qhead = r->next; if (!g_sh_qhead) g_sh_qtail = NULL;
         g_sh_qbytes -= r->bytes; sh_free_rec(r);
     }
@@ -5505,7 +5508,11 @@ NVN(nvnDeviceGetTextureHandle, NVNtextureHandle, const NVNdevice *d, int tex, in
 // Handle for texel fetches only (Monster Hunter Rise): a fetch reads the texture descriptor and no sampler, so the handle is the texture ID with sampler ID 0
 NVN(nvnDeviceGetTexelFetchHandle, NVNtextureHandle, const NVNdevice *d, int tex) { (void)d; return (NVNtextureHandle)(uint64_t)(uint32_t)tex; }
 // Counter timestamps are 19.2 MHz GPU ticks (nvn_mtl.m gpu_ticks: ns × 12 / 625); convert back to ns. They used to be returned as is, about 52 times smaller than GetCurrentTimestampInNanoseconds, so subtracting one from the other gave garbage
-NVN(nvnDeviceGetTimestampInNanoseconds, uint64_t, const NVNdevice *d, const NVNcounterData *c) { (void)d; return c->timestamp * 625 / 12; }
+// 读到 0 = 游戏自己清过、这一次的报告还没写回：真机上它等过同步才读，读不到 0；我们让游戏领先显卡（nvk_sync_lag），先等那一条写回（有界，见回放核心）。同步自 S2Harmony #336
+__attribute__((weak)) void nvn_be_report_settle(const void *rec) { (void)rec; }   // 弱默认：没有回放核心的构建（Metal）不等
+NVN(nvnDeviceGetTimestampInNanoseconds, uint64_t, const NVNdevice *d, const NVNcounterData *c) { (void)d;
+    if (!__atomic_load_n(&c->timestamp, __ATOMIC_ACQUIRE)) nvn_be_report_settle(c);
+    return __atomic_load_n(&c->timestamp, __ATOMIC_ACQUIRE) * 625 / 12; }
 // Current GPU time (ns): the same clock as the counter timestamps -- the guest clock (guest_ns, nvn_mtl.m gpu_ticks)
 NVN(nvnDeviceGetCurrentTimestampInNanoseconds, uint64_t, const NVNdevice *d) { (void)d; return guest_ns(); }
 NVN(nvnDeviceRegisterFastClearColor, NVNboolean, NVNdevice *d, const float *c, NVNformat f) { (void)d; (void)c; (void)f; return 1; }

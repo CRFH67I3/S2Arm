@@ -792,14 +792,15 @@ static void t_res_bc_byte_equal(int enabled) {
     bc_neighbor_write(0, 10, 0x4c);
     CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) != NULL && g_bc1_snapshots == snapshots + 1);
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
-    // 同一个字节版本遇到在途 GPU 写，不能走相等快路。等它撤销后沿正常重试上传。
+    // 同一个字节版本遇到在途 GPU 写，不能走相等快路（不拍新快照）。等它落地后沿正常重试上传。
+    //   推迟这一次：传过的存储照用（S2Harmony 7ae53866a2 #286：推迟时不再整笔丢，用存储里的上一版画、下次取用必重查），所以返回非空、快照数不变。
     nvn_be_sub_begin();
     uint64_t pool_key = 0;
     g_buf_cpu_auto = 1;
     const uint64_t pending = rp_buf_gpu_write_note((uintptr_t)bc1.mem, sizeof opaque, &pool_key);
     CHECK(pending != 0);
     bc_neighbor_write(0, 10, 0x4d);
-    CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) == NULL && g_bc1_snapshots == snapshots + 1);
+    CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) != NULL && g_bc1_snapshots == snapshots + 1);
     rp_buf_gpu_write_land(pool_key, pending, 0);
     CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) != NULL && g_bc1_snapshots == snapshots + 2);
     g_buf_cpu_auto = 0;

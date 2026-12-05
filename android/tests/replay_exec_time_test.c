@@ -129,6 +129,15 @@ void rp_buf_gpu_write_land_from(uint64_t pool_key, uint64_t id, int ok, const ui
 void rp_buf_frame_flip(void) {}
 void rp_buf_hold_begin(void) {}   // 本测试只测计时：回放窗口（池销毁的镜像缓冲延后放）在 t_nvn_replay / 隔离夹具里测
 void rp_buf_hold_end(void) {}
+// 回放核心与 S2Harmony 合成一份后 rp_exec.c 多引用的外部件（本测试只测计时，全给空实现）
+void rp_tex_hold_begin(void) {}
+void rp_tex_hold_end(void) {}
+void rp_pass_flags_refresh(void) {}
+void rp_buf_gpu_write_land_ex2(uint64_t pool_key, uint64_t id, int ok, const uint8_t *staged, int late) { (void)pool_key; (void)id; (void)ok; (void)staged; (void)late; }
+uint64_t s2a_guest_tick_hz(void) { return 19200000; }
+int s2a_hle_cmdshadow_quar_frames;
+void nvn_gpu_barrier_note(nvn_gpu_cmd c, uint32_t bits) { (void)c; (void)bits; }
+int nvn_gpu_cmd_pass_cut_ok(nvn_gpu_cmd c) { (void)c; return 0; }
 
 // 「干活」的三条命令：每执行一条推进虚拟钟 1 毫秒。推进只发生在替身里：
 //   回放实现无论嵌套几层都不许让时间自己走，所以「时间过了多少」就是「干了几件活」。
@@ -281,7 +290,7 @@ int main(int argc, char **argv) {
         frp[RP_FR_PLC] = 4 * MS;
         char line[512];
         int need = rp_hitch_line(line, sizeof line, 227500000ull, aex, draws, 2, frp);
-        const char *want = "长帧 227.5 毫秒（上一帧：回放 13.0 毫秒、绘制 3 笔、提交 2 次）；本帧 取程序 1.50、开通道 1.00、取管线 1.00（后端取设 0.50、管线缓存写盘 4.00）、绑定 3.00、后端绘制 3.00、收尾 1.50 毫秒；合计 11.00 毫秒（回放里其余 2.00 毫秒）";
+        const char *want = "长帧 227.5 毫秒（上一帧：回放 13.0 毫秒、绘制 3 笔、提交 2 次）；本帧 取程序 1.50、顶点流 0.00、取贴图 0.00、开通道 1.00、取管线 1.00（后端取设 0.50、管线缓存写盘 4.00）、动态状态 0.00、绑定 3.00、后端绘制 3.00、收尾 1.50、派发 0.00 毫秒；合计 11.00 毫秒（回放里其余 2.00 毫秒）";   // 合并后多了 顶点流 / 取贴图 / 动态状态 / 派发 四个分项（S2Harmony 九步计时）
         printf("[7] 长帧行：%s\n", line);
         CHECK(need > 0 && (size_t)need < sizeof line);
         CHECK(!strcmp(line, want));

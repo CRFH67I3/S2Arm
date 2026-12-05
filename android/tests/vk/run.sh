@@ -404,7 +404,6 @@ src=("$repo/android/tests/vk/t_backend_vk.c"
      "$repo/runtime/src/s2a_sha256.c"
      "$repo/graphics/nvn/replay/nvn_unimpl.c")
 inc+=(-I "$repo/graphics/nvn/gfx/tex")
-src+=("$repo/graphics/nvn/gfx/nvn/nvn_tex.c" "$repo/graphics/nvn/gfx/tex/nvn_deswizzle.c")
 bc_src=("$repo/android/tests/vk/t_bc_decode.c"
      "$repo/android/native/nvn/nvn_vk_bcdec.c"
      "$repo/android/native/direct/vk_device.c"
@@ -520,6 +519,9 @@ if [ "$mode" = "--tbuf-compiler-core" ]; then
          "$repo/runtime/src/s2a_sha256.c" "$repo/android/native/direct/json.c" "$repo/android/native/direct/jv.c" "$repo/android/native/direct/compile_request.c" "$repo/android/native/direct/compile_worker.c"
          "$repo/android/native/direct/offline_library.c" "$repo/android/native/direct/program_cache.c" "$repo/runtime/src/direct_host.c")
 fi
+# 各种核心夹具选定源文件后，再补上后端使用的格式表和解排实现。
+src+=("$repo/graphics/nvn/gfx/nvn/nvn_tex.c" "$repo/graphics/nvn/gfx/tex/nvn_deswizzle.c")
+
 if [[ "$mode" == --tbuf-neg-* ]]; then
     python3 - "$mode" "${src[1]}" "$out/tbuf_mutant.c" <<'PYTBUF'
 import pathlib, sys

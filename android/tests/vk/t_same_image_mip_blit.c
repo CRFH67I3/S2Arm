@@ -7,6 +7,7 @@
 #include "nvn_tex.h"
 #include "rp_exec.h"
 #include "rp_res.h"
+#include "replay_pre_cmd_fixture.h"
 
 int rp_tm_on;
 static nvn_gpu_cmd active;
