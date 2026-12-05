@@ -14,7 +14,7 @@ hdr="$ndk/toolchains/llvm/prebuilt/$tag/sysroot/usr/include"
 python3 - "$repo/android/native/nvn/blit_shaders" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for name in ("easu.frag", "easu_fast.frag"):
+for name in ("easu.frag",):
     text = (root / name).read_text(encoding="utf-8")
     for tok in (
         "if (pc.transform == 2u) frag = vec2(frag.y, pc.uprightSize.y - frag.x);",
@@ -22,7 +22,7 @@ for name in ("easu.frag", "easu_fast.frag"):
         "else if (pc.transform == 8u) frag = vec2(pc.uprightSize.x - frag.y, frag.x);",
     ):
         assert tok in text, f"{name}: missing rotation formula {tok}"
-print("PASS: shader preTransform parity verified (easu.frag, easu_fast.frag)")
+print("PASS: shader preTransform parity verified (easu.frag)")
 PY
 
 mkdir -p "$repo/build/wsi-prerot-unit"

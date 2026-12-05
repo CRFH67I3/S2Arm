@@ -1281,87 +1281,12 @@ public class MainActivity extends Activity
     // Only the foreground game owns immersive presentation and the screen-awake
     // request. Preserve the renderer's aspect ratio; bars can be revealed by a
     // system gesture and controls still use the actual cutout/system insets.
-    private int appliedDisplayModeId = -1;
-
-    private static boolean readDebugFlag(String property, boolean dflt) {
-        try {
-            Class<?> properties = Class.forName("android.os.SystemProperties");
-            Object value = properties.getMethod("get", String.class, String.class).invoke(null, property, "");
-            if ("0".equals(value)) return false;
-            if ("1".equals(value)) return true;
-        } catch (ReflectiveOperationException ignored) { }
-        return dflt;
-    }
-
-    /**
-     * Lock the foreground game window to the panel's native 60 Hz display mode (matching physical
-     * width/height) when debug.s2a.display_60hz is enabled (default true; 0 clears preferred mode).
-     */
-    private void applyPreferredDisplayMode(android.view.Window window) {
-        if (window == null) return;
-        boolean want60 = readDebugFlag("debug.s2a.display_60hz", true);
-        android.view.WindowManager.LayoutParams lp = window.getAttributes();
-        if (!want60) {
-            if (lp.preferredDisplayModeId != 0 || lp.preferredRefreshRate != 0f) {
-                lp.preferredDisplayModeId = 0;
-                lp.preferredRefreshRate = 0f;
-                window.setAttributes(lp);
-                if (appliedDisplayModeId != 0) {
-                    appliedDisplayModeId = 0;
-                    Log.i("S2Arm", "Display 60Hz lock disabled (debug.s2a.display_60hz=0); cleared preferredDisplayModeId");
-                }
-            }
-            return;
-        }
-        android.view.Display display = getDisplay();
-        if (display == null) return;
-        android.view.Display.Mode current = display.getMode();
-        android.view.Display.Mode[] modes = display.getSupportedModes();
-        if (current == null || modes == null || modes.length == 0) return;
-        android.view.Display.Mode exact60 = null;
-        float exactDiff = Float.MAX_VALUE;
-        android.view.Display.Mode lowestGe60 = null;
-        for (android.view.Display.Mode m : modes) {
-            if (m.getPhysicalWidth() != current.getPhysicalWidth()
-                    || m.getPhysicalHeight() != current.getPhysicalHeight()) continue;
-            float hz = m.getRefreshRate();
-            if (hz < 59.5f) continue;
-            if (hz <= 60.5f) {
-                float diff = Math.abs(hz - 60.0f);
-                if (exact60 == null || diff < exactDiff) {
-                    exact60 = m;
-                    exactDiff = diff;
-                }
-            }
-            if (lowestGe60 == null || hz < lowestGe60.getRefreshRate()) {
-                lowestGe60 = m;
-            }
-        }
-        android.view.Display.Mode picked = exact60 != null ? exact60 : lowestGe60;
-        if (picked == null) return;
-        int pickedId = picked.getModeId();
-        float pickedHz = picked.getRefreshRate();
-        if (lp.preferredDisplayModeId != pickedId || Math.abs(lp.preferredRefreshRate - pickedHz) > 0.1f) {
-            lp.preferredDisplayModeId = pickedId;
-            lp.preferredRefreshRate = pickedHz;
-            window.setAttributes(lp);
-        }
-        if (appliedDisplayModeId != pickedId) {
-            appliedDisplayModeId = pickedId;
-            Log.i("S2Arm", String.format(java.util.Locale.US,
-                "Display 60Hz lock: modeId=%d %dx%d @%.2fHz (was modeId=%d @%.2fHz)",
-                pickedId, picked.getPhysicalWidth(), picked.getPhysicalHeight(), pickedHz,
-                current.getModeId(), current.getRefreshRate()));
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private void applyGameWindow() {
         if (!gameMode || gameStopping || surface == null) return;
         surface.setKeepScreenOn(true);
         android.view.Window window = getWindow();
         window.setDecorFitsSystemWindows(false);
-        applyPreferredDisplayMode(window);
         android.view.WindowInsetsController controller = window.getInsetsController();
         if (controller != null) {
             controller.setSystemBarsBehavior(

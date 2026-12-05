@@ -35,7 +35,7 @@ static inline VkExtent2D wsi_prerot_physical_extent(VkExtent2D logical, VkSurfac
 }
 
 // Physical swapchain pixel center (px, py) -> upright logical window coordinate (ox, oy), Y-down.
-// Matches easu.frag, easu_fast.frag, and wsi_single_pass.frag identically.
+// Matches easu.frag and wsi_single_pass.frag identically.
 static inline void wsi_prerot_frag_to_logical(
     float px, float py, float logical_w, float logical_h,
     VkSurfaceTransformFlagBitsKHR transform, float *ox, float *oy) {
