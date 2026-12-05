@@ -329,7 +329,7 @@ begin
   AddSlide('一个 App 装下整个游戏库，只占开发者账号一个名额', 'One app holds your whole library, using a single App slot');
   AddSlide('原生运行，不是模拟器：游戏代码改写成 ARM64，画面在苹果设备直连 Metal、在安卓走 Vulkan', 'A native port, not an emulator: code runs as ARM64, graphics go to Metal on Apple devices and Vulkan on Android');
   AddSlide('让 AI 帮你出包、装到手机，每一步都在启动器里看得见', 'Let an AI build and install for you, with every step visible in the launcher');
-  AddSlide('存档在 iPhone 和 Mac 之间互通', 'Saves move freely between iPhone and Mac');
+  AddSlide('存档在 iPhone 和 Mac 之间互通，也可用存档备份（.s2asave）在设备间搬', 'Saves move freely between iPhone and Mac, and an .s2asave backup carries them between devices');
   AddSlide('每款游戏单独记住自己的画面设置', 'Each game remembers its own graphics settings');
   AddSlide('升级 S2Arm 不用重新出包，出好的游戏原样带进新版', 'Updating S2Arm keeps the games you built; no rebuild needed');
   AddSlide('以前用的是压缩包版？游戏库、设置、出好的包都照用', 'Used the zip version before? Your library and settings carry over');
