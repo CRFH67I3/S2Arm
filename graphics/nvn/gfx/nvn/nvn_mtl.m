@@ -6494,7 +6494,7 @@ static void alias_wb_drain(int wait) {
 //   content is not landed twice, and the host-write notice (dm_guest_write_prepare) marks the pages written for any other object already uploaded from them (re-uploaded at
 //   its next use). Writes in the submission still being recorded cannot be waited for here: those runs stay as before (zero in a GPU texture's fill).
 // DM_NVN_GPU_LAND=0 turns it off (A/B only)
-static uint64_t g_land_calls, g_land_tex, g_land_b, g_land_ns, g_land_left_b;
+static uint64_t g_land_calls, g_land_tex, g_land_b, g_land_ns, g_land_left_b, g_land_unreadable_b;
 static int g_land_off = -1;   // DM_NVN_GPU_LAND=0 (read once); a test may set it around a negative control
 typedef struct { alias_key k; void *o; uint64_t wf; size_t sz; } land_e;
 static int land_cmp(const void *a, const void *b) { uint64_t x = ((const land_e *)a)->wf, y = ((const land_e *)b)->wf; return x < y ? 1 : x > y ? -1 : 0; }   // latest write first
@@ -6561,13 +6561,18 @@ static void gpu_land(const tex_t *t) {
             uint8_t *tmp = g_alias_pool_drop_gen == gen0 && p && p->mem && (uint64_t)k.off + TL.size <= p->size ? malloc(TL.size) : NULL;
             if (tmp) {
                 uint8_t *dst = p->mem + k.off; uint64_t *runs = NULL, sb = 0; int nr = gpw_stale(dst, TL.size, &runs, &sb), swz = 1;
-                if (nr) { memcpy(tmp, dst, TL.size); size_t o3 = o2;
+                // 读游戏内存走安全拷、写回只落整段可读的过期字节（12-05 D-G6MA 电车 GO iPad：游戏把窗口里一页改成不可访问（--- / 最大 rwx，这款一局解除物理映射 7.9 万次），
+                //   原先整段 memcpy 读它，提交线程 SIGBUS 在 gpu_land_eager。同 tex_src 一族 #b5a081 / #a4a895 / #f83b30：宿主读客体存储前先按当前权限判可读）
+                if (nr) { safe_copy(tmp, dst, TL.size); size_t o3 = o2;
                     for (unsigned ly = 0; ly < layers && swz; ly++) for (unsigned lv = 0; lv < nl && swz; lv++) {
                         uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
                         nvn_deswizzle_geom(&k.d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
                         if (nvn_swizzle(&k.d, lv, ly, (const uint8_t *)buf.contents + o3, rb, tmp)) swz = 0;
                         o3 += (size_t)rb * rows * slices; }
                     for (int r = 0; swz && r < nr; r++) { uint64_t a = runs[2 * r], e = runs[2 * r + 1];
+                        if (!span_readable(dst + a, e - a)) {   // 游戏已不让访问的那段：不落（落了也没人读），记数、首次报红
+                            g_land_unreadable_b += e - a; static int once; if (!once++) MLOG("【红】 GPU content to land: guest bytes %p +%llu of ser=%llu are not accessible now (the game unmapped or protected them): not landed there", (void *)(dst + a), (unsigned long long)(e - a), (unsigned long long)t->serial);
+                            continue; }
                         dm_guest_write_prepare(dst + a, e - a); memcpy(dst + a, tmp + a, e - a); gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); landed += e - a; } }
                 free(runs); free(tmp);
             }
