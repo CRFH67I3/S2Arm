@@ -911,11 +911,30 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
         }
         return 1;
     }
-    // 存储缓冲：只认「NVN 存储槽」这一种来源（反射里的 nvnSlot）。地址来自 UBO 内 SbDescriptor / c1 段的要逐笔读
-    // 常量缓冲内容，首版还没接，准确报红而不是猜槽位。
+    // 存储缓冲：NVN 存储槽（反射里的 nvnSlot）。
     if (b->kind == 1 && b->storage_kind == 1 && b->storage_slot >= 0 && b->storage_slot < 16) {
         e->cls = NVN_GPU_RES_SSBO;
         e->src_kind = NVN_RB_SBUFP;
+        e->src_reg = (uint16_t)b->storage_slot;
+        if (b->storage_writable) e->access = NVN_GPU_ACC_R | NVN_GPU_ACC_W;
+        return 1;
+    }
+    // 存储缓冲的地址放在用户常量缓冲里（与计算阶段同一来源，build_compute 的 map 2 / map 3）：
+    //   storage_kind 2 = UBO 槽 uboSlot 内 uboOffset 处的 8 字节 guest 裸指针（回放 NVN_RB_UBOA，逐笔读指针）；
+    //   storage_kind 3 = uboPtr 指向的 UBO 槽本体当存储缓冲（回放 NVN_RB_UBOP）。
+    //   读指针失败 / 可写来源长度未知时由回放逐笔具名跳过（rp_draw.c uboa_snapshot），这里不猜槽位。
+    if (b->kind == 1 && b->storage_kind == 2 && b->storage_slot >= 0 && b->storage_slot < 16 &&
+        b->storage_cb_offset >= 0 && !(b->storage_cb_offset & 3)) {
+        e->cls = NVN_GPU_RES_SSBO;
+        e->src_kind = NVN_RB_UBOA;
+        e->src_reg = (uint16_t)b->storage_slot;
+        e->src_off = (uint32_t)b->storage_cb_offset;
+        if (b->storage_writable) e->access = NVN_GPU_ACC_R | NVN_GPU_ACC_W;
+        return 1;
+    }
+    if (b->kind == 1 && b->storage_kind == 3 && b->storage_slot >= 0 && b->storage_slot < 16) {
+        e->cls = NVN_GPU_RES_SSBO;
+        e->src_kind = NVN_RB_UBOP;
         e->src_reg = (uint16_t)b->storage_slot;
         if (b->storage_writable) e->access = NVN_GPU_ACC_R | NVN_GPU_ACC_W;
         return 1;
