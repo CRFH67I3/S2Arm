@@ -6480,6 +6480,22 @@
   "en": "Builds and signs the iPhone and iPad app and packages the resources to copy over."
  },
  {
+  "source": "打安卓包",
+  "en": "Build Android package"
+ },
+ {
+  "source": "把改写好的游戏程序和资源打成两个文件（.s2arm 和 .img），手机上的 S2Arm 导入就能玩。",
+  "en": "Packs the converted game program and resources into two files (.s2arm and .img) that S2Arm on your phone can import and play."
+ },
+ {
+  "source": "推到手机",
+  "en": "Send to phone"
+ },
+ {
+  "source": "把这两个文件传进连着的安卓手机，并打开 S2Arm 导入。",
+  "en": "Copies the two files to the connected Android phone and opens S2Arm to import them."
+ },
+ {
   "source": "已登录 Apple ID",
   "en": "Signed in with an Apple ID"
  },

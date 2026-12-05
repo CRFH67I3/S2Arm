@@ -64,8 +64,9 @@ def deliver(c, gid, game, out, program, pack):
     return s2arm, img
 
 
-def build(c, extra_env=None):
+def build(c, extra_env=None, on_line=None):
     """extra_env：作业层给的少数 S2A_* 设置（c.env() 会清掉它们）：S2A_ANDROID_ENGINE 预编引擎目录（取 identity.json）、S2A_ANDROID_BANNER 游戏库商店横图。
+    on_line：一键出包逐行输出交给它（作业层的里程碑认行器 milestones.OneclickLines，同打 iPhone 包）。
     → {target, s2arm, img, folder, outputBytes}；装到手机由作业层（pack/jobs/android_export.py build_job）接着做"""
     from core import Failure, contained
     from library import require_game, selected_packages
@@ -117,10 +118,10 @@ def build(c, extra_env=None):
             if os.name == 'nt':   # Windows：同 iPhone 的 win_oneclick，原生 Python 编排（pack/orch/oneclick_win.py --target android），从引擎根按包起
                 env.update(S2A_FONTS=str(fonts), S2A_KEYS=str(c.keys))
                 c.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--from-extract', extraction, '--target', 'android', '--out', out,
-                       '--events', events], log, env=env, cwd=c.engine)
+                       '--events', events], log, env=env, cwd=c.engine, on_line=on_line)
             else:
                 c.run(['bash', c.engine / 'pack/oneclick/oneclick.sh', '--from-extract', extraction, '--target', 'android', '--keys', c.keys, '--fonts', fonts,
-                       '--out', out, '--events', events], log, env=env)
+                       '--out', out, '--events', events], log, env=env, on_line=on_line)
             result = oneclick_result(events) or {}
             if not result.get('ok'):
                 raise Failure('安卓出包没有报告本轮交付物。')

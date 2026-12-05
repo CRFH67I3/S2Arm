@@ -301,17 +301,39 @@ def build_job(c):
         extra["S2A_ANDROID_BANNER"] = str(banner)
     serial = c.r.get("installSerial") or None
     inputs = export_inputs(c, extra)
+    # 整单进度：与打 iPhone 包同一套里程碑（milestones.py；体积口径同 ipa.py：选中的原件按 sha256 去重后求和），成功后各段实测记进本机历史
+    import milestones as ms
+    gid = c.r.get("gameId") or ""
+    size_gb = _size_gb(c, gid)
     if serial:   # 「推到手机」：上次出的两件套还在、和游戏库这一款现在的输入对得上，就只推送，不整单重出（12-04）
         done = reusable(c, inputs)
         if done:
             print(f"[s2a] 两件套和上次出包时的输入一致、文件没动过，只推送：{done['s2arm']}", file=sys.stderr, flush=True)  # 非玩家句
+            ms.plan(c, size_gb, "android_repush")
+            ms.enter(c, "push")
             _push(c, serial, done)
+            ms.record(c, size_gb, gameId=gid)
             return dict(done, installedSerial=serial, reused=True)
-    result = adapter.build(c, extra_env=extra)   # 两件套照出：出包不用 adb，adb 下不到也不能拦在出包前
+    ms.plan(c, size_gb, "android_push" if serial else "android_dual")
+    ms.enter(c, "unpack")
+    lines = ms.OneclickLines(c, Path(c.library) / "Android" / gid / "roots", "android")   # 一键出包逐行输出 → 里程碑（同打 iPhone 包；产物根在交付文件夹的 roots/）
+    try:
+        result = adapter.build(c, extra_env=extra, on_line=lines)   # 两件套照出：出包不用 adb，adb 下不到也不能拦在出包前
+    finally:
+        lines.close()
     remember(result, inputs)
     if serial:
+        ms.enter(c, "push")
         _push(c, serial, result)
+    ms.record(c, size_gb, gameId=gid)
     return dict(result, installedSerial=serial)
+
+
+def _size_gb(c, gid):
+    """这款选中的原件体积（GB，同 ipa.py：按 sha256 去重后求和）；游戏库里没这款 → 0（adapter.build 接着报「游戏库里没有这款游戏」）"""
+    from library import selected_packages
+    game = next((g for g in c.catalog()["games"] if g["id"] == gid), None)
+    return sum(p.get("size", 0) for p in {p["sha256"]: p for p in selected_packages(game)}.values()) / 1e9 if game else 0.0
 
 
 RECEIPT = ".android_export.json"   # 交付文件夹（<游戏库>/Android/<程序号>/）里记这一单的输入身份与两件套的大小 / 修改时间
@@ -413,7 +435,7 @@ def catalog_status(c, game, shared):
 
 
 def _push(c, serial, result):
-    """推两件套（不另起阶段名：翻译表里还没有「推到手机」这句）；推送那一步才取 adb，取不到按推送失败报（两个文件已出好，facts 带路径），reason=adb_missing"""
+    """推两件套（这一段的里程碑「推到手机」由 build_job 进）；推送那一步才取 adb，取不到按推送失败报（两个文件已出好，facts 带路径），reason=adb_missing"""
     try:
         adb = fetch_adb(c)
     except Exception as error:   # 推送那一步才取 adb；取不到按推送失败报（两个文件已出好，facts 带路径），reason=adb_missing

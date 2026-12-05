@@ -146,22 +146,6 @@ def _iml_device_hint(c, tgt, gid):
         pass
 
 
-WIN_MILESTONES = (("播种", "refresh"), ("八个轻阶段", "direct"), ("抽取 + 直连库", "ipa"))  # 非玩家句
-# 每步开头行「[时刻] 开始：步名」→ 这一步所属的段：一开始就切过去（社区贡献者补丁 #8：原先只认上一步收尾行，解包读完到播种结束前一直停在「解包 100%」）
-WIN_START_MILESTONES = (("播种", "refresh"), ("八个轻阶段", "refresh"), ("抽取 + 直连库", "direct"), ("组工作根", "ipa"), ("ipa 收尾", "ipa"))  # 非玩家句
-
-
-def win_milestone(text):
-    """Windows 一键出包（oneclick_win）每步收尾打「[时刻] 步名：N 秒」，成功收尾 = 进下一段 → 下一段名；不是收尾行 / 这步失败（收尾行带「（rc=非 0）」）→ None。
-    失败的步也打收尾行：原先照样进下一段，#244 / #269 的直连库失败被摘要报成「编 App 与签名」，把排查带偏"""
-    if re.search(r"（rc=(?!0）)\d+）", text):
-        return None
-    started = re.search(r"] 开始：(.+)$", text)  # 非玩家句
-    if started:
-        return next((stage for step, stage in WIN_START_MILESTONES if started.group(1).startswith(step)), None)
-    return next((stage for step, stage in WIN_MILESTONES if f"] {step}：" in text), None)
-
-
 def bundled_shell(c):
     """随包预编壳（Windows --shell / Mac S2A_SHELL）：请求给的 shellDir > 应用资源 Shell/（发版随包，壳号与引擎相同；Mac 上 pack/shell_build.sh 出）"""
     d = Path(c.r.get("shellDir") or Path(c.r.get("resources") or c.private) / "Shell")
@@ -259,7 +243,8 @@ def _build(c):
     size_gb = sum(p.get("size", 0) for p in {p["sha256"]: p for p in selected_packages(game)}.values()) / 1e9
     ms.plan(c, size_gb, "ipa_dual")
     ms.enter(c, "unpack")
-    watcher = early = source_stage = None
+    lines = ms.OneclickLines(c, out / "roots", "ipa")   # 一键出包逐行输出 → 里程碑（与出安卓包共用）
+    early = source_stage = None
     ipa_log = c.logs / (c.task + "-ipa.log")   # 失败报告认这份（早装线程也调 Context.run，会改 c.last_log）
     try:
         env = c.env()
@@ -315,23 +300,6 @@ def _build(c):
         if c.r.get("installAfter") and os.name != "nt" and not _inst.mac_plume(c):
             from early import EarlyInstall
             early = EarlyInstall(c, gid, env, out).start()
-
-        def line(text):
-            nonlocal watcher
-            m = re.search(r"款 ([^）\s，,]+)", text)  # 非玩家句
-            if m and "款" not in state:  # 非玩家句
-                state["款"] = m.group(1)  # 非玩家句
-            if "④ 刷新" in text and watcher is None:  # 非玩家句
-                ms.enter(c, "refresh")
-                watcher = ms.DirectWatcher(c, out / "roots", state.get("款", ""))  # 非玩家句
-                watcher.__enter__()
-            if "④ 出包" in text:  # 非玩家句
-                if watcher:
-                    watcher.__exit__(None, None, None)
-                ms.enter(c, "ipa")
-            stage = win_milestone(text)   # Windows 一键出包：这步开头 / 上一步成功收尾 = 进这一段（同一段不重复进，免得计时清零）
-            if stage and stage != getattr(c, "milestone", None):
-                ms.enter(c, stage)
         # 交付物 / 包号 / 画面模式从一键出包的事件流取（--events，最后一条 result；10-26 照上游 --progress json），不按人读完成行的字面抠
         events = c.logs / (c.task + "-ipa.events.jsonl")
         make_dirs(events.parent); events.write_text("")   # 先清空：只认本轮写的 result
@@ -341,7 +309,7 @@ def _build(c):
         try:
             if os.name == "nt":
                 from library import source_path
-                win_oneclick(c, oneclick, extraction, fonts, out, events, ipa_log, env, line,
+                win_oneclick(c, oneclick, extraction, fonts, out, events, ipa_log, env, lines,
                              sources=list(dict.fromkeys(source_path(c, p) for p in selected_packages(game))), gid=gid)
             else:
                 from library import stage_sources
@@ -349,7 +317,7 @@ def _build(c):
                 stage_sources(c, selected_packages(game), source_stage)
                 env["S2A_SUBPROGRAM_SOURCES"] = str(source_stage)
                 c.run(["bash", oneclick, "--from-extract", extraction, "--fonts", fonts, "--out", out, "--events", events],
-                      ipa_log, env, on_line=line)
+                      ipa_log, env, on_line=lines)
         except Failure as error:
             if error.code != "tool_exit":
                 raise
@@ -361,8 +329,7 @@ def _build(c):
             early.core.finish()
         raise
     finally:
-        if watcher:
-            watcher.__exit__(None, None, None)
+        lines.close()
         if source_stage is not None:
             shutil.rmtree(source_stage, ignore_errors=True)
     # 不在输出目录里按修改时间挑：目录里留着别的 / 更「新」的旧 IPA 时会把旧包当成本轮结果，配上本轮包号（#67 qidian99 反证）

@@ -320,6 +320,7 @@ if [ "$TGT" = android ]; then
   # 刷新那行「🟢 … Android 共享资源已刷新：…；🟡 <n> 项：…」带的黄项（直连库段没出等，#783 合入线 11-03 答 ③）进出包汇总：这里打一行，完成行与 result 事件也带上
   AW=$(sed -n 's/^🟢 .*Android 共享资源已刷新：[^；]*；\(🟡 .*\)$/\1/p' "$OUT/logs/refresh.log" | tail -1)
   [ -z "$AW" ] || t "   $AW"
+  t "④ 安卓出包（改写模块、资源包）…"   # 启动器作业按这一行进「打安卓包」段（pack/jobs/milestones.py MAC_FINAL_MARKS）
   lap 安卓出包; beat 安卓出包
   "$PY" "$P/targets/android/package.py" --root "$(root_cur "$G")" --out "$OUT" > "$OUT/logs/android.log" 2>&1 || { unbeat; die "Android 出包失败（$OUT/logs/android.log）：$(tail -1 "$OUT/logs/android.log" | cut -c1-300)"; }
   unbeat
