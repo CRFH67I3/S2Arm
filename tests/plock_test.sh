@@ -97,10 +97,12 @@ for case in ("dead", "zombie", "race", "missing", "denied", "unsupported"):
         holder.wait()
 PY
 r6=$?; ck "⑥ Linux 登记边界全部通过" '[ $r6 = 0 ]'
+echo "【负对照开始】"
 mkdir "$T/old.lock"
 ( until mkdir "$T/old.lock" 2> /dev/null; do p=$(cat "$T/old.lock/pid" 2> /dev/null || true); [ -n "$p" ] && ! kill -0 "$p" 2> /dev/null && rm -rf "$T/old.lock"; sleep 0.2; done; echo got > "$T/old.got" ) & w=$!
 sleep 3; kill "$w" 2> /dev/null; wait "$w" 2> /dev/null
 ck "⑦ 负对照：旧写法遇到没有 pid 的锁目录，3 秒拿不到（真 $( [ -e "$T/old.got" ] && echo 拿到了 || echo 没拿到)）" '[ ! -e "$T/old.got" ]'
+echo "【负对照结束】"
 bash -c "source '$H/tools/plock.sh'; plock_take '$T/c.flock' 0 && sleep 2" & h=$!; sleep 0.5
 t0=$SECONDS; r8=$(bash -c "source '$H/tools/plock.sh'; PLOCK_POLL_S=0.2 plock_take '$T/c.flock' -; echo \$?")
 ck "⑧ 上限「-」：持有者 2 秒后退出，等待者等到并拿到（真 返回 ${r8}、等了 $((SECONDS - t0)) 秒）" '[ "$r8" = 0 ] && [ $((SECONDS - t0)) -ge 1 ]'
