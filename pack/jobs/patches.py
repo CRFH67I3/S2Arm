@@ -293,7 +293,7 @@ def rejected():
             f = line.split("\t")
             if line.startswith("#") or len(f) < 4 or f[0] == "sha16":
                 continue
-            if f[2].strip() == "不纳入":
+            if f[2].strip() == "不纳入":  # 非玩家句（质量表取值，不是给玩家看的话）
                 out[f[0].strip().lower()[:16]] = f[3].strip()
     return out
 
