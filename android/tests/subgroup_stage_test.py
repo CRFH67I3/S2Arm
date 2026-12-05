@@ -246,6 +246,35 @@ with tempfile.TemporaryDirectory(prefix='s2a-subgroup-stage-') as tmp:
     if st != 0 or spv.read_bytes() != out.read_bytes():
         bad.append('builtin.frag.adreno: fragment supported, must stay unchanged (status %d)' % st)
 
+    # Literal operands equal to the builtin variable id are not uses (a real offline library had OpCapability 47 /
+    # OpMemberDecorate Offset 35 / OpConstant 60 next to builtin variables 47 / 35 / 60); a real pointer use still is.
+    spv = d / 'builtin.frag.spv'
+    w = words(spv)
+    var = next(q[1] for op, q in insts(w) if op == 71 and len(q) >= 4 and q[2] == 11 and q[3] in SUBGROUP_BUILTINS)
+    ptr = next(q[1] for op, q in insts(w) if op == 59 and q[2] == var)
+    uint = next(q[1] for op, q in insts(w) if op == 21 and q[2] == 32 and q[3] == 0)
+    first_fn = next(i for i, (op, _) in zip(range(10 ** 9), insts(w)) if op == 54)
+    offs, p = [], 5
+    while p < len(w):
+        offs.append(p); p += w[p] >> 16
+    def inject(where, inst):
+        out = list(w); out[3] += 1
+        return out[:where] + inst + out[where:]
+    literal = inject(offs[first_fn], [4 << 16 | 43, uint, w[3], var])                # unused OpConstant %uint <var id>
+    label = next(o for o in offs if (w[o] & 0xFFFF) == 248 and o > offs[first_fn])
+    use = inject(label + 2, [4 << 16 | 83, ptr, w[3], var])                           # OpCopyObject of the builtin pointer
+    for name, ws, want in (('literal-equals-var', literal, 1), ('pointer-copied', use, -1)):
+        src, dst = d / (name + '.spv'), d / (name + '.out.spv')
+        src.write_bytes(struct.pack('<%dI' % len(ws), *ws))
+        r = subprocess.run([exe, src, dst, str(FS_STAGES)], check=True, capture_output=True, text=True)
+        st = int(r.stdout.split()[0])
+        if st != want:
+            bad.append('%s: status %d, want %d' % (name, st, want))
+        elif st == 1:
+            subprocess.run([VAL, '--target-env', 'vulkan1.1', str(dst)], check=True)
+        elif src.read_bytes() != dst.read_bytes():
+            bad.append(name + ': unsupported module changed')
+
     # Truncated input: unchanged, no read past the end.
     for name, ws in [('short', [0x07230203]), ('zero-length', [0x07230203, 0x10000, 0, 10, 0, 0]),
                      ('truncated', [0x07230203, 0x10000, 0, 10, 0, 9 << 16 | 25])]:
@@ -256,4 +285,4 @@ with tempfile.TemporaryDirectory(prefix='s2a-subgroup-stage-') as tmp:
             bad.append(name + ': changed')
 
     assert not bad, '\n'.join(bad)
-    print('%d modules + builtins (2) + 3 bounds cases passed; GPU not exercised' % len(CASES))
+    print('%d modules + builtins (2) + pointer-use (2) + 3 bounds cases passed; GPU not exercised' % len(CASES))

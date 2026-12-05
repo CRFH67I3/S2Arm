@@ -12,8 +12,9 @@
 //   Ballot -> uvec4(pred ? 1 : 0, 0, 0, 0); reductions and inclusive scans -> own value; exclusive scans -> identity
 //   (only the operations whose identity is zero); SubgroupLocalInvocationId -> 0; Eq / Ge / Le mask -> bit 0 set;
 //   Gt / Lt mask -> 0. The GroupNonUniform* capabilities are dropped with them.
-// Anything else (other group operations, SubgroupSize / SubgroupId builtins, a builtin reached other than through
-// OpLoad or a constant-index OpAccessChain, several entry points) -> unchanged, status NVK_SG_UNSUPPORTED.
+// Anything else (other group operations, SubgroupSize / SubgroupId builtins, a builtin pointer passed on (store, copy,
+// call, phi, select, atomic, ExtInst) or chained with a non-constant index, several entry points) -> unchanged,
+// status NVK_SG_UNSUPPORTED.
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
@@ -95,6 +96,30 @@ static int nvk_sg_builtin_kind(uint32_t b) {
     case 36: case 37: case 40: return -1;                            // SubgroupSize / MaxSize / Id: not emitted, not lowered
     default: return 0;
     }
+}
+
+// Does q use a builtin variable / chain into one as a pointer, other than OpLoad and OpAccessChain (handled by the caller)?
+// Only the operand positions where SPIR-V accepts a pointer are looked at, so literal operands that happen to equal the
+// variable id (a capability number, a member offset, a constant's value: seen in a real offline library) do not count.
+static int nvk_sg_pointer_use(const struct nvk_sg *s, const uint32_t *q) {
+    uint32_t wc = q[0] >> 16, op = q[0] & 65535, from = 0, to = 0, step = 1;
+#define NVK_SG_IS(i) ((i) < wc && q[i] < s->bound && s->kind[q[i]])
+    switch (op) {
+    case 62: case 63: case 64: return NVK_SG_IS(1) || NVK_SG_IS(2);              // OpStore / OpCopyMemory / OpCopyMemorySized
+    case 67: case 70: return NVK_SG_IS(3);                                       // OpPtrAccessChain / OpInBoundsPtrAccessChain
+    case 83: case 401: case 402: case 403: return NVK_SG_IS(3) || NVK_SG_IS(4);  // OpCopyObject / OpPtrEqual / NotEqual / Diff
+    case 169: return NVK_SG_IS(4) || NVK_SG_IS(5);                               // OpSelect
+    case 57: from = 4; to = wc; break;                                           // OpFunctionCall arguments
+    case 12: from = 5; to = wc; break;                                           // OpExtInst arguments (InterpolateAt* take pointers)
+    case 245: from = 3; to = wc; step = 2; break;                                // OpPhi values
+    default:
+        if (op >= 227 && op <= 242) return NVK_SG_IS(3);                         // OpAtomic*: pointer
+        return 0;
+    }
+    for (uint32_t i = from; i < to; i += step)
+        if (NVK_SG_IS(i)) return 1;
+    return 0;
+#undef NVK_SG_IS
 }
 
 // Replacement constant for a load of a builtin / chain of kind k with result type rt.
@@ -195,15 +220,13 @@ static uint32_t *nvn_vk_subgroup_stage(const uint32_t *w, uint32_t nw, uint32_t 
             loads++;
             continue;
         }
-        if (op == 15 || op == 5 || op == 71 || (op == 59 && wc >= 4 && q[2] < s.bound && s.kind[q[2]])) continue;
         if ((op >= 333 && op <= 366) || op == 4431 || op == 5110 || op == 5111 || op == 5296) {
             int n = nvk_sg_group(&s, q, NULL);
             if (n < 0) bad = 1;
             if (op == 339) ballots++;
             continue;
         }
-        for (uint32_t k = 1; k < wc; k++)   // any other reference to a builtin / chain id (literals may false-positive: then unchanged)
-            if (q[k] < s.bound && s.kind[q[k]]) bad = 1;
+        if (nvk_sg_pointer_use(&s, q)) bad = 1;   // the builtin / chain pointer used other than by OpLoad / constant-index chain
     }
     if (bad) { *status = NVK_SG_UNSUPPORTED; goto done; }
     if (!groups && !loads) goto done;

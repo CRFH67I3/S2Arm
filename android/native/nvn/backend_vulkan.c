@@ -3106,6 +3106,12 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
         VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
         vkGetPhysicalDeviceProperties2(g.phys, &props);
         g.subgroup_stages = sg.supportedStages;
+        // 定因用（只在调试包生效，玩家包恒 0）：从本机能力里再去掉这些阶段位，在本来支持的设备上也走一遍单 lane 改写、交真驱动编，
+        //   证改写出的模块驱动收、管线建得起来（例：16 = 片元）
+        g.subgroup_stages &= ~(uint32_t)nvn_plat_flag("nvk_subgroup_stage_strip", 0);
+        char line[120];
+        snprintf(line, sizeof line, "子组运算支持的阶段 0x%x（设备报 0x%x）", (unsigned)g.subgroup_stages, (unsigned)sg.supportedStages);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
         const VkSubgroupFeatureFlags ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT;
         if (g.dirty_on)
             g.dirty_subgroup = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & ops) == ops;
