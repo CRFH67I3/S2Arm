@@ -1467,6 +1467,13 @@ namespace S2A.Dsh
             + "constant bool S2A_DUAL = (S2A_FS_V & 0x100u) != 0u;"
             + string.Concat(Enumerable.Range(0, 8).Select(n => { string d = n == 1 ? "!S2A_DUAL && " : ""; uint b = 1u << n;   // 双源时输出 1 改去 [[color(0), index(1)]]
                 return $" constant bool S2A_U{n} = {d}(S2A_FU_V & {b}u) != 0u; constant bool S2A_I{n} = {d}!S2A_U{n} && (S2A_FS_V & {b}u) != 0u; constant bool S2A_F{n} = {d}!S2A_U{n} && !S2A_I{n};"; }));
+        // 没有深度 / 模板附件的遍里不写深度 / 模板（12-05）：片元写深度（[[depth(..)]]）或模板（[[stencil]]）、这一遍没有那种附件时，Metal 在 Mac 上建不出管线（那笔绘制被跳过）、
+        //   在 iPhone 上建得出但二进制归档拒收（每局重编），报错「depthAttachmentPixelFormat is not valid and shader writes to depth」。Switch 上没有深度缓冲时写的深度本来就被丢弃。
+        //   这两种成员挂上派生常量开关，宿主建管线时按附件实际有无给 S2A_ND（uint，104）：位 0 = 没有深度附件、位 1 = 没有模板附件；不给 = 照写（同改前）。
+        //   声明单独一行（ND_MARK 开头，各键逐字相同），成批合编按整行提到批顶只出一次（Unity.cs UG）；只有写了深度 / 模板的片元引用它，宿主据 functionConstantsDictionary 认
+        internal const string ND_MARK = "constant uint S2A_ND [[function_constant(104)]];";
+        internal const string ND_DECL = ND_MARK + " constant bool S2A_DEPTH_ON = !(is_function_constant_defined(S2A_ND) && (S2A_ND & 1u) != 0u);"
+            + " constant bool S2A_STENCIL_ON = !(is_function_constant_defined(S2A_ND) && (S2A_ND & 2u) != 0u);";
         internal static string FsFout(string src)
         {
             int dl = src.IndexOf("constant int S2A_AT [[function_constant(100)]];", StringComparison.Ordinal);
@@ -1494,8 +1501,11 @@ namespace S2A.Dsh
             if (!(eol < g.Index && g.Index + g.Length < open)) return src;   // 声明行、结构体、main0 依次在前（SPIRV-Cross 的次序）；不是就不动
             string members = R(@"^    (float\d?) (\w+) \[\[color\(([0-7])\)\]\];$", RegexOptions.Multiline)
                 .Replace(g.Value, m => $"    {m.Groups[1].Value} {m.Groups[2].Value} [[color({m.Groups[3].Value}), function_constant(S2A_F{m.Groups[3].Value})]];") + mem;
+            int nd = 0;   // 深度 / 模板成员挂开关（见 ND_DECL）
+            members = R(@"^    float (\w+) \[\[depth\((\w+)\)\]\];$", RegexOptions.Multiline).Replace(members, m => { nd++; return $"    float {m.Groups[1].Value} [[depth({m.Groups[2].Value}), function_constant(S2A_DEPTH_ON)]];"; });
+            members = R(@"^    (uint|int) (\w+) \[\[stencil\]\];$", RegexOptions.Multiline).Replace(members, m => { nd++; return $"    {m.Groups[1].Value} {m.Groups[2].Value} [[stencil, function_constant(S2A_STENCIL_ON)]];"; });
             string body = src[open..close].Replace("return out;", conv + "return out;");
-            return src[..eol] + FOUT_DECL + src[eol..g.Index] + members + src[(g.Index + g.Length)..open] + body + src[close..];
+            return src[..eol] + FOUT_DECL + (nd > 0 ? "\n" + ND_DECL : "") + src[eol..g.Index] + members + src[(g.Index + g.Length)..open] + body + src[close..];
         }
 
         internal static string FsUvx(string src)
