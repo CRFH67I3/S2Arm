@@ -7866,6 +7866,11 @@ void nvn_be_tex_release(tex_t *t) {
         if (t->d.target != NVN_TEXTURE_TARGET_BUFFER) g_ser_gen++;
         pthread_mutex_unlock(&g_smu);
         mtl_vc_drop(t->serial);   //   (pkg_sparse_clean) instead of reading what its old mapping held (t_nvn_tex_finalize remap: 73, read 255); the texture itself stays
+        // S2Arm widen: its render-target registration goes as at any finalize (after the next submission replays), not with the pool hold. 12-05 D-G632: a game that
+        //   re-initializes its transient targets every frame and registers each into a new texture pool ID kept every old serial pool-held, so the widen table grew with
+        //   the pool (6116 held, IDs up to 11520) and was full by submit 1000; later targets stopped being widened and the picture alternated 720 / 840 high.
+        //   If replay samples the old serial by its ID, the sampling path registers it again for that submission (widen_glue.inc wd_frag_tex: wider storage than declared)
+        wd_release(t->serial);
         t->serial = 0;
         return;
     }   // 即时存档的「序号 → 对象地址」表跟着删：原先只增不删，随游玩时长涨，存档时逐项查可读（每项一次系统调用）越来越慢
@@ -23985,6 +23990,10 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     if (grab_pending()) grab_present(src, crop, layer.drawableSize, ticket);   // Game picture needed by the whole-window screenshot (the take itself locks again inside the function)
     // PR3d：HDR 窗口（PQ 码值）不出图补帧（nvn_present_fi.inc 同 8 位 sRGB 假设——输入缩拷 / 补出帧画布全 BGRA8Unorm）；SDR 帧照常交给补帧（旁路逐帧判，不碰补帧自己的开关状态）
     int hdr_byp = present_hdr_bypassed(src);
+    {   // 上屏画面尺寸切换计数（满屏周期读数「presented picture size changes」，D-G632：画面在两种尺寸间来回切会让出图补帧反复重建）
+        static NSUInteger pw, ph; NSUInteger cw = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[2] : src.width, ch = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[3] : src.height;
+        if (pw && (cw != pw || ch != ph)) g_wd_pic_changes++;
+        pw = cw; ph = ch; }
     if (!hdr_byp && fi_wanted() && !supplied) { if (@available(macOS 26.0, iOS 26.0, *)) { int fr = fi_frame(src, crop, layer, period, ticket); if (fr >= 0) return fr; } }   // 实验：出图补帧接手这一帧
     uint64_t dt0 = now_ns();
     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
