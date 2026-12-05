@@ -140,7 +140,7 @@ public sealed partial class EnvironmentWindow
 
     private Control GameCover(LibraryGame game, int size)
     {
-        var cover = WithSGradeProgress(game, WithUpdateHintBadge(game, WithIntegrityBadge(game, GameCoverImage(game, size), size), size), size);
+        var cover = WithSGradeProgress(game, WithUpdateHintBadge(game, WithAndroidBadge(game, WithIntegrityBadge(game, GameCoverImage(game, size), size), size), size), size);
         if (!game.SGrade) return cover;
         var s = Math.Max(20, size / 3.2);
         var badge = new Panel { Width = s, Height = s, Margin = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
@@ -167,6 +167,21 @@ public sealed partial class EnvironmentWindow
         ToolTip.SetTip(badge, B(IntegritySkippedNote));
         Avalonia.Automation.AutomationProperties.SetName(badge, B(IntegritySkippedNote));
         Avalonia.Automation.AutomationProperties.SetAutomationId(badge, "card.integritySkipped");
+        return new Panel { Width = size, Height = size, Children = { cover, badge } };
+    }
+
+    /// <summary>出过安卓两件套的款（catalog androidReady，0.7.2）：封面左下角「安卓（Beta）」胶囊，同「建议更新」角标样式、用「可装到 iPhone」那种就绪绿（同 Mac）。
+    /// 列表缩略图（72）缩小一号；整句一行，放不下就整体等比缩小（不截断、不折行：日文「Android（Beta）」没有断行点，折行会拆词）</summary>
+    private Control WithAndroidBadge(LibraryGame game, Control cover, int size)
+    {
+        if (!game.AndroidReady) return cover;
+        var small = size < 80;
+        var badge = new Border { Margin = new Thickness(small ? 3 : 6), Padding = small ? new Thickness(4, 1.5) : new Thickness(7, 3), CornerRadius = new CornerRadius(10),
+            Background = Brush.Parse("#AD000000"), BorderBrush = Brush.Parse("#9952C87A"), BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = size - (small ? 6 : 12),
+            Child = new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+                Child = new TextBlock { Text = T("batch.android"), FontSize = small ? 8.5 : 10.5, FontWeight = FontWeight.Bold, Foreground = Brush.Parse("#52C87A") } } };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(badge, "card.android");
         return new Panel { Width = size, Height = size, Children = { cover, badge } };
     }
 
@@ -219,8 +234,8 @@ public sealed partial class EnvironmentWindow
         var upgrading = SGradeUpgrading(hero);   // 这款在升 S 级优化：按钮上直接写进度、不可点（11-18 维护者）
         var exportEnabled = !PhoneBlockedFor(hero) && !upgrading && hero.LocationState is not ("missing" or "offline");   // 出包 / 手机作业在跑也能去（导出那一单自己排队）
         var exportText = upgrading ? SGradeUpgradingTitle(hero) : T("library.hero.export");
-        // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮
-        var export = UpdateStateOf(hero) == ExportChoice.Update.Suggested
+        // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮（安卓建议更新同样，0.7.2）
+        var export = UpdateStateOf(hero) == ExportChoice.Update.Suggested || ExportChoice.AndroidUpdateState(androidEnabled, hero.AndroidReady, hero.AndroidUpdate) == ExportChoice.Update.Suggested
             ? Action("library.hero.export", () => OpenExportOrBuild(hero), exportEnabled)
             : Primary(exportText, () => OpenExportOrBuild(hero), exportEnabled);
         if (upgrading) export.Content = exportText;
@@ -282,6 +297,7 @@ public sealed partial class EnvironmentWindow
             overlay.Children.Add(HeroActions(hero));   // 有横图时按钮也叠在底部渐变上（v0.4.5 修：说明写着「常驻」，之前只画了大图）
             if (UpdateRepackNote(hero) is { } heroRepack) overlay.Children.Add(heroRepack);   // #1961：按钮下一行「要整款重新出包」
             if (UpdateOutcomeLines(hero) is { } heroDone) overlay.Children.Add(heroDone);
+            if (AndroidUpdateBlock(hero) is { } heroAndroid) overlay.Children.Add(heroAndroid);   // 0.7.2：安卓这一份的「更新这款」+ 原因，单独一行（同 Mac）
             art.Children.Add(overlay);
             body.Children.Add(new Border { CornerRadius = new CornerRadius(16), ClipToBounds = true, Child = art });
         }
@@ -299,6 +315,7 @@ public sealed partial class EnvironmentWindow
             title.Children.Add(HeroActions(hero));
             if (UpdateRepackNote(hero) is { } heroRepack) title.Children.Add(heroRepack);   // #1961：按钮下一行「要整款重新出包」
             if (UpdateOutcomeLines(hero) is { } heroDone) title.Children.Add(heroDone);
+            if (AndroidUpdateBlock(hero) is { } heroAndroid) title.Children.Add(heroAndroid);   // 0.7.2：安卓这一份的「更新这款」+ 原因，单独一行（同 Mac）
             Grid.SetColumn(title, 1); banner.Children.Add(title); body.Children.Add(Card(banner, 20));
         }
 

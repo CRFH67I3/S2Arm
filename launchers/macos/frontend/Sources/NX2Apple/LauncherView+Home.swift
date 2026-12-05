@@ -136,6 +136,9 @@ extension LauncherView {
             }.padding(.top, compact ? 4 : 10)
             deviceSigningStatus(game)
             HeroUpdateLines(model: model, game: game)
+            // 0.7.2：出过安卓包的款，安卓这一份的「更新这款」（重出安卓包）+ 原因：单独一行，不和 iPhone 那排挤（法语两颗「更新这款」并排会叠在一起）
+            HeroAndroidUpdateButton(model: model, game: game)
+            HeroAndroidUpdateLines(model: model, game: game)
         }
         .frame(maxWidth: min(920, size.width * 0.78), alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityIdentifier("home.preview")
@@ -294,6 +297,15 @@ extension LauncherView {
                         }.padding(8)
                     }
                     .overlay { if model.sgradeUpgrading(game.id) { SGradeUpgradeRing(progress: model.sgradeProgress(game.id), side: artworkSide, queuedText: model.sgradeQueued(game.id) ? txt("sgrade.upgrade.queued") : nil) } }
+                    .overlay(alignment: .bottomLeading) {   // 0.7.2：出过安卓两件套的款（catalog androidReady）左下角「安卓（Beta）」，同「建议更新」胶囊、用「可装到 iPhone」那种就绪绿
+                        if game.androidReady {
+                            Text(BackendText.launcherText("batch.android", language: loc.lang.sharedCode))
+                                .font(.manrope(10.5, .bold)).foregroundStyle(LauncherPalette.ready).lineLimit(1).fixedSize()
+                                .padding(.horizontal, 7).padding(.vertical, 4)
+                                .background(.black.opacity(0.68), in: Capsule()).overlay(Capsule().strokeBorder(LauncherPalette.ready.opacity(0.6)))
+                                .padding(8).accessibilityIdentifier("card.android." + game.id)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {   // 导入时数据校验不过、照常导入的款（11-17）：黄色提示角标，悬停 / 读屏说明见卡片 help
                         if game.integritySkipped {
                             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.yellow)

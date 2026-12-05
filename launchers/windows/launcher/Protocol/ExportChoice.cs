@@ -16,6 +16,13 @@ public static class ExportChoice
     public static Update UpdateState(bool iphoneReady, IReadOnlyCollection<string> reasons) =>
         !iphoneReady ? Update.Hidden : reasons.Count == 0 ? Update.UpToDate : Update.Suggested;
 
+    /// <summary>详情区安卓「更新这款」（0.7.2，同 iPhone 三态）：没出过安卓包、或安卓出包关着 → 不出；catalog android.update 空 → 灰「无需更新」；有 → 主色</summary>
+    public static Update AndroidUpdateState(bool androidEnabled, bool androidReady, IReadOnlyCollection<string>? update) =>
+        !androidEnabled || !androidReady ? Update.Hidden : (update?.Count ?? 0) == 0 ? Update.UpToDate : Update.Suggested;
+
+    /// <summary>android.update 的原因码 → 共享文案键（六种语言）；不认识的码不写句子（按钮照样主色：作业层说要重出就是要重出）</summary>
+    public static string? AndroidReasonKey(string code) => code is "game" or "launcher" or "engine" ? "android.update.reason." + code : null;
+
     /// <summary>签名方式（请求字段 sign）：Apple ID / 我的证书 / 自签（AltStore / SideStore 自己签）</summary>
     public const string AppleId = "appleId", DevCert = "devCert", SelfSign = "none";
 

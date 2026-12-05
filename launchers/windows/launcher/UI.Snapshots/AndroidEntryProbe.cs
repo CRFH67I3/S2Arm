@@ -378,6 +378,85 @@ static class AndroidEntryProbe
                 Shot(w, "welcome_narrow_" + lang);
             }, width: 760);
 
+        // 0.7.2 游戏库安卓状态（catalog androidReady / android.update，同 Mac AndroidLibraryStatusTests）：
+        //   ① 出过安卓包的款封面左下角「安卓（Beta）」角标（列表卡 + 选中大卡），没出过 / 旧作业层没有；角标字一行、不截断、不拆词（六语）
+        //   ② 选中款安卓「更新这款」：update 有项 → 主色、可点、每项一行原因；空 → 灰「无需更新 · 安卓（Beta）」、没有原因行；没出过 / 安卓出包关着 → 没有
+        //   ③ 点了：只出安卓、带唯一一台安卓手机（出包在跑时排队，看排队记录）
+        // 负对照：WithAndroidBadge 不判 AndroidReady → ①「没出过没有」不通；AndroidUpdateState 恒 Hidden → ② 不通；点了不传 AndroidPhone → ③ 不通
+        var packed = fresh with { Id = "0100CCCC00000000", Name = "Gamma Probe Game", AndroidReady = true, AndroidUpdate = ["game", "launcher", "engine"] };
+        var packedFresh = ready with { Id = "0100DDDD00000000", Name = "Delta Probe Game", AndroidReady = true, AndroidUpdate = [] };
+        bool HasBadge(EnvironmentWindow w, string id) => w.GetVisualDescendants().OfType<Control>().Where(c => Id(c) == "library.card." + id)
+            .SelectMany(c => c.GetVisualDescendants().OfType<Control>()).Any(c => Id(c) == "card.android");
+        foreach (var lang in new[] { "zh-Hans", "en", "es", "fr", "ja", "zh-Hant" })
+            Case($"游戏库卡片安卓角标·{lang}", w =>
+            {
+                Set(w, "language", lang);
+                Set(w, "catalog", new LibraryCatalog([packed, fresh, packedFresh, ready], true, "密钥已就绪"));
+                Set(w, "selectedGame", packed.Id); Set(w, "page", "library"); Render(w);
+                var problems = new List<string>();
+                foreach (var g in new[] { packed, packedFresh }) if (!HasBadge(w, g.Id)) problems.Add(g.Name + " 出过安卓包却没有角标");
+                foreach (var g in new[] { fresh, ready }) if (HasBadge(w, g.Id)) problems.Add(g.Name + " 没出过安卓包却有角标");
+                var label = T(w, "batch.android");
+                foreach (var block in w.GetVisualDescendants().OfType<Border>().Where(b => Id(b) == "card.android").Select(b => b.GetVisualDescendants().OfType<TextBlock>().Single()))
+                {
+                    if (block.Text != label) problems.Add("角标字不是「" + label + "」：" + block.Text);
+                    var lines = block.TextLayout.TextLines;
+                    if (lines.Count != 1 || lines.Any(l => l.HasCollapsed)) problems.Add($"角标字不是完整一行（{lines.Count} 行）");
+                    var breaks = lines.Skip(1).Select(l => l.FirstTextSourceIndex).ToList();
+                    if (breaks.Any(b => b > 0 && label[b - 1] != ' ')) problems.Add("角标字拆词：" + string.Join(" | ", lines.Select(l => label.Substring(l.FirstTextSourceIndex, Math.Min(l.Length, label.Length - l.FirstTextSourceIndex)))));
+                }
+                if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+                Shot(w, "library_android_badge_" + lang);
+            });
+
+        foreach (var (name, game, codes) in new[] { ("三项", packed, new[] { "game", "launcher", "engine" }), ("游戏文件", packed with { AndroidUpdate = ["game"] }, new[] { "game" }),
+                                                   ("新版启动器", packed with { AndroidUpdate = ["launcher"] }, new[] { "launcher" }), ("安卓引擎", packed with { AndroidUpdate = ["engine"] }, new[] { "engine" }) })
+            foreach (var lang in name == "三项" ? new[] { "zh-Hans", "en", "fr" } : new[] { "zh-Hans" })
+                Case($"游戏页安卓「更新这款」·{name}·{lang}", w =>
+                {
+                    Set(w, "language", lang);
+                    Set(w, "catalog", new LibraryCatalog([game, fresh], true, "密钥已就绪"));
+                    Set(w, "selectedGame", game.Id); Set(w, "page", "library"); Render(w);
+                    var button = Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.androidUpdate") ?? throw new InvalidOperationException("没有安卓「更新这款」");
+                    var problems = new List<string>();
+                    if (!button.IsEnabled || Text(button) != T(w, "update.hint.button") + " · " + T(w, "batch.android")) problems.Add($"按钮：{Text(button)}（可点 {button.IsEnabled}）");
+                    var texts = Texts(w);
+                    foreach (var code in new[] { "game", "launcher", "engine" })
+                        if (texts.Contains("↻ " + T(w, "android.update.reason." + code)) != codes.Contains(code)) problems.Add("原因行 " + code + (codes.Contains(code) ? " 没写" : " 多写了"));
+                    if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+                    Shot(w, $"hero_android_update_{string.Join("_", codes)}_{lang}");
+                });
+
+        Case("游戏页安卓「无需更新」/ 没出过 / 安卓出包关着", w =>
+        {
+            Set(w, "catalog", new LibraryCatalog([packedFresh, fresh, packed], true, "密钥已就绪"));
+            Set(w, "selectedGame", packedFresh.Id); Set(w, "page", "library"); Render(w);
+            var button = Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.androidUpdate") ?? throw new InvalidOperationException("出过安卓包、不用更新：没有灰「无需更新」");
+            var problems = new List<string>();
+            if (button.IsEnabled || Text(button) != T(w, "update.button.upToDate") + " · " + T(w, "batch.android")) problems.Add($"灰按钮：{Text(button)}（可点 {button.IsEnabled}）");
+            if (Texts(w).Any(t => t.StartsWith("↻ "))) problems.Add("不用更新还写了原因");
+            Shot(w, "hero_android_upToDate_zh-Hans");
+            Set(w, "selectedGame", fresh.Id); Render(w);
+            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新这款」");
+            Set(w, "androidEnabled", false); Set(w, "selectedGame", packed.Id); Render(w);
+            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("安卓出包关着也出了安卓「更新这款」");
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+        });
+
+        Case("游戏页安卓「更新这款」点了：只出安卓、带唯一一台安卓手机", w =>
+        {
+            Set(w, "catalog", new LibraryCatalog([packed, fresh], true, "密钥已就绪"));
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            Set(w, "selectedGame", packed.Id); Set(w, "page", "library"); Render(w);
+            Set(w, "batchRunning", true);   // 一批在出：这一单排队，排队记录里看得到这单出什么、推哪台
+            Click(w, "library.hero.androidUpdate");
+            var queued = ((System.Collections.IEnumerable)Get(w, "exportQueue")!).Cast<object>().Select(q => ((LibraryGame)q.GetType().GetField("Item1")!.GetValue(q)!).Id).ToList();
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            if (!queued.Contains(packed.Id) || !only.Contains(packed.Id) || only[packed.Id] as string != "R5CT00PROBE")
+                throw new InvalidOperationException($"排队 {string.Join(",", queued)}，只出安卓记录 {(only.Contains(packed.Id) ? only[packed.Id] ?? "null" : "没有")}");
+            Set(w, "batchRunning", false);
+        });
+
         Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");
         return fails == 0 ? 0 : 1;
 

@@ -84,4 +84,20 @@ extension S2ArmLauncherModel {
         let ready = androidPhones.filter { ($0["state"] as? String) == "device" }
         return ready.count == 1 ? ready[0]["serial"] as? String : nil
     }
+
+    /// 详情区安卓「更新这款」（同 iOS updateButton 三态）：没出过安卓包、或安卓出包关着 → 不出；出过、catalog android.update 空 → 灰「无需更新」；有 → 主色 + 原因
+    func androidUpdateButton(_ game: GameSummary) -> UpdateButtonState {
+        guard androidEnabled, game.androidReady else { return .hidden }
+        return game.androidUpdate.isEmpty ? .upToDate : .update(game.androidUpdate)
+    }
+
+    /// android.update 的原因码 → 共享文案键（六种语言）；不认识的码不写句子（按钮照样主色：作业层说要重出就是要重出）
+    static func androidUpdateReasonKey(_ code: String) -> String? {
+        ["game", "launcher", "engine"].contains(code) ? "android.update.reason." + code : nil
+    }
+
+    /// 点安卓「更新这款」：重出这款的安卓包（同导出确认页「出安卓包」一条路），连着唯一一台可用的安卓手机就接着推过去
+    func updateAndroid(_ game: GameSummary) {
+        exportAndroidOnly([game.id], serial: androidPhone)
+    }
 }

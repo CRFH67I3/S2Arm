@@ -420,3 +420,51 @@ struct HeroUpdateLines: View {
         }
     }
 }
+
+/// 详情区安卓「更新这款」（0.7.2，同 HeroUpdateButton 三态）：没出过安卓包不出；catalog android.update 空 → 灰「无需更新 · 安卓（Beta）」；
+///   有 → 主色「更新这款 · 安卓（Beta）」，点了重出这款的安卓包（连着唯一一台安卓手机就接着推）。同款在出包 / 排队 / 推送 / 在玩时置灰
+struct HeroAndroidUpdateButton: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    let game: GameSummary
+    private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
+
+    @ViewBuilder var body: some View {
+        let state = model.androidUpdateButton(game)
+        let android = txt("batch.android")
+        if case .update = state {
+            Button { model.updateAndroid(game) } label: { Label(txt("update.hint.button") + " · " + android, systemImage: "arrow.triangle.2.circlepath").lineLimit(1).fixedSize() }
+                .controllerButtonStyle(ConsolePlayButtonStyle())
+                .disabled(model.mainHolds(game.id) || model.phoneHolds(game.id) || model.exportQueue.contains { $0.game.id == game.id })
+                .controllerID("hero.androidUpdate").accessibilityIdentifier("hero.androidUpdate")
+        } else if state == .upToDate {
+            Button {} label: { Label(txt("update.hint.upToDate") + " · " + android, systemImage: "checkmark.circle").lineLimit(1).fixedSize() }
+                .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
+                .controllerID("hero.androidUpdate").accessibilityIdentifier("hero.androidUpdate.upToDate")
+        }
+    }
+}
+
+/// 安卓「更新这款」下的橙色原因（同 HeroUpdateLines 的原因行）：android.update 有几样写几行，不认识的码不写
+struct HeroAndroidUpdateLines: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    let game: GameSummary
+    private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
+
+    @ViewBuilder var body: some View {
+        if case .update(let codes) = model.androidUpdateButton(game) {
+            let keys = codes.compactMap(S2ArmLauncherModel.androidUpdateReasonKey)
+            if !keys.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(keys, id: \.self) { key in
+                        Label(txt(key), systemImage: "arrow.triangle.2.circlepath")
+                            .font(.manrope(12, .medium)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
+                .accessibilityElement(children: .contain).accessibilityIdentifier("android.update.lines." + game.id)
+            }
+        }
+    }
+}
