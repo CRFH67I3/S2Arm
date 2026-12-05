@@ -236,7 +236,7 @@ public sealed partial class EnvironmentWindow : Window
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var brand = new Button
         {
-            Content = new TextBlock { Text = "S2Arm × NX2Apple", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = Ink },
+            Content = new TextBlock { Text = "S2Arm", FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = Ink },
             Background = Brushes.Transparent, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand)
         };
