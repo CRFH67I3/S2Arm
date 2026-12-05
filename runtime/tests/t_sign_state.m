@@ -81,7 +81,8 @@ int main(void) { @autoreleasepool {
     NSString *mk = [NSString stringWithFormat:@"cd '%@' && for x in a1:TEAMAAAAAA a2:TEAMAAAAAA b1:TEAMBBBBBB; do n=${x%%%%:*}; t=${x#*:}; "
         "openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj \"/CN=t_sign_state/OU=$t\" -keyout $n.k -out $n.pem 2>/dev/null && "
         "openssl pkcs12 -export -inkey $n.k -in $n.pem -out $n.p12 -passout pass:t -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 2>/dev/null && "
-        "openssl x509 -in $n.pem -outform DER | shasum | cut -c1-40 > $n.sha || exit 1; done && echo OK", dir];
+        "openssl x509 -in $n.pem -outform DER | shasum | cut -c1-40 > $n.sha || exit 1; done && "
+        "openssl pkcs12 -export -inkey a1.k -in a1.pem -out a1n.p12 -nomac -keypbe NONE -certpbe NONE -passout pass: 2>/dev/null && echo OK", dir];
     ck([sh(mk) containsString:@"OK"], @"备好三张测试证书（团队 A ×2、B ×1）");
     NSString *(^sha)(NSString *) = ^NSString *(NSString *n) { return [[NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:[n stringByAppendingString:@".sha"]] encoding:NSUTF8StringEncoding error:nil] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; };
     int (^imp)(NSString *) = ^int(NSString *n) {
@@ -108,6 +109,12 @@ int main(void) { @autoreleasepool {
     ck(st(1) == 1, @"15 同上、点开始被拒过 → 仍是 1（不是 5）");
     certs(rowA1); ck(st(0) == 0, @"15 解不开、但 S2Arm 导入了同团队能用的 → 0");
     certs(rowB1); ck(st(0) == 2, @"15 解不开、S2Arm 只导入了别的团队的 → 2");
+    // 15b LiveContainer 存的是 SideStore 导出的明文 p12（不带 MAC、不加密；12-05 D-8FVH / D-92TD：系统导入返回成功却没有身份，原先判 -2「解不开」，
+    //   起局改用玩家另导的那张——已吊销——重签，程序库注册被拒）。期望：认得出、解得开 → 和 14 一样 0；被拒 → 5（用的是它自己的证书）
+    g_lc_p12 = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"a1n.p12"]];
+    reset(); app(@"TEAMAAAAAA", @[A1]); cat(unsigned_); ck(g_lc_p12.length > 0 && st(0) == 0, [NSString stringWithFormat:@"15b LiveContainer 存的是明文 p12（%lu 字节）、S2Arm 没导证书 → 0（解得开、起局用它重签）", (unsigned long)g_lc_p12.length]);
+    ck(st(1) == 5, @"15b 同上、点开始被拒过 → 5（不是 1）");
+    g_lc_p12 = [NSData dataWithBytes:"not a p12" length:9];   // 17 接着用 15 的「解不开」样本
     // 17 LiveContainer 里没有 app.json（App 是 LiveContainer 装的，团队判不了；#502 / D-92TD）：它的证书解不开、S2Arm 没导 → 1（原 5「去电脑更新」）；
     //   导了一张 → 照旧不预判（0）；被拒时起局用的是导入的那张 → 6「证书不是装 App 的那张」（D-QFVY，原 5）；它的证书解得开 → 照旧 0、被拒 5
     reset(); cat(unsigned_); ck(st(0) == 1 && st(1) == 1, @"17 LiveContainer、没有 app.json、它的证书解不开、S2Arm 没导 → 1（被拒也是 1）");
