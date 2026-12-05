@@ -3,7 +3,7 @@
 # Copyright 2026 S2Arm contributors
 """pipeprobe 宿主端：从 .s2arm 抽离线库 SPIR-V 段、编真机探针、adb 推到手机逐段建管线、收 JSON 出表。
 
-真机端是 android/native/pipeprobe/pipeprobe.c：每段在子进程里读入口阶段、按需走产品同一份子组阶段改写
+真机端是 android/tests/pipeprobe/pipeprobe.c：每段在子进程里读入口阶段、按需走产品同一份子组阶段改写
 （android/native/nvn/nvn_vk_subgroup_stage.h）、按 SPIR-V 反射补管线布局、交真驱动建管线，一段一行 JSON。
 
 子命令：
@@ -36,7 +36,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-PROBE_DIR = ROOT / 'android/native/pipeprobe'
+PROBE_DIR = ROOT / 'android/tests/pipeprobe'
 NVN_DIR = ROOT / 'android/native/nvn'
 DEVICE_DIR = '/data/local/tmp/pipeprobe'
 KIND_B_SPV = 52
@@ -395,7 +395,7 @@ def main():
     r.add_argument('--bin', help='已编好的 pipeprobe（缺省现编）')
     r.add_argument('--ndk')
     r.add_argument('--out', default=str(PROBE_DIR / 'build/out'),
-                   help='结果目录（缺省 android/native/pipeprobe/build/out，已被 .gitignore 的 build/ 覆盖）')
+                   help='结果目录（缺省 android/tests/pipeprobe/build/out，已被 .gitignore 的 build/ 覆盖）')
     r.set_defaults(fn=cmd_run)
     t = sub.add_parser('table', help='两次结果并列')
     t.add_argument('nolower')
