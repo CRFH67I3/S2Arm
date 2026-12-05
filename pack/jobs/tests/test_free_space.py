@@ -269,7 +269,7 @@ class FreeSpace(JobCase):
             "saves": [write(layout.path(self.c, GID, "saves") / "slot0.bin", 1 * MIB)],
             "logs": [write(ios / "logs" / "build.log", 1 * MIB)],   # 在 build/ 里，但不算「旧版残留」，只报不删
         }
-        self.mib = {"legacy": 4, "shaders": 3, "mac": 1, "ipa": 1, "saves": 1, "logs": 1, "selfsign": 0}   # 这套夹具没导出过自签包
+        self.mib = {"legacy": 4, "shaders": 3, "mac": 1, "ipa": 1, "saves": 1, "logs": 1, "selfsign": 0, "android": 0}   # 这套夹具没导出过自签包、没出过安卓包
         self.shared = [write(W / "cache" / "air" / "shared.bin", 1 * MIB)]   # 各款共用的编库缓存：不归任何一款
         self.other = [write(layout.build_dir(self.c, OTHER) / "x.bin", 1 * MIB), write(layout.image_ios(self.c, OTHER) / "pack" / "o.bin", 1 * MIB)]
 
@@ -319,6 +319,19 @@ class FreeSpace(JobCase):
         self.assertFalse(mine.exists())
         self.assertTrue(other.exists())
         self.assertNotIn("selfsign", [p["id"] for p in library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]["parts"]])
+
+    def test_android_files_are_listed_and_freed_per_game(self):
+        # 安卓两件套（<游戏库>/Android/<程序号>/）：出过才列「已出好的安卓包」，只删这款的；没出过不列
+        mine = [write(self.c.library / "Android" / GID / "a.s2arm", 2 * MIB), write(self.c.library / "Android" / GID / "a.img", 1 * MIB)]
+        other = write(self.c.library / "Android" / OTHER / "b.img", 1 * MIB)
+        g = library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]
+        self.assertEqual([p["id"] for p in g["parts"]], ["legacy", "shaders", "mac", "ipa", "android"])
+        self.assert_mib(next(p["bytes"] for p in g["parts"] if p["id"] == "android"), 3)
+        out = library.space_free(self.context("spaceFree", gameId=GID, library=str(self.c.library), parts=["android"]))
+        self.assertEqual([p["id"] for p in out["parts"]], ["android"])
+        self.assertFalse(any(p.exists() for p in mine))
+        self.assertTrue(other.exists())
+        self.assertNotIn("android", [p["id"] for p in library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]["parts"]])
 
     def test_free_deletes_only_chosen_parts(self):
         out = library.space_free(self.context("spaceFree", gameId=GID, library=str(self.c.library), parts=["ipa", "shaders"]))
