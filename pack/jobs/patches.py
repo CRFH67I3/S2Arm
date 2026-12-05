@@ -282,6 +282,20 @@ def fetch(c, game, exefs, target="mac"):
 
 
 MOBILE = ("ios", "android")   # 手机包：社区补丁按 iPhone 口径过滤（index_dirs）
+QUALITY = Path(__file__).resolve().parents[1] / "patch_quality.tsv"   # 社区补丁质量表（pack/patch_quality.tsv）：真机画面不对、标「不纳入」的补丁
+
+
+def rejected():
+    """质量表里结论为「不纳入」的补丁 → {sha256 前 16 位: 理由}；没有这张表 = 空（不是错）"""
+    out = {}
+    if QUALITY.is_file():
+        for line in QUALITY.read_text(encoding="utf-8").splitlines():
+            f = line.split("\t")
+            if line.startswith("#") or len(f) < 4 or f[0] == "sha16":
+                continue
+            if f[2].strip() == "不纳入":
+                out[f[0].strip().lower()[:16]] = f[3].strip()
+    return out
 
 
 def index_dirs(c, game, exefs, target="mac"):
@@ -296,6 +310,10 @@ def index_dirs(c, game, exefs, target="mac"):
     src = sources(c)
     rows = [x for x in items_for(c, gid, bids.get("main", ""), src) if x[0].get("kind") != "cheat"] if bids else []   # 金手指走 pack/jobs/cheats.py
     rows = [x for x in rows if x[0].get("kind") != "pso"]   # 统一包里旧的管线种子条目不用：种子只认 g/<程序号>.pso.tsv.gz（pso_text）
+    bad = rejected()   # 质量表「不纳入」：整份不进索引（出包不打、启动器补丁列表也不列），这款落到满屏来源的下一档
+    for it, _ in [x for x in rows if (x[0].get("sha256") or "").lower()[:16] in bad]:
+        print(f"补丁：{gid} 不纳入 {it.get('sha256', '')[:16]}（质量表：{bad[it['sha256'].lower()[:16]][:60]}）", file=sys.stderr)
+    rows = [x for x in rows if (x[0].get("sha256") or "").lower()[:16] not in bad]
     pso_write(cache / "games" / gid / "pso", pso_text(c, gid, src))
     if target in MOBILE:
         rows = [x for x in rows if (x[0].get("cat") if x[0].get("cat") in FIELDS else "other") != "other"
