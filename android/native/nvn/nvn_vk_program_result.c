@@ -56,70 +56,14 @@ int nvn_vk_program_graphics_stage_index(const char *name) {
 static int compute_unique_fields(struct s2a_jv object);
 static int compute_u32(struct s2a_jv v, uint32_t *out);
 
-// Return 1 for a proven sampled Buffer, 0 for another proven sampled image,
-// -1 when the set/binding and its type chain cannot be proved. Op/Dim values
-// correspond to the repository's SPIR-V headers (spirv_cross/spirv.h).
-// image = 1：存储图像（Sampled 0 / 2，imageBuffer 是 Dim=Buffer 的存储图像）；0：采样贴图（Sampled 0 / 1）。
-static int texture_buffer_kind(const void *bytes, size_t size, uint32_t set, uint32_t binding, int image) {
-    const uint8_t *p = bytes;
-    if (!p || size < 20 || (size & 3u) || s2a_spv_word(p) != 0x07230203u) return -1;
-    uint32_t bound = s2a_spv_word(p + 12);
-    if (!bound || bound > (1u << 20)) return -1;
-    struct item { size_t pos; uint32_t set, binding; unsigned has_set:1, has_binding:1; };
-    struct item *ids = calloc(bound, sizeof *ids);
-    if (!ids) return -1;
-    size_t words = size / 4;
-    int result = -1, found = 0;
-    for (size_t pos = 5; pos < words;) {
-        uint32_t opword = s2a_spv_word(p + 4*pos), count = opword >> 16, op = opword & 65535u;
-        if (!count || count > words - pos) goto done;
-        uint32_t id = 0;
-        if ((op == 25 && count >= 9) || (op == 27 && count >= 3) ||
-            ((op == 28 || op == 29) && count >= 3) || (op == 32 && count >= 4))
-            id = s2a_spv_word(p + 4*(pos + 1));
-        else if (op == 59 && count >= 4) id = s2a_spv_word(p + 4*(pos + 2));
-        else if (op == 71 && count >= 4) {
-            id = s2a_spv_word(p + 4*(pos + 1));
-            uint32_t dec = s2a_spv_word(p + 4*(pos + 2)), value = s2a_spv_word(p + 4*(pos + 3));
-            if (!id || id >= bound) goto done;
-            if (dec == 34) { if (ids[id].has_set) goto done; ids[id].has_set = 1; ids[id].set = value; }
-            if (dec == 33) { if (ids[id].has_binding) goto done; ids[id].has_binding = 1; ids[id].binding = value; }
-            id = 0;
-        }
-        if (id) { if (id >= bound || ids[id].pos) goto done; ids[id].pos = pos; }
-        pos += count;
-    }
-    for (uint32_t v = 1; v < bound; v++) {
-        if (!ids[v].has_set || !ids[v].has_binding || ids[v].set != set || ids[v].binding != binding) continue;
-        if (++found != 1 || !ids[v].pos) goto done;
-        size_t pos = ids[v].pos;
-        if ((s2a_spv_word(p + 4*pos) & 65535u) != 59 || s2a_spv_word(p + 4*(pos + 3)) != 0) goto done;
-        uint32_t id = s2a_spv_word(p + 4*(pos + 1));
-        if (!id || id >= bound || !ids[id].pos) goto done;
-        pos = ids[id].pos;
-        if ((s2a_spv_word(p + 4*pos) & 65535u) != 32 || s2a_spv_word(p + 4*(pos + 2)) != 0) goto done;
-        id = s2a_spv_word(p + 4*(pos + 3));
-        for (uint32_t steps = 0; steps < bound; steps++) {
-            if (!id || id >= bound || !ids[id].pos) goto done;
-            pos = ids[id].pos;
-            uint32_t op = s2a_spv_word(p + 4*pos) & 65535u;
-            if (op == 27 || op == 28 || op == 29) { id = s2a_spv_word(p + 4*(pos + 2)); continue; }
-            if (op != 25) goto done;
-            uint32_t dim = s2a_spv_word(p + 4*(pos + 3));
-            uint32_t arrayed = s2a_spv_word(p + 4*(pos + 5)), ms = s2a_spv_word(p + 4*(pos + 6));
-            uint32_t sampled = s2a_spv_word(p + 4*(pos + 7));
-            if (dim > 6 || arrayed > 1 || ms > 1 || sampled > 2 || sampled == (image ? 1u : 2u)) goto done;
-            if (dim == 5 && (arrayed || ms)) goto done;
-            result = dim == 5;
-            break;
-        }
-    }
-done:
-    free(ids);
-    return found == 1 ? result : -1;
+#include "nvn_vk_image_index.inc"
+
+const struct fd_image_declaration *nvn_vk_image_declaration(struct fd_stage *stage, uint32_t set, uint32_t binding) {
+    const struct image_slot *s = stage_image_slot(stage, set, binding);
+    return s && s->decl.known ? &s->decl : NULL;
 }
 
-static int texture_classify(struct s2a_jv binding, const struct fd_stage *stage,
+static int texture_classify(struct s2a_jv binding, struct fd_stage *stage,
                             struct fd_binding *out, char *why, size_t why_size) {
     struct s2a_jv source;
     char kind[32] = "";
@@ -127,7 +71,8 @@ static int texture_classify(struct s2a_jv binding, const struct fd_stage *stage,
     if (has_source && s2a_jv_str(source, kind, sizeof kind)) return fail(why, why_size, "texture source invalid");
     if (has_source && strcmp(kind, "texture") && strcmp(kind, "buffer-texture"))
         return fail(why, why_size, "unknown texture source");
-    int actual = stage && stage->present ? texture_buffer_kind(stage->spirv, stage->spirv_bytes, (uint32_t)out->set, (uint32_t)out->binding, 0) : -1;
+    const struct image_slot *slot = stage_image_slot(stage, (uint32_t)out->set, (uint32_t)out->binding);
+    int actual = slot ? slot->sampled_buffer : -1;
     // 不堵门：SPIR-V 能证就以它为准（它就是要绑的描述符）；证不出（结果列了着色器没声明的描述符、同号多变量等）
     // 不拒整段程序，按 source 走，没有 source 就照合入前当普通纹理。
     if (actual < 0) actual = has_source && !strcmp(kind, "buffer-texture");
@@ -139,7 +84,7 @@ static int texture_classify(struct s2a_jv binding, const struct fd_stage *stage,
 // 存储图像是不是缓冲贴图（imageBuffer，编译器 source = "buffer-image"，DirectGpuAccessor 按 SamplerType.TextureBuffer 出）。
 //   同 texture_classify：SPIR-V 证得出就以它为准（它就是要绑的描述符：Dim=Buffer 要 STORAGE_TEXEL_BUFFER，否则 STORAGE_IMAGE），
 //   证不出按 source；没有 source 的老结果照旧当普通存储图像。
-static int image_classify(struct s2a_jv binding, const struct fd_stage *stage,
+static int image_classify(struct s2a_jv binding, struct fd_stage *stage,
                           struct fd_binding *out, char *why, size_t why_size) {
     struct s2a_jv source;
     char kind[32] = "";
@@ -147,7 +92,8 @@ static int image_classify(struct s2a_jv binding, const struct fd_stage *stage,
     if (has_source && s2a_jv_str(source, kind, sizeof kind)) return fail(why, why_size, "image source invalid");
     if (has_source && strcmp(kind, "image") && strcmp(kind, "buffer-image"))
         return fail(why, why_size, "unknown image source");
-    int actual = stage && stage->present ? texture_buffer_kind(stage->spirv, stage->spirv_bytes, (uint32_t)out->set, (uint32_t)out->binding, 1) : -1;
+    const struct image_slot *slot = stage_image_slot(stage, (uint32_t)out->set, (uint32_t)out->binding);
+    int actual = slot ? slot->storage_buffer : -1;
     if (actual < 0) actual = has_source && !strcmp(kind, "buffer-image");
     out->texel_buffer = actual > 0;   // 写法与 texture_classify 那行不同：libpack_tbuf_withdraw_test.py 按那一行做负控，锚点要唯一
     if (out->texel_buffer && out->count != 1) return fail(why, why_size, "buffer image arrays are unsupported");
@@ -567,7 +513,11 @@ int nvn_vk_spirv_link_ok(const uint8_t *producer, size_t producer_bytes, const u
 }
 
 void nvn_vk_program_free(struct fd_program *p) {
-    for (int i = 0; i < FD_MAX_STAGES; i++) { free(p->stage[i].spirv); p->stage[i].spirv = NULL; }
+    for (int i = 0; i < FD_MAX_STAGES; i++) {
+        free(p->stage[i].images); p->stage[i].images = NULL;
+        p->stage[i].images_scanned = 0;
+        free(p->stage[i].spirv); p->stage[i].spirv = NULL;
+    }
 }
 
 /* The graphics reader above is deliberately unchanged. Compute validates the
@@ -634,6 +584,7 @@ static int compute_spirv(struct s2a_jv v, struct fd_stage *stage) {
 }
 void nvn_vk_program_free_compute(struct nvn_vk_compute_program *p) {
     if (!p) return;
+    free(p->stage.images);
     free(p->stage.spirv);
     memset(p, 0, sizeof *p);
 }

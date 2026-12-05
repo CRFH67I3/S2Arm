@@ -44,3 +44,8 @@ TEST_TARGETS += android-fill-facts-test
 android-libpack-shard-map-test:
 	python3 android/tests/libpack_shard_map_test.py
 TEST_TARGETS += android-libpack-shard-map-test
+
+.PHONY: android-spirv-binding-index-test
+android-spirv-binding-index-test:
+	python3 android/tests/nvk_shader_pool_test.py --binding-index
+TEST_TARGETS += android-spirv-binding-index-test

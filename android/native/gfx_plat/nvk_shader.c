@@ -1018,81 +1018,25 @@ static int usrc_put(struct rp_prog *pg, const struct fd_binding *b, nvn_gpu_layo
 
 // 组合采样贴图与存储图像的声明；无法识别时保留 0，不根据绑定对象猜类型。
 //   ifmt（可为 NULL）：存储图像 OpTypeImage 的 Image Format 操作数（SPIR-V 枚举，0 = Unknown），回放按它与数值类选视图格式
-static void sampled_decl(const void *blob, size_t bytes, uint32_t set, uint32_t binding, uint8_t *dtt, uint8_t *dcls, uint8_t *ifmt) {
-    const uint32_t *w = blob;
-    if (!w || bytes < 20 || bytes % 4 || w[0] != 0x07230203u || !w[3] || w[3] > 0x100000u) return;
-    uint32_t bound = w[3]; size_t words = bytes / 4;
-    struct decl_id { size_t off; uint32_t set, binding; };
-    struct decl_id *ids = calloc(bound, sizeof *ids);
-    if (!ids) return;
-    for (uint32_t id = 0; id < bound; id++) ids[id].set = ids[id].binding = UINT32_MAX;
-    for (size_t pos = 5; pos < words;) {
-        uint32_t count = w[pos] >> 16, op = w[pos] & 0xffffu;
-        if (!count || count > words - pos) goto done;
-        const uint32_t *q = w + pos;
-        uint32_t id = 0;
-        switch (op) {
-        case 21: if (count >= 4) id = q[1]; break;   // OpTypeInt
-        case 22: if (count >= 3) id = q[1]; break;   // OpTypeFloat
-        case 25: if (count >= 9) id = q[1]; break;   // OpTypeImage
-        case 27: if (count >= 3) id = q[1]; break;   // OpTypeSampledImage
-        case 28: if (count >= 4) id = q[1]; break;   // OpTypeArray
-        case 29: if (count >= 3) id = q[1]; break;   // OpTypeRuntimeArray
-        case 32: if (count >= 4) id = q[1]; break;   // OpTypePointer
-        case 59: if (count >= 4) id = q[2]; break;   // OpVariable
-        case 71:
-            if (count >= 4 && q[1] < bound) {
-                if (q[2] == 34) ids[q[1]].set = q[3];
-                if (q[2] == 33) ids[q[1]].binding = q[3];
-            }
-            break;
-        default: break;
-        }
-        if (id && id < bound) ids[id].off = pos;
-        pos += count;
+static void sampled_decl(struct fd_stage *stage, uint32_t set, uint32_t binding,
+                         uint8_t *dtt, uint8_t *dcls, uint8_t *ifmt) {
+    const struct fd_image_declaration *d = nvn_vk_image_declaration(stage, set, binding);
+    if (!d) return;
+    unsigned target;
+    switch (d->dim) {
+    case 0: target = d->arrayed ? NVN_TEXTURE_TARGET_1D_ARRAY : NVN_TEXTURE_TARGET_1D; break;
+    case 1:
+        if (d->ms) target = d->arrayed ? NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY : NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
+        else target = d->arrayed ? NVN_TEXTURE_TARGET_2D_ARRAY : NVN_TEXTURE_TARGET_2D;
+        break;
+    case 2: target = NVN_TEXTURE_TARGET_3D; break;
+    case 3: target = d->arrayed ? NVN_TEXTURE_TARGET_CUBEMAP_ARRAY : NVN_TEXTURE_TARGET_CUBEMAP; break;
+    case 5: target = NVN_TEXTURE_TARGET_BUFFER; break;
+    default: return;
     }
-    for (uint32_t var = 1; var < bound; var++) {
-        if (ids[var].set != set || ids[var].binding != binding || !ids[var].off) continue;
-        const uint32_t *q = w + ids[var].off;
-        if ((q[0] & 0xffffu) != 59 || q[3] != 0) continue;
-        uint32_t id = q[1];
-        if (id >= bound || !ids[id].off) continue;
-        q = w + ids[id].off;
-        if ((q[0] & 0xffffu) != 32) continue;
-        id = q[3];
-        // 限制步数，损坏的类型环不会卡住装载。
-        for (uint32_t step = 0; step < bound && id < bound && ids[id].off; step++) {
-            q = w + ids[id].off;
-            uint32_t op = q[0] & 0xffffu;
-            if (op == 28 || op == 29) { id = q[2]; continue; }
-            if (op == 27) {
-                id = q[2];
-                if (id >= bound || !ids[id].off) break;
-                q = w + ids[id].off;
-            } else if (op != 25) break;
-            if ((q[0] & 0xffffu) != 25) break;
-            uint32_t type = q[2], dim = q[3], depth = q[4], arrayed = q[5], ms = q[6];
-            if (arrayed > 1 || ms > 1 || depth > 2 || type >= bound || !ids[type].off) break;
-            int target = -1;
-            if (dim == 0 && !ms) target = arrayed ? NVN_TEXTURE_TARGET_1D_ARRAY : NVN_TEXTURE_TARGET_1D;
-            else if (dim == 1) target = ms ?
-                (arrayed ? NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY : NVN_TEXTURE_TARGET_2D_MULTISAMPLE) :
-                (arrayed ? NVN_TEXTURE_TARGET_2D_ARRAY : NVN_TEXTURE_TARGET_2D);
-            else if (dim == 2 && !arrayed && !ms) target = NVN_TEXTURE_TARGET_3D;
-            else if (dim == 3 && !ms) target = arrayed ? NVN_TEXTURE_TARGET_CUBEMAP_ARRAY : NVN_TEXTURE_TARGET_CUBEMAP;
-            else if (dim == 5 && !arrayed && !ms) target = NVN_TEXTURE_TARGET_BUFFER;
-            if (target < 0) break;
-            const uint32_t *sample = w + ids[type].off;
-            uint32_t op_type = sample[0] & 0xffffu;
-            if (op_type != 22 && (op_type != 21 || sample[3] > 1)) break;
-            *dtt = (uint8_t)(target + 1);
-            *dcls = depth == 1 ? 3 : op_type == 21 ? (sample[3] ? 2 : 1) : 0;
-            if (ifmt && q[8] < 256) *ifmt = (uint8_t)q[8];
-            goto done;
-        }
-    }
-done:
-    free(ids);
+    *dtt = (uint8_t)(target + 1);
+    *dcls = d->cls;
+    if (ifmt && d->format < 256) *ifmt = (uint8_t)d->format;
 }
 
 // 驱动的贴图句柄表：贴图槽 s 的句柄在第 8 + 2s 个 32 位字，即第 4 + s 个 8 字节项；32 个槽 → 36 项
@@ -1314,11 +1258,11 @@ static struct entry *build(const uint8_t *bytes, size_t len, const struct s2a_so
             if (le->cls == NVN_GPU_RES_TBUF && le->src_kind != NVN_RB_TBUF) { red1("texture_buffer_replay_unsupported", b->stage); e->failed = 1; break; }
             le->stages = b->is_support ? stages : 1u << st;
             if (le->src_kind == NVN_RB_FBC) e->prog.adv_blend = 1;   // 片元自算高级混合：管线对目标 0 不再混合（rp_draw.c）
-            if (b->kind == 2) sampled_decl(fp.stage[st].spirv, fp.stage[st].spirv_bytes, (uint32_t)b->set, (uint32_t)b->binding,
+            if (b->kind == 2) sampled_decl(&fp.stage[st], (uint32_t)b->set, (uint32_t)b->binding,
                 &dtt[e->prog.nent[st]], &dcls[e->prog.nent[st]], NULL);
             // 图形阶段的存储图像（含 imageBuffer）：回放按着色器声明的目标 / 数值类 / 格式选视图（image_resolve / image_tbuf_resolve，同计算阶段 build_compute）；
             //   声明没解析出来（目标记录为 0）时回放照旧用贴图自己的格式
-            if (le->src_kind == NVN_RB_IMG) sampled_decl(fp.stage[st].spirv, fp.stage[st].spirv_bytes, (uint32_t)b->set, (uint32_t)b->binding,
+            if (le->src_kind == NVN_RB_IMG) sampled_decl(&fp.stage[st], (uint32_t)b->set, (uint32_t)b->binding,
                 &dtt[e->prog.nent[st]], &dcls[e->prog.nent[st]], &difmt[e->prog.nent[st]]);
             if (le->cls == NVN_GPU_RES_TBUF && dtt[e->prog.nent[st]] != NVN_TEXTURE_TARGET_BUFFER + 1) {
                 red1("tbuf_shader_type_unproven", b->stage); e->failed = 1; break;
@@ -3176,7 +3120,7 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
         if (le->src_kind == NVN_RB_TEXU && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }
         if (le->cls == NVN_GPU_RES_TBUF && le->src_kind != NVN_RB_TBUF) { red1("texture_buffer_replay_unsupported", "cs"); e->failed = 1; break; }
         le->stages = 1u << NVN_GPU_SH_CS;
-        if (b->kind == 2 || b->kind == 3) sampled_decl(cp.stage.spirv, cp.stage.spirv_bytes, (uint32_t)b->set, (uint32_t)b->binding,   // 3 = 存储图像：数值类与声明格式给回放选视图格式
+        if (b->kind == 2 || b->kind == 3) sampled_decl(&cp.stage, (uint32_t)b->set, (uint32_t)b->binding,   // 3 = 存储图像：数值类与声明格式给回放选视图格式
             &e->prog.dtt[0][e->prog.nent[0]], &e->prog.dcls[0][e->prog.nent[0]], &e->prog.difmt[0][e->prog.nent[0]]);
         if (le->cls == NVN_GPU_RES_TBUF && e->prog.dtt[0][e->prog.nent[0]] != NVN_TEXTURE_TARGET_BUFFER + 1) {
             red1("tbuf_shader_type_unproven", "cs"); e->failed = 1; break;

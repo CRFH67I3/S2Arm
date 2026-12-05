@@ -28,6 +28,10 @@
     (FD_STAGE_MAX_UNIFORMS + FD_STAGE_MAX_STORAGE + FD_STAGE_MAX_TEXTURES + FD_STAGE_MAX_IMAGES))
 #define FD_MAX_STAGES 6
 #define SUPPORT_DEFAULT_BYTES 2608u
+struct fd_image_declaration {
+    uint8_t known, dim, arrayed, ms, cls;
+    uint32_t format;
+};
 struct fd_stage {
     int present;
     uint8_t *spirv;
@@ -36,8 +40,11 @@ struct fd_stage {
     uint32_t fragment_output_map;   // 片元阶段：每个颜色目标 4 位（RGBA）= 着色器写了哪些输出分量；读不到为全 1
     int binst_unread;               // 图形阶段：结果的 c0Reads 证明不读 c0 + 0x644（本笔 base instance）；0 = 读或未知
     int binst_unread_static;        // 不做动态下标定界的证明；缺字段 / null = 未知
+    struct fd_image_index *images;   // 此次解析独占，随 stage 一起释放
+    uint8_t images_scanned;
     int binst_static_present;       // 新结果带静态读集（null 也算有字段）
 };
+const struct fd_image_declaration *nvn_vk_image_declaration(struct fd_stage *stage, uint32_t set, uint32_t binding);
 static inline int nvn_vk_binst_unread(const struct fd_stage *st, int bound_on) {
     return bound_on ? st->binst_unread : (st->binst_static_present && st->binst_unread_static);
 }
