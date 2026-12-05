@@ -457,6 +457,41 @@ static class AndroidEntryProbe
             Set(w, "batchRunning", false);
         });
 
+        // 控制口 POST /android-update（同 Mac 控制口，0.7.2）：经真实入口 HandleControl。没这款 → 没有这款；无需更新 / 没出过 → 409、一单不起；
+        //   该更新的款 → 200、和点按钮同一条路（只出安卓、带唯一一台手机）；GET /state 每款带 androidReady / androidUpdate
+        // 负对照：去掉状态判断 → 无需更新那款也起了单；/state 不带字段 → 读不到 androidReady
+        Case("控制口 /android-update 同安卓「更新这款」按钮", w =>
+        {
+            Set(w, "catalog", new LibraryCatalog([packed, packedFresh, fresh], true, "密钥已就绪"));
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            Set(w, "page", "library"); Render(w);
+            Set(w, "batchRunning", true);   // 一批在出：起的单进排队记录，看得到出什么、推哪台
+            var problems = new List<string>();
+            int Post(string id)
+            {
+                var body = System.Text.Encoding.UTF8.GetBytes("{\"gameId\":\"" + id + "\"}");
+                var request = ControlRequest.Parse(System.Text.Encoding.UTF8.GetBytes($"POST /android-update HTTP/1.1\r\nContent-Length: {body.Length}\r\n\r\n").Concat(body).ToArray())
+                    ?? throw new InvalidOperationException("请求解析不出");
+                var task = (Task<ControlReply>)(w.GetType().GetMethod("HandleControl", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new MissingMethodException("HandleControl")).Invoke(w, [request])!;
+                while (!task.IsCompleted) Dispatcher.UIThread.RunJobs();
+                Dispatcher.UIThread.RunJobs();
+                return task.Result.Code;
+            }
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            if (Post(packedFresh.Id) != 409) problems.Add("无需更新那款没回 409");
+            if (Post(fresh.Id) != 409) problems.Add("没出过安卓包那款没回 409");
+            if (only.Count != 0) problems.Add("409 的两次也起了单：" + string.Join(",", only.Keys.Cast<object>()));
+            var state = (Dictionary<string, object?>)(w.GetType().GetMethod("ControlState", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new MissingMethodException("ControlState")).Invoke(w, [])!;
+            var games = (List<Dictionary<string, object?>>)state["games"]!;
+            var g = games.First(x => (string?)x["id"] == packed.Id);
+            if (g.GetValueOrDefault("androidReady") is not true) problems.Add("/state 没有 androidReady = true");
+            if (g.GetValueOrDefault("androidUpdate") is not IEnumerable<string> codes || !codes.SequenceEqual(new[] { "game", "launcher", "engine" })) problems.Add("/state 的 androidUpdate 不对");
+            if (Post(packed.Id) != 200) problems.Add("该更新那款没回 200");
+            if (!only.Contains(packed.Id) || only[packed.Id] as string != "R5CT00PROBE") problems.Add("该更新那款没按按钮那条路起单（只出安卓、带 R5CT00PROBE）");
+            Set(w, "batchRunning", false);
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+        });
+
         Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");
         return fails == 0 ? 0 : 1;
 
