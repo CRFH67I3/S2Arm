@@ -358,12 +358,12 @@ struct HeroUpdateLines: View {
     @ViewBuilder var body: some View {
         let reasons = model.updateReasons(game).compactMap(S2ArmLauncherModel.updateReasonKey).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }   // libGen / shaderMiss 同着色器那句：只写一次
         let run = model.gameUpdate(game)
-        let incomplete = run.map { $0.running ? [] : $0.incomplete } ?? []
         let failure = run.flatMap { $0.running ? nil : $0.failure }
         // 更新只改电脑上这份：这款装到过设备的，做完说一句手机上那份要再导一次（不然玩家以为手机上已经是新的）
         let sendAgain = run.map { !$0.running && $0.failure == nil } == true && game.iphoneInstalledAt != nil
-        // #1961：要整款重新出包（宿主约定号变了、上一次更新回的就是要重出、或刚找回原件）→ 按钮下写建议 + 给「重新出包」，玩家点了才排
+        // #1961：要整款重新出包（宿主约定号变了、上一次更新回的就是要重出、或刚找回原件）→ 按钮下写按原因的建议 + 给「重新出包」，玩家点了才排
         let repackNote = model.repackNoteNeeded(game)
+        let incomplete = model.updateIncompleteLines(game)
         if game.iphoneReady, !reasons.isEmpty || !incomplete.isEmpty || failure != nil || sendAgain || repackNote || run?.running == true {
             VStack(alignment: .leading, spacing: 3) {
                 // 正在更新：当前这一段的计数、速度、还剩多久（重编着色器库一段可能几小时，只看整单百分比分不出卡没卡；11-21）
@@ -389,9 +389,9 @@ struct HeroUpdateLines: View {
                     Label(txt("update.relink.done"), systemImage: "checkmark.circle")
                         .font(.manrope(12, .medium)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                 }
-                // #1961：建议重新出包（不自动排）：说清为什么、时间较长、不点也照旧能玩；玩家点「重新出包」才排进整款重出（repackWholeGame）
+                // #1961：建议重新出包（不自动排）：按真实原因说清为什么（repackNoteKey）、时间较长；玩家点「重新出包」才排进整款重出（repackWholeGame）
                 if repackNote {
-                    Label(txt("update.repackNote"), systemImage: "shippingbox")
+                    Label(txt(model.repackNoteKey(game)), systemImage: "shippingbox")
                         .font(.manrope(12, .medium)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("update.repackNote." + game.id)
                     if run?.running != true {
