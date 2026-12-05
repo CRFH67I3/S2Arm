@@ -453,7 +453,7 @@ def main():
         return 0
 
     if sys.argv[1:] == ['--graphics-image-mutants']:
-        # 负对照（#999）：图形阶段存储图像的接线各改坏一处，graphics_image_layout_test 必红。
+        # 负对照（#999 / #698 图形半边）：图形阶段存储图像与存储缓冲 UBO 来源的接线各改坏一处，graphics_image_layout_test 必红。
         #   解析的几处改的是 nvn_vk_program_result.c（拷贝顶替原文件进链接）；声明那处改的是 nvk_shader.c（测试里的 #include 指到拷贝）
         test_c = ROOT/'android/tests/graphics_image_layout_test.c'
         parse_text = (native/'nvn/nvn_vk_program_result.c').read_text(encoding='utf-8')
@@ -470,6 +470,11 @@ def main():
             ('build-decl-tbuf-only', 'shader', decl, 'if (le->cls == NVN_GPU_RES_IMAGE_TBUF) sampled_decl(', 'image 0: cls 5 reg 0 target 0 class 0 format 0'),
             ('build-over16-unchecked', 'shader', 'if (binding_over_16bit(b, views[st].key ? views[st].key : identity, b->stage)) { e->failed = 1; break; }', '',
              'binding 65536 is refused by the named over-16-bit check'),
+            # #698 图形半边：存储缓冲的 UBO 来源撤掉 / 错映射，graphics_image_layout_test 的 UBOA / UBOP 用例必红
+            ('build-uboa-slot-unmapped', 'shader', '        e->src_kind = NVN_RB_UBOA;', '        e->src_kind = NVN_RB_SBUFP;',
+             'UBO slot/offset storage maps to NVN_RB_UBOA'),
+            ('build-ubop-slot-unmapped', 'shader', '        e->src_kind = NVN_RB_UBOP;', '        e->src_kind = NVN_RB_SBUFP;',
+             'uboPtr storage maps to NVN_RB_UBOP'),
         ]
         for name, which, old, new, expected in cases:
             text = parse_text if which == 'parse' else shader_text

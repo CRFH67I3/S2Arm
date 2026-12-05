@@ -1130,6 +1130,11 @@ static uint8_t g_sb_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 // 常量缓冲的 GPU 待写回镜像：同存储缓冲，开通道之前解析好，发绑定只消费结果（见 rp_draw 的准备阶段）。
 static nvn_gpu_buf g_ub_buf[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static uint64_t g_ub_off[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 static uint8_t g_ub_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+// 本笔绘制在开通道之前解析好的图形阶段 UBOA 存储缓冲（[阶段][布局项]）：同存储缓冲，发绑定只消费结果
+static nvn_gpu_buf g_uboa_buf[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static uint64_t g_uboa_off[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+static uint64_t g_uboa_len[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+static uint8_t g_uboa_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+static const char *g_uboa_why[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 enum cbuf_source { CBUF_STAGED, CBUF_MIRROR, CBUF_UNPREPARED, CBUF_UNBINDABLE };
 
 // A completion may land the write between draw preparation and binding. Both
@@ -1499,6 +1504,7 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
         nvn_gpu_binding *o = &b[n]; memset(o, 0, sizeof *o); o->ent = (uint16_t)i; o->cls = e->cls;
         nvn_gpu_slice sl;
         if (keep && !(patch_ubo && e->src_kind == NVN_RB_CBUF) && e->src_kind != NVN_RB_SBUFP && e->src_kind != NVN_RB_UBOA &&
+            e->src_kind != NVN_RB_UBOP &&
             e->src_kind != NVN_RB_TEX && e->src_kind != NVN_RB_TEXU && e->src_kind != NVN_RB_IMG && e->src_kind != NVN_RB_TBUF) { *o = g_lb[pi].b[n]; n++; continue; }
         switch (e->src_kind) {
             case NVN_RB_SBUFP: case NVN_RB_UBOP: {   // 存储缓冲：取地址、绑池镜像里的那一段；可写的登记一次 GPU 写（完成后回写游戏内存）。两种来源只差在哪张表给地址：
@@ -1543,24 +1549,24 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
                     else rp_post_gpu_write(sb->addr, bytes); }
                 o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = wl; break; }
             case NVN_RB_UBOA: {   // 计算存储缓冲来自「用户 UBO 槽 r 内 src_off 处的 8 字节 guest 裸指针」（map 3，NVK_STORAGE_UBO_ADDRESS）：
-                // 计算派发在写登记之前已取好指针。只有后续 GPU 命令可依赖 PRE / MAIN 镜像同步。
-                uint64_t target;
-                if (uboa) target = uboa[i];
-                else {
-                    const char *why = uboa_snapshot(e, st, &target);
-                    if (why) return skip(why, rec);
+                // 图形阶段：开通道之前已解析（见 rp_draw 准备阶段），这里不解析、不再同步池页；计算派发走 uboa 快照。
+                if (uboa) {
+                    const uint64_t target = uboa[i];
+                    nvn_gpu_buf gb; uint64_t go;
+                    const uint8_t *pmem = NULL; uint64_t psz = 0;
+                    if (!rp_pool_find(target, 1, &pmem, &psz)) return skip("storage_buffer_outside_pools", rec);
+                    uint64_t extent = psz - (target - (uint64_t)(uintptr_t)pmem);
+                    { nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);   // 本函数作用域里没有外层 caps：这里自己取一次
+                      if (cp.max_ssbo_range && extent > cp.max_ssbo_range) extent = cp.max_ssbo_range; }
+                    if (!extent) return skip("storage_buffer_indirect_empty", rec);
+                    if (!rp_buf_resolve(c, target, extent, &gb, &go)) return skip("storage_buffer_unresolved", rec);
+                    const uint32_t al = caps_cached()->min_ssbo_align;
+                    if (al > 1 && (go & (al - 1))) return skip("storage_buffer_offset_unaligned", rec);
+                    o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = extent; break;
                 }
-                nvn_gpu_buf gb; uint64_t go;
-                const uint8_t *pmem = NULL; uint64_t psz = 0;
-                if (!rp_pool_find(target, 1, &pmem, &psz)) return skip("storage_buffer_outside_pools", rec);
-                uint64_t extent = psz - (target - (uint64_t)(uintptr_t)pmem);
-                { nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);   // 本函数作用域里没有外层 caps：这里自己取一次
-                  if (cp.max_ssbo_range && extent > cp.max_ssbo_range) extent = cp.max_ssbo_range; }
-                if (!extent) return skip("storage_buffer_indirect_empty", rec);
-                if (!rp_buf_resolve(c, target, extent, &gb, &go)) return skip("storage_buffer_unresolved", rec);
-                const uint32_t al = caps_cached()->min_ssbo_align;
-                if (al > 1 && (go & (al - 1))) return skip("storage_buffer_offset_unaligned", rec);
-                o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = extent; break; }
+                if (st >= RP_PROG_STAGES || i >= RP_PROG_ENT_MAX || !g_uboa_ok[st][i])
+                    return skip(g_uboa_why[st][i] ? g_uboa_why[st][i] : "storage_buffer_unresolved", rec);
+                o->u.b.buf = g_uboa_buf[st][i]; o->u.b.off = g_uboa_off[st][i]; o->u.b.len = g_uboa_len[st][i]; break; }
             case NVN_RB_SUPPORT: {
                 uint32_t flags = (rp_depth_zero() ? 0u : 1u) | 2u;   // 位 0：深度 −1..1；位 1：base vertex / instance 取内建（后端基线要求 shaderDrawParameters）
                 // 这块内容只取决于长度与这两位：同一次提交的同一段里填过一份就接着用（每笔每阶段新建一份 2.6 KB 是回放里的固定开销）
@@ -2261,6 +2267,29 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         if (!rp_buf_gpu_pending(ub->addr, len)) continue;   // 没有 GPU 待写回：照旧暂存，不需要镜像
         nvn_gpu_buf mb; uint64_t mo;
         if (rp_buf_resolve(c, ub->addr, len, &mb, &mo)) { g_ub_buf[st][i] = mb; g_ub_off[st][i] = mo; g_ub_ok[st][i] = 1; }
+    }
+    // UBOA 存储缓冲（storage_kind 2：UBO 槽内 8 字节裸指针）同理：发绑定时才解析，同一次提交里第二次同步池页会录成传输
+    // （rp_xfer_cmd 结束通道）→ 这一笔后面的绑定与绘制落在通道外，后端置首错「bind 在通道外（非计算管线）」→
+    // 整段提交失败、时间线进失败终态（真机 2026-12-05 TotK：arena_alloc_failed rc=-1006 → present_failed → 画面冻结）。
+    // 这里在开通道之前解析好，发绑定只消费结果。
+    memset(g_uboa_ok, 0, sizeof g_uboa_ok);
+    for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st] && i < RP_PROG_ENT_MAX; i++) {
+        const nvn_gpu_layout_ent *e = &rp_prog_ent(g_prog, st)[i];
+        if (e->src_kind != NVN_RB_UBOA) continue;
+        uint64_t target;
+        const char *why = uboa_snapshot(e, st, &target);
+        if (why) { g_uboa_why[st][i] = why; continue; }
+        const uint8_t *pmem = NULL; uint64_t psz = 0;
+        if (!rp_pool_find(target, 1, &pmem, &psz)) { g_uboa_why[st][i] = "storage_buffer_outside_pools"; continue; }
+        uint64_t extent = psz - (target - (uint64_t)(uintptr_t)pmem);
+        const nvn_gpu_caps *cp = caps_cached();
+        if (cp->max_ssbo_range && extent > cp->max_ssbo_range) extent = cp->max_ssbo_range;
+        if (!extent) { g_uboa_why[st][i] = "storage_buffer_indirect_empty"; continue; }
+        nvn_gpu_buf gb; uint64_t go;
+        if (!rp_buf_resolve(c, target, extent, &gb, &go)) { g_uboa_why[st][i] = "storage_buffer_unresolved"; continue; }
+        const uint32_t al = cp->min_ssbo_align;
+        if (al > 1 && (go & (al - 1))) { g_uboa_why[st][i] = "storage_buffer_offset_unaligned"; continue; }
+        g_uboa_buf[st][i] = gb; g_uboa_off[st][i] = go; g_uboa_len[st][i] = extent; g_uboa_ok[st][i] = 1;
     }
     nvn_gpu_draw_args a; memset(&a, 0, sizeof a);
     uint64_t indirect_bytes = 0, index_bytes = 0;
