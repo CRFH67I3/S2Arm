@@ -67,7 +67,7 @@ public sealed partial class EnvironmentWindow
         intro.Children.Add(Spacer(34));
         intro.Children.Add(BigTitle(T("welcome.win.title")));
         intro.Children.Add(Spacer(20));
-        intro.Children.Add(Lead(T("welcome.win.lead.export")));
+        intro.Children.Add(Lead(KeepTogether(T("welcome.win.lead.export"))));
         intro.Children.Add(Spacer(14));
         intro.Children.Add(new TextBlock { Text = T("welcome.soon"), FontSize = 14, FontWeight = FontWeight.SemiBold,
             Foreground = Accent, Opacity = 0.75, TextWrapping = TextWrapping.Wrap });
@@ -306,6 +306,22 @@ public sealed partial class EnvironmentWindow
         Text = text, FontSize = 40, FontWeight = FontWeight.Bold, Foreground = Ink,
         TextWrapping = TextWrapping.Wrap, LineHeight = 48
     };
+
+    /// <summary>长介绍句里的设备名窄窗时不拆到两行（同 Mac WelcomeView.keepTogether，两端同一张词表）：词里的空格换成不断行空格，
+    /// 相邻两个非 ASCII 字之间插 U+2060（WORD JOINER，零宽、不画）——中日文本来逐字可断，「安卓手机」会断成「安卓 / 手机」</summary>
+    public static readonly string[] DeviceTerms = ["iPhone / iPad", "安卓手机", "安卓手機", "Android スマホ", "Android phones", "Android phone",
+        "téléphones Android", "téléphone Android", "teléfonos Android", "teléfono Android"];
+    public static string KeepTogether(string text) => DeviceTerms.Aggregate(text, (output, term) =>
+    {
+        var glued = new System.Text.StringBuilder();
+        foreach (var c in term)
+        {
+            if (c == ' ') { glued.Append('\u00A0'); continue; }
+            if (glued.Length > 0 && glued[^1] is var last && last != '\u00A0' && last > 0x7F && c > 0x7F) glued.Append('\u2060');
+            glued.Append(c);
+        }
+        return output.Replace(term, glued.ToString(), StringComparison.Ordinal);
+    });
 
     private static TextBlock Lead(string text) => new()
     {

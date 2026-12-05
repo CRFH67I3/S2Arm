@@ -33,6 +33,33 @@ extension S2ArmLauncherModel {
         return blocked
     }
 
+    /// 总控台里的安卓手机：adb 认出的（任何状态都算，没允许调试的也列出来）；安卓出包关着（S2A_ANDROID_EXPORT=0）不算
+    var consoleAndroidPhones: [[String: Any]] { androidEnabled ? androidPhones : [] }
+    /// 总控台出不出：有 iPhone 总览（作业 phoneOverview 回了）或 adb 认出了安卓手机，任一就出——只有安卓手机的玩家也看得到自己的手机
+    var consoleShown: Bool { phoneOverview != nil || !consoleAndroidPhones.isEmpty }
+    /// 没有 iPhone、只有安卓手机：总控台整页给安卓（不出「连上 iPhone 开始」那张介绍卡当主页）
+    var consoleAndroidOnly: Bool { consolePhone == nil && !consoleAndroidPhones.isEmpty }
+    /// 总控台这台安卓手机：选了推到哪台就是哪台 > 只连着一台可用的 > 列表第一台
+    var consoleAndroidPhone: [String: Any]? {
+        let phones = consoleAndroidPhones
+        if let serial = androidPhone, let row = phones.first(where: { $0["serial"] as? String == serial }) { return row }
+        return phones.first
+    }
+    static func androidPhoneName(_ row: [String: Any]) -> String {
+        (row["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? row["serial"] as? String ?? ""
+    }
+    /// 安卓手机上装着的一款（androidDevices 请求带 games: true 时每台的 games 一项）：名字、出包版本、和游戏库是否一致（库目录 android.update 为空 = 一致；没给 = nil）
+    struct AndroidInstalledGame: Equatable { let gameId: String; let name: String; let packedBy: String; let matchesLibrary: Bool? }
+    /// 这台安卓手机上装了哪些游戏。作业层没回 games（旧作业层不认 games 开关）→ nil，界面写一句「暂时看不到」，不猜、不拿出包记录充数
+    static func androidInstalled(_ row: [String: Any]?) -> [AndroidInstalledGame]? {
+        guard let list = row?["games"] as? [[String: Any]] else { return nil }
+        return list.compactMap { g in
+            guard let id = g["gameId"] as? String, !id.isEmpty else { return nil }
+            return AndroidInstalledGame(gameId: id.uppercased(), name: g["name"] as? String ?? "", packedBy: g["packedBy"] as? String ?? "",
+                                        matchesLibrary: g["matchesLibrary"] as? Bool)
+        }
+    }
+
     /// 出好装到哪台：玩家选的 > 只连着一台可用的就是它 > nil（只出 APK，不装）。"" = 玩家选了「不装」
     var androidPhone: String? {
         if let pick = androidPhoneChoice { return pick.isEmpty ? nil : pick }

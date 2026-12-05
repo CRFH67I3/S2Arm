@@ -258,8 +258,10 @@ public final class S2ArmEngineProvider: EngineProvider {
 
     /// 打 iPhone 包的目标设备探测（targetDevice 作业）：connected / models / osChoices；quick 只给静态机型表、不读设备。
     /// 已连接的安卓手机（androidDevices 作业，adb devices -l）→ {enabled, adb, devices: [{serial, state, model}]}；enabled = 安卓出包开没开。
-    public func androidDevices() async throws -> [String: Any] {
-        try await client.perform("androidDevices").result
+    /// 安卓出包开没开 + adb 列出的手机（pack/jobs/android_export.devices_job）。games: true = 每台再列手机上装了哪些游戏
+    ///   （devices[].games = [{gameId, name, packedBy, matchesLibrary}]，另有 appInstalled / appVersion）；认不得这个开关的旧作业层不回 games
+    public func androidDevices(games: Bool = true) async throws -> [String: Any] {
+        try await client.perform("androidDevices", extra: games ? ["games": true] : [:]).result
     }
 
     public func targetDevices(quick: Bool = false) async throws -> [String: Any] {

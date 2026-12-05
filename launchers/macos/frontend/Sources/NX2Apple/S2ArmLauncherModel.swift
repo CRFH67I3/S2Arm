@@ -704,6 +704,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                     // 0.6.0（开关后面）：启动器打开时快速比对「建议更新」、读一次总控台（都只读，秒回）。之后只在出包 / 手机作业做完时再读（finish），
                     //   不跟着每次重读游戏库起：出包过程中会重读好几次，每次多起两个作业进程是浪费（ExportStreamTests）
                     self.refreshUpdateHints(); self.refreshPhoneOverview()
+                    self.loadAndroidPhones()   // adb 认出的安卓手机：总控台有 iPhone 或安卓手机任一就出（只有安卓手机的玩家也要看得到）
                 }
                 if self.selectedID == nil || !games.contains(where: { $0.id == self.selectedID }) { self.selectedID = games.first?.id }
             case .failure(let error):

@@ -162,6 +162,10 @@ public sealed partial class EnvironmentWindow
     private bool androidEnabled = true;   // 同后端缺省开；只有 androidDevices 明说 enabled = false 才关（探测失败不算关：出两个文件用不到 adb）
     private bool androidProbed;
     private List<(string Serial, string State, string Model)> androidPhones = [];
+    /// <summary>安卓手机上装着的一款（androidDevices 请求带 games: true 时每台的 games 一项）：名字、出包版本、和游戏库是否一致（库目录 android.update 为空 = 一致；没给 = null）</summary>
+    public sealed record AndroidInstalledGame(string GameId, string Name, string PackedBy, bool? MatchesLibrary);
+    /// <summary>每台安卓手机上装了哪些游戏（序列号 → 列表）：作业层回了 games 才有这台；没有 = 不知道（旧作业层不认 games 开关），总控台写「暂时看不到」，不猜</summary>
+    private Dictionary<string, List<AndroidInstalledGame>> androidInstalled = new();
     private string? androidPhoneChoice;   // null = 只连着一台可用的就装它；"" = 不装、只出 APK
     // 存放位置（游戏库结构 v3）：locations 作业读回的各位置、为哪款读的、出包页选中的文件夹（"" = 还没定，不传，后端按这款现在的位置）
     private StorageLocations? locations;
@@ -471,7 +475,7 @@ public sealed partial class EnvironmentWindow
         if (customizeError.Length > 0) title.Children.Add(new TextBlock { Text = customizeError, FontSize = 13, Foreground = Brush.Parse("#E55"), TextWrapping = TextWrapping.Wrap });
         title.Children.Add(Muted(game.Version.Length == 0 ? T("export.version_unknown") : T("library.version") + " · " + game.Version, 14));
         if (game.Missing.Count > 0)
-            title.Children.Add(Muted(T("library.requirements") + " · " + string.Join(" / ", game.Missing)));
+            title.Children.Add(Muted(T("library.requirements") + " · " + string.Join(" / ", game.Missing.Select(B))));   // 同游戏库卡片：作业层原句按界面语言翻
         Grid.SetColumn(title, 1); header.Children.Add(title);
         return header;
     }
@@ -761,22 +765,38 @@ public sealed partial class EnvironmentWindow
         if (connectedFolder is null || libraryId is null) return;
         try
         {
-            var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "androidDevices", null, CancellationToken.None);
+            var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "androidDevices", null, CancellationToken.None,
+                fields: new Dictionary<string, object?> { ["games"] = true });   // 每台再列装了哪些游戏（新作业层；旧的不认、不回 games）
             // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示没连手机、可点刷新重试）；只有明说 enabled = false 才关
-            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); if (page is "build" or "batch" or "exportgame" or "library") Render(); return; }
+            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); androidInstalled = new(); if (page is "build" or "batch" or "exportgame" or "library") Render(); return; }
             var res = job.Report.Result;
             androidEnabled = !(res.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False);
-            var phones = new List<(string, string, string)>();
-            if (res.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
-                foreach (var d in list.EnumerateArray())
-                    if (d.TryGetProperty("serial", out var serial) && serial.GetString() is { Length: > 0 } sn)
-                        phones.Add((sn, d.TryGetProperty("state", out var st) ? st.GetString() ?? "" : "", d.TryGetProperty("model", out var m) ? m.GetString() ?? "" : ""));
-            androidPhones = phones;
+            var (phones, installed) = ParseAndroidDevices(res);
+            androidPhones = phones; androidInstalled = installed;
             if (androidPhoneChoice is { Length: > 0 } pick && !phones.Any(p => p.Item1 == pick)) androidPhoneChoice = null;
         }
         catch (Exception error) when (error is LibraryProtocolException or IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.ComponentModel.Win32Exception or KeyNotFoundException) { androidPhones = new(); }
+            InvalidOperationException or System.ComponentModel.Win32Exception or KeyNotFoundException) { androidPhones = new(); androidInstalled = new(); }
         if (page is "build" or "batch" or "exportgame" or "library") Render();
+    }
+
+    /// <summary>androidDevices 结果 → 手机列表 + 每台装了哪些游戏（只有回了 games 的那台才进表）</summary>
+    public static (List<(string Serial, string State, string Model)> Phones, Dictionary<string, List<AndroidInstalledGame>> Installed) ParseAndroidDevices(JsonElement res)
+    {
+        static string S(JsonElement o, string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        var phones = new List<(string, string, string)>();
+        var installed = new Dictionary<string, List<AndroidInstalledGame>>();
+        if (res.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var d in list.EnumerateArray())
+            {
+                if (d.ValueKind != JsonValueKind.Object || S(d, "serial") is not { Length: > 0 } sn) continue;
+                phones.Add((sn, S(d, "state"), S(d, "model")));
+                if (d.TryGetProperty("games", out var gs) && gs.ValueKind == JsonValueKind.Array)
+                    installed[sn] = gs.EnumerateArray().Where(g => g.ValueKind == JsonValueKind.Object && S(g, "gameId").Length > 0)
+                        .Select(g => new AndroidInstalledGame(S(g, "gameId").ToUpperInvariant(), S(g, "name"), S(g, "packedBy"),
+                            g.TryGetProperty("matchesLibrary", out var m) && m.ValueKind is JsonValueKind.True or JsonValueKind.False ? m.GetBoolean() : null)).ToList();
+            }
+        return (phones, installed);
     }
 
     /// <summary>出好推到哪台（可选）：玩家选的 &gt; 只连着一台可用的就是它 &gt; null（只出两个文件）</summary>
@@ -857,7 +877,7 @@ public sealed partial class EnvironmentWindow
     private string? ExportBlocker(LibraryGame game) => ExportBlockerKind(game) switch
     {
         "platform" => T("export.block.no_platform"),
-        "files" => T("library.requirements") + " · " + string.Join(" / ", game.Missing),
+        "files" => T("library.requirements") + " · " + string.Join(" / ", game.Missing.Select(B)),
         "keys" => T("export.block.keys"),
         "busy" => T("export.block.busy"),
         "queued" => T("export.queue.waiting").Replace("{0}", packGame?.Name ?? ""),

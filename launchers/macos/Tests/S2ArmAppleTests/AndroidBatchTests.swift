@@ -135,4 +135,106 @@ import XCTest
         XCTAssertFalse(none.welcomeEnvironmentReady, "还没查到任何项：不算准备好")
         XCTAssertEqual(BackendText.launcherText("welcome.tool.appleBuildOnly", language: "zh-Hans").hasPrefix("出 iPhone / iPad / Mac 包时需要"), true)
     }
+
+    /// 总控台有 iPhone 或安卓手机任一就出（只有安卓手机的玩家也看得到自己的手机）：启动时就问 adb；没有 iPhone 时整页给安卓；
+    ///   问 adb 时带 games: true；这台安卓手机上装了哪些游戏，旧作业层没回 games → nil（界面写「暂时看不到」），回了照读名字 / 出包版本 / 一致与否。
+    ///   负对照：启动不问 adb → 等不到手机；consoleShown 退回只看 phoneOverview → 没回总览时不出；androidInstalled 不读 games → 回了也是 nil；
+    ///   请求不带 games → 「带 games: true」红
+    func testConsoleAndroidOnly() async throws {
+        let runner = AndroidShotRunner()
+        runner.games = [AndroidEntryShotTests.game("0100AAAA00000000", "Alpha Probe Game"), AndroidEntryShotTests.game("0100BBBB00000000", "Beta Probe Game")]
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-console"), runner: runner))
+        model.refresh()
+        for _ in 0..<300 where model.games.count != 2 || model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.androidPhones.first?["serial"] as? String, "R5CT00PROBE", "启动时就问过 adb（没点进出包页）")
+        XCTAssertNil(model.phoneOverview, "夹具：phoneOverview 没回（结果里没有 phones）")
+        XCTAssertTrue(model.consoleShown, "只有安卓手机：总控台照出")
+        XCTAssertTrue(model.consoleAndroidOnly, "没有 iPhone：整页给安卓")
+        XCTAssertEqual(model.consoleAndroidPhone?["serial"] as? String, "R5CT00PROBE")
+        XCTAssertEqual(runner.androidRequests.first?["games"] as? Bool, true, "问 adb 时带 games: true（要每台装了哪些游戏）")
+        XCTAssertNil(S2ArmLauncherModel.androidInstalled(model.consoleAndroidPhone), "旧作业层没回 games：不知道，不编")
+        model.selectedID = S2ArmLauncherModel.consoleID; model.consoleSelection = ["0100AAAA00000000"]
+        try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only", width: 1280, height: 1000)
+        model.phoneOverview = PhoneOverview(phones: [])
+        XCTAssertTrue(model.consoleShown && model.consoleAndroidOnly, "总览回了空表（从没连过 iPhone）：同样整页给安卓")
+        // 新作业层（androidDevices 带 games: true）的样子：每台 appInstalled / appVersion / games[{gameId, name, packedBy, matchesLibrary}]
+        model.androidPhones = [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe", "appInstalled": true, "appVersion": "0.7.2",
+                                "games": [["gameId": "0100bbbb00000000", "name": "Beta Probe Game", "packedBy": "0.7.2", "matchesLibrary": true],
+                                          ["gameId": "0100AAAA00000000", "name": "Alpha Probe Game", "packedBy": "0.7.1", "matchesLibrary": false]]]]
+        XCTAssertEqual(S2ArmLauncherModel.androidInstalled(model.consoleAndroidPhone), [
+            .init(gameId: "0100BBBB00000000", name: "Beta Probe Game", packedBy: "0.7.2", matchesLibrary: true),
+            .init(gameId: "0100AAAA00000000", name: "Alpha Probe Game", packedBy: "0.7.1", matchesLibrary: false)], "作业层回了：照读（游戏号大写、名字、出包版本、一致与否）")
+        try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only_installed", width: 1280, height: 1000)
+        model.androidEnabled = false; model.phoneOverview = nil
+        XCTAssertFalse(model.consoleShown, "安卓出包关着、也没有 iPhone 总览：不出")
+    }
+
+    /// 作业层缺件原句（library.requirement_errors，catalog 的 missing 原样不动）：出包阻断原因按界面语言翻。
+    ///   en / es / fr 不混中文；ja / zh-Hant 不出简中原句。负对照：Localizable.json 里删掉「找不到游戏文件「{0}」…」那条原句 → 五种语言都红（叠加语言缺句回落英文，也就不会只红一种）
+    func testMissingReasonsTranslated() {
+        let game = GameSummary(catalog: ["id": "0100AAAA00000000", "name": "Alpha", "missing": [
+            "缺游戏本体：只放了更新或 DLC，把本体的 NSP / XCI 也放进来",
+            "找不到游戏文件「Alpha.nsp」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏"]])!
+        let text = S2ArmLauncherModel.requirementsText(game)
+        for lang in ["en", "es", "fr", "ja", "zh-Hant"] {
+            let shown = BackendText.translate(text, language: lang)   // 出包页 reason(.game) = loc.backend = 这一步 + LauncherCopy.note
+            if ["en", "es", "fr"].contains(lang) {
+                XCTAssertNil(shown.range(of: #"\p{Han}"#, options: .regularExpression), "\(lang)：\(shown)")
+            } else {
+                XCTAssertFalse(shown.contains("缺游戏本体") || shown.contains("找不到游戏文件") || shown.contains("这款还缺文件"), "\(lang)：\(shown)")
+            }
+            XCTAssertTrue(shown.contains("Alpha.nsp"), "\(lang)：文件名留着：\(shown)")
+        }
+    }
+
+    /// 窄窗欢迎页长介绍句：设备名（安卓手机 / iPhone / iPad / Android スマホ …）不拆到两行。同字体同字号（Manrope 16，中日文回落系统字体）
+    ///   在 200–560 宽逐 4 点排一遍（TextKit），断行点不落在设备名里。负对照：keepTogether 原样返回 → zh-Hans 宽 208 扫到「安卓手机」拆开（扫到第一处即停）
+    func testWelcomeLeadKeepsDeviceNames() throws {
+        // 界面字体 Manrope 在测试进程里不一定注册了：断行看的是字符类（中日文逐字可断、空格处可断），字宽差别由逐 4 点扫宽覆盖
+        let font = NSFont(name: "Manrope-Regular", size: 16) ?? NSFont.systemFont(ofSize: 16)
+        for lang in ["zh-Hans", "en", "es", "fr", "ja", "zh-Hant"] {
+            let lead = WelcomeView.keepTogether(BackendText.launcherText("welcome.lead", language: lang)) as NSString
+            let terms = WelcomeView.deviceTerms.map(WelcomeView.keepTogether) + ["iPhone", "iPad", "Android"]
+            let ranges = terms.flatMap { term -> [NSRange] in
+                var out: [NSRange] = [], from = 0
+                while from < lead.length {
+                    let r = lead.range(of: term, range: NSRange(location: from, length: lead.length - from))
+                    if r.location == NSNotFound { break }
+                    out.append(r); from = r.location + 1
+                }
+                return out
+            }
+            XCTAssertFalse(ranges.isEmpty, "\(lang)：介绍句里一个设备名都没有")
+            for width in stride(from: 200.0, through: 560.0, by: 4.0) {
+                let storage = NSTextStorage(string: lead as String, attributes: [.font: font])
+                let layout = NSLayoutManager(); storage.addLayoutManager(layout)
+                let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude)); container.lineFragmentPadding = 0
+                layout.addTextContainer(container); layout.ensureLayout(for: container)
+                var breaks: [Int] = []
+                layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) { _, _, _, glyphs, _ in
+                    let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                    if chars.location > 0 { breaks.append(chars.location) }
+                }
+                for r in ranges where breaks.contains(where: { $0 > r.location && $0 < NSMaxRange(r) }) {
+                    XCTFail("\(lang) 宽 \(Int(width))：「\(lead.substring(with: r))」被拆开"); return
+                }
+            }
+        }
+    }
+
+    /// 窄窗（最小宽 800）欢迎页六语出图：长介绍句里的设备名不拆
+    func testWelcomeNarrowShots() async throws {
+        for lang in ["zh", "en", "es", "fr", "ja", "zh-Hant"] {
+            do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = lang; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
+            let runner = AndroidShotRunner()
+            let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+                privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-welcome-narrow"), runner: runner))
+            model.runAlert = { _ in .alertFirstButtonReturn }
+            model.refresh()
+            for _ in 0..<300 where !model.libraryLoaded { try? await Task.sleep(for: .milliseconds(10)) }
+            try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_welcome_narrow_" + lang, width: 800, height: 760)
+        }
+        do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a.removeValue(forKey: "appLanguage"); d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
+    }
 }

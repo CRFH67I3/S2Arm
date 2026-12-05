@@ -25,6 +25,7 @@ public sealed partial class EnvironmentWindow
         updateHintsFor = libraryId;
         _ = RefreshUpdateHintsAsync();
         _ = RefreshPhoneOverviewAsync();   // 总控台（PhoneConsole.cs）：只读设备记录，秒回；选中首位卡时再探 USB
+        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }   // adb 认出的安卓手机：总控台有 iPhone 或安卓手机任一就出
     }
 
     /// <summary>出包 / 手机作业（出包、装机、删除、装回、更新 S2Arm）做完：game.json 的产物记录和设备记录才会变，

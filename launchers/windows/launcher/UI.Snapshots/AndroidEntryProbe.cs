@@ -33,13 +33,13 @@ static class AndroidEntryProbe
         var fresh = Game("0100AAAA00000000", "Alpha Probe Game", false);
         var ready = Game("0100BBBB00000000", "Beta Probe Game", true);
         int fails = 0, total = 0;
-        void Case(string name, Action<EnvironmentWindow> body)
+        void Case(string name, Action<EnvironmentWindow> body, double width = 1280)
         {
             total++;
             Exception? error = null;
             DispatcherUnhandledExceptionEventHandler trap = (_, e) => { error ??= e.Exception; e.Handled = true; };
             Dispatcher.UIThread.UnhandledException += trap;
-            var w = new EnvironmentWindow { Width = 1280, Height = 900 };
+            var w = new EnvironmentWindow { Width = width, Height = 900 };
             try
             {
                 w.Show(); Dispatcher.UIThread.RunJobs();
@@ -171,6 +171,8 @@ static class AndroidEntryProbe
             var sel = (HashSet<string>)Get(w, "consoleSelection")!; sel.Clear(); sel.Add(fresh.Id); sel.Add(ready.Id);
             Render(w);
             if (!Ids(w).Contains("console.android.push")) throw new InvalidOperationException("总控台没有安卓一区");
+            if (!Ids(w).Contains("console.android.installedUnknown") || !Texts(w).Contains(T(w, "console.android.installedUnknown")))
+                throw new InvalidOperationException("作业层没给这台安卓手机装了哪些游戏，却没写「暂时看不到」");
             Shot(w, "console_android");
             // 不排空调度队列就读：第一款的出包作业（夹具没有引擎，很快失败）收尾前看排队
             (Buttons(w).First(b => Id(b) == "console.android.push")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -226,6 +228,117 @@ static class AndroidEntryProbe
                 if (leaks.Count > 0) throw new InvalidOperationException("界面混中文：" + string.Join(" | ", leaks));
             });
         }
+
+        // 只有安卓手机（作业 phoneOverview 回空表 / 没回）：首行「S2Arm」照出，整页给安卓：页顶这台安卓手机、自带游戏勾选、已装游戏看不到写一句
+        //   负对照：ConsoleShown 退回只看 phoneOverview → 没回时首行没了；ConsolePanel 不分安卓 → 只有「连上 iPhone 开始」介绍卡
+        foreach (var overview in new[] { "{\"phones\":[]}", null })
+            Case($"总控台·只有安卓手机（phoneOverview {(overview is null ? "没回" : "空表")}）：首行出现、整页给安卓", w =>
+            {
+                Set(w, "phoneOverview", overview is null ? null : PhoneOverview.Parse(JsonDocument.Parse(overview).RootElement));
+                Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+                Set(w, "selectedGame", "s2arm.console"); Set(w, "page", "library");
+                var sel = (HashSet<string>)Get(w, "consoleSelection")!; sel.Clear(); sel.Add(fresh.Id);
+                Render(w);
+                var ids = Ids(w);
+                var problems = new List<string>();
+                if (!ids.Contains("card.s2arm.console")) problems.Add("游戏库首行没有「S2Arm」");
+                if (!ids.Contains("console.android.panel")) problems.Add("总控台没有整页给安卓");
+                if (ids.Contains("console.intro")) problems.Add("还是「连上 iPhone 开始」介绍卡当主页");
+                if (!Texts(w).Contains(T(w, "console.status.android").Replace("{0}", "Pixel Probe"))) problems.Add("首行没写连着的安卓手机");
+                if (!ids.Contains("console.android.installedUnknown")) problems.Add("没写「装了哪些游戏暂时看不到」");
+                foreach (var g in new[] { fresh, ready }) if (!ids.Contains("console.android.game." + g.Id)) problems.Add(g.Name + " 没有勾选行");
+                if (Buttons(w).FirstOrDefault(b => Id(b) == "console.android.push") is not { IsEnabled: true } push || Text(push) != T(w, "console.android.push").Replace("{0}", "1"))
+                    problems.Add("「推所选到这台安卓手机（1 款）」不对");
+                if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+                Shot(w, overview is null ? "console_android_only_nooverview" : "console_android_only");
+            });
+
+        // androidDevices 带 games: true 的两种回法：旧作业层（不认开关、没有 games）→ 这台不进表、写「暂时看不到」；
+        //   新作业层（每台 appInstalled / appVersion / games[{gameId, name, packedBy, matchesLibrary}]）→ 列名字、出包版本、和游戏库一不一致
+        //   负对照：ParseAndroidDevices 不读 games → 新作业层也写「暂时看不到」
+        foreach (var (shape, json) in new[] {
+            ("旧作业层", """{"enabled":true,"devices":[{"serial":"R5CT00PROBE","state":"device","model":"Pixel Probe"}]}"""),
+            ("新作业层", """{"enabled":true,"devices":[{"serial":"R5CT00PROBE","state":"device","model":"Pixel Probe","appInstalled":true,"appVersion":"0.7.2","games":[""" +
+              """{"gameId":"0100bbbb00000000","name":"Beta Probe Game","packedBy":"0.7.2","matchesLibrary":true},""" +
+              """{"gameId":"0100AAAA00000000","name":"Alpha Probe Game","packedBy":"0.7.1","matchesLibrary":false}]}]}""") })
+            Case($"总控台·安卓手机上装了哪些游戏（{shape}）", w =>
+            {
+                var (phones, installed) = EnvironmentWindow.ParseAndroidDevices(JsonDocument.Parse(json).RootElement);
+                Set(w, "phoneOverview", PhoneOverview.Parse(JsonDocument.Parse("{\"phones\":[]}").RootElement));
+                Set(w, "androidPhones", phones); Set(w, "androidInstalled", installed);
+                Set(w, "selectedGame", "s2arm.console"); Set(w, "page", "library"); Render(w);
+                var ids = Ids(w);
+                if (shape == "旧作业层")
+                {
+                    if (installed.Count != 0 || !ids.Contains("console.android.installedUnknown")) throw new InvalidOperationException("旧作业层没回 games，却没写「暂时看不到」");
+                    return;
+                }
+                string Row(string id) => string.Join(" | ", w.GetVisualDescendants().OfType<StackPanel>().Where(r => Id(r) == "console.android.installed." + id)
+                    .SelectMany(r => r.Children.OfType<TextBlock>()).Select(t => t.Text));
+                var problems = new List<string>();
+                if (ids.Contains("console.android.installedUnknown")) problems.Add("回了 games 还写「暂时看不到」");
+                if (!Texts(w).Contains(T(w, "console.android.installedTitle"))) problems.Add("没有「这台安卓手机上的游戏」标题");
+                var beta = Row(ready.Id); var alpha = Row(fresh.Id);
+                if (beta != string.Join(" | ", "Beta Probe Game", T(w, "console.android.packedBy").Replace("{0}", "0.7.2"), T(w, "console.android.matches"))) problems.Add("一致那款：" + beta);
+                if (alpha != string.Join(" | ", "Alpha Probe Game", T(w, "console.android.packedBy").Replace("{0}", "0.7.1"), T(w, "console.android.differs"))) problems.Add("不一致那款：" + alpha);
+                if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+                Shot(w, "console_android_only_installed");
+            });
+
+        // 作业层缺件原句（library.requirement_errors）：游戏库卡片、出包页标题下、出包阻断原因三处按界面语言翻；作业层的 missing 字段不动
+        //   负对照：三处去掉 .Select(B) → en / es / fr 混中文、ja / zh-Hant 出简中原句
+        var reasons = new[] { "缺游戏本体：只放了更新或 DLC，把本体的 NSP / XCI 也放进来", "找不到游戏文件「Alpha.nsp」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏" };
+        foreach (var lang in new[] { "en", "es", "fr", "ja", "zh-Hant" })
+            Case($"缺件原因按界面语言翻·{lang}", w =>
+            {
+                Set(w, "language", lang);
+                var missing = fresh with { Missing = reasons };
+                Set(w, "catalog", new LibraryCatalog([missing, ready], true, "密钥已就绪"));
+                var han = new System.Text.RegularExpressions.Regex(@"\p{IsCJKUnifiedIdeographs}");
+                List<string> Leaks() => Texts(w).Where(t => lang is "en" or "es" or "fr" ? han.IsMatch(t) : t.Contains("缺游戏本体") || t.Contains("找不到游戏文件")).ToList();
+                var problems = new List<string>();
+                Set(w, "selectedGame", fresh.Id); Set(w, "page", "library"); Render(w);
+                var want = T(w, "library.requirements") + " · ";
+                if (!Texts(w).Any(t => t.StartsWith(want))) problems.Add("游戏库卡片没写缺件");
+                problems.AddRange(Leaks().Select(t => "游戏库：" + t));
+                Shot(w, "library_missing_" + lang);
+                w.GetType().GetMethod("OpenBuild", F)!.Invoke(w, []); Dispatcher.UIThread.RunJobs(); Render(w);
+                if ((string)Get(w, "page")! != "build") problems.Add("没进出包页");
+                if (Texts(w).Count(t => t.StartsWith(want)) < 2) problems.Add("出包页标题下 + 阻断原因没有两处缺件");
+                problems.AddRange(Leaks().Select(t => "出包页：" + t));
+                Shot(w, "build_missing_" + lang);
+                if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+            });
+
+        // 窄窗（最小宽 760）欢迎页长介绍句：设备名（安卓手机 / iPhone / iPad …）不拆到两行。实排一次 + 同字体同字号在 160–440 宽逐 4 像素扫
+        //   负对照：KeepTogether 原样返回 → zh-Hans / zh-Hant / ja 扫到「安卓 | 手机」类断行
+        foreach (var lang in new[] { "zh-Hans", "en", "es", "fr", "ja", "zh-Hant" })
+            Case($"窄窗欢迎页介绍句不拆设备名·{lang}", w =>
+            {
+                Set(w, "language", lang);
+                Set(w, "report", EnvironmentReport.Parse("{\"schema\":1,\"ready\":true,\"checks\":[{\"id\":\"host\",\"name\":\"Windows 64位\",\"status\":\"ok\",\"ok\":true,\"message\":\"就绪\",\"code\":null,\"action\":null}]}", 0));
+                Set(w, "catalog", null); Set(w, "page", "library"); Render(w);
+                var lead = EnvironmentWindow.KeepTogether(T(w, "welcome.win.lead.export"));
+                var block = w.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(b => b.Text == lead) ?? throw new InvalidOperationException("找不到介绍句（没过 KeepTogether？）");
+                var terms = EnvironmentWindow.DeviceTerms.Select(EnvironmentWindow.KeepTogether).Concat(["iPhone", "iPad", "Android"]).Where(lead.Contains).ToList();
+                if (terms.Count == 0) throw new InvalidOperationException("介绍句里一个设备名都没有：" + lead);
+                string? Split(Avalonia.Media.TextFormatting.TextLayout layout)
+                {
+                    var breaks = layout.TextLines.Skip(1).Select(l => l.FirstTextSourceIndex).ToList();
+                    foreach (var term in terms)
+                        for (var at = lead.IndexOf(term, StringComparison.Ordinal); at >= 0; at = lead.IndexOf(term, at + 1, StringComparison.Ordinal))
+                            if (breaks.Any(b => b > at && b < at + term.Length)) return term.Replace("\u2060", "").Replace('\u00A0', ' ');
+                    return null;
+                }
+                if (Split(block.TextLayout) is { } shown) throw new InvalidOperationException($"窄窗实排把「{shown}」拆开了");
+                var face = new Avalonia.Media.Typeface(block.FontFamily, block.FontStyle, block.FontWeight);
+                for (var width = 160.0; width <= 440; width += 4)
+                {
+                    var layout = new Avalonia.Media.TextFormatting.TextLayout(lead, face, block.FontSize, block.Foreground, textWrapping: Avalonia.Media.TextWrapping.Wrap, maxWidth: width, lineHeight: block.LineHeight);
+                    if (Split(layout) is { } word) throw new InvalidOperationException($"宽 {width} 时「{word}」被拆开");
+                }
+                Shot(w, "welcome_narrow_" + lang);
+            }, width: 760);
 
         Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");
         return fails == 0 ? 0 : 1;
