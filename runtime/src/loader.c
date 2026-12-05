@@ -1338,6 +1338,9 @@ void load_modules_from_source(const struct s2a_loader_source *source, const char
     // 补丁优先（widen.c ws_yield）：读面没有模块目录，装模块前按这张表判好本款开没开社区满屏补丁（装宽屏点时就读屏幕宽）；没有这张表 = 没开
     void s2a_cpatch_ws_source(const void *, size_t);
     s2a_cpatch_ws_source(cpatch_rc == ENOENT ? NULL : cpatch.bytes, cpatch_rc == ENOENT ? 0 : cpatch.length);
+    // 运行模式（同苹果 host_main.c）：开着只改主机档渲染宽高的社区宽屏补丁 → 主机模式；要在宽屏装表（下面装模块）、服务层、档位梯子读 S2A_DOCKED 之前。
+    //   服务层的起局档位由安卓 runtime.c 装完模块后按同一结论改成主机
+    { int s2a_cpatch_ws_source_needs_docked(void); int s2a_cpatch_docked_follow(int needs); s2a_cpatch_docked_follow(s2a_cpatch_ws_source_needs_docked()); }
     create_keys();
     if (plat_tsd_init()) die("TSD 初始化失败");
     for (int i = 0; i < n; i++) {

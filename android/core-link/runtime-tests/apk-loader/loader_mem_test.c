@@ -190,6 +190,7 @@ int main(int argc,char **argv) {
         const char *verified="0100000000000F00\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tt\tandroid\t2026-12-04\t单测\n";
         save(dir,"widen_verified","tsv",verified,strlen(verified));
         if (!strcmp(mode,"wsp-off")) setenv("S2A_CPATCH_ON","none",1); else unsetenv("S2A_CPATCH_ON");   // 没选过 = 开（同苹果）；none = 全关
+        unsetenv("S2A_DOCKED");   // 起局前没给档位（缺省掌机）
     }
     if (!strcmp(mode,"nro")) {   // NRO 子模块：nro0 定义 main 起局没解析的 needed（main 照 missing 场景，sdk 不提供它）
         module(dir,"nro/nro0",1,"valid");
@@ -221,8 +222,11 @@ int main(int argc,char **argv) {
         //   补丁全关（wsp-off）→ 位不开、上屏画幅 0、我方满屏按安卓验证标记放开（屏幕宽 = 真屏 2376）
         int off=!strcmp(mode,"wsp-off"); double s2a_cpatch_present_aspect(void); int s2a_screen_w(void);
         uint64_t slot=((uint64_t *)(g_mod[0].base+g_mod[0].key_page_off))[2046]; double pa=s2a_cpatch_present_aspect(); int sw=s2a_screen_w();
-        printf("%s: slot=%#llx present_aspect=%.4f screen_w=%d expected %s\n",mode,(unsigned long long)slot,pa,sw,off?"0/0.0000/2376":"0x8/2.3333/1920");
-        assert(off ? (slot==0 && pa==0 && sw==2376) : (slot==8 && fabs(pa-2.3333)<1e-4 && sw==1920));
+        const char *dk=getenv("S2A_DOCKED");   // 21:9 定画幅变体只改主机档渲染宽高（同苹果 s2a_cpatch_ws_needs_docked 口径）→ 装模块前切主机档；全关不切
+        int s2a_cpatch_ws_source_needs_docked(void); int nd=s2a_cpatch_ws_source_needs_docked();
+        printf("%s: slot=%#llx present_aspect=%.4f screen_w=%d needs_docked=%d S2A_DOCKED=%s expected %s\n",mode,(unsigned long long)slot,pa,sw,nd,dk?dk:"未设",
+               off?"0/0.0000/2376/0/未设":"0x8/2.3333/1920/1/1");
+        assert(off ? (slot==0 && pa==0 && sw==2376 && nd==0 && !dk) : (slot==8 && fabs(pa-2.3333)<1e-4 && sw==1920 && nd==1 && dk && !strcmp(dk,"1")));
     }
     for(int i=0;i<asset_count;i++) if (strncmp(assets[i].filename,"nro/",4)) assert(assets[i].reads==1 && assets[i].releases==1 && !assets[i].bytes);
     assert(!strcmp(s2a_main_build_id(),""));

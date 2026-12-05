@@ -104,7 +104,8 @@ def main():
         elif name in passing:
             assert "PASS actual memory-only loader" in log
             if name == "wsp":
-                assert "wsp: slot=0x8 present_aspect=2.3333 screen_w=1920 expected 0x8/2.3333/1920" in log, log
+                assert "wsp: slot=0x8 present_aspect=2.3333 screen_w=1920 needs_docked=1 S2A_DOCKED=1 expected 0x8/2.3333/1920/1/1" in log, log
+                assert "运行模式：开着社区宽屏补丁，按主机模式跑（补丁只改主机档渲染宽高；原 S2A_DOCKED=未设）" in log, log
         else:
             assert "FATAL" in log, (name, "must reject at actual production admission")
     # 运行时现场改写三例（同一缓存根依次跑：新做 → 新进程命中缓存 → 缓存坏了删掉重做）；缓存根在 --out 里、每次重建
@@ -129,7 +130,7 @@ def main():
     corrupt = (out / "nro-rt-corrupt.log").read_text()
     assert "整份删掉重做" in corrupt and "缓存未命中，改写" in corrupt, "nro-rt-corrupt：先报坏了删掉，再现场改写"
     # 负对照（期望值按语义手写）：NRO 路径改回修前的三种样子，nro 用例必须红（assert 中止 = -6）；
-    #   社区满屏补丁在读面上的三处接线（装载喂真屏画幅、装模块前交补丁表、宽屏门读面判补丁优先）各撤一处，wsp 用例必须红
+    #   社区满屏补丁在读面上的四处接线（装载喂真屏画幅、装模块前交补丁表、装模块前跟补丁切主机档、宽屏门读面判补丁优先）各撤一处，wsp 用例必须红
     print("【负对照开始】", flush=True)
     mutants = [
         ("nro-no-reset", ROOT / "android/native/module.c",
@@ -143,6 +144,8 @@ def main():
          "        if (!(A > 0)) A = s2a_android_screen_aspect();\n", "\n", "wsp"),
         ("wsp-source-unwired", ROOT / "runtime/src/loader.c",
          "    s2a_cpatch_ws_source(cpatch_rc == ENOENT ? NULL : cpatch.bytes, cpatch_rc == ENOENT ? 0 : cpatch.length);\n", "\n", "wsp"),
+        ("wsp-docked-unwired", ROOT / "runtime/src/loader.c",
+         "s2a_cpatch_docked_follow(s2a_cpatch_ws_source_needs_docked()); }\n", "(void)s2a_cpatch_docked_follow; (void)s2a_cpatch_ws_source_needs_docked; }\n", "wsp"),
         ("wsp-yield-unwired", ROOT / "runtime/src/widen.c",
          "    if (g_android_source) { y = s2a_cpatch_ws_source_enabled(); if (y < 0) return 0; } else\n", "\n", "wsp"),
     ]

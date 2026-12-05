@@ -583,6 +583,18 @@ int s2a_cpatch_ws_enabled(const char *dir) { return ws_scan(dir, 0); }
 int s2a_cpatch_ws_needs_docked(const char *dir) { return ws_scan(dir, 1); }
 // APK 读面起局（安卓 / 鸿蒙）没有表目录：答装模块前按读面里同一张表扫好的结论（s2a_cpatch_ws_source）；本局还没交过读面的表回 -1（不知道）
 int s2a_cpatch_ws_source_enabled(void) { return g_src_ws; }
+int s2a_cpatch_ws_source_needs_docked(void) { return g_src_ws < 0 ? -1 : g_src_ws_docked; }   // 同 s2a_cpatch_ws_needs_docked 口径（同一个 ws_scan_file），读面那张表的结论
+// 运行模式跟社区宽屏补丁（11-13 实机：宽屏补丁是给模拟器写的、只改主机档渲染宽高；掌机档下渲染目标按掌机 1280×720 分配、视口却按补丁的主机宽高算，
+//   每遍只画进左上一块，整局画面放大错位）：needs = 本款开着只改主机档的满屏补丁（苹果按模块目录 s2a_cpatch_ws_needs_docked、安卓按读面 s2a_cpatch_ws_source_needs_docked），
+//   S2A_DOCKED 不是 1 时切成 1。要在档位梯子、服务层、宽屏装表读 S2A_DOCKED 之前调（苹果 host_main.c、安卓 loader.c 装模块前）。切了回 1
+int s2a_cpatch_docked_follow(int needs) {
+    const char *dk = getenv("S2A_DOCKED");
+    if (needs != 1 || (dk && !strcmp(dk, "1"))) return 0;
+    char was[16]; snprintf(was, sizeof was, "%s", dk ? dk : "未设");
+    if (setenv("S2A_DOCKED", "1", 1)) die("运行模式：设置 S2A_DOCKED 失败");
+    LOG("运行模式：开着社区宽屏补丁，按主机模式跑（补丁只改主机档渲染宽高；原 S2A_DOCKED=%s）", was);
+    return 1;
+}
 static void ws_scan_file(FILE *f, int *any_out, int *docked_out);
 // loader.c load_modules_from_source 读到 cpatch.tsv 后、装第一个模块前调（没有这张表的包交 NULL）：屏幕宽在装模块时就读，补丁优先要先判好
 void s2a_cpatch_ws_source(const void *bytes, size_t length) {
