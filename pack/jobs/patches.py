@@ -254,11 +254,14 @@ def fetch(c, game, exefs, target="mac"):
     return dirs
 
 
+MOBILE = ("ios", "android")   # 手机包：社区补丁按 iPhone 口径过滤（index_dirs）
+
+
 def index_dirs(c, game, exefs, target="mac"):
     """统一包这一款的条目 → 交 S2A_CPATCH_DIRS 的索引目录列表（每类一个：fps / widescreen / gfx）；什么都没取到 = []。
     c 只用 private（缓存根）与 r（启动器资源目录，取随包快照；没有 = 只用云端）：维护方出包机道（pack/orch/oneclick_win.py --patches）不带作业层也能调。
-    target = "ios" 时画面类（gfx）只带降负载的（条目 dir = load，tools/patch_index.py gfx_dir：关后处理 / 降阴影 / ≤720p 等；11-16 维护者拍板，
-    取代 11-13「画面补丁 iOS 不进包」）。提画质与认不出的照旧不带：多是主机模式分辨率（1080p / 4K 底座），手机上用不着、可能被系统杀。
+    target = "ios" / "android"（手机包，MOBILE）时画面类（gfx）只带降负载的（条目 dir = load，tools/patch_index.py gfx_dir：关后处理 / 降阴影 / ≤720p 等；11-16 维护者拍板，
+    取代 11-13「画面补丁 iOS 不进包」；安卓与 iOS 同口径）。提画质与认不出的照旧不带：多是主机模式分辨率（1080p / 4K 底座），手机上用不着、可能被系统杀。
     和满屏补丁改同一处时满屏优先（pack/cpatch.py plan 排序：画面类最后占位，落选的在结果页写「和别的补丁改同一处」）"""
     gid = game["id"].upper()
     cache = Path(c.private) / "community-cache"
@@ -267,7 +270,7 @@ def index_dirs(c, game, exefs, target="mac"):
     rows = [x for x in items_for(c, gid, bids.get("main", ""), src) if x[0].get("kind") != "cheat"] if bids else []   # 金手指走 pack/jobs/cheats.py
     rows = [x for x in rows if x[0].get("kind") != "pso"]   # 统一包里旧的管线种子条目不用：种子只认 g/<程序号>.pso.tsv.gz（pso_text）
     pso_write(cache / "games" / gid / "pso", pso_text(c, gid, src))
-    if target == "ios":
+    if target in MOBILE:
         rows = [x for x in rows if (x[0].get("cat") if x[0].get("cat") in FIELDS else "other") != "other"
                 and (x[0].get("cat") != "gfx" or x[0].get("dir") == "load")]   # iPhone 不打其它类；画面类只打降负载的
     out = {}
@@ -352,7 +355,7 @@ def packed(c, gid):
 
 
 def prepare(c, game, extraction, env, target="mac"):
-    """出包作业在解包之后、改写之前调（build.prepare：Mac / ipa.build：target="ios"）：金手指与补丁都按真构建号查库，结果交改写阶段的环境变量。
+    """出包作业在解包之后、改写之前调（build.prepare：Mac / ipa.build：target="ios" / 安卓 pack/targets/android/adapter.build：target="android"）：金手指与补丁都按真构建号查库，结果交改写阶段的环境变量。
     出包页「S 级优化（Beta）」取消勾选（请求 sgrade = false，v0.4.0 维护者：缺省勾上、玩家可取消）= 这次出包不带社区补丁与金手指（原生方案）：
     不查库、改写阶段整体不编（S2A_CPATCH=none，pack/stage_rewrite.sh 也不再从本机补丁库目录兜底）；管线种子不是社区补丁，照带"""
     off = (getattr(c, "r", None) or {}).get("sgrade") is False

@@ -238,30 +238,29 @@ class MakePackRewriterTest(unittest.TestCase):
         path = Path(wrapper + '.cpatch.jsonl')
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def test_community_patches_stay_out_unless_enabled(self):
-        # #48 D2：玩家包缺省不带上游补丁字节（S2A_COMMUNITY_PATCHES 没设）——有索引也不打、不进包；环境里漏进来的补丁行不交给改写器
+    def test_community_patches_stay_out_without_index_or_when_off(self):
+        # 同苹果改写阶段（pack/orch/stages.py community_selection）：没有补丁索引（出包作业没给 S2A_CPATCH_DIRS）不打；出包页取消 S 级优化（S2A_CPATCH=none）有索引也不打；
+        #   环境里漏进来的补丁行不交给改写器
         index, _ = self.community('good', 'data')
         stray = self.directory / 'stray-rows.tsv'
         stray.write_text('p\tmain\t104\td65f03c0\t52800040\t0\n')
         wrapper = self.wrapper('cpatch')
-        out, _ = self.make(S2A_REWRITER_C=wrapper, S2A_CPATCH_DIRS=index, S2A_CPATCH_TSV=str(stray))
+        out, _ = self.make(S2A_REWRITER_C=wrapper, S2A_CPATCH_TSV=str(stray))
         self.assertEqual({m: t for m, t, _ in self.cpatch_calls(wrapper)}, {'main': None, 'sdk': None})
         self.assertFalse((out / 'modules/cpatch.tsv').exists())
         self.assertFalse((out / 'cpatch.tsv').exists())
-        _, result = self.make(out=self.directory / 'package-none', S2A_REWRITER_C=wrapper, S2A_CPATCH_DIRS=index,
-                              S2A_COMMUNITY_PATCHES='1', S2A_CPATCH='none')
+        _, result = self.make(out=self.directory / 'package-none', S2A_REWRITER_C=wrapper, S2A_CPATCH_DIRS=index, S2A_CPATCH='none')
         self.assertFalse((self.directory / 'package-none' / 'modules/cpatch.tsv').exists())
 
     def test_community_patches_reach_rewriter_and_package(self):
-        # #48 D2：S2A_COMMUNITY_PATCHES=1 时按安卓改写器出表（同 pack/stage_rewrite.sh 的 plan → 带补丁行改写 → prune 循环）：
+        # #48 D2：有补丁索引就按安卓改写器出表（同 pack/stage_rewrite.sh 的 plan → 带补丁行改写 → prune 循环；玩家包同口径，不要额外开关）：
         #   bad 那份让改写器记了 cpatch 缺口 → 剔掉、重出表，good 与 data 进包；进包的装载器表与最后一轮交给改写器的补丁行是同一次 plan 出的
         index, uid = self.community('good', 'bad', 'data')
         plain, _ = self.make(out=self.directory / 'package-plain')
         stray = self.directory / 'stray-rows.tsv'
         stray.write_text('# 环境里的另一份\n')
         wrapper = self.wrapper('cpatch')
-        out, result = self.make(S2A_REWRITER_C=wrapper, S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1',
-                                S2A_CPATCH=uid['good'], S2A_CPATCH_TSV=str(stray))
+        out, result = self.make(S2A_REWRITER_C=wrapper, S2A_CPATCH_DIRS=index, S2A_CPATCH=uid['good'], S2A_CPATCH_TSV=str(stray))
         calls = self.cpatch_calls(wrapper)
         self.assertEqual([t for _, t, _ in calls[:2]], [None, None], '第一轮不带补丁行（plan 预筛要不带补丁时的改写点）')
         rounds = [rows for _, t, rows in calls[2:] if t]
@@ -282,7 +281,7 @@ class MakePackRewriterTest(unittest.TestCase):
         # 带补丁行的那份全被剔了、只剩数据补丁：终稿模块必须是不带补丁行的改写（上一轮的双路字与缺口不能留在包里）
         index, uid = self.community('bad', 'data')
         plain, _ = self.make(out=self.directory / 'package-plain')
-        out, _ = self.make(S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1')
+        out, _ = self.make(S2A_CPATCH_DIRS=index)
         self.assertEqual([line.split('\t')[0] for line in (out / 'modules/cpatch.tsv').read_text().splitlines()[1:]], [uid['data']])
         for name in ('main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv'):
             self.assertEqual((out / 'modules' / name).read_bytes(), (plain / 'modules' / name).read_bytes(), name)
@@ -290,7 +289,7 @@ class MakePackRewriterTest(unittest.TestCase):
     def test_cheat_sources_ship_with_the_plan(self):
         # 随包金手指原文（第二片，#528）：同一次 cpatch.py plan 写在产物根的 cheat-src.<原文件名> 进 modules/，另写名单 cheat-src.list
         #   （安卓读面不能列目录：runtime/src/cpatch.c s2a_cheats_seed_source 按名单读；名单和原文随 modules/ 进包签名索引，读面按索引验签）。
-        #   门槛这片不碰（维护方另出一支对齐苹果）：S2A_COMMUNITY_PATCHES=1 时 plan 才跑，没设的玩家包照旧不带
+        #   门槛已对齐苹果（make_pack.community_patches 同 stages.community_selection）：有补丁索引、S2A_CPATCH 不是 none 就跑 plan，玩家包同样带
         index, _ = self.community('data')
         build = (self.root / 'exefs/main').read_bytes()[0x40:0x50].hex().upper()[:16]
         cheats = self.directory / 'cheats'; cheats.mkdir()
@@ -298,7 +297,7 @@ class MakePackRewriterTest(unittest.TestCase):
         (cheats / f'{build}.txt').write_bytes(mine)                                  # 版本对得上：随包
         (cheats / 'my cheats.txt').write_bytes(f'[x BID={build}]\n'.encode() + mine)   # 对得上但名字带空格：读面不认，不进包
         (cheats / 'FEDCBA9876543210.txt').write_bytes(mine)                          # 别的版本：plan 不收
-        out, result = self.make(S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1', S2A_CHEATS_DIRS=str(cheats))
+        out, result = self.make(S2A_CPATCH_DIRS=index, S2A_CHEATS_DIRS=str(cheats))
         modules = out / 'modules'
         self.assertEqual(sorted(p.name for p in modules.glob('cheat-src.*')), sorted(['cheat-src.list', f'cheat-src.{build}.txt']))
         self.assertEqual((modules / f'cheat-src.{build}.txt').read_bytes(), mine)
@@ -309,13 +308,11 @@ class MakePackRewriterTest(unittest.TestCase):
         index_rows = (out / 'index.tsv').read_text(encoding='utf-8')
         self.assertIn('modules/cheat-src.list', index_rows)          # 进包签名索引：读面按它验签
         self.assertIn(f'modules/cheat-src.{build}.txt', index_rows)
-        plain, _ = self.make(out=self.directory / 'package-player', S2A_CPATCH_DIRS=index, S2A_CHEATS_DIRS=str(cheats))
-        self.assertEqual(list((plain / 'modules').glob('cheat-src.*')), [], '没设 S2A_COMMUNITY_PATCHES：门槛照旧，不带')
         # 原文只在 plan 跑的时候带：要有补丁索引、S2A_CPATCH 不是 none（make_pack.community_patches 同苹果 stages.community_selection）
-        off, _ = self.make(out=self.directory / 'package-cpatch-none', S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1', S2A_CPATCH='none',
+        off, _ = self.make(out=self.directory / 'package-cpatch-none', S2A_CPATCH_DIRS=index, S2A_CPATCH='none',
                            S2A_CHEATS_DIRS=str(cheats))
         self.assertEqual(list((off / 'modules').glob('cheat-src.*')), [], 'S2A_CPATCH=none：plan 不跑，不带')
-        bare, _ = self.make(out=self.directory / 'package-no-index', S2A_COMMUNITY_PATCHES='1', S2A_CHEATS_DIRS=str(cheats))
+        bare, _ = self.make(out=self.directory / 'package-no-index', S2A_CHEATS_DIRS=str(cheats))
         self.assertEqual(list((bare / 'modules').glob('cheat-src.*')), [], '没有补丁索引：plan 不跑，不带')
 
     def test_selector_and_execution_failures_preserve_previous_output(self):

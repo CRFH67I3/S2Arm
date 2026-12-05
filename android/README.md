@@ -26,10 +26,14 @@ validation for each final build and device.
 
 This README records the implemented bring-up and its verification scope.
 
-Android community patches follow the same policy as Apple: only internal packs
-built with `S2A_COMMUNITY_PATCHES=1` carry `modules/cpatch.tsv`; without
-`S2A_CPATCH_ON` each patch uses the table's default, `S2A_CPATCH_ON=<ids>` enables
-only those ids and `none` disables all.
+Android community patches follow the same policy as Apple: the export job calls
+`patches.prepare` (target `android`, same mobile filter as iOS) and every patch
+found for the build enters `modules/cpatch.tsv` unless the S-grade option is
+unchecked (`S2A_CPATCH=none`); without `S2A_CPATCH_ON` each patch uses the
+table's default, `S2A_CPATCH_ON=<ids>` enables only those ids and `none`
+disables all. The runtime feeds the real screen aspect to the patch module at
+load, decides "patch first" from the same table read through the APK source,
+and the presenter stretches the picture to the patch's aspect.
 
 The game library's More panel shows "Community patches…" when the selected
 game's pack carries `cpatch.tsv` (#528 item 13). The page lists the patches

@@ -142,9 +142,10 @@ def android_widen_enabled(exefs):
 
 def community_patches(exefs):
     """本款的社区补丁（#48 D2）：(索引目录, 缺省开的编号) 或 None（不打）。打不打、缺省开哪些与苹果改写阶段同一份判断
-    （pack/orch/stages.py community_selection：S2A_COMMUNITY_PATCHES=1 才打，10-30 维护者：玩家包缺省不带上游补丁字节）"""
-    if os.environ.get('S2A_COMMUNITY_PATCHES', '0') != '1':
-        return None   # 玩家包：不读索引、不看 exefs 身份，与原先逐字节相同
+    （pack/orch/stages.py community_selection：有索引目录（出包作业 patches.prepare 按 S 级优化勾选给 S2A_CPATCH_DIRS）且 S2A_CPATCH 不是 none 就打；
+    11-12 维护者：查到的全部进包，10-30 的 S2A_COMMUNITY_PATCHES=1 门槛作废，苹果早已撤，安卓同口径）"""
+    if not os.environ.get('S2A_CPATCH_DIRS') or os.environ.get('S2A_CPATCH') == 'none':
+        return None   # 没有补丁索引 / 出包页取消了 S 级优化：不读 exefs 身份，与原先逐字节相同
     try:
         raw = (Path(exefs) / 'main').read_bytes()[:0x60]
         npdm = (Path(exefs) / 'main.npdm').read_bytes()
