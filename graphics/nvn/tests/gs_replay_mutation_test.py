@@ -13,8 +13,8 @@ source = (ROOT/'graphics/nvn/replay/rp_draw.c').read_text()
 mutations = [
     ('gs-dirty', 'int args_dirty = rp_args_dirty[0] || rp_args_dirty[1] || rp_args_dirty[2] || rp_args_dirty[3] || rp_args_dirty[4];',
      'int args_dirty = rp_args_dirty[0] || rp_args_dirty[1] || rp_args_dirty[3] || rp_args_dirty[4];', 'g_resolves == 2'),
-    ('gs-fs-bind', 'st == 5 ? NVN_GPU_SH_CS : (nvn_gpu_stage)st',
-     'st == 5 ? NVN_GPU_SH_CS : st == 2 ? NVN_GPU_SH_FS : (nvn_gpu_stage)st', 'g_bind_calls[NVN_GPU_SH_GS] == 2'),
+    ('gs-fs-bind', 'st == 5 || g_bind_vac ? NVN_GPU_SH_CS : (nvn_gpu_stage)st',
+     'st == 5 || g_bind_vac ? NVN_GPU_SH_CS : st == 2 ? NVN_GPU_SH_FS : (nvn_gpu_stage)st', 'g_bind_calls[NVN_GPU_SH_GS] == 2'),
     ('gs-pipeline', 'for (int st = 0; st < RP_PROG_STAGES; st++) pd.st[st].sh = g_prog->sh[st];',
      'for (int st = 0; st < 2; st++) pd.st[st].sh = g_prog->sh[st];', 'g_last_pdesc.st[NVN_GPU_SH_GS].sh'),
     ('gs-bind-omitted', 'for (int st = 0; st < RP_PROG_STAGES; st++) if (!bind_stage',

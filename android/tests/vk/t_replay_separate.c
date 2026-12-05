@@ -5,10 +5,13 @@
 #include "rp_shader.h"
 #include "rp_state.h"
 #include "rp_res.h"
+#include "replay_draw_only_fixture.h"
 #include "rp_exec.h"
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
 static p_set_rt target; static tex_t target_tex; static nvn_gpu_view target_view;
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 int g_s2a_logfd = 2; int s2a_nvn_rast_flip;
 uint64_t rp_cpu_write_gen;
 uint64_t nvn_ga2ca(uint64_t a) { return a; }
@@ -18,6 +21,7 @@ static struct rp_prog prog;
 static nvn_gpu_view sample_view;
 static nvn_gpu_samp sample_sampler, decoy_sampler;
 static uint64_t generation = 1, segment;
+int rp_shader_resolve_compute(const struct rp_prog **out) { *out = NULL; return -1; }
 int rp_shader_resolve(const struct rp_shader_req *q, const struct rp_prog **out) { (void)q; *out = &prog; return 0; }
 int rp_depth_zero(void) { return 0; }
 int rp_origin_lower_left(void) { return 0; }

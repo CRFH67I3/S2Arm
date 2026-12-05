@@ -14,6 +14,10 @@ int rp_tex_ensure_storage(const tex_t *t, nvn_gpu_cmd c);
 int rp_tex_ensure_view_format(const tex_t *t, const view_t *v, nvn_gpu_cmd c, int pass_closed);
 uint64_t rp_tex_afbc_generation(void);
 int rp_tex_afbc_take(uint64_t counts[4]);
+// 回放窗口：开着的时候别的线程销毁贴图 / 池，后端贴图延到收尾再放，rp_tex_resolve 返回的句柄到那时为止可用。
+// 一次提交的回放由 rp_exec.c 开关；窗口外要录后端命令的（ReadTexels）自己开关，须持提交锁。
+void rp_tex_hold_begin(void);
+void rp_tex_hold_end(void);
 void rp_res_xfer_aborted(uint64_t sub);
 void rp_res_byte_upload_failed(void);
 // 宿主整段读贴图存储的入口：整段在它的内存池里 → t->mem；伸出池子（真机：存储偏移 -1）→ 副本，池内照拷、池外按 0，*part 交调用方 free。
@@ -26,6 +30,9 @@ nvn_gpu_view rp_view_by_id(int id, nvn_gpu_cmd c, tex_t *t_out);
 // 按着色器声明取兼容视图；dtt = NVN 目标 + 1，0 沿用原样。elem 表示句柄数组元素。
 // 返回视图由核心持有；调用方在 pin 窗口内取用并交给后端。t_out 同 rp_view_by_id（调用方持有的快照）。线程：[提交]。
 nvn_gpu_view rp_view_by_id_decl(int id, uint8_t dtt, uint8_t dcls, int elem, nvn_gpu_cmd c, tex_t *t_out);
+// 诊断：接下来在本线程取的贴图属于哪个阶段（NVN 阶段序：0 顶点、1 片元、2 几何、3 细分控制、4 细分求值、5 计算）的哪个贴图槽、该阶段着色器键（rp_S.skey）。
+//   只用于日志：「贴图类型不符」行带上它，才能对到是哪段着色器声明了别的维度。stage < 0 = 清掉（之后的行写「位置不明」）。不改任何取贴图的结果
+void rp_decl_where(int stage, int slot, const uint8_t key[8]);
 // 句柄在游戏常量缓冲里（NVN_RB_TEXU）：号没登记（越过池容量 / 负号 / 池里没登记）按 Ryujinx 的 null 贴图绑声明类型的零贴图，不跳整笔；
 // 其余同 rp_view_by_id_decl（elem = 0）。信息计数 rp_ubo_zero_count（换局清零）。
 nvn_gpu_view rp_view_by_ubo_handle_decl(int id, uint8_t dtt, uint8_t dcls, nvn_gpu_cmd c, tex_t *t_out);
@@ -105,6 +112,7 @@ nvn_gpu_view rp_view_for_plain(const tex_t *t, const view_t *v, nvn_gpu_cmd c);
 // 由调用方在开通道前用 rp_tex_take_zero 取走并把这个附件的载入方式改成清零（显卡做，CPU 不搬一整张零）。
 // 没被取走的待清零，下一次任何别的用途取它时照旧填零。
 nvn_gpu_view rp_view_for_attach(const tex_t *t, const view_t *v, nvn_gpu_cmd c);
+int rp_tex_state(const tex_t *t);       // 诊断（RM-24）：0 = 没序号、1 = 序号不在登记表里（已销毁 / 还没建）、2 = 在表里
 int rp_tex_take_zero(const tex_t *t);   // 1 = 这张图待清零，已取走：调用方必须让它在这个通道里整张清成零
 // 上屏用的默认视图：不经可淘汰的视图缓存（上屏线程与提交线程共用一份环会互相淘汰；
 // iOS 的 present 直接拿贴图对象，没有这层缓存）。调用方用完即 release，后端段按引用保活。
@@ -112,6 +120,12 @@ nvn_gpu_view rp_present_view(const tex_t *t);
 // 一段取视图的窗口：窗口内取到的缓存项不会被轮转淘汰（一笔通道要同时挂好几个附件，
 // 取第二个的时候不能把第一个已经从缓存里拿到、还没交给后端的视图放掉）。
 void rp_view_pin_begin(void);
+// 一笔的取视图 / 采样器整段沿用（rp_draw.c nvk_draw_same）：begin 之后照常取，end 记下能不能沿用；reuse 在钉住窗口里调
+struct rp_view_track { int ok, cpu, n; int slot[64]; uint64_t stamp, dnow, dmap, seg, lser; };
+void rp_view_track_begin(void); int rp_view_track_end(struct rp_view_track *out); int rp_view_track_reuse(const struct rp_view_track *t);
+// 跟踪窗口里有视图不经 rp_view_by_id_decl 取（采样预绑定 rp_sample_slot 直接复用上一笔的槽）：照取视图备忘命中那样报给跟踪，cpu = 这张是 CPU 内容。
+//   不报的话跟踪以为这一笔没取过视图，下一笔的沿用判定漏掉它的依赖（比对档种子 10：CPU 贴图换底后仍判「相同」，完整路径却重传了）
+void rp_view_track_note(int cpu);
 void rp_view_pin_end(void);
 // 标量采样的可选预绑定。开始时同时钉住视图并取代际，结束时只认证仍在登记表里的原视图。
 struct rp_sample_stamp {
@@ -122,6 +136,7 @@ struct rp_sample_slot {
     nvn_gpu_samp sampler;
     uint64_t serial;    // 0 = 未证明可以复用
     int tex_id, samp_id;
+    int cpu;            // 证明可复用时这张是 CPU 内容（rp_sample_pin_end 记）：复用时报给取视图跟踪，沿用判定照 CPU 内容核写代号 / 日志序号 / 映射 / 段
 };
 void rp_sample_pin_begin(struct rp_sample_stamp *stamp);
 int rp_sample_pin_end(const struct rp_sample_stamp *stamp, struct rp_sample_slot *const *slots, size_t count);

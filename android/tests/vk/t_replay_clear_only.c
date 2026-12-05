@@ -7,6 +7,7 @@
 #undef nvn_plat_flag
 #include "rp_exec.h"
 #include "rp_res.h"
+#include "replay_pre_cmd_fixture.h"
 #include "rp_state.h"
 #include "nvn_tex.h"
 

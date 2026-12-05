@@ -14,6 +14,7 @@
 #include "nvn_tex.h"
 #include "rp_exec.h"
 #include "rp_res.h"
+#include "replay_pre_cmd_fixture.h"
 #include <math.h>
 
 int rp_tm_on;

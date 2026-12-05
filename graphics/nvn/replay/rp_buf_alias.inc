@@ -14,8 +14,44 @@ static size_t alias_lower_bound(uint64_t addr) {
     }
     return lo;
 }
+// 别名表的无锁读（开关 nvk_alias_rcu，缺省关，每 4096 次重读，局内可切）：游戏用了虚拟映射后表一直非空，
+//   buf_address 每次（rp_buf_gpu_pending / resolve 每个缓冲）都锁 g_bmu 二分查找——鸿蒙剖析里这把锁约占回放线程 1.7%。
+//   写者（持 g_bmu，改映射时才有，很少）改完表就发布一份不可变副本；读者原子取指针、不加锁查。换下的副本留到会话收尾再放（读者可能还在用）。
+struct alias_snap { size_t n; struct buf_alias a[]; };
+static struct alias_snap *g_alias_pub;   // 最新副本（NULL = 没有，读者走锁）
+static struct alias_snap **g_alias_old; static size_t g_alias_nold, g_alias_cold;   // 换下的副本，g_bmu 下
+static int g_alias_rcu = -1; static unsigned g_alias_rcu_k;
+uint64_t rp_alias_rcu_hits;   // 无锁答出的次数（单测读）
+void rp_alias_rcu_test_reset(void) { g_alias_rcu = -1; }
+static void alias_pub(void) {   // 持 g_bmu：每次改完 aliases / alias_count 调
+    struct alias_snap *s = malloc(sizeof *s + alias_count * sizeof *aliases);
+    if (s) { s->n = alias_count; if (alias_count) memcpy(s->a, aliases, alias_count * sizeof *aliases); }
+    struct alias_snap *old = __atomic_exchange_n(&g_alias_pub, s, __ATOMIC_ACQ_REL);   // 分配失败发布 NULL：读者回落锁内
+    if (!old) return;
+    if (g_alias_nold == g_alias_cold) {
+        const size_t c = g_alias_cold ? g_alias_cold * 2 : 16; struct alias_snap **q = realloc(g_alias_old, c * sizeof *q);
+        if (!q) return;   // 记不下就不放（宁可漏一点内存，不放读者可能还在读的）
+        g_alias_old = q; g_alias_cold = c;
+    }
+    g_alias_old[g_alias_nold++] = old;
+}
+static void alias_pub_reset(void) {   // 持 g_bmu、会话收尾：没有读者了
+    free(__atomic_exchange_n(&g_alias_pub, (struct alias_snap *)NULL, __ATOMIC_ACQ_REL));
+    for (size_t i = 0; i < g_alias_nold; i++) free(g_alias_old[i]);
+    free(g_alias_old); g_alias_old = NULL; g_alias_nold = g_alias_cold = 0;
+}
 static uint64_t buf_address(uint64_t addr, uint64_t len) {
     if (!__atomic_load_n(&aliases_live, __ATOMIC_ACQUIRE)) return addr;
+    const unsigned k = __atomic_load_n(&g_alias_rcu_k, __ATOMIC_RELAXED); __atomic_store_n(&g_alias_rcu_k, k + 1, __ATOMIC_RELAXED);   // 只作抽样重读
+    if (g_alias_rcu < 0 || !(k & 4095)) g_alias_rcu = nvn_plat_flag("nvk_alias_rcu", 0) != 0;
+    const struct alias_snap *sn = g_alias_rcu ? __atomic_load_n(&g_alias_pub, __ATOMIC_ACQUIRE) : NULL;
+    if (sn) {
+        size_t lo = 0, hi = sn->n;
+        while (lo < hi) { const size_t mid = lo + (hi - lo) / 2; if (sn->a[mid].hi <= addr) lo = mid + 1; else hi = mid; }
+        if (lo < sn->n && sn->a[lo].lo <= addr && len <= sn->a[lo].hi - addr) addr = sn->a[lo].phys + (addr - sn->a[lo].lo);
+        __atomic_store_n(&rp_alias_rcu_hits, __atomic_load_n(&rp_alias_rcu_hits, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+        return addr;
+    }
     pthread_mutex_lock(&g_bmu);
     size_t i = alias_lower_bound(addr);
     if (i < alias_count && aliases[i].lo <= addr && len <= aliases[i].hi - addr)
@@ -25,6 +61,7 @@ static uint64_t buf_address(uint64_t addr, uint64_t len) {
 }
 static void alias_stale(struct shadow *s, struct mirror *m, uint64_t at, uint64_t len) {
     if (!m->synced) return;
+    ep_bump();
     const size_t ps = nvn_dirty_page_size();
     uint64_t p = (at - s->page0) / ps, q = (at + len - 1 - s->page0) / ps;
     if (p >= s->npages) return;
@@ -41,7 +78,7 @@ int rp_buf_alias_set(uint64_t at, uint64_t len, uint64_t phys) {
     const uint8_t *pool = NULL;
     if (!len || len > UINT64_MAX - at || len > UINT64_MAX - phys) return 0;
     if (phys && !rp_pool_find(phys, len, &pool, NULL)) return 0;
-    pthread_mutex_lock(&g_bmu);
+    pthread_mutex_lock(&g_bmu); ep_bump();
     const uint64_t end = at + len;
     size_t first = alias_lower_bound(at), last = first;
     struct buf_alias put[3];
@@ -81,6 +118,7 @@ int rp_buf_alias_set(uint64_t at, uint64_t len, uint64_t phys) {
         alias_dirty(&a, at, end);
     }
     __atomic_store_n(&aliases_live, alias_count != 0, __ATOMIC_RELEASE);
+    alias_pub();
     pthread_mutex_unlock(&g_bmu);
     return 1;
 }

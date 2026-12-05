@@ -24,12 +24,21 @@ native-test-nvn_replay:
 	timeout 30 $(BUILD)/tests/t_nvn_replay --sync-reuse
 	timeout 30 $(BUILD)/tests/t_nvn_replay --land-missing-write
 	timeout 30 $(BUILD)/tests/t_nvn_replay --ubo-dirty-split
+	timeout 30 $(BUILD)/tests/t_nvn_replay --bind-only
 	timeout 30 $(BUILD)/tests/t_nvn_replay --bindless-inc
 	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; rc=0; \
 	  S2A_TEST_WITHDRAW_BINDLESS_INC=1 timeout 30 $(BUILD)/tests/t_nvn_replay --bindless-inc > "$$out" 2>&1 || rc=$$?; \
 	  test "$$rc" -eq 1 && grep -qF 'unrelated=16 changed=16 repeat=0 expected=0/1/0' "$$out" && \
 	  grep -qF 'bindless RT wake changed=0 repeated=0 writes=0 expected=1/0/0' "$$out" || { cat "$$out"; exit 1; }; \
 	  echo '✓ 整池增量撤回：异池登记重写 16 槽，RT 首写未触发复核'
+	T_VIEW_MEMO=1 timeout 30 $(BUILD)/tests/t_nvn_replay --view-memo-tmp   # 取视图备忘不许记窗口内临时视图（视图表一组全钉住时建、窗口结束即放）
+	@n=$$(grep -c '负对照锚点：view-memo-tmp' $(NVN_REPLAY_DIR)/rp_res.c); if [ "$$n" != 1 ]; then echo "【红】 负对照锚点 view-memo-tmp 应恰 1 处，实为 $$n 处"; exit 1; fi; \
+	  perl -ne 'print unless /负对照锚点：view-memo-tmp/' $(NVN_REPLAY_DIR)/rp_res.c > $(BUILD)/tests/rp_res_neg_vmtmp.c
+	$(CC) $(CFLAGS) -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_nvn_replay_neg_vmtmp graphics/nvn/tests/t_nvn_replay.c graphics/nvn/tests/nvn_clear_view_unused.c $(filter-out $(NVN_REPLAY_DIR)/rp_res.c,$(NVN_REPLAY_CORE)) $(BUILD)/tests/rp_res_neg_vmtmp.c $(NVN_REPLAY_WEAK) -lm
+	@if T_VIEW_MEMO=1 timeout 30 $(BUILD)/tests/t_nvn_replay_neg_vmtmp --view-memo-tmp > $(BUILD)/tests/t_nvn_replay_neg_vmtmp.out 2>&1; then echo "【红】 负对照（撤掉临时视图置 g_res_volatile）没红"; cat $(BUILD)/tests/t_nvn_replay_neg_vmtmp.out; exit 1; \
+	  else grep -q 'stale=1' $(BUILD)/tests/t_nvn_replay_neg_vmtmp.out || { echo "【红】 负对照红了但不是 stale=1（场景没成立）"; cat $(BUILD)/tests/t_nvn_replay_neg_vmtmp.out; exit 1; }; echo "负对照：撤掉修法后 --view-memo-tmp 红（stale=1）"; fi
+	timeout 30 $(BUILD)/tests/t_nvn_replay --ds-none   # 开关 nvk_ds_none 开那一档（鸿蒙产品缺省）：清除开通道不吃绘制留下的「不用深度」意向
 	timeout 30 $(BUILD)/tests/t_nvn_replay --dirtylog-off docs/直连_Vulkan回放接线表.tsv   # 开关 nvk_buf_dirtylog 关那一档整套再跑一遍：逐页退回路径
 	@echo '✓ t_nvn_replay：回放核心状态继承 / 未接命令报名 / 一次提交一段 / 完成后回写 / 接线表与名字表一致 / 分层扫描'
 TEST_TARGETS += native-test-nvn_replay
@@ -45,6 +54,19 @@ native-test-nvn_res:
 	timeout 30 $(BUILD)/tests/t_nvn_res --dirtylog-off   # 开关 nvk_buf_dirtylog 关：贴图核对走整张逐页比（同修前）
 	@echo '✓ t_nvn_res：贴图内容按纪元只查一次（换段重查 / 写后重传 / WriteTexels 强制作废）/ 连续同参数绘制第二笔整组沿用 / 驱动段暂存按内容命中 / 换管线按布局立脏'
 TEST_TARGETS += native-test-nvn_res
+
+# native-test-nvn_rscale_vk（同步自 S2Harmony 的 native-test-nvn_rscale；本仓同名目标是 Metal 版 t_nvn_rscale.m，故改名）：内部分辨率（rp_rscale.h / rp_rscale.inc）。开关按进程只读一次，三种模式各跑一遍：
+#   关（逐字节同没有内部分辨率）/ 只报告（不换存储、不发缩放拷贝、候选与会退回各一行）/ 50%（同遍颜色深度一起缩、读回退回带内容、同遍退回全遍原尺寸）。
+.PHONY: native-test-nvn_rscale_vk
+native-test-nvn_rscale_vk:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_nvn_rscale_vk graphics/nvn/tests/t_nvn_rscale.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
+	timeout 30 $(BUILD)/tests/t_nvn_rscale_vk off
+	timeout 30 $(BUILD)/tests/t_nvn_rscale_vk report
+	timeout 30 $(BUILD)/tests/t_nvn_rscale_vk 50
+	@echo '✓ t_nvn_rscale_vk：关 / 只报告 / 50% 三档'
+TEST_TARGETS += native-test-nvn_rscale_vk
 
 # native-test-nvn_tm：分时读数抽样（绘制 / 开通道 / 贴图解析的逐步计时每 N 帧只完整计 1 帧，读数按计时过的帧数求每帧值；#1103）。
 # 与 t_nvn_replay 共用同一份替身（重命名它的 main 后 include）；Linux 上另用假时钟数取时钟次数、核对抽样与全量打出的读数逐字相同。

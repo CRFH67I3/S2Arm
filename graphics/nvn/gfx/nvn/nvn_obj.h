@@ -388,6 +388,9 @@ uint64_t rp_sync_pipelines_created(void);   // 新回放层后端：前台成功
 void nvn_be_create_stats(uint64_t *lib, uint64_t *pso);
 // CPU texture read: starting at level / layer0, written into dst with row / img byte strides
 void nvn_be_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img);
+// 本线程之后的 nvn_be_read_texels：线性存储、内容归 GPU 的贴图也走 GPU 拷出（on = 1）。只给诊断读回用（帧录读「只在 GPU 上的贴图」），
+//   游戏线程上的 ReadTexels 不开：照旧拒，正式游戏行为不变。同步自 S2Harmony（实现在 replay/rp_entry.c）
+void nvn_be_read_texels_linear_gpu(int on);
 // Descriptor pool registration (texture ID / sampler ID → object snapshot), program release
 void nvn_be_reg_tex(int id, const tex_t *t, const view_t *v);
 void nvn_be_unreg_tex_range(int base, int n);   // 贴图池销毁时清它那段编号的登记（hle_nvn.c dpool_finalize）

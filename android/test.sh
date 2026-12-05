@@ -397,6 +397,16 @@ s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/storage_unmapped_mutation_test
 # 计算派发里「贴图字在游戏常量缓冲里的类型 3 句柄」（#1594 片 10）：读计算阶段绑的常量缓冲、采样器号 = 字高位 | 池下标 + 池起点、没登记绑默认采样器 / 建不出具名跳过、
 #   形状校验、取视图带声明；7 个点变异各撤一处必红（纯宿主 C）
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/cs_ubo_sampler_mutation_test.py"
+# 回放核心负对照（同步自 S2Harmony：回放核心只在本仓改，守它的变异测试一起在这里跑）
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/pass_area_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/thin_pass_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/gwp_seq_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/bind_dirty_split_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/bind_part_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/hot_cheap_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/view_reuse_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/tex_bl_dirty_mutation_test.py"
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/ts_true_mutation_test.py"
 # ReadTexels 读 GPU 内容（rp_read_texels.inc / 旁路段 / rp_entry 分支）：等之前的活、提交锁、行距片距、READBACK 与块对齐、栅栏推进、提交内拒绝、修前，各撤一处必红（纯宿主 C）
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/read_texels_gpu_mutation_test.py"
 # 通道里着色器写之后的游戏屏障（rp_pass.c rp_pass_barrier / rp_pass_prepare_draw，rp_draw.c prog_shader_writes）：开着的通道里已有绘制写了存储缓冲 / 存储图像、其后游戏发了带顺序位的屏障 → 下一笔绘制前结束该通道；

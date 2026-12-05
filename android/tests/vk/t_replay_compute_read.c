@@ -4,6 +4,8 @@
 // automatic: 被测生产路径；manual: 外置完整屏障控制；no-producer: 无计算写控制。
 #include "rp_exec.h"
 #include "vk_die.h"
+#include "replay_single_layer_fixture.h"
+#include "replay_view_track_fixture.h"   // 同步后回放核心的视图沿用 / 线程上传计数（rp_draw.c、rp_draw_same.inc 引用）
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_shader.h"
@@ -42,6 +44,7 @@ static nvn_gpu_shader shader(const char *dir,const char *name,nvn_gpu_stage stag
  nvn_gpu_shader h=NULL;GPU(nvn_gpu_shader_load(&s,&h,&err));free(data);return h;
 }
 // 受控替身：程序来源、通道、池登记。镜像分配、GPU 写区间排除、地址解析、派发与 Vulkan 都是真的。
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 int g_s2a_logfd=2,s2a_nvn_rast_flip;
 static alignas(4096) unsigned char guest[4096];
 static struct rp_prog prog,graphics;static uint32_t pending;
@@ -78,6 +81,7 @@ static const int untracked=0;
 uint64_t nvn_dirty_mapping_generation(void){return 1;}int nvn_dirty_tracking_unreliable(void){return untracked;}
 const void *nvn_dirty_span(const void *a,size_t n){(void)n;return untracked?NULL:a;}
 long nvn_dirty_page_gens(const void *s,const void *a,size_t l,uint64_t *g,size_t n){(void)s;(void)a;(void)l;if(untracked){return -1;}for(size_t i=0;i<n;i++){g[i]=1;}return (long)n;}
+#include "replay_single_page_fixture.h"
 void nvn_dirty_protect(const void *a,size_t n){(void)a;(void)n;}
 // 本夹具只模拟逐页代号，没有追加日志或真实写保护；返回不可用，不能
 // 假报日志为空/页面已武装。resources 夹具 include 本文件，使用同一套语义。
@@ -117,6 +121,7 @@ static void pass(nvn_gpu_cmd c,int clear){
 }
 int rp_pass_begin(nvn_gpu_cmd c){if(!pass_open)pass(c,0);return 1;}
 void rp_pass_flush(nvn_gpu_cmd c){if(pass_open){nvn_gpu_pass_end(c);pass_open=0;}}
+void rp_pass_end(nvn_gpu_cmd cmd) { rp_pass_flush(cmd); }
 // Vulkan 调用观察器：动态入口与直接符号均转发真函数，不能把未支持入口伪造成可用。
 static int explicit_settings=1,trace_window,normalize_dependencies,cross_segment;
 static unsigned nbar,ndispatch,ndraw,ncompute_bar;

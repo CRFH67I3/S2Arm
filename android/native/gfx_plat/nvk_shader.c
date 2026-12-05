@@ -1178,7 +1178,9 @@ static void load_cold_fragment(struct rp_prog *p, const nvn_gpu_shader_src *sour
 //   调用方照旧 mark_bad 退回现编。离线库 / 跨局缓存 / 现编结果传 0。
 static _Atomic uint64_t g_lp_link_refused;   // 出包预编程序因两段接口对不上退回现编的份数（本局）
 // v26 的 64 位程序对象为 12560 字节。新增的普通程序固定开销只包括指针和阶段元数据。
-_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 12656, "rp_prog inline layout grew");
+// 回放核心与 S2Harmony 合成一份后 13432 字节（原 12656）：内部分辨率的片元取图证明 rs_norm / rs_si 各 [3][128]（768）、
+//   选层折叠 layer_sel、顶点存储拆分 vac 指针。rs 两表按内联阶段数（3）开，细分阶段不占（读处只看片元阶段）。
+_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 13432, "rp_prog inline layout grew");
 static struct entry *build(const uint8_t *bytes, size_t len, const struct s2a_source_entry_view views[RP_PROG_STAGES], uint32_t stages,
                            const uint8_t identity[32], int lib) {
     struct entry *e = calloc(1, sizeof *e);

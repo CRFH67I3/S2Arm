@@ -9,8 +9,12 @@
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_exec.h"
+#define REPLAY_FIXTURE_OWN_PASS_END   // 本夹具自带 rp_pass_end（下面，按 pass_open 收通道）
+#include "replay_draw_only_fixture.h"   // 回放核心按 S2Harmony 同步后的内部依赖（缓冲 / 视图沿用 / 线程计数）：照 t_replay_libpack_c0.c
 #include "replay_pass_barrier_fixture.h"
+#include "replay_single_layer_fixture.h"
 #include "nvn_unimpl.h"
+#include "nvn_plat.h"
 
 enum { WIDTH = 8, HEIGHT = 4 };
 static p_set_rt target;
@@ -109,6 +113,8 @@ void rp_pass_end(nvn_gpu_cmd c) {
 }
 void rp_pass_flush(nvn_gpu_cmd c) { rp_pass_end(c); }
 
+const char *nvn_plat_dir(int which) { (void)which; return NULL; }
+int rp_shader_resolve_compute(const struct rp_prog **out) { *out = NULL; return -1; }   // 本夹具不走计算回退
 int rp_shader_resolve(const struct rp_shader_req *q, const struct rp_prog **out) {
     (void)q;
     *out = &program;
