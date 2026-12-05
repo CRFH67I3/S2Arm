@@ -86,6 +86,25 @@ static const char *img_binding(char *out, size_t cap, int b, int slot, int count
     return out;
 }
 
+// 一个 vs 阶段存储缓冲绑定（字段原文交给调用方：NVN 槽 / uboSlot+uboOffset / uboPtr）
+static int map_sb(const char *fields, nvn_gpu_layout_ent *e, char *why, size_t cap, int *parsed) {
+    char json[4096];
+    int n = snprintf(json, sizeof json,
+        "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+        "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
+        "\"bindings\":[{\"stage\":\"vs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,%s}]}}",
+        S2A_TEST_VERT_1, S2A_TEST_FRAG_1, fields);
+    struct fd_program p; memset(&p, 0, sizeof p); memset(e, 0, sizeof *e); why[0] = 0;
+    if (parsed) *parsed = 0;
+    if (n <= 0 || (size_t)n >= sizeof json) return 0;
+    int rc = nvn_vk_program_parse_graphics((const uint8_t *)json, (size_t)n, &p, why, cap);
+    if (parsed) *parsed = !rc && p.binding_count == 1;
+    int ok = 0;
+    if (!rc && p.binding_count == 1) ok = layout_ent(&p.bindings[0], e);
+    nvn_vk_program_free(&p);
+    return ok;
+}
+
 // 真实解析 + 生产布局映射（不经 build）。返回 1 = 解析并映射成功；*tex = 解析器给的 tex_slot
 static int map_img(int slot, int count, const char *extra, uint32_t dim, nvn_gpu_layout_ent *e, int *tex, char *why, size_t cap) {
     const struct img_decl d[1] = {{1, dim, 33}};
@@ -265,6 +284,45 @@ int main(int argc, char **argv) {
                 CHECK(!strstr(g_last_red, "binding_kind"), "the over-16-bit refusal is not reported as an unsupported binding kind");
             }
         }
+    }
+
+    // 7) 图形阶段存储缓冲的 UBO 来源（#698 图形半边）：uboSlot/uboOffset → UBOA（逐笔读 8 字节 guest 裸指针）；
+    //    uboPtr → UBOP（别名该 UBO 槽本体）；NVN 槽口径不变；越界 / 不对齐不猜，由 layout_ent 具名拒
+    {
+        int ok = map_sb("\"rw\":false,\"cbSlot\":5,\"cbOffset\":160,\"uboSlot\":2,\"uboOffset\":160", &e, why, sizeof why, NULL);
+        CHECK(ok && e.cls == NVN_GPU_RES_SSBO && e.src_kind == NVN_RB_UBOA && e.src_reg == 2 && e.src_off == 160 &&
+              e.count == 1 && e.access == NVN_GPU_ACC_R, "UBO slot/offset storage maps to NVN_RB_UBOA");
+        ok = map_sb("\"rw\":true,\"cbSlot\":0,\"cbOffset\":800,\"uboPtr\":7", &e, why, sizeof why, NULL);
+        CHECK(ok && e.cls == NVN_GPU_RES_SSBO && e.src_kind == NVN_RB_UBOP && e.src_reg == 7 && e.count == 1 &&
+              e.access == (NVN_GPU_ACC_R | NVN_GPU_ACC_W), "uboPtr storage maps to NVN_RB_UBOP");
+        ok = map_sb("\"rw\":false,\"cbSlot\":3,\"cbOffset\":64,\"nvnSlot\":3", &e, why, sizeof why, NULL);
+        CHECK(ok && e.cls == NVN_GPU_RES_SSBO && e.src_kind == NVN_RB_SBUFP && e.src_reg == 3 && e.count == 1 &&
+              e.access == NVN_GPU_ACC_R, "NVN storage slot keeps NVN_RB_SBUFP");
+        int parsed = -1;
+        ok = map_sb("\"rw\":false,\"cbSlot\":5,\"cbOffset\":161,\"uboSlot\":2,\"uboOffset\":161", &e, why, sizeof why, &parsed);
+        CHECK(!ok && parsed == 1, "a misaligned uboOffset is refused by layout_ent, not guessed");
+        parsed = -1;
+        ok = map_sb("\"rw\":false,\"cbSlot\":0,\"cbOffset\":800,\"uboPtr\":20", &e, why, sizeof why, &parsed);
+        CHECK(!ok && parsed == 1, "a uboPtr outside 0..15 is refused, not guessed");
+        parsed = -1;
+        ok = map_sb("\"rw\":false,\"cbSlot\":0,\"cbOffset\":0,\"uboSlot\":16,\"uboOffset\":0", &e, why, sizeof why, &parsed);
+        CHECK(!ok && parsed == 0, "a uboSlot outside 0..15 fails the parse");
+    }
+    // 8) 生产 build：同一条 UBO 来源到达后端布局（不是只在 layout_ent 单测里成立）
+    {
+        char json[4096];
+        int n = snprintf(json, sizeof json,
+            "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+            "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
+            "\"bindings\":[{\"stage\":\"vs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,\"rw\":false,\"cbSlot\":5,\"cbOffset\":160,\"uboSlot\":2,\"uboOffset\":160}]}}",
+            S2A_TEST_VERT_1, S2A_TEST_FRAG_1);
+        struct s2a_source_entry_view views[3]; memset(views, 0, sizeof views);
+        uint8_t identity[32]; memset(identity, 13, sizeof identity);
+        g_got_nent[0] = 0;
+        struct entry *en = build((const uint8_t *)json, (size_t)n, views, 3u, identity, 0);
+        CHECK(en && !en->failed && g_got_nent[0] == 1 && g_got_ent[0][0].cls == NVN_GPU_RES_SSBO &&
+              g_got_ent[0][0].src_kind == NVN_RB_UBOA && g_got_ent[0][0].src_reg == 2 && g_got_ent[0][0].src_off == 160,
+              "production build ships the UBO-slot storage entry to the backend layout");
     }
 
     if (fails) { fprintf(stderr, "graphics image layout: %d FAILED\n", fails); return 1; }
