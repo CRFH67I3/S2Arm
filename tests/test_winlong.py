@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Windows 长路径（pack/orch/winlong.py）。纯函数在所有平台测；真实文件操作只在 Windows 上跑"""
+import contextlib
+import io
 import ntpath
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -205,10 +208,28 @@ class LongPathTest(unittest.TestCase):
              patch.object(sr, "sweep", return_value=0), \
              patch.object(sr.os, "makedirs", side_effect=local_makedirs), \
              patch.dict(sys.modules, {"_winapi": types.SimpleNamespace(CreateJunction=create)}), \
+             patch.object(sr, "needed", return_value=True), \
              patch.dict(os.environ, {"LOCALAPPDATA": t}, clear=False):
             got = sr.enter(unc)
             self.assertEqual(got, {ntpath.abspath(unc): ntpath.abspath(unc)})
             create.assert_not_called()
+
+    def test_short_workspace_needs_no_junction(self):   # 12-05：路径够短不建联接（联接让路径操作慢约 8 倍）；期望按 MAX_PATH 260、内部最深 200 手算
+        import types
+        from unittest.mock import Mock, patch
+        from pack.orch import shortroot as sr
+        self.assertEqual((sr.MAX_PATH, sr.DEPTH), (260, 200))
+        base = "D:\\"
+        at = lambda n: base + "x" * (n - len(base))
+        self.assertEqual([sr.needed([at(59)]), sr.needed([at(60)]), sr.needed([at(30), at(60)]), sr.needed([None, at(30)])],
+                         [False, True, True, False])
+        create = Mock()
+        with patch.dict(sys.modules, {"_winapi": types.SimpleNamespace(CreateJunction=create)}), \
+             patch.object(sr, "entry_dir", side_effect=AssertionError("够短时不该去建入口目录")), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(sr.enter(r"D:\Games\S2Arm\library\Android"))   # 常见的浅目录游戏库（31 字符）
+        create.assert_not_called()
+        self.assertIn("够短", err.getvalue())
 
     def test_sweep_removes_orphan_pid_without_junction(self):   # 审计 P2-217：写了 .pid、联接没建成就被杀，残留 .pid 要被扫掉；进程还活着的不动
         from pack.orch import shortroot as sr
@@ -238,7 +259,8 @@ class LongPathTest(unittest.TestCase):
             Path(target, "sub", "keep.bin").write_bytes(b"x")
             os.environ["LOCALAPPDATA"], old = t, os.environ.get("LOCALAPPDATA")
             try:
-                got = sr.enter(target)
+                with patch.object(sr, "needed", return_value=True):   # 测联接机制本身：临时目录路径短，按 needed 本不建
+                    got = sr.enter(target)
                 link = next(iter(got.values()))
                 self.assertTrue(os.path.isfile(os.path.join(link, "sub", "keep.bin")))
                 self.assertEqual(sr.show(link + "\\sub"), target + "\\sub")
@@ -262,7 +284,8 @@ class LongPathTest(unittest.TestCase):
                 root = sr.entry_dir(); os.makedirs(root, exist_ok=True)
                 first, second = list(sr.codes(ntpath.abspath(target)))[:2]
                 Path(root, first + ".pid").write_text(str(os.getpid()))   # 本进程活着：sweep 不扫
-                got = sr.enter(target)
+                with patch.object(sr, "needed", return_value=True):
+                    got = sr.enter(target)
                 self.assertEqual(ntpath.basename(next(iter(got.values()))), second)
                 sr.remove_entry(ntpath.join(root, second)); os.remove(ntpath.join(root, first + ".pid"))
             finally:

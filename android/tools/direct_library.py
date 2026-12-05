@@ -1276,11 +1276,15 @@ def build(capture_dir, out_dir, descriptor_path, title_id,
     }
 
 
-def describe_pack(pack_root, descriptor_path, identity):
+def describe_pack(pack_root, descriptor_path, identity, byte_check=True):
     """Derive a descriptor from an existing, verified offline library without writing the pack.
 
     identity is the path to 'cli identity' JSON from the compiler build that goes into the APK:
     the descriptor's closure is that build's closure, never a hand-written constant.
+
+    byte_check=False: the caller wrote this pack with make_pack moments ago in the same job (Android
+    one-pass packing); every indexed file is still checked for presence, size and links, but not
+    re-read and re-hashed (that was a third full pass over the multi-GB game resources).
 
     The empty-library case requires a schema decision and fails closed for now.
     """
@@ -1300,6 +1304,14 @@ def describe_pack(pack_root, descriptor_path, identity):
     for rel, size, digest in rows:
         _reject_linked_path(pack_root, rel, 'pack indexed file')
         path = os.path.join(pack_root, rel)
+        if not byte_check:
+            try:
+                length = os.path.getsize(path)
+            except OSError as error:
+                _fail(f'pack indexed file {rel}: {error.strerror or error}')
+            if length != size:
+                _fail(f'pack indexed file {rel}: size does not match index')
+            continue
         try:
             h = hashlib.sha256(); length = 0
             with open(path, 'rb') as stream:
@@ -1697,6 +1709,9 @@ def main(argv=None):
     describe_parser.add_argument('--descriptor', required=True)
     describe_parser.add_argument('--identity', required=True,
                                  help="compiler identity JSON ('cli identity' of the build packed into the APK)")
+    describe_parser.add_argument('--no-byte-check', action='store_true',
+                                 help='the pack was just written by make_pack in this job: check presence and sizes, '
+                                      'do not re-hash every file (Android one-pass packing)')
 
     verify_parser = commands.add_parser('verify', help='check a library or a packed revision')
     verify_target = verify_parser.add_mutually_exclusive_group(required=True)
@@ -1722,7 +1737,7 @@ def main(argv=None):
                   f"({result['profileHash']}, gameContentRoot {result['gameContentRoot'][:19]}...)")
             return 0
         if args.command == 'describe':
-            result = describe_pack(args.pack, args.descriptor, args.identity)
+            result = describe_pack(args.pack, args.descriptor, args.identity, byte_check=not args.no_byte_check)
             print(f"descriptor: {result['descriptor']} ({result['files']} offline files)")
             return 0
         if args.pack:

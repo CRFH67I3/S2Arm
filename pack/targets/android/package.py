@@ -479,18 +479,20 @@ def package(root, out, engine=None):
                 export_sources(build_source, env)
                 tool = build_source / 'android/tools'
             stage = Path(output_tmp)
-            original_pack = stage / 'source-pack'
-            # 两次 make_pack 必须一致：describe 记下的 gameContentRoot 覆盖 direct-vulkan.txt 这一行，只在第二次带会对不上
+            pack = stage / 'pack'
+            # 一遍出包（12-05）：make_pack 只跑一遍（改写一遍、原始资源拷一遍、摘要算一遍），describe 从这份包算描述符
+            #   （刚出好的包不再整读重算摘要），再由 make_pack --attach-graphics 挂上。描述符在 shaders/ 下、不进 gameContentRoot，
+            #   与原先「带 --direct-graphics 再整包出一遍」逐字节相同（android/tests/direct_pack_test.py 一遍 / 两遍对拍）。
             vulkan, why_not = direct_vulkan_candidate(root, tool)
             vulkan_flag = ['--direct-vulkan'] if vulkan else []
-            stamp = packed_by()   # 出包版本：两次 make_pack 同带（同上，第二次的 artifact 才进包）
+            stamp = packed_by()   # 出包版本：出包与挂描述符同带（挂描述符时重写 artifact）
             packed_flags = [arg for key, flag in (('packed_by_version', '--packed-by-version'), ('packed_by_build', '--packed-by-build'))
                             if stamp.get(key) for arg in (flag, stamp[key])]
             if vulkan:
                 print('Vulkan 类游戏：包里带 direct-vulkan.txt（AUTO 据此判直连）。')
             elif why_not and not why_not.startswith('ValueError: direct Vulkan requires Vulkan main imports'):
                 print('🟡 不带 direct-vulkan.txt（' + why_not + '）：本包照旧走通用路径。')
-            subprocess.run([py, str(tool / 'make_pack.py'), str(original_pack), '--root', str(root), *vulkan_flag, *packed_flags],
+            subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--root', str(root), *vulkan_flag, *packed_flags],
                            env=env, check=True)
             if engine:
                 identity = engine / 'identity.json'   # 与通用 App 里的编译器同源（engine_template.py 同一次构建写出）
@@ -501,12 +503,10 @@ def package(root, out, engine=None):
                 subprocess.run(['bash', str(builder), '--direct-identity'], env=env, check=True)
                 identity = build_source / 'build/android-direct/identity.json'
             descriptor = stage / 'graphics.v1.json'
-            subprocess.run([py, str(tool / 'direct_library.py'), 'describe', '--pack', str(original_pack),
+            subprocess.run([py, str(tool / 'direct_library.py'), 'describe', '--pack', str(pack), '--no-byte-check',
                             '--identity', str(identity), '--descriptor', str(descriptor)], env=env, check=True)
-            pack = stage / 'pack'
-            subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--root', str(root),
-                            '--direct-graphics', str(descriptor), *vulkan_flag, *packed_flags], env=env, check=True)
-            shutil.rmtree(original_pack)
+            subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--attach-graphics', str(descriptor), *packed_flags],
+                           env=env, check=True)
             descriptor.unlink()
             modules = split_program(pack, stage / 'program')
             warm_seed(pack, root, tool)

@@ -193,7 +193,7 @@ class AndroidDeliveryTest(unittest.TestCase):
             shutil.copytree(repo, destination); exported.append(destination)
         def run(args, **kwargs):
             args = list(map(str, args)); calls.append((args, dict(kwargs.get('env', {}))))
-            if len(args) > 1 and args[1].endswith('make_pack.py'):
+            if len(args) > 1 and args[1].endswith('make_pack.py') and '--attach-graphics' not in args:
                 Path(args[2]).mkdir(); self.fake_pack(Path(args[2]))
             elif len(args) > 1 and args[1].endswith('direct_library.py'):
                 Path(args[-1]).write_text('{}')
@@ -241,10 +241,16 @@ class AndroidDeliveryTest(unittest.TestCase):
         artifact = json.loads((pack / 'game-build-artifact.json').read_text())
         self.assertEqual((artifact['romfs'], artifact['contentRoot']), ('game.img', 'sha256-' + hashlib.sha256(want.encode()).hexdigest()))
         pack_calls = [(cmd, env) for cmd, env in calls if len(cmd) > 1 and cmd[1].endswith('make_pack.py')]
+        # 一遍出包（12-05）：make_pack 只出一遍包，第二次调用只是往同一份包上挂描述符；describe 读这份包、不重算摘要
         self.assertEqual(len(pack_calls), 2)
-        self.assertIn('--direct-graphics', pack_calls[1][0])
+        self.assertIn('--root', pack_calls[0][0]); self.assertNotIn('--attach-graphics', pack_calls[0][0])
+        self.assertIn('--attach-graphics', pack_calls[1][0]); self.assertNotIn('--root', pack_calls[1][0])
+        self.assertEqual(pack_calls[0][0][2], pack_calls[1][0][2])
         self.assertTrue(all('--direct-vulkan' not in cmd for cmd, _ in pack_calls))   # #48 P5：不是 Vulkan 类就不带
         describe = next(cmd for cmd, _ in calls if len(cmd) > 1 and cmd[1].endswith('direct_library.py') and 'describe' in cmd)
+        self.assertIn('--no-byte-check', describe)
+        self.assertEqual(describe[describe.index('--pack') + 1], pack_calls[0][0][2])
+        self.assertEqual(pack_calls[1][0][pack_calls[1][0].index('--attach-graphics') + 1], describe[describe.index('--descriptor') + 1])
         identity_at = next(i for i, (cmd, _) in enumerate(calls) if cmd[1].endswith('docker/build.sh') and '--direct-identity' in cmd)
         self.assertLess(identity_at, next(i for i, (cmd, _) in enumerate(calls) if cmd is describe))
         self.assertEqual(describe[describe.index('--identity') + 1], str(exported[0] / 'build/android-direct/identity.json'))
@@ -339,7 +345,8 @@ class AndroidDeliveryTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0)
             if args[1].endswith('make_pack.py'):
                 calls.append(args)
-                Path(args[2]).mkdir()
+                if '--attach-graphics' not in args:
+                    Path(args[2]).mkdir()
                 if len(calls) == 2:
                     raise Done
             elif args[1].endswith('direct_library.py'):
@@ -357,12 +364,13 @@ class AndroidDeliveryTest(unittest.TestCase):
         self.assertEqual(probe.call_args[0][0], product.resolve())   # 判的是这款游戏的产物根
         return calls, printed
 
-    def test_vulkan_game_gets_descriptor_in_both_packs(self):
+    def test_vulkan_game_pack_carries_direct_vulkan_and_descriptor(self):
         calls, printed = self.pack_calls_until_describe((True, ''))
         self.assertEqual(len(calls), 2)
-        # describe 读第一次的包算 gameContentRoot（含 direct-vulkan.txt 那行），第二次的包必须同样带，否则描述符与包对不上
-        self.assertTrue(all('--direct-vulkan' in cmd for cmd in calls))
-        self.assertIn('--direct-graphics', calls[1])
+        # 一遍出包（12-05）：只出一遍包、带 direct-vulkan.txt；describe 读这份包算 gameContentRoot（含那一行），
+        #   第二次调用只往同一份包上挂描述符，不再出包、不带出包参数
+        self.assertIn('--direct-vulkan', calls[0])
+        self.assertEqual((calls[1][2], '--attach-graphics' in calls[1], '--direct-vulkan' in calls[1]), (calls[0][2], True, False))
         self.assertTrue(any('direct-vulkan.txt' in line for line in printed))
 
     def test_refused_vulkan_game_packs_as_before_and_says_why(self):
