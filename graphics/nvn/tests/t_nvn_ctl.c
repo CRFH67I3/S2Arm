@@ -11,7 +11,7 @@
 #include <string.h>
 #include "nvn_ctl.h"
 static unsigned checks;
-#define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr, "t_nvn_ctl:%d 失败：%s\n", __LINE__, #c); exit(1); } } while (0)
+#define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr, "t_nvn_ctl:%d 失败：%s\n", __LINE__, #c); printf("✗ t_nvn_ctl：第 %d 行不通\n", __LINE__); exit(1); } } while (0)
 
 static void put32(uint8_t *b, uint32_t at, uint32_t v) { memcpy(b + at, &v, 4); }
 
@@ -79,6 +79,6 @@ int main(void) {
     put32(c1, 0, 0x98761234u); put32(c1, 4, 0xc9);
     CHECK(nvn_ctl_v2_bytes(c1, 0x880) == 0);
 
-    printf("t_nvn_ctl: ok（%u 项）\n", checks);
+    printf("✓ t_nvn_ctl：%u 项全过（NVN1 / NVN2 控制段：阶段、代码长、控制段下限、c1 段）\n", checks);
     return 0;
 }
