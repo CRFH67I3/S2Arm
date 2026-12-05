@@ -707,7 +707,6 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
         else:
             os.remove(out)
     os.makedirs(out)
-    lines = []
     rows = []
     total = 0
     for rel, src in files:
@@ -730,16 +729,23 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
             if tracked:
                 layer.rows[rel] = [size, digest]
         total += size
-        lines.append(f'{rel}\t{size}\t{digest}\n')
         rows.append((rel, size, digest))
     if layer is not None:
         layer.finish()
         print(f'游戏资源索引缓存：{"命中" if layer.hit else "已封存"} {len(layer.rows)} 行')
-    index = ''.join(lines)
+    _seal(out, rows, graphics, packed)
+    return len(files), total
+
+
+def _seal(out, rows, graphics=None, packed=None):
+    """index.tsv → game-build-artifact.json →（直连描述符核对）→ manifest.json（最后写：有它 = 完整包）。
+    write_pack 与 attach_graphics 共用这一份收尾。"""
+    index = ''.join(f'{rel}\t{size}\t{digest}\n' for rel, size, digest in rows)
+    total = sum(size for _, size, _ in rows)
     with open(os.path.join(out, 'index.tsv'), 'w', newline='\n') as f:
         f.write(index)
     index_sha = hashlib.sha256(index.encode()).hexdigest()
-    write_artifact(out, index_sha, len(files), total, graphics, packed)
+    write_artifact(out, index_sha, len(rows), total, graphics, packed)
     if graphics is not None:
         # 描述里列出的每个文件都必须真的进了 index 且字节/摘要相符，也不能有未列出的文件：
         # 之前 files[] 只验“是数组”，于是手写描述可以和包内容完全脱节。
@@ -748,9 +754,42 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
         except direct_library.LibraryError as error:
             sys.exit(str(error))
     with open(os.path.join(out, 'manifest.json.tmp'), 'w') as f:   # last: a manifest means a complete pack
-        json.dump({'version': 2, 'files': len(files), 'total': total, 'index_sha256': index_sha}, f, indent=1)
+        json.dump({'version': 2, 'files': len(rows), 'total': total, 'index_sha256': index_sha}, f, indent=1)
     os.replace(os.path.join(out, 'manifest.json.tmp'), os.path.join(out, 'manifest.json'))
-    return len(files), total
+
+
+def attach_graphics(out, descriptor_path, packed=None):
+    """一遍出包（12-05）：把直连描述符挂到刚出好的包上，不再为它整包重出一遍。
+    描述符在 shaders/ 下，不进 gameContentRoot（direct_library.index_content_root 去掉 shaders/ 与 modules/ 行），
+    所以先出包、再从这份包算描述符、再挂上，与「带 --direct-graphics 再出一遍」逐字节相同：
+    描述符那一行本来就排在 index 末尾（entries 最后追加），其余行、模块、派生件都不动。
+    原先两遍 make_pack 把改写跑两遍、4 GB 原始资源拷两遍、算两遍摘要。"""
+    graphics = load_graphics(descriptor_path)
+    manifest_path = os.path.join(out, 'manifest.json')
+    try:
+        with open(manifest_path, encoding='utf-8') as f:
+            manifest = json.load(f)
+        with open(os.path.join(out, 'index.tsv'), 'rb') as f:
+            raw = f.read()
+    except (OSError, ValueError) as error:
+        sys.exit(f'【红】挂直连描述符：{out} 不是完整的包（{error}）')
+    if manifest.get('version') != 2 or hashlib.sha256(raw).hexdigest() != manifest.get('index_sha256'):
+        sys.exit(f'【红】挂直连描述符：{out} 的 index.tsv 与 manifest.json 对不上')
+    rows = []
+    for line in raw.decode('utf-8').splitlines():
+        rel, size, digest = line.split('\t')
+        rows.append((rel, int(size), digest))
+    if any(rel == GRAPHICS_MANIFEST for rel, _, _ in rows):
+        sys.exit(f'【红】挂直连描述符：{out} 已经带 {GRAPHICS_MANIFEST}')
+    os.remove(manifest_path)   # 先撤「完整」标记：中途失败的包不会被当成完整包
+    dst = os.path.join(out, GRAPHICS_MANIFEST)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    copy_file(descriptor_path, dst)
+    with open(dst, 'rb') as f:
+        data = f.read()
+    rows.append((GRAPHICS_MANIFEST, len(data), hashlib.sha256(data).hexdigest()))
+    _seal(out, rows, graphics, packed)
+    return len(rows), sum(size for _, size, _ in rows)
 
 
 def fixups_header(path):
@@ -856,6 +895,8 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--root')
     source.add_argument('--synthetic', action='store_true')
+    source.add_argument('--attach-graphics', metavar='DESCRIPTOR',
+                        help='挂直连描述符到 out 这份刚出好的包（一遍出包：先出包、再从它算描述符、再挂上；见 attach_graphics）')
     parser.add_argument('--sysdata', help='unsupported here; pass player system data to refresh')
     parser.add_argument('--game-resource-cache', type=Path, help='memo of verified static game index rows')
     parser.add_argument('--game-resource-root', type=Path,
@@ -868,6 +909,13 @@ def main():
     parser.add_argument('--packed-by-version', default='', help='出包版本：启动器界面版本字（pack/jobs/core.display_version）')
     parser.add_argument('--packed-by-build', default='', help='出包版本：引擎提交号前 9 位（pack/jobs/core.engine_commit）')
     args = parser.parse_args()
+    if args.attach_graphics:
+        if args.direct_graphics or args.direct_vulkan or args.game_resource_cache or args.force:
+            parser.error('--attach-graphics only takes the pack and the packed-by stamp')
+        n, total = attach_graphics(os.path.abspath(args.out), args.attach_graphics,
+                                   packed=dict(packed_by_version=args.packed_by_version, packed_by_build=args.packed_by_build))
+        print(f'{n} files, {total} bytes: {os.path.abspath(args.out)}（已挂直连描述符）')
+        return
     if args.sysdata:
         parser.error('--sysdata must be supplied to refresh; make_pack reads the prepared product root')
     if args.game_resource_root and (args.synthetic or not args.game_resource_cache):
