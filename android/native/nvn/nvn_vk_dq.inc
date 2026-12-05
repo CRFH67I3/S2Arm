@@ -67,21 +67,7 @@ static _Atomic int g_dq_poll_us;
 static _Atomic uint64_t g_dq_wake_bytes;
 // 低功耗优化开关 debug.s2a.nvk_dq_opt（缺省开；0 = 退回旧 sched_yield / 逐条唤醒 / 逐条 seq_cst 便于真机 A/B）
 static _Atomic int g_dq_opt = 1;
-static int dq_read_opt_flag(void) {
-#ifdef __ANDROID__
-    char val[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("debug.s2a.nvk_dq_opt", val) > 0 && val[0]) {
-        if (val[0] == '0' && !val[1]) return 0;
-        if (val[0] == '1' && !val[1]) return 1;
-    }
-#endif
-    const char *ev = getenv("S2A_NVK_DQ_OPT");
-    if (ev && ev[0]) {
-        if (ev[0] == '0' && !ev[1]) return 0;
-        if (ev[0] == '1' && !ev[1]) return 1;
-    }
-    return nvn_plat_flag("nvk_dq_opt", 1) != 0;
-}
+static int dq_read_opt_flag(void) { return nvn_plat_flag("nvk_dq_opt", 1) != 0; }   // 调试门同 nvn_plat_flag：玩家包只用缺省值
 static inline void dq_cpu_pause(void) {
 #if defined(__aarch64__)
     for (int k_ = 0; k_ < 16; k_++) __asm__ __volatile__("yield" ::: "memory");
@@ -640,16 +626,6 @@ static void dq_tune(void) {
     const int poll_us = nvn_plat_flag("nvk_dq_poll_us", 0);
     if (atomic_exchange_explicit(&g_dq_poll_us, poll_us, memory_order_relaxed) != poll_us) dq_wake();   // 睡法变了：叫醒睡着的录制线程，它每圈重读睡法，醒来就按新的睡
     int kb = -1;
-#ifdef __ANDROID__
-    {
-        char val_[PROP_VALUE_MAX] = {0};
-        if (__system_property_get("debug.s2a.nvk_dq_wake_kb", val_) > 0 && val_[0]) {
-            char *end_ = NULL;
-            long v_ = strtol(val_, &end_, 10);
-            if (end_ != val_ && v_ >= 0 && v_ <= 1024) kb = (int)v_;
-        }
-    }
-#endif
     if (kb < 0) kb = nvn_plat_flag("nvk_dq_wake_kb", -1);
     if (kb < 0) kb = opt ? 32 : 0;   // 批量唤醒阈值（32 KiB）：降低无效唤醒频次，commit/present 仍立即唤醒零延迟
     atomic_store_explicit(&g_dq_wake_bytes, kb > 0 ? (uint64_t)kb << 10 : 0, memory_order_relaxed);

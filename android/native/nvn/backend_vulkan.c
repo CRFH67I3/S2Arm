@@ -1476,25 +1476,9 @@ static void texmem_drain(VkDevice d) {
     pthread_mutex_unlock(&g_texmem_mu);
 }
 
-// Release/Debug 通用开关读数：Android 优先读 debug.s2a.<prop_suffix>（A/B 实测无需重编），其次读环境变量，最后走 nvn_plat_flag。
+// 开关读数统一走 nvn_plat_flag：调试包（S2A_ANDROID_DEBUG_ENV）且 debug.s2a.debug_env=1 时认 debug.s2a.<名>，玩家包只用缺省值（同 plat_nvn.c 调试门）
 static int nvk_opt_flag(const char *prop_suffix, const char *env_name, int dflt) {
-#ifdef __ANDROID__
-    if (prop_suffix) {
-        char key[96], val[PROP_VALUE_MAX] = {0};
-        snprintf(key, sizeof key, "debug.s2a.%s", prop_suffix);
-        if (__system_property_get(key, val) > 0 && val[0]) {
-            if (val[0] == '0' && !val[1]) return 0;
-            if (val[0] == '1' && !val[1]) return 1;
-        }
-    }
-#endif
-    if (env_name) {
-        const char *ev = getenv(env_name);
-        if (ev && ev[0]) {
-            if (ev[0] == '0' && !ev[1]) return 0;
-            if (ev[0] == '1' && !ev[1]) return 1;
-        }
-    }
+    (void)env_name;
     return prop_suffix ? (nvn_plat_flag(prop_suffix, dflt) != 0) : dflt;
 }
 

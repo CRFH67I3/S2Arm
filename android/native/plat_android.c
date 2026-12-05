@@ -3,6 +3,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <stdbool.h>
+#include "debug_gate.h"
 #include "s2a_hostapi.h"
 #include <errno.h>
 #include <limits.h>
@@ -164,17 +166,12 @@ int plat_thread_qos(int cls) {
 // 打破主 UI 线程 NI=-10 的 clone() 递归继承链，避免辅助/工作线程全被 EAS 顶死在大核/超大核。
 int s2a_android_qos_opt_on(void) {
 #if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)
-    char val[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("debug.s2a.nvk_qos_opt", val) > 0 && val[0]) {
-        if (val[0] == '0' && !val[1]) return 0;
-        if (val[0] == '1' && !val[1]) return 1;
+    // 调试门（debug_gate.h）：只有调试包且 debug.s2a.debug_env=1 才认 debug.s2a.nvk_qos_opt；玩家包恒为缺省（开）
+    if (s2a_debug_entries_open()) {
+        char val[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("debug.s2a.nvk_qos_opt", val) > 0 && val[0] == '0' && !val[1]) return 0;
     }
 #endif
-    const char *ev = getenv("S2A_NVK_QOS_OPT");
-    if (ev && ev[0]) {
-        if (ev[0] == '0' && !ev[1]) return 0;
-        if (ev[0] == '1' && !ev[1]) return 1;
-    }
     return 1;
 }
 
