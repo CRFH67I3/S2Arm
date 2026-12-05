@@ -6,6 +6,8 @@
 #   ③ 8 个进程同时抢、临界区里「读计数 → 睡 → 写计数 + 1」并记进出：计数正好 8、进出不交叠（原先 mkdir + 判死删锁的窗口会让两个同时进）
 #   ④ 锁路径是旧版 mkdir 锁留下的目录 → 返回 2 并报红，不当「被占」空等
 #   ⑤ plock_release 只结束持锁小进程：给一个普通进程的 pid 不杀它
+#   ⑦ 负对照（12-05 全仓 mkdir 锁改本锁的缘由）：旧写法「mkdir 锁目录 → 写 pid」在两步之间被杀 = 只剩空目录，旧等锁循环 3 秒内拿不到（判不了死活，永远等）
+#   ⑧ 等待上限「-」= 不设上限：持有者 2 秒后正常退出，等待者等到并拿到（返回 0）
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 source "$H/tools/plock.sh"
@@ -95,4 +97,12 @@ for case in ("dead", "zombie", "race", "missing", "denied", "unsupported"):
         holder.wait()
 PY
 r6=$?; ck "⑥ Linux 登记边界全部通过" '[ $r6 = 0 ]'
+mkdir "$T/old.lock"
+( until mkdir "$T/old.lock" 2> /dev/null; do p=$(cat "$T/old.lock/pid" 2> /dev/null || true); [ -n "$p" ] && ! kill -0 "$p" 2> /dev/null && rm -rf "$T/old.lock"; sleep 0.2; done; echo got > "$T/old.got" ) & w=$!
+sleep 3; kill "$w" 2> /dev/null; wait "$w" 2> /dev/null
+ck "⑦ 负对照：旧写法遇到没有 pid 的锁目录，3 秒拿不到（真 $( [ -e "$T/old.got" ] && echo 拿到了 || echo 没拿到)）" '[ ! -e "$T/old.got" ]'
+bash -c "source '$H/tools/plock.sh'; plock_take '$T/c.flock' 0 && sleep 2" & h=$!; sleep 0.5
+t0=$SECONDS; r8=$(bash -c "source '$H/tools/plock.sh'; PLOCK_POLL_S=0.2 plock_take '$T/c.flock' -; echo \$?")
+ck "⑧ 上限「-」：持有者 2 秒后退出，等待者等到并拿到（真 返回 ${r8}、等了 $((SECONDS - t0)) 秒）" '[ "$r8" = 0 ] && [ $((SECONDS - t0)) -ge 1 ]'
+wait "$h"
 [ $bad = 0 ] && echo "plock 单测全过" || { echo "plock 单测有不通"; exit 1; }
