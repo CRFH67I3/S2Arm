@@ -3535,7 +3535,7 @@ def forget_gone_shell(c, key, rec, apps):
         return rec
     new = {k: v for k, v in rec.items() if k != "shellId"}
     if len(apps) == 1:
-        new.update(externalBundleId=apps[0]["bundleId"], externalAt=time.time())
+        new.update(externalBundleId=apps[0]["bundleId"], externalAt=time.time(), externalAppVersion=apps[0].get("version"))
     layout.save_device(c, key, new)
     trace(c, f"设备记录：这台电脑装的 S2Arm（{own}）已不在手机上，去掉壳号 {rec.get('shellId')}；手机上的 S2Arm：{[a['bundleId'] for a in apps]}")  # 非玩家句
     return new
@@ -4166,7 +4166,10 @@ def install_shell(c, ph, steps=True):
                               **({"expires": ph.info["expires"]} if ph.info.get("expires") else {}))) if "free" in ph.info else {}
     # 换了签名方式后第一次装（Mac 从 Xcode 钥匙串换到 plumesign、证书 ↔ Apple ID）：结果带 signerSwitched，完成页写「这一次要重新装一下」，只这一次
     now = signer_kind(c, ph)
-    layout.save_device(c, ph.key, dict(rec, shellId=sid, bundleId=ph.bid or rec.get("bundleId", ""), at=time.time(), signer=now, **signed))
+    import cheats
+    # appVersion：这次装上的 S2Arm 版本（= 本启动器发版号，同 cheats.app_version）：诊断包按它写手机端 App 版本（library.phone_apps，12-05 D-TK48 定不了因缺的就是它）
+    layout.save_device(c, ph.key, dict(rec, shellId=sid, bundleId=ph.bid or rec.get("bundleId", ""), at=time.time(), signer=now,
+                                       appVersion=cheats.app_version(c) or None, **signed))
     packer.commit_phone_ipa(c, ipa, sid)
     deliver_identity(c, ph)   # 证书签名用户：装 App 时同时把证书交给 App，以后手机上自己签游戏（交过了跳过、交不出不挡）
     return dict(updated=True, outputPath=str(layout.phone_ipa(c)), bundleId=ph.bid, games=[], toShell=sid,

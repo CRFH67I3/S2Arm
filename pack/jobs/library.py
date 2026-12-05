@@ -3405,6 +3405,47 @@ def signing_status():
         return {"error": type(error).__name__}
 
 
+PHONE_APP_FIELDS = ("appVersion", "shellId", "bundleId", "externalBundleId", "externalAppVersion")
+
+
+def phone_apps(c, adb_timeout=5):
+    """诊断包 manifest.json 的 phone_apps：每台手机上 S2Arm App 的版本（12-05 D-TK48：Windows 推完马力欧惊奇黑屏，包里只有电脑这一侧，
+    看不出手机上 App 是 0.7.0 还是 0.7.1，定不了因）。
+      ios：这台电脑的设备记录（layout.devices，装 App / 推游戏时写），按序号列，不写设备键（UDID）、不写手机名：
+           appVersion = 这台电脑装上的 S2Arm 版本（install_shell 记）；别的工具装的记 externalBundleId / externalAppVersion（推送时列出的）；
+           installedAt = 签名装机时刻、kind = iPhone / iPad。旧记录没有 appVersion 就没有这一项，只剩壳号
+      android：现查连着的手机（只用已有的 adb，不下载；安卓出包关着就不查）：机型、状态，已授权的读通用 App 的 versionName / versionCode 原值
+               （android_export.app_version）。列设备、每台读版本各限 adb_timeout 秒（诊断上传总时限 90 秒）。没有 adb / 列不出 → {"error": …}，不挡诊断包"""
+    ios = []
+    for i, (_, rec) in enumerate(layout.devices(c), 1):
+        if not isinstance(rec, dict):
+            continue
+        signed = rec.get("signed") if isinstance(rec.get("signed"), dict) else {}
+        row = dict(index=i, **{k: rec[k] for k in PHONE_APP_FIELDS if rec.get(k)})
+        if isinstance(signed.get("at"), (int, float)):
+            row["installedAt"] = int(signed["at"])
+        if signed.get("deviceKind"):
+            row["kind"] = signed["deviceKind"]
+        ios.append(row)
+    try:
+        import android_export
+        adb = android_export.find_adb() if android_export.enabled() else None
+        if not android_export.enabled():
+            android = {"error": "安卓出包关着"}  # 非玩家句
+        elif adb is None:
+            android = {"error": "这台电脑上没有 adb"}  # 非玩家句
+        else:
+            android = []
+            for i, d in enumerate(android_export.list_devices(adb, timeout=adb_timeout), 1):
+                row = dict(index=i, state=d.get("state"), model=d.get("model") or None)
+                if d.get("state") == "device":
+                    row["versionName"], row["versionCode"] = android_export.app_version(adb, d["serial"], timeout=adb_timeout)
+                android.append(row)
+    except (Failure, OSError, ValueError, subprocess.SubprocessError) as e:
+        android = {"error": f"列不出安卓手机（{type(e).__name__}）"}  # 非玩家句
+    return dict(ios=ios, android=android)
+
+
 def diagnostics(c):
     # Keep one path/rule engine, with UI truncation disabled for exported files.
     import platform
@@ -3880,6 +3921,8 @@ def diagnostics(c):
                     if fits(member, len(data.encode()) // 3 + 64):
                         archive.writestr(member, data)
                 manifest["windows_diag"] = extra["summary"]
+                step = "读手机上 S2Arm 的版本"  # 非玩家句
+                manifest["phone_apps"] = phone_apps(c)
                 manifest = redact_fields(manifest)
                 # 玩家在「故障报修」里写的一句「发生了什么」（选填，11-13 维护者）：原样放进 manifest.json 的 note（iOS ios/diag.m 同字段）；
                 #   收件服务去控制字符、截 200 字后存进元数据，取件把它放在定位卡最上面。是玩家自己要交的原话，不过脱敏、不设必填
