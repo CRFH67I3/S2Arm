@@ -305,7 +305,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __real_vkGetPipelineCacheData(VkDevice, VkPipelin
 // Mesa 26.2.0–26.2.7 的 lavapipe（Ubuntu 26.04 的 26.2.4 即是，12-02 起 GitHub android-vk 用它）取数据时写满 32 字节文件头，
 //   却把 *pDataSize 回成 20（lvp_GetPipelineCacheData 写死 5 * sizeof(uint32_t)，26.2.8 改回头长度）：比文件头自己声明的头长度还短，
 //   违反规范（数据以 VkPipelineCacheHeaderVersionOne 开头）。这里按文件头第一个 u32 把回报的大小补回实写的长度，
-//   让用例看到的是符合规范的驱动；被测后端照旧拿到驱动原样的取数据结果（真机驱动不会这样）。
+//   让用例看到的是符合规范的驱动：被测后端拿到的是按规范补回后的长度，真机驱动不会走到这个分支。
 static VkResult plc_real_get(VkDevice device, VkPipelineCache cache, size_t *size, void *data) {
     size_t cap = data ? *size : 0;
     VkResult r = __real_vkGetPipelineCacheData(device, cache, size, data);
