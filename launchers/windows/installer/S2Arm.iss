@@ -327,7 +327,7 @@ end;
 procedure InitSlides;
 begin
   AddSlide('一个 App 装下整个游戏库，只占开发者账号一个名额', 'One app holds your whole library, using a single App slot');
-  AddSlide('原生运行，不是模拟器：游戏代码改写成 ARM64，画面直达 Metal', 'A native port, not an emulator: code runs as ARM64, graphics go straight to Metal');
+  AddSlide('原生运行，不是模拟器：游戏代码改写成 ARM64，画面在苹果设备直连 Metal、在安卓走 Vulkan', 'A native port, not an emulator: code runs as ARM64, graphics go to Metal on Apple devices and Vulkan on Android');
   AddSlide('让 AI 帮你出包、装到手机，每一步都在启动器里看得见', 'Let an AI build and install for you, with every step visible in the launcher');
   AddSlide('存档在 iPhone 和 Mac 之间互通', 'Saves move freely between iPhone and Mac');
   AddSlide('每款游戏单独记住自己的画面设置', 'Each game remembers its own graphics settings');
@@ -465,7 +465,7 @@ begin
     NewImage(P, 'card.bmp', ScaleX(24), ScaleY(176), W, ScaleY(96));
     NewText(P, 42, 188, W - ScaleX(36), 9, Muted, False, '卸载 / Uninstall');
     NewText(P, 42, 210, W - ScaleX(36), 10, Ink, False, '设置 → 应用 → 已安装的应用 → S2Arm → 卸载');
-    NewText(P, 42, 236, W - ScaleX(36), 9, Muted, False, '只删程序本身；游戏库、存档、出好的 iPhone 包都保留。');
+    NewText(P, 42, 236, W - ScaleX(36), 9, Muted, False, '只删程序本身；游戏库、存档、出好的 iPhone / 安卓包都保留。');
     with NewText(P, 0, 0, 0, 9, Muted, False, 'Windows · x64') do begin   { 顶栏右边的平台标签：三步统一 }
       AutoSize := True; WordWrap := False;
       Left := P.ClientWidth - Width - ScaleX(28);

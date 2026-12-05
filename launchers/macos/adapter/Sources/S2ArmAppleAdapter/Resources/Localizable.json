@@ -5700,8 +5700,8 @@
   "en": "Install"
  },
  {
-  "source": "即将上线，敬请期待",
-  "en": "Coming soon"
+  "source": "计划中",
+  "en": "Planned"
  },
  {
   "source": "iPhone / iPad",
@@ -7592,8 +7592,8 @@
   "en": "Impactor (signing and install)"
  },
  {
-  "source": "官方Windows Metal编译器",
-  "en": "Official Windows Metal compiler"
+  "source": "Metal 编译器（出 iPhone / iPad 包用）",
+  "en": "Metal compiler (for iPhone / iPad builds)"
  },
  {
   "source": "Apple移动设备支持",

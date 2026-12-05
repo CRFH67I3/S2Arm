@@ -1358,7 +1358,7 @@
   "s2arm.export.revealIpa": ".ipa を Finder で表示",
   "s2arm.export.running": "エクスポート中",
   "s2arm.export.skipped": "再利用済み",
-  "s2arm.export.soon": "近日公開予定",
+  "s2arm.export.soon": "計画中",
   "s2arm.export.start": "エクスポート開始",
   "s2arm.export.startCount": "エクスポート開始 · %d プラットフォーム",
   "s2arm.export.stepElapsed": "この手順 %@",

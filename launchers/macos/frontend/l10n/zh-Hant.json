@@ -1361,7 +1361,7 @@
   "s2arm.export.revealIpa": "在訪達中顯示 .ipa",
   "s2arm.export.running": "出包中",
   "s2arm.export.skipped": "已複用",
-  "s2arm.export.soon": "即將上線，敬請期待",
+  "s2arm.export.soon": "計畫中",
   "s2arm.export.start": "開始出包",
   "s2arm.export.startCount": "開始出包 · %d 個平臺",
   "s2arm.export.stepElapsed": "本步 %@",

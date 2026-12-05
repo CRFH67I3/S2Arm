@@ -59,7 +59,7 @@ public sealed partial class EnvironmentWindow
         });
         void JourneyBar() => journey.Children.Add(new Border
         { Width = 40, Height = 1, Background = Accent, Opacity = 0.35, VerticalAlignment = VerticalAlignment.Center });
-        JourneyNode("Switch"); JourneyBar(); JourneyNode(T("welcome.win.journey.pc")); JourneyBar(); JourneyNode("iPhone");
+        JourneyNode("Switch"); JourneyBar(); JourneyNode(T("welcome.win.journey.pc")); JourneyBar(); JourneyNode(T("welcome.win.journey.phone"));
         intro.Children.Add(journey);
         intro.Children.Add(Spacer(34));
         intro.Children.Add(BigTitle(T("welcome.win.title")));

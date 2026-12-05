@@ -1359,7 +1359,7 @@
   "s2arm.export.revealIpa": "在访达中显示 .ipa",
   "s2arm.export.running": "出包中",
   "s2arm.export.skipped": "已复用",
-  "s2arm.export.soon": "即将上线，敬请期待",
+  "s2arm.export.soon": "计划中",
   "s2arm.export.start": "开始出包",
   "s2arm.export.startCount": "开始出包 · %d 个平台",
   "s2arm.export.stepElapsed": "本步 %@",

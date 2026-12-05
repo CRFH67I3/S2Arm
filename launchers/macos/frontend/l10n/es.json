@@ -1358,7 +1358,7 @@
   "s2arm.export.revealIpa": "Mostrar .ipa en Finder",
   "s2arm.export.running": "Exportando",
   "s2arm.export.skipped": "Reutilizado",
-  "s2arm.export.soon": "Próximamente",
+  "s2arm.export.soon": "Planificado",
   "s2arm.export.start": "Iniciar exportación",
   "s2arm.export.startCount": "Iniciar exportación · %d plataformas",
   "s2arm.export.stepElapsed": "este paso %@",
