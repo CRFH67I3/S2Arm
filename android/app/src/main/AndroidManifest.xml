@@ -41,7 +41,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".LibraryActivity" android:exported="true" android:launchMode="singleTop"
-            android:screenOrientation="sensorLandscape" tools:ignore="DiscouragedApi">
+            android:screenOrientation="sensorLandscape" android:enableOnBackInvokedCallback="true" tools:ignore="DiscouragedApi">
             <!-- 两件套导入（TwoFileImport）：「用 S2Arm 打开」.s2arm。文件管理器多给 application/octet-stream 或不给类型，
                  扩展名只在 file / content 路径里认得到（pathPattern 每段各写一条，.s2arm 前有几个点都匹配） -->
             <intent-filter>
