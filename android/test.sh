@@ -237,8 +237,6 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/tests/VulkanDirectChoiceTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.VulkanDirectChoiceTest "$android_dir/native/direct_choice.h"
 s2a_gate_step bash "$android_dir/tests/exit_order_test.sh"
-# 面板 / 游戏内返回键（12-05）：游戏库面板返回 / 「✕ 关闭」/ 遮罩同一入口收起并注销回调；编辑按键时返回只取消编辑；两页清单都声明返回回调
-s2a_gate_step "$PY" "$android_dir/tests/panel_back_test.py"
 # 存档原子态（#961）：缺服务层出口时轮询答「未知」（负数、红一次），Java 不当原因位提示；各带一个回退负对照。
 s2a_gate_step bash "$android_dir/tests/save_atomic_poll_test.sh" "$out/save-atomic-poll"
 s2a_gate_step "$PY" "$android_dir/tests/save_atomic_probe_test.py" --out "$out/save-atomic-probe"

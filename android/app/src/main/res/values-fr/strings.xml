@@ -5,7 +5,6 @@
     <string name="preview_description">Version de mise en route de l\'hôte Android. L\'exécution des jeux n\'est pas encore branchée.</string>
     <string name="native_unavailable">L\'hôte natif n\'a pas pu démarrer. Consultez le journal de S2Arm pour plus de détails.</string>
     <string name="import_game">Importer un paquet de jeu…</string>
-    <string name="panel_close">Fermer</string>
     <string name="import_save">Importer une sauvegarde…</string>
     <string name="import_save_select_game">Choisissez d\'abord le jeu dont vous voulez importer la sauvegarde.</string>
     <string name="import_save_reading">Vérification de la sauvegarde…</string>

@@ -5,7 +5,6 @@
     <string name="preview_description">Android ホストの立ち上げ用ビルドです。ゲームの実行はまだ接続されていません。</string>
     <string name="native_unavailable">ネイティブホストを起動できませんでした。詳しくは S2Arm のログを確認してください。</string>
     <string name="import_game">ゲームパッケージを取り込む…</string>
-    <string name="panel_close">閉じる</string>
     <string name="import_save">セーブデータのバックアップをインポート…</string>
     <string name="import_save_select_game">先にセーブデータをインポートするゲームを選んでください。</string>
     <string name="import_save_reading">バックアップを確認しています…</string>

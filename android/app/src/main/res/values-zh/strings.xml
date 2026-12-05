@@ -4,7 +4,6 @@
     <string name="preview_description">安卓宿主调试构建，尚未接入游戏运行。</string>
     <string name="native_unavailable">原生宿主无法启动，详情见 S2Arm 日志。</string>
     <string name="import_game">导入游戏包…</string>
-    <string name="panel_close">关闭</string>
     <string name="import_save">导入存档备份…</string>
     <string name="import_save_select_game">请先选择要导入存档的游戏。</string>
     <string name="import_save_reading">正在检查存档备份…</string>
