@@ -156,6 +156,33 @@ public sealed partial class EnvironmentWindow
         return button;
     }
 
+    /// <summary>详情区安卓「更新这款」（0.7.2，同 Mac HeroAndroidUpdateButton / Lines）：没出过安卓包不出；catalog android.update 空 → 灰「无需更新 · 安卓（Beta）」；
+    /// 有 → 主色「更新这款 · 安卓（Beta）」+ 每项一行橙色原因，点了重出这款的安卓包（同导出确认页「出安卓包」，连着唯一一台安卓手机就接着推）</summary>
+    private Control? AndroidUpdateBlock(LibraryGame game)
+    {
+        var state = ExportChoice.AndroidUpdateState(androidEnabled, game.AndroidReady, game.AndroidUpdate);
+        if (state == ExportChoice.Update.Hidden) return null;
+        var android = T("batch.android");
+        var box = new StackPanel { Spacing = 4, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        Button button;
+        if (state == ExportChoice.Update.Suggested)
+            button = Primary(T("update.hint.button") + " · " + android, () => StartAndroidExport(game, AndroidPhone),
+                !PhoneBlockedFor(game) && !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game));
+        else
+        {
+            button = Action("update.button.upToDate", () => { }, enabled: false);   // 灰色同 iPhone「无需更新」
+            button.Content = T("update.button.upToDate") + " · " + android;
+        }
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationId(button, "library.hero.androidUpdate");
+        box.Children.Add(button);
+        if (state == ExportChoice.Update.Suggested)
+            foreach (var key in (game.AndroidUpdate ?? []).Select(ExportChoice.AndroidReasonKey).OfType<string>())
+                box.Children.Add(new TextBlock { Text = "↻ " + T(key), Foreground = Brush.Parse("#FF9F0A"), FontSize = 13, TextWrapping = TextWrapping.Wrap });
+        AutomationId(box, "android.update");
+        return box;
+    }
+
     /// <summary>更新中这一段的计数：「3214 / 8191 MB · 1.2 MB/s · 还剩约 68 分钟」；没有计数 → 空</summary>
     private string UpdateCountText(string gameId)
     {

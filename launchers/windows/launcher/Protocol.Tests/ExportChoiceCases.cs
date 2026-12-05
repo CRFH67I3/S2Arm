@@ -16,6 +16,17 @@ internal static class ExportChoiceCases
         check(ExportChoice.UpdateState(false, ["shader"]) == ExportChoice.Update.Hidden, "update: no iPhone version, even with a stray reason → no button");
         check(ExportChoice.UpdateState(true, []) == ExportChoice.Update.UpToDate, "update: prepared and all fingerprints match → grey up to date");
         check(ExportChoice.UpdateState(true, ["rewriter", "hostAbi"]) == ExportChoice.Update.Suggested, "update: a reason → primary update button");
+        // 安卓「更新这款」三态（0.7.2，同 iPhone）：没出过 / 安卓出包关着不出；出过且 update 空灰色；有一项就主色；原因码各对一句
+        check(ExportChoice.AndroidUpdateState(true, false, null) == ExportChoice.Update.Hidden, "android update: never packed → no button");
+        check(ExportChoice.AndroidUpdateState(false, true, ["game"]) == ExportChoice.Update.Hidden, "android update: Android export off → no button");
+        check(ExportChoice.AndroidUpdateState(true, true, []) == ExportChoice.Update.UpToDate, "android update: packed, nothing changed → grey up to date");
+        check(ExportChoice.AndroidUpdateState(true, true, null) == ExportChoice.Update.UpToDate, "android update: packed, update missing → grey up to date");
+        foreach (var code in new[] { "game", "launcher", "engine" })
+        {
+            check(ExportChoice.AndroidUpdateState(true, true, [code]) == ExportChoice.Update.Suggested, "android update: " + code + " → primary update button");
+            check(ExportChoice.AndroidReasonKey(code) == "android.update.reason." + code, "android update: " + code + " reason line");
+        }
+        check(ExportChoice.AndroidReasonKey("banner") is null, "android update: unknown code → no sentence");
 
         // 缺省签名：设置里的签名方式；external → 自签；选了证书但没导入 → Apple ID
         check(ExportChoice.DefaultSign("appleId", true) == "appleId", "sign default: Apple ID");
