@@ -268,6 +268,7 @@ lib graphics/nvn/gfx/nvn/nvn_geometry.inc
 lib graphics/nvn/gfx/nvn/nvn_gpu_busy.h
 lib graphics/nvn/gfx/nvn/nvn_hdr_policy.h
 lib graphics/nvn/gfx/nvn/nvn_hmap.h
+lib graphics/nvn/gfx/nvn/nvn_host_wait_lock.h
 lib graphics/nvn/gfx/nvn/nvn_hybrid.inc
 lib graphics/nvn/gfx/nvn/nvn_key.h
 lib graphics/nvn/gfx/nvn/nvn_link_backoff.h
