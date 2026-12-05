@@ -98,13 +98,59 @@ import TestPixels
         for _ in 0..<300 where model.games.count != 1 { try? await Task.sleep(for: .milliseconds(10)) }
         model.loadAndroidPhones()
         for _ in 0..<300 where model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
-        model.updateAndroid(try XCTUnwrap(model.games.first))
+        await model.updateAndroid(try XCTUnwrap(model.games.first))
         for _ in 0..<500 where runner.plans.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         let plan = try XCTUnwrap(runner.plans.first)
         let items = plan["items"] as? [[String: Any]] ?? []
         XCTAssertEqual(items.first?["gameId"] as? String, Self.a)
         XCTAssertEqual(items.first?["platforms"] as? [String], ["android"], "只出安卓")
         XCTAssertEqual(plan["androidSerial"] as? String, "R5CT00PROBE", "连着唯一一台：出好推过去")
+    }
+
+    /// 刚打开启动器、手机列表还没读出来（开机那次带已装游戏的读取没回来）就点：点下时现读，连着的手机照样推（12-05 m5 实测曾只出不推）
+    func testUpdateAndroidReadsPhonesBeforeDeciding() async throws {
+        let runner = AndroidShotRunner()
+        runner.games = [Self.packed(Self.a, "Alpha", update: ["launcher"])]
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-update-fresh"), runner: runner))
+        model.refresh()
+        for _ in 0..<300 where model.games.count != 1 { try? await Task.sleep(for: .milliseconds(10)) }
+        model.androidPhones = []   // 手机列表还没读出来（开机那次读取没回来 / 本机没有 adb 开机没问）
+        let serial = await model.updateAndroid(try XCTUnwrap(model.games.first))
+        XCTAssertEqual(serial, "R5CT00PROBE", "点下时现读到连着的那台")
+        for _ in 0..<500 where runner.plans.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(try XCTUnwrap(runner.plans.first)["androidSerial"] as? String, "R5CT00PROBE", "出好推过去，不是只出不推")
+    }
+
+    /// 控制口 POST /android-update：同游戏页安卓「更新这款」——没这款 400；没出过 / 无需更新 409（按钮不出 / 置灰时也不做）；
+    ///   该更新的款走同一个 updateAndroid（一单只出安卓、带上唯一一台手机）。GET /state 每款带 androidReady / androidUpdate
+    func testControlAndroidUpdate() async throws {
+        let runner = AndroidShotRunner()
+        runner.games = [Self.packed(Self.a, "Alpha", update: ["launcher"]), Self.packed(Self.b, "Beta", update: []), Self.neverPacked(Self.c, "Gamma")]
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-control"), runner: runner))
+        model.refresh()
+        for _ in 0..<300 where model.games.count != 3 { try? await Task.sleep(for: .milliseconds(10)) }
+        model.loadAndroidPhones()
+        for _ in 0..<300 where model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        let control = try S2ArmControl(model: model) { XCTFail($0) }
+        defer { control.stop() }
+        func post(_ id: String) async -> Int { await control.handle(ControlRequest(method: "POST", path: "/android-update", headers: [:], body: ["gameId": id])).code }
+        let missing = await post("0100FFFF00000000"); XCTAssertEqual(missing, 400, "没有这款")
+        let upToDate = await post(Self.b); XCTAssertEqual(upToDate, 409, "无需更新：按钮是灰的，不做")
+        let never = await post(Self.c); XCTAssertEqual(never, 409, "没出过安卓包：按钮不出，不做")
+        XCTAssertTrue(runner.plans.isEmpty, "上面三次一单都没起")
+        let games = control.state()["games"] as? [[String: Any]] ?? []
+        let alpha = try XCTUnwrap(games.first { $0["id"] as? String == Self.a })
+        XCTAssertEqual(alpha["androidReady"] as? Bool, true)
+        XCTAssertEqual(alpha["androidUpdate"] as? [String], ["launcher"])
+        let gamma = try XCTUnwrap(games.first { $0["id"] as? String == Self.c })
+        XCTAssertEqual(gamma["androidReady"] as? Bool, false)
+        let ok = await post(Self.a); XCTAssertEqual(ok, 200)
+        for _ in 0..<500 where runner.plans.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        let plan = try XCTUnwrap(runner.plans.first)
+        XCTAssertEqual((plan["items"] as? [[String: Any]])?.first?["platforms"] as? [String], ["android"], "只出安卓")
+        XCTAssertEqual(plan["androidSerial"] as? String, "R5CT00PROBE", "同按钮：连着唯一一台就推过去")
     }
 
     /// 卡片角标：出过安卓包的款左下角有就绪绿的「安卓（Beta）」胶囊；没出过 / 旧作业层没有。按像素数就绪绿（首页其余地方这组夹具下没有这个绿）

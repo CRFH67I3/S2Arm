@@ -447,6 +447,7 @@ static class AndroidEntryProbe
         {
             Set(w, "catalog", new LibraryCatalog([packed, fresh], true, "密钥已就绪"));
             Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            Set(w, "readAndroidPhonesOverride", (Func<Task>)(() => Task.CompletedTask));   // 现读手机列表：读回的还是这一台
             Set(w, "selectedGame", packed.Id); Set(w, "page", "library"); Render(w);
             Set(w, "batchRunning", true);   // 一批在出：这一单排队，排队记录里看得到这单出什么、推哪台
             Click(w, "library.hero.androidUpdate");
@@ -455,6 +456,80 @@ static class AndroidEntryProbe
             if (!queued.Contains(packed.Id) || !only.Contains(packed.Id) || only[packed.Id] as string != "R5CT00PROBE")
                 throw new InvalidOperationException($"排队 {string.Join(",", queued)}，只出安卓记录 {(only.Contains(packed.Id) ? only[packed.Id] ?? "null" : "没有")}");
             Set(w, "batchRunning", false);
+        });
+
+        // 大小按 1000 进位（同 Mac / iOS ByteCountFormatter .file）：同一份安卓两件套 4,082,515,635 字节，Mac 写 4.08 GB，这边也要 4.08 GB。期望手写
+        //   负对照：FormatBytes 退回 1024 进位 → 3.8 GB / 228.88 MB
+        Case("大小写法同 Mac / iOS（1000 进位）", w =>
+        {
+            var fmt = typeof(EnvironmentWindow).GetMethod("FormatBytes", BindingFlags.NonPublic | BindingFlags.Static)!;
+            string Fmt(long b) => (string)fmt.Invoke(null, [b])!;
+            var problems = new List<string>();
+            foreach (var (bytes, want) in new[] { (4_082_515_635L, "4.08 GB"), (4_230_000_000L, "4.23 GB"), (240_000_000L, "240 MB"), (1_500L, "1.5 KB"), (999L, "999 B") })
+            {
+                var got = Fmt(bytes).Replace(',', '.');   // 只核进位，小数点随系统区域
+                if (got != want) problems.Add($"{bytes} → {got}（应为 {want}）");
+            }
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+        });
+
+        // 刚打开启动器、手机列表还没读出来（开机那次带已装游戏的读取没回来 / 本机没 adb 开机没问）就点安卓「更新这款」：
+        //   点下时现读，连着的那台照样推（12-05 实测曾只出不推）。负对照：按钮直接 StartAndroidExport(game, AndroidPhone) 不现读 → 推给谁是 null
+        Case("游戏页安卓「更新这款」点下时现读手机列表：列表没读出来也推", w =>
+        {
+            Set(w, "catalog", new LibraryCatalog([packed, fresh], true, "密钥已就绪"));
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)>());   // 还没读出来
+            var reads = 0;
+            Set(w, "readAndroidPhonesOverride", (Func<Task>)(() =>
+            {
+                reads++;
+                Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+                return Task.CompletedTask;
+            }));
+            Set(w, "selectedGame", packed.Id); Set(w, "page", "library"); Render(w);
+            Set(w, "batchRunning", true);
+            Click(w, "library.hero.androidUpdate");
+            Dispatcher.UIThread.RunJobs();
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            if (reads != 1 || !only.Contains(packed.Id) || only[packed.Id] as string != "R5CT00PROBE")
+                throw new InvalidOperationException($"现读 {reads} 次，只出安卓记录 {(only.Contains(packed.Id) ? only[packed.Id] ?? "null（只出不推）" : "没有")}");
+            Set(w, "batchRunning", false);
+        });
+
+        // 控制口 POST /android-update（同 Mac 控制口，0.7.2）：经真实入口 HandleControl。没这款 → 没有这款；无需更新 / 没出过 → 409、一单不起；
+        //   该更新的款 → 200、和点按钮同一条路（只出安卓、带唯一一台手机）；GET /state 每款带 androidReady / androidUpdate
+        // 负对照：去掉状态判断 → 无需更新那款也起了单；/state 不带字段 → 读不到 androidReady
+        Case("控制口 /android-update 同安卓「更新这款」按钮", w =>
+        {
+            Set(w, "catalog", new LibraryCatalog([packed, packedFresh, fresh], true, "密钥已就绪"));
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            Set(w, "readAndroidPhonesOverride", (Func<Task>)(() => Task.CompletedTask));
+            Set(w, "page", "library"); Render(w);
+            Set(w, "batchRunning", true);   // 一批在出：起的单进排队记录，看得到出什么、推哪台
+            var problems = new List<string>();
+            int Post(string id)
+            {
+                var body = System.Text.Encoding.UTF8.GetBytes("{\"gameId\":\"" + id + "\"}");
+                var request = ControlRequest.Parse(System.Text.Encoding.UTF8.GetBytes($"POST /android-update HTTP/1.1\r\nContent-Length: {body.Length}\r\n\r\n").Concat(body).ToArray())
+                    ?? throw new InvalidOperationException("请求解析不出");
+                var task = (Task<ControlReply>)(w.GetType().GetMethod("HandleControl", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new MissingMethodException("HandleControl")).Invoke(w, [request])!;
+                while (!task.IsCompleted) Dispatcher.UIThread.RunJobs();
+                Dispatcher.UIThread.RunJobs();
+                return task.Result.Code;
+            }
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            if (Post(packedFresh.Id) != 409) problems.Add("无需更新那款没回 409");
+            if (Post(fresh.Id) != 409) problems.Add("没出过安卓包那款没回 409");
+            if (only.Count != 0) problems.Add("409 的两次也起了单：" + string.Join(",", only.Keys.Cast<object>()));
+            var state = (Dictionary<string, object?>)(w.GetType().GetMethod("ControlState", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new MissingMethodException("ControlState")).Invoke(w, [])!;
+            var games = (List<Dictionary<string, object?>>)state["games"]!;
+            var g = games.First(x => (string?)x["id"] == packed.Id);
+            if (g.GetValueOrDefault("androidReady") is not true) problems.Add("/state 没有 androidReady = true");
+            if (g.GetValueOrDefault("androidUpdate") is not IEnumerable<string> codes || !codes.SequenceEqual(new[] { "game", "launcher", "engine" })) problems.Add("/state 的 androidUpdate 不对");
+            if (Post(packed.Id) != 200) problems.Add("该更新那款没回 200");
+            if (!only.Contains(packed.Id) || only[packed.Id] as string != "R5CT00PROBE") problems.Add("该更新那款没按按钮那条路起单（只出安卓、带 R5CT00PROBE）");
+            Set(w, "batchRunning", false);
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
         });
 
         Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");

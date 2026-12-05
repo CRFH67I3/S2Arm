@@ -1018,6 +1018,26 @@ public sealed partial class EnvironmentWindow
     /// <summary>只出这一款的安卓包（导出确认页「出安卓包」、总控台「推到这台安卓手机」）：不看出包页勾的平台，serial = 出好推到哪台（null = 只出两个文件）。
     /// 记在 androidOnly，起单时（RunPackAsync）取走；watch = 跳到进度页（总控台一次排几款时留在原页）</summary>
     private readonly Dictionary<string, string?> androidOnly = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>点安卓「更新这款」（详情区按钮、控制口 /android-update）：推不推按点下时现读的手机列表定（不读已装游戏，秒回）。
+    /// 不先读的话，刚打开启动器、开机那次带已装游戏的读取还没回来时点，列表是空的，只出包不推（12-05 实测，同 Mac updateAndroid）。
+    /// 现读期间这款的按钮置灰（androidUpdating，防连点出两单）；回这次推给哪台（null = 没连手机，只出包）</summary>
+    private async Task<string?> UpdateAndroidAsync(LibraryGame game)
+    {
+        if (!androidUpdating.Add(game.Id)) return null;
+        Render();
+        try
+        {
+            await readAndroidPhones();
+            var serial = AndroidPhone;
+            StartAndroidExport(game, serial);
+            return serial;
+        }
+        finally { androidUpdating.Remove(game.Id); Render(); }
+    }
+    private readonly HashSet<string> androidUpdating = new(StringComparer.OrdinalIgnoreCase);
+    private Func<Task>? readAndroidPhonesOverride = null;   // 单测换成固定结果
+    private Task readAndroidPhones() => readAndroidPhonesOverride?.Invoke() ?? LoadAndroidPhonesAsync();
+
     private void StartAndroidExport(LibraryGame game, string? serial, bool watch = true)
     {
         androidOnly[game.Id] = serial;
@@ -1799,11 +1819,12 @@ public sealed partial class EnvironmentWindow
         return string.Join("\n", lines);
     }
 
-    private static string FormatBytes(long bytes)
+    /// <summary>界面上的大小：按 1000 进位（同 Mac / iOS 的 ByteCountFormatter .file），同一份包三端同一个数（12-05 前按 1024，Mac 4.08 GB 这边写 3.8 GB）</summary>
+    internal static string FormatBytes(long bytes)
     {
-        if (bytes >= 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024 * 1024):0.##} GB";
-        if (bytes >= 1024L * 1024) return $"{bytes / (1024.0 * 1024):0.##} MB";
-        if (bytes >= 1024L) return $"{bytes / 1024.0:0.##} KB";
+        if (bytes >= 1_000_000_000L) return $"{bytes / 1e9:0.##} GB";
+        if (bytes >= 1_000_000L) return $"{bytes / 1e6:0.##} MB";
+        if (bytes >= 1_000L) return $"{bytes / 1e3:0.##} KB";
         return bytes + " B";
     }
 

@@ -181,8 +181,8 @@ public sealed partial class EnvironmentWindow
         var box = new StackPanel { Spacing = 4, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
         Button button;
         if (state == ExportChoice.Update.Suggested)
-            button = Primary(T("update.hint.button") + " · " + android, () => StartAndroidExport(game, AndroidPhone),
-                !PhoneBlockedFor(game) && !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game));
+            button = Primary(T("update.hint.button") + " · " + android, () => _ = UpdateAndroidAsync(game),
+                !PhoneBlockedFor(game) && !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game) && !androidUpdating.Contains(game.Id));
         else
         {
             button = Action("update.button.upToDate", () => { }, enabled: false);   // 灰色同 iPhone「无需更新」
