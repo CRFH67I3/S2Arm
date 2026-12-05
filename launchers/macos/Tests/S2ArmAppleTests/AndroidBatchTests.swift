@@ -145,6 +145,7 @@ import XCTest
         runner.games = [AndroidEntryShotTests.game("0100AAAA00000000", "Alpha Probe Game"), AndroidEntryShotTests.game("0100BBBB00000000", "Beta Probe Game")]
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-console"), runner: runner))
+        model.adbPresent = { true }   // 本机已有 adb：启动时顺带问
         model.refresh()
         for _ in 0..<300 where model.games.count != 2 || model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.androidPhones.first?["serial"] as? String, "R5CT00PROBE", "启动时就问过 adb（没点进出包页）")
@@ -152,7 +153,7 @@ import XCTest
         XCTAssertTrue(model.consoleShown, "只有安卓手机：总控台照出")
         XCTAssertTrue(model.consoleAndroidOnly, "没有 iPhone：整页给安卓")
         XCTAssertEqual(model.consoleAndroidPhone?["serial"] as? String, "R5CT00PROBE")
-        XCTAssertEqual(runner.androidRequests.first?["games"] as? Bool, true, "问 adb 时带 games: true（要每台装了哪些游戏）")
+        XCTAssertEqual(runner.androidRequests.first?["games"] as? Bool, true, "总控台（启动时）问 adb 带 games: true（要每台装了哪些游戏）")
         XCTAssertNil(S2ArmLauncherModel.androidInstalled(model.consoleAndroidPhone), "旧作业层没回 games：不知道，不编")
         model.selectedID = S2ArmLauncherModel.consoleID; model.consoleSelection = ["0100AAAA00000000"]
         try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only", width: 1280, height: 1000)
@@ -236,5 +237,37 @@ import XCTest
             try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_welcome_narrow_" + lang, width: 800, height: 760)
         }
         do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a.removeValue(forKey: "appLanguage"); d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
+    }
+
+    /// 什么时候问 androidDevices、带不带 games：本机没有 adb（不下载就拿不到）→ 启动、点进总控台现查都不问（不触发下载），总控台照旧只看 iPhone；
+    ///   出包页 / 批量页刷新手机不带 games，总控台带；不带 games 的刷新保留那台上次读到的已装游戏。
+    ///   负对照：启动不判 adb → 「没 adb 启动不问」红；出包页刷新也带 games → 「出包页不带 games」红
+    func testAndroidDevicesWhenAndWithGames() async throws {
+        let runner = AndroidShotRunner()
+        runner.games = [AndroidEntryShotTests.game("0100AAAA00000000", "Alpha Probe Game")]
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-ask"), runner: runner))
+        model.adbPresent = { false }
+        model.refresh()
+        for _ in 0..<300 where model.games.count != 1 { try? await Task.sleep(for: .milliseconds(10)) }
+        await model.loadPhoneOverview(probe: true)   // 点进总控台的现查
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(runner.androidRequests.isEmpty, "没 adb：启动、总控台现查都不问 androidDevices（作业层会去下载 adb）：\(runner.androidRequests)")
+        XCTAssertFalse(model.consoleShown && model.consoleAndroidOnly, "没问 adb：总控台不整页给安卓")
+        await model.refreshAndroidPhones()   // 出包页 / 批量页进来、点「刷新」
+        XCTAssertEqual(runner.androidRequests.count, 1)
+        XCTAssertNil(runner.androidRequests.last?["games"], "出包页 / 批量页刷新不带 games")
+        model.androidPhones = [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe", "games": [["gameId": "0100AAAA00000000"]]]]
+        await model.refreshAndroidPhones()
+        XCTAssertEqual(S2ArmLauncherModel.androidInstalled(model.androidPhones.first)?.map(\.gameId), ["0100AAAA00000000"], "不带 games 的刷新：那台上次读到的已装游戏留着")
+        await model.refreshAndroidPhones(games: true)
+        XCTAssertEqual(runner.androidRequests.last?["games"] as? Bool, true, "总控台刷新带 games")
+        XCTAssertNil(S2ArmLauncherModel.androidInstalled(model.androidPhones.first), "带了 games、旧作业层没回：就是不知道")
+        // 本机 adb 找法同作业层 find_adb：自己的目录、SDK、PATH；都没有 = 没有
+        let home = NSTemporaryDirectory() + "probe-home"
+        XCTAssertFalse(S2ArmLauncherModel.localADB(environment: ["PATH": "/usr/bin:/bin"], home: home, exists: { _ in false }))
+        XCTAssertTrue(S2ArmLauncherModel.localADB(environment: [:], home: home, exists: { $0 == home + "/.s2arm/android/platform-tools/adb" }))
+        XCTAssertTrue(S2ArmLauncherModel.localADB(environment: ["ANDROID_HOME": "/sdk"], home: home, exists: { $0 == "/sdk/platform-tools/adb" }))
+        XCTAssertTrue(S2ArmLauncherModel.localADB(environment: ["PATH": "/usr/bin:/opt/homebrew/bin"], home: home, exists: { $0 == "/opt/homebrew/bin/adb" }))
     }
 }

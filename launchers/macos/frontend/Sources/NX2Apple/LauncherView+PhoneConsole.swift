@@ -399,7 +399,7 @@ extension LauncherView {
         let installed = S2ArmLauncherModel.androidInstalled(phone)
         return consoleSection(sx("console.section.android")) {
             Text(sx(games ? "console.android.onlyNote" : "console.android.note")).font(.manrope(12.5)).foregroundStyle(.white.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
-            AndroidPhoneRow(model: model, language: loc.lang.sharedCode, id: "console.android.phone")
+            AndroidPhoneRow(model: model, language: loc.lang.sharedCode, id: "console.android.phone", games: true)
             if phone != nil {
                 if let installed {
                     if installed.isEmpty {
@@ -443,7 +443,7 @@ extension LauncherView {
                 .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(ids.isEmpty || model.androidPhone == nil)
                 .accessibilityIdentifier("console.android.push")
         }
-        .onAppear { model.loadAndroidPhones() }
+        .onAppear { model.loadAndroidPhones(games: true) }
     }
 
     /// ⑥ 帮助：重看第一次的引导（欢迎页）、故障报修（同顶栏那颗：全局「上传给开发者」）

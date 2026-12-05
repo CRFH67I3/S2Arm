@@ -18,6 +18,7 @@ import S2ArmAppleAdapter
         let runner = ExportRunner()
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: runner))
+        model.adbPresent = { false }   // 本机没有 adb：启动不问安卓手机（作业层会去下载 adb）
         model.refresh()
         for _ in 0..<300 where model.games.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         let game = try XCTUnwrap(model.games.first)
@@ -34,7 +35,7 @@ import S2ArmAppleAdapter
         // 0.6.0 建议更新 / 总控台（开关后面）：只在启动器打开时读一次，出包中途重读游戏库不跟着起（原先每次重读都起，main 红在这里）
         XCTAssertEqual(runner.operations.filter { $0 == "updateHints" }.count, 1, "建议更新只在打开时比对一次")
         XCTAssertEqual(runner.operations.filter { $0 == "phoneOverview" }.count, 1, "总控台只在打开时读一次")
-        XCTAssertEqual(runner.operations.filter { $0 == "androidDevices" }.count, 1, "安卓手机（总控台有任一手机就出）只在打开时问一次 adb")
+        XCTAssertEqual(runner.operations.filter { $0 == "androidDevices" }.count, 0, "本机没有 adb：启动不问安卓手机（不触发下载）")
         XCTAssertEqual(runner.operations.filter { $0 == "sgradeMac" }.count, 0, "S 级优化不再自动运行（11-18 维护者）：启动器打开不起 sgradeMac，玩家点了才升")
         let plan = try XCTUnwrap(runner.exportPlan)
         XCTAssertEqual(plan["source"] as? String, "inline")

@@ -62,7 +62,7 @@ public sealed partial class EnvironmentWindow
             var job = await PackJobClient.RunAsync(PackRequest("phoneOverview", "", extra), null, CancellationToken.None);
             // 作业没成（现查超时、作业层报错）：保持上次的值（同 Mac loadPhoneOverview 失败只记日志）。原先置空，首位 S2Arm 行和总控台
             //   整块消失、页面跳回第一款；成功但作业层说开关关着 / 没有 phones 时 Parse 给 null，那才是真没有
-            if (probe) _ = LoadAndroidPhonesAsync();   // 现查连着谁时安卓手机（adb）一起查：总控台有任一手机就出（同 Mac loadPhoneOverview）
+            if (probe && adbPresent()) _ = LoadAndroidPhonesAsync(games: true);   // 现查连着谁时安卓手机（adb）一起查：总控台有任一手机就出；没有 adb 不问（不触发下载，同 Mac）
             if (job.Report.Succeeded) phoneOverview = PhoneOverview.Parse(job.Report.Result);
             else Console.Error.WriteLine($"S2Arm phoneOverview: {job.Report.State} {job.Report.FailureCode} {job.Report.Message}");
             if (phoneOverview is not null && phoneOverview.Phones.All(p => p.Device != consoleDevice)) consoleDevice = null;
@@ -359,10 +359,10 @@ public sealed partial class EnvironmentWindow
     /// 每台 games）就列名字、出包版本、和游戏库一不一致；没回（旧作业层）写一句「暂时看不到」（同 Mac consoleAndroidSection）</summary>
     private Control ConsoleAndroid(bool games)
     {
-        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }
+        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(games: true); }
         var box = new StackPanel { Spacing = 8 };
         box.Children.Add(WrappedMuted(T(games ? "console.android.onlyNote" : "console.android.note"), 12.5));
-        box.Children.Add(AndroidPhoneRow(null));
+        box.Children.Add(AndroidPhoneRow(null, games: true));
         if (ConsoleAndroidPhone is { } phone)
         {
             var installed = androidInstalled.GetValueOrDefault(phone.Serial);

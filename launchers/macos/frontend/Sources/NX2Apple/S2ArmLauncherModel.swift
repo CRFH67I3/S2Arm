@@ -704,7 +704,9 @@ public final class S2ArmLauncherModel: ObservableObject {
                     // 0.6.0（开关后面）：启动器打开时快速比对「建议更新」、读一次总控台（都只读，秒回）。之后只在出包 / 手机作业做完时再读（finish），
                     //   不跟着每次重读游戏库起：出包过程中会重读好几次，每次多起两个作业进程是浪费（ExportStreamTests）
                     self.refreshUpdateHints(); self.refreshPhoneOverview()
-                    self.loadAndroidPhones()   // adb 认出的安卓手机：总控台有 iPhone 或安卓手机任一就出（只有安卓手机的玩家也要看得到）
+                    // adb 认出的安卓手机：总控台有 iPhone 或安卓手机任一就出。只在本机已有 adb 时问——没有 adb 时作业层会去下载，
+                    //   只用 iPhone 的玩家一开启动器就下东西不行；等玩家进出包页 / 批量页的安卓再按原流程拿 adb
+                    if self.adbPresent() { self.loadAndroidPhones(games: true) }
                 }
                 if self.selectedID == nil || !games.contains(where: { $0.id == self.selectedID }) { self.selectedID = games.first?.id }
             case .failure(let error):
@@ -1379,6 +1381,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 安卓（开关后，S2ArmLauncherModel+Android.swift）：androidDevices 作业回报的开关与已连接手机、玩家选的那台（nil = 只连一台就用它）
     @Published var androidEnabled = true   // 同后端缺省开；只有 androidDevices 明说关才关（S2ArmLauncherModel+Android）
     @Published var androidPhones: [[String: Any]] = []
+    /// 本机已经有 adb 了没有（不下载，S2ArmLauncherModel.localADB）：启动时、点进总控台现查时只在有 adb 时顺带问安卓手机。单测换成固定值
+    var adbPresent: () -> Bool = { S2ArmLauncherModel.localADB() }
     @Published var androidPhoneChoice: String?
     @Published var appleTVs: [[String: Any]] = []
     @Published var appleTVChoice: String?

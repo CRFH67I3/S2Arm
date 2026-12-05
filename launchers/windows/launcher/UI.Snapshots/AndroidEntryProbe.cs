@@ -285,6 +285,44 @@ static class AndroidEntryProbe
                 Shot(w, "console_android_only_installed");
             });
 
+        // 什么时候问 androidDevices、带不带 games：本机没有 adb（不下载拿不到）→ 启动、点进总控台现查都不问（作业层会去下载 adb），总控台照旧只看 iPhone；
+        //   出包页进来 / 点「刷新」不带 games，总控台带。负对照：启动不判 adb → 「没 adb 启动不问」不通；出包页也带 games → 「出包页不带」不通
+        foreach (var adb in new[] { false, true })
+            Case($"启动问不问安卓手机·本机{(adb ? "有" : "没有")} adb", w =>
+            {
+                Set(w, "androidProbed", false); Set(w, "androidAskedGames", null); Set(w, "adbPresent", (Func<bool>)(() => adb));
+                Set(w, "updateHintsFor", null); Set(w, "page", "library"); Render(w);
+                var task = (Task)w.GetType().GetMethod("RefreshPhoneOverviewAsync", F)!.Invoke(w, [true])!;   // 点进总控台的现查
+                while (!task.IsCompleted) Dispatcher.UIThread.RunJobs();
+                var asked = (bool?)Get(w, "androidAskedGames"); var probed = (bool)Get(w, "androidProbed")!;
+                if (!adb && (asked is not null || probed)) throw new InvalidOperationException($"没 adb 还问了 androidDevices（games={asked}，androidProbed={probed}）");
+                if (adb && asked != true) throw new InvalidOperationException($"有 adb 启动没问，或没带 games：{asked}");
+            });
+
+        Case("出包页 / 总控台刷新手机：出包页不带 games，总控台带", w =>
+        {
+            Set(w, "androidProbed", false); Set(w, "androidAskedGames", null); Set(w, "exportAndroid", true);
+            Set(w, "selectedGame", fresh.Id); w.GetType().GetMethod("OpenBuild", F)!.Invoke(w, []); Dispatcher.UIThread.RunJobs(); Render(w);
+            if ((bool?)Get(w, "androidAskedGames") != false) throw new InvalidOperationException("进出包页问手机带了 games：" + Get(w, "androidAskedGames"));
+            Set(w, "androidAskedGames", null); Click(w, "export.android.refresh");
+            if ((bool?)Get(w, "androidAskedGames") != false) throw new InvalidOperationException("出包页点刷新带了 games：" + Get(w, "androidAskedGames"));
+            Set(w, "phoneOverview", PhoneOverview.Parse(JsonDocument.Parse("{\"phones\":[]}").RootElement));
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            Set(w, "selectedGame", "s2arm.console"); Set(w, "page", "library"); Render(w);
+            Set(w, "androidAskedGames", null); Click(w, "export.android.refresh");
+            if ((bool?)Get(w, "androidAskedGames") != true) throw new InvalidOperationException("总控台点刷新没带 games：" + Get(w, "androidAskedGames"));
+            // 本机 adb 找法同作业层 find_adb：自己的目录、SDK、PATH；都没有 = 没有
+            string home = Path.Combine(Path.GetTempPath(), "probe-home"), exe = "adb.exe", sep = Path.PathSeparator.ToString();
+            Func<string, string?> Env(Dictionary<string, string> d) => k => d.GetValueOrDefault(k);
+            var checks = new (bool Want, Func<string, string?> Env, Func<string, bool> Exists)[] {
+                (false, Env(new() { ["PATH"] = "/a" + sep + "/b" }), _ => false),
+                (true, Env(new()), f => f == Path.Combine(home, ".s2arm", "android", "platform-tools", exe)),
+                (true, Env(new() { ["ANDROID_HOME"] = "/sdk" }), f => f == Path.Combine("/sdk", "platform-tools", exe)),
+                (true, Env(new() { ["PATH"] = "/a" + sep + "/tools" }), f => f == Path.Combine("/tools", exe)) };
+            foreach (var (want, env, exists) in checks)
+                if (EnvironmentWindow.LocalAdb(env, home, exists, windows: true) != want) throw new InvalidOperationException("LocalAdb 判错：应为 " + want);
+        });
+
         // 作业层缺件原句（library.requirement_errors）：游戏库卡片、出包页标题下、出包阻断原因三处按界面语言翻；作业层的 missing 字段不动
         //   负对照：三处去掉 .Select(B) → en / es / fr 混中文、ja / zh-Hant 出简中原句
         var reasons = new[] { "缺游戏本体：只放了更新或 DLC，把本体的 NSP / XCI 也放进来", "找不到游戏文件「Alpha.nsp」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏" };

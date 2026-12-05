@@ -22,7 +22,7 @@ extension S2ArmLauncherModel {
             if let o, !o.phones.contains(where: { $0.device == consoleDevice }) { consoleDevice = nil }
             seedConsoleSelection()
         } catch { NSLog("S2Arm phoneOverview: %@", String(describing: error)) }
-        if probe { await refreshAndroidPhones() }   // 现查连着谁时安卓手机（adb）一起查：总控台有任一手机就出
+        if probe, adbPresent() { await refreshAndroidPhones(games: true) }   // 现查连着谁时安卓手机（adb）一起查：总控台有任一手机就出；没有 adb 不问（不触发下载）
     }
 
     /// 介绍卡「连上 iPhone 开始」（11-19 自签走查结构 5：从连着的手机上实际装了什么出发）：先现查连着的手机（probe）；

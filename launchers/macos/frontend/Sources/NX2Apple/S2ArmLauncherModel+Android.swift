@@ -5,18 +5,36 @@ import S2ArmAppleAdapter
 
 extension S2ArmLauncherModel {
     /// 问一次作业层：安卓出包开没开（开关只在后端读）、连着哪些手机；选过的那台不在了就清掉选择
-    func loadAndroidPhones() {
-        Task { @MainActor [weak self] in await self?.refreshAndroidPhones() }
+    /// games：每台再列装了哪些游戏（只总控台要；出包页、批量页不带，省得每次都去列每台手机的游戏）
+    func loadAndroidPhones(games: Bool = false) {
+        Task { @MainActor [weak self] in await self?.refreshAndroidPhones(games: games) }
     }
 
-    func refreshAndroidPhones() async {
+    /// 本机已经有 adb 了没有，不下载：同作业层 android_export.find_adb 的找法——~/.s2arm/android/platform-tools/adb、
+    ///   ANDROID_HOME / ANDROID_SDK_ROOT / ~/Library/Android/sdk 下的 platform-tools/adb、PATH 上的 adb
+    static func localADB(environment: [String: String] = ProcessInfo.processInfo.environment,
+                         home: String = NSHomeDirectory(), exists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> Bool {
+        let roots = [home + "/.s2arm/android", environment["ANDROID_HOME"], environment["ANDROID_SDK_ROOT"], home + "/Library/Android/sdk"]
+            .compactMap { $0 }.filter { !$0.isEmpty }.map { $0 + "/platform-tools/adb" }
+        let path = (environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/adb" }
+        return (roots + path).contains(where: exists)
+    }
+
+    func refreshAndroidPhones(games: Bool = false) async {
         // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示「没连手机，不连也能出两个文件」，刷新可重试）；
         //   只有作业层明说 enabled = false（S2A_ANDROID_EXPORT=0）才关。出两个文件用不到 adb，不能因为 adb 拿不到就把安卓卡锁成「即将推出」
-        guard let result = try? await provider.androidDevices() else { androidPhones = []; return }
+        guard let result = try? await provider.androidDevices(games: games) else { androidPhones = []; return }
         let on = result["enabled"] as? Bool != false
         ExportPlatform.androidEnabled = on
         androidEnabled = on
-        let rows = result["devices"] as? [[String: Any]] ?? []
+        var rows = result["devices"] as? [[String: Any]] ?? []
+        if !games {   // 这次没要已装游戏（出包页 / 批量页刷新）：还连着的那台留着总控台上次读到的，不因为刷新手机列表就变成「看不到」
+            let before = Dictionary(androidPhones.compactMap { r in (r["serial"] as? String).map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
+            rows = rows.map { r in
+                guard let serial = r["serial"] as? String, let old = before[serial]?["games"] else { return r }
+                return r.merging(["games": old]) { a, _ in a }
+            }
+        }
         androidPhones = rows
         if let pick = androidPhoneChoice, !rows.contains(where: { ($0["serial"] as? String) == pick }) { androidPhoneChoice = nil }
     }

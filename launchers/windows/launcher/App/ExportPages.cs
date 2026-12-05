@@ -166,6 +166,23 @@ public sealed partial class EnvironmentWindow
     public sealed record AndroidInstalledGame(string GameId, string Name, string PackedBy, bool? MatchesLibrary);
     /// <summary>每台安卓手机上装了哪些游戏（序列号 → 列表）：作业层回了 games 才有这台；没有 = 不知道（旧作业层不认 games 开关），总控台写「暂时看不到」，不猜</summary>
     private Dictionary<string, List<AndroidInstalledGame>> androidInstalled = new();
+    private bool? androidAskedGames;   // 上一次问 androidDevices 带没带 games（单测核出包页 / 批量页不带）
+    /// <summary>本机已经有 adb 了没有，不下载（LocalAdb）：启动时、点进总控台现查时只在有 adb 时顺带问安卓手机。单测换成固定值</summary>
+    private Func<bool> adbPresent = () => LocalAdb(Environment.GetEnvironmentVariable,
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), File.Exists, OperatingSystem.IsWindows());
+
+    /// <summary>本机已经有 adb 了没有，不下载：同作业层 android_export.find_adb 的找法——~/.s2arm/android/platform-tools/adb、
+    /// ANDROID_HOME / ANDROID_SDK_ROOT / 各平台缺省 SDK（Windows %LOCALAPPDATA%\Android\Sdk、Mac ~/Library/Android/sdk、其余 ~/Android/Sdk）下的 platform-tools/adb、PATH 上的 adb</summary>
+    public static bool LocalAdb(Func<string, string?> env, string home, Func<string, bool> exists, bool windows)
+    {
+        var exe = windows ? "adb.exe" : "adb";
+        var sdk = windows ? Path.Combine(env("LOCALAPPDATA") ?? "", "Android", "Sdk")
+            : OperatingSystem.IsMacOS() ? Path.Combine(home, "Library", "Android", "sdk") : Path.Combine(home, "Android", "Sdk");
+        var roots = new[] { Path.Combine(home, ".s2arm", "android"), env("ANDROID_HOME"), env("ANDROID_SDK_ROOT"), sdk }
+            .Where(r => !string.IsNullOrEmpty(r)).Select(r => Path.Combine(r!, "platform-tools", exe));
+        var onPath = (env("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Select(d => Path.Combine(d, exe));
+        return roots.Concat(onPath).Any(exists);
+    }
     private string? androidPhoneChoice;   // null = 只连着一台可用的就装它；"" = 不装、只出 APK
     // 存放位置（游戏库结构 v3）：locations 作业读回的各位置、为哪款读的、出包页选中的文件夹（"" = 还没定，不传，后端按这款现在的位置）
     private StorageLocations? locations;
@@ -760,18 +777,23 @@ public sealed partial class EnvironmentWindow
     }
 
     /// <summary>问作业层：安卓出包开没开（开关只在后端读）、adb 列出哪些手机；选过的那台不在了就清掉选择</summary>
-    private async Task LoadAndroidPhonesAsync()
+    /// <param name="games">每台再列装了哪些游戏（只总控台要；出包页、批量页不带，省得每次都去列每台手机的游戏）</param>
+    private async Task LoadAndroidPhonesAsync(bool games = false)
     {
         if (connectedFolder is null || libraryId is null) return;
+        androidAskedGames = games;
         try
         {
             var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "androidDevices", null, CancellationToken.None,
-                fields: new Dictionary<string, object?> { ["games"] = true });   // 每台再列装了哪些游戏（新作业层；旧的不认、不回 games）
+                fields: games ? new Dictionary<string, object?> { ["games"] = true } : null);   // 新作业层回每台 games；旧的不认、不回
             // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示没连手机、可点刷新重试）；只有明说 enabled = false 才关
             if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); androidInstalled = new(); if (page is "build" or "batch" or "exportgame" or "library") Render(); return; }
             var res = job.Report.Result;
             androidEnabled = !(res.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False);
             var (phones, installed) = ParseAndroidDevices(res);
+            if (!games)   // 这次没要已装游戏（出包页 / 批量页刷新）：还连着的那台留着总控台上次读到的，不因为刷新手机列表就变成「看不到」
+                foreach (var (serial, _, _) in phones)
+                    if (!installed.ContainsKey(serial) && androidInstalled.TryGetValue(serial, out var kept)) installed[serial] = kept;
             androidPhones = phones; androidInstalled = installed;
             if (androidPhoneChoice is { Length: > 0 } pick && !phones.Any(p => p.Item1 == pick)) androidPhoneChoice = null;
         }
@@ -804,7 +826,8 @@ public sealed partial class EnvironmentWindow
         androidPhoneChoice is { } pick ? (pick.Length == 0 ? null : pick)
         : androidPhones.Where(p => p.State == "device").ToList() is { Count: 1 } one ? one[0].Serial : null;
 
-    private Control AndroidPhoneRow(LibraryGame? game)
+    /// <param name="games">点「刷新」时连已装游戏一起要（只总控台）</param>
+    private Control AndroidPhoneRow(LibraryGame? game, bool games = false)
     {
         // 标题 | 提示或下拉（占剩下的宽、长句折行，横排 StackPanel 不给宽度会把整句顶出窗口）| 刷新
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
@@ -830,7 +853,7 @@ public sealed partial class EnvironmentWindow
             AutomationId(box, "export.android");
             Grid.SetColumn(box, 1); row.Children.Add(box);
         }
-        var refresh = Action("export.android.refresh", () => _ = LoadAndroidPhonesAsync());
+        var refresh = Action("export.android.refresh", () => _ = LoadAndroidPhonesAsync(games));
         refresh.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(refresh, 2); row.Children.Add(refresh);
         return row;
