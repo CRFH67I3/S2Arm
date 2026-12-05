@@ -655,7 +655,7 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
     if not croot:
         env['S2A_DIRECT_CACHE'] = mixed(os.environ.get('S2A_DIRECT_CACHE') or run.out / dname)
         run.step(label, lambda: run.sh(cmd, 'direct_lib.log', env=env))
-        return out
+        return built_lib(run, out)
     root = Path(croot); root.mkdir(parents=True, exist_ok=True); c = root / tid.upper(); env['S2A_DIRECT_CACHE'] = mixed(c)
     lk = run.step('等同款直连缓存锁', lambda: title_lock(root / f'{tid.upper()}.lock'))
     try:
@@ -667,7 +667,17 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
     finally: lk.close()
     # 淘汰放在放锁之后（11-16 极速出包定因：原先拿着同款锁淘汰，同款下一单白等 98 秒）：本款照旧列在「在用」里、整款不动，接手的同款单用的也是这一款
     dcache_lru(run, root, tid.upper())
-    return out
+    return built_lib(run, out)
+
+
+def built_lib(run, out):
+    """直连库工具跑完 → 输出目录；没出（这款没有可抽的着色器，工具正常退出却不建目录）→ None，调用方按「不带直连库」照常出包。
+    12-05 D-SGRF：原先不管建没建都返回路径，组工作根拿它建联接报「联接目标不存在」，非 NVN 图形的款安卓包每次都出不了"""
+    if Path(out).is_dir():
+        return out
+    run.say('这款没有可出的直连库（没有可抽的着色器），不带直连库照常出包')
+    run.ev('direct_skipped', reason='no_library')
+    return None
 
 
 def cpso(run, dlib, jobs, tid):

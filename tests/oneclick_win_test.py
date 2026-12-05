@@ -188,6 +188,31 @@ for t in ('metal', 'metallib'): sys.stdout.flush(); subprocess.run([os.path.join
                     run.timing.close()
         self.assertNotIn('S2A_METAL_BIN', os.environ, '目录只传给本次编译，不改调用者环境')
 
+    def test_direct_without_library_returns_none(self):
+        """12-05 D-SGRF：没有可抽着色器的款，直连库工具正常退出却不建输出目录 → direct 回 None（按不带直连库出包），
+        不再把不存在的路径交给组工作根建联接（「联接目标不存在」）；建了目录 → 回该目录。期望手写"""
+        repo = self.root / 'repo'
+        script = repo / 'graphics/tools/direct/direct_lib.py'
+        script.parent.mkdir(parents=True)
+        script.write_text('import os, sys\nif os.environ.get("MAKE_LIB") == "1": os.makedirs(sys.argv[2])\n', encoding='utf-8')
+        cur = self.root / 'cur'
+        cur.mkdir()
+        for make, name in (('0', 'none'), ('1', 'built')):
+            env = {k: v for k, v in os.environ.items() if k not in ('S2A_DIRECT_CACHE_ROOT', 'S2A_DIRECT_CACHE')}
+            env['MAKE_LIB'] = make
+            with self.subTest(make=make), patch.dict(os.environ, env, clear=True), patch.object(oneclick_win, 'R', repo), \
+                 patch.object(oneclick_win, 'WIN', False), patch.object(oneclick_win, 'prebuilt', return_value=self.root / 'unused.dll'):
+                run = oneclick_win.Run(self.root / name)
+                try:
+                    got = oneclick_win.direct(run, cur, 'android', 1)
+                    if make == '0':
+                        self.assertIsNone(got)
+                    else:
+                        self.assertEqual(got, run.out / 'direct')
+                        self.assertTrue(got.is_dir())
+                finally:
+                    run.timing.close()
+
     @unittest.skipIf(os.name == 'nt', 'Mac 子进程环境回归仅在 POSIX 宿主运行')
     def test_mac_does_not_export_windows_directory(self):
         repo = self.root / 'mac-repo'
