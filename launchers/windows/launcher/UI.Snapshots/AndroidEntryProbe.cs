@@ -163,7 +163,7 @@ static class AndroidEntryProbe
         {
             var overview = PhoneOverview.Parse(JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object?>
             {
-                ["phones"] = new[] { new Dictionary<string, object?> { ["device"] = "00008110-000A1B2C3D4E5F6A", ["name"] = "Probe iPhone", ["installed"] = true, ["shellCurrent"] = true,
+                ["phones"] = new[] { new Dictionary<string, object?> { ["device"] = "FIXTURE-ANDROID-CONSOLE-PROBE-XXXXXXAB12", ["name"] = "Probe iPhone", ["installed"] = true, ["shellCurrent"] = true,
                     ["online"] = "usb", ["signMode"] = "appleId", ["games"] = Array.Empty<object>() } }
             })).RootElement)!;
             Set(w, "phoneOverview", overview); Set(w, "selectedGame", "s2arm.console"); Set(w, "page", "library");
