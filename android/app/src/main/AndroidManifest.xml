@@ -65,7 +65,7 @@
         </activity>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:screenOrientation="${screenOrientation}" tools:ignore="DiscouragedApi"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode" android:enableOnBackInvokedCallback="true">
         </activity>
         <activity android:name=".GameActivity" android:exported="false" android:process=":game"
             android:launchMode="singleTask" android:taskAffinity="${applicationId}.game"

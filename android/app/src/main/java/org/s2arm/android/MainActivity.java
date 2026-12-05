@@ -1270,7 +1270,12 @@ public class MainActivity extends Activity
         if (current == this) current = null;
         super.onDestroy();
     }
-    private void onGameBack() { stopGame("back requested", true); }
+    // 返回先关最上层（12-05）：正在编辑触屏按键位置时按返回 = 取消编辑（同编辑栏「取消」），不结束游戏；
+    //   对话框（金手指、触屏菜单、报修）有自己的窗口，返回先落在对话框上，不会到这里
+    private void onGameBack() {
+        if (touchPad != null && touchPad.editing()) { endTouchEdit(); loadTouchLayout(); return; }
+        stopGame("back requested", true);
+    }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
