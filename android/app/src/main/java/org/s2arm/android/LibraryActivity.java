@@ -38,6 +38,9 @@ public final class LibraryActivity extends Activity {
     static final int PANEL_APP = 0, PANEL_GAME = 1;
     private LinearLayout appSection, gameSection;
     private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
+    // 面板开着时系统返回键先收面板（#2535：原先返回键直接关掉游戏库）；面板收着不登记，返回照系统缺省。同 MainActivity 游戏内返回键的做法
+    private final android.window.OnBackInvokedCallback panelBack = () -> { if (panelShown >= 0) togglePanel(panelShown); };
+    private boolean panelBackRegistered;
     private LibraryShelf shelf;
     private FirstRunGuide guide;   // 首次进入游戏库的引导（同 iOS S2ArmGuideView）：看过就是 null
     private CheckBox fpsOverlay;
@@ -317,6 +320,12 @@ public final class LibraryActivity extends Activity {
         noticeParams.setMarginEnd(open ? panelWidth : 0);
         notice.setLayoutParams(noticeParams);
         if (open && section == PANEL_GAME) openMods(shelf.selectedId());
+        if (open != panelBackRegistered) {
+            if (open) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
+            else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(panelBack);
+            panelBackRegistered = open;
+        }
     }
 
     // ---- 两件套导入（「放这里导入」）----
