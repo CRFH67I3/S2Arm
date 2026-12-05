@@ -18,6 +18,7 @@ import sys
 import struct
 import zipfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -352,7 +353,9 @@ def announce(img, root):
     """进本步就把这一步里会出现的计数各报一行 0：整单进度按本步各计数的平均算（pack/jobs/overall.py ③），
     后出现的计数没先占位时，前一个跑满、后一个才出现，平均值先到顶再掉下去，整体停住（12-05 第一次出安卓包「打安卓包」开头 6–15 秒不动）。
     → 步序计数（每做完一段 step）"""
+    t0 = time.monotonic()
     est = max(tree_bytes(root), 1)
+    print(f'进度预报：产物根 {est} 字节，估算用时 {time.monotonic() - t0:.2f} 秒')
     img.Ticker(COPY_STAGE, est)
     img.Ticker(IMG_STAGE, est)
     return img.Ticker(STEP, PHASES, every=0)
