@@ -18,8 +18,7 @@ __attribute__((weak)) int dm_nvn2_driver_item(unsigned item, int *out) { (void)i
 int nvn2_on(void) { return s2a_platform_ounce() != 0; }   // 不缓存：装载器重定位期（s2a_nv_entry）也问，原生层 NPDM 那时已读（svc_mem.c layout_prepare）
 
 int nvn2_key(const void *control, const void *code, uint8_t out[8]) {
-    uint8_t ctl[NVN2_KEY_CTL]; memcpy(ctl, control, NVN2_KEY_CTL);
-    memset(ctl + 0x20, 0, 8); memset(ctl + 0x30, 0, 4);
+    uint8_t ctl[NVN2_KEY_CTL]; nvn2_key_ctl(ctl, control);
     uint32_t n = nvn2_code_len(control);
     uint8_t md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_CTX hc; CC_SHA256_Init(&hc);
     CC_SHA256_Update(&hc, ctl, NVN2_KEY_CTL);

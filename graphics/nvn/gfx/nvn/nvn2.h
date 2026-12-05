@@ -14,12 +14,31 @@ int nvn2_on(void);              // 本进程是 Switch 2 游戏（首次调用�
 //   Switch 1 的 +0x704 / 0x880 读法会读出控制段之外。
 enum { NVN2_CTL_MAGIC = 0x98761234u, NVN2_CTL_VERSION = 0xc9u,
        NVN2_KEY_CTL = 0x48,     // 键哈希的控制段字节数：到代码长（+0x44）为止，不越过最短的控制段
-       NVN2_CTL_COPY = 0xe0 };  // 控制段最长的字节数（有段尾时；DM_NVN_SHDUMP 存盘用）
+       NVN2_CTL_COPY = 0xe0,    // 控制段最长的字节数（有段尾时；DM_NVN_SHDUMP 存盘用）
+       NVN2_CTL_MIN = 0xd8 };   // 控制段最短的字节数（无段尾）：自持 / 源快照收下 NVN2 控制段的下限
 static inline int nvn2_ctl(const void *control) {
     uint32_t m, v; memcpy(&m, control, 4); memcpy(&v, (const uint8_t *)control + 4, 4);
     return m == NVN2_CTL_MAGIC && v == NVN2_CTL_VERSION;
 }
 static inline uint32_t nvn2_code_len(const void *control) { uint32_t n; memcpy(&n, (const uint8_t *)control + 0x44, 4); return n; }
+// NVN2 的任务 / 网格阶段（NVNshaderStage 6 / 7）放在宿主曲面细分两阶段的位置 3 / 4：一个程序要么有曲面要么有网格（硬件两条管线互斥），回放的绑定状态保持 6 个阶段
+//   （BindProgram 的阶段位同一映射：nvn2_cmd.h nvn2_stage_bits）
+static inline int nvn2_stage_host(int st) { return st == 6 ? 3 : st == 7 ? 4 : st; }
+// 控制段定的 NVN 阶段（+0x56 字节：0 顶点 1 像素 2 几何 3 / 4 外壳 / 域 5 计算 6 任务 7 网格，同 translator/ns2_shaders.py NVN_STAGE、Dsh.cs MeshStage）；认不出 -1。
+//   图形阶段（顶点 / 像素 / 几何）的代码一定以 SPH 起头（类型 1 / 2、阶段字段 1–5），计算着色器没有 SPH。有的游戏的计算着色器控制段阶段字节是 1：
+//   一款 Switch 2 游戏 14 支按像素现编全报「Invalid shader stage 14」、游戏却在派发它，控制段 +0x40 / +0x44 代码长与自身代码区相符（不是复用内存）。
+//   离线抽取的另一款 4.2 万支、诊断里 800 多份 NVN2 控制段，「没有 SPH」与阶段字节 5 逐支一致，只有这一族例外 → 代码没有 SPH 的按计算。
+//   control 至少 0x57 字节可读；code / ncode = 代码区（这三种阶段要读它的前 4 字节，读不到 -1）。苹果现编（dsh_miss.inc dsh_stage_raw）与安卓直连（nvn_ctl.h nvn_ctl_stage）共用
+static inline int nvn2_ctl_stage(const void *control, const void *code, uint32_t ncode) {
+    int st = ((const uint8_t *)control)[0x56];
+    if (st > 7) return -1;
+    if (st == 0 || st == 1 || st == 2) {
+        if (!code || ncode < 4) return -1;
+        uint32_t w0; memcpy(&w0, code, 4); uint32_t ty = w0 & 0x1f, sg = (w0 >> 10) & 0xf;
+        if ((ty != 1 && ty != 2) || sg < 1 || sg > 5) st = 5;
+    }
+    return st;
+}
 // 代码区里 Ampere 张量核矩阵乘（HMMA）的条数：Switch 2 机器码 16 字节一条，前 8 字节低 12 位 = 操作码，HMMA = 0x23c（后 8 字节是调度控制位，不看）。
 //   直连层用它认出游戏自带的超分神经网络（nvn_tensor.inc）；Maxwell（Switch 1）没有这条指令，只对 NVN2 控制段的程序调
 static inline unsigned nvn2_hmma_count(const void *code, uint32_t ncode) {
@@ -59,6 +78,10 @@ static inline unsigned nvn2_srgb_count(const void *code, uint32_t ncode) {
 //   +0x20..+0x27：pokopia-native 在 Pokopia 上实测，71 次请求里 6 次只差这 8 字节（运行时被改写）；+0x30：参考实现 在大金刚 Bananza 上实测，文件里是段长、
 //   引擎自建的是 0。code = 代码区的 CPU 地址（NULL / 长度 0 = 只哈希控制段）。返回 1
 int nvn2_key(const void *control, const void *code, uint8_t out[8]);
+// 键哈希里的控制段字节（上面的规则：前 NVN2_KEY_CTL 字节，+0x20..+0x27 与 +0x30..+0x33 按 0）。nvn2_key 与安卓源快照的内容摘要（source_store.c）共用
+static inline void nvn2_key_ctl(uint8_t out[NVN2_KEY_CTL], const void *control) {
+    memcpy(out, control, NVN2_KEY_CTL); memset(out + 0x20, 0, 8); memset(out + 0x30, 0, 4);
+}
 
 // ---------- 游戏 sdk 里 NVN2 驱动的设备信息常量（移植自 the reference port loader.c dm_sdk_nvn2_item，MIT）----------
 // 驱动 nvnDeviceGetInteger 的 switch：先 mov w0, #231（主版本），再按字节表跳 —— cmp wN, #最后一项 / adr L / adrp + add T / ldrb / add, lsl #2 / br，前后 8 条指令内；
