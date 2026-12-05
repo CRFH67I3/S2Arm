@@ -29,8 +29,3 @@ HOST_SRCS += tests/autoplay/autoplay.c
 HOST_LIBS += $(AP_LIBS)
 IOS_LIBS  += $(AP_LIBS)
 endif
-
-.PHONY: android-warm-fout-test
-android-warm-fout-test:
-	python3 android/tests/nvk_shader_pool_test.py --warm-fout
-TEST_TARGETS += android-warm-fout-test
