@@ -3429,9 +3429,13 @@ def phone_apps(c, adb_timeout=5):
         ios.append(row)
     try:
         import android_export
-        adb = android_export.find_adb() if android_export.enabled() else None
+        # S2A_DIAG_PHONES=0 不查安卓手机：作业层单测缺省关（tests/jobcase.py），诊断打包不碰门禁机真的 adb / 手机（12-05：门禁机 adb 现查拖过上传时限单测的 1.5 秒）
+        probe = android_export.enabled() and os.environ.get("S2A_DIAG_PHONES", "1") != "0"
+        adb = android_export.find_adb() if probe else None
         if not android_export.enabled():
             android = {"error": "安卓出包关着"}  # 非玩家句
+        elif not probe:
+            android = {"error": "S2A_DIAG_PHONES=0，不查"}  # 非玩家句
         elif adb is None:
             android = {"error": "这台电脑上没有 adb"}  # 非玩家句
         else:

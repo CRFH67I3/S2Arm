@@ -4,7 +4,7 @@
   ① android_export.app_version：dumpsys package 原文 → (versionName, versionCode) 原值；adb 出错 → (None, None)
   ② library.phone_apps：
      ios 按设备记录列、只给序号不给设备键 / 手机名，带 appVersion / 壳号 / 包名 / 外部 App 包名与版本 / 装机时刻 / 机型种类，旧记录没有的项不出；
-     android 现查：已授权的读版本、未授权的只给状态，列设备与读版本各限 5 秒；安卓出包关着 / 没有 adb / 列设备出错 → {"error"}，都不抛
+     android 现查：已授权的读版本、未授权的只给状态，列设备与读版本各限 5 秒；安卓出包关着 / S2A_DIAG_PHONES=0 / 没有 adb / 列设备出错 → {"error"}，都不抛
 反证（手跑核过）：改前没有 app_version / phone_apps → 全红"""
 import sys
 import types
@@ -43,7 +43,7 @@ class PhoneApps(unittest.TestCase):
             ("UDID-CCCC", dict(externalBundleId="io.s2arm.games.x.ALT", externalAppVersion="0.6.13")),
             ("UDID-DDDD", "坏记录")]
 
-    def run_with(self, devices=None, adb="/x/adb", versions=None, list_error=None, enabled=True):
+    def run_with(self, devices=None, adb="/x/adb", versions=None, list_error=None, enabled=True, probe="1"):
         c = types.SimpleNamespace()
         def listed(_, timeout):
             self.list_timeout = timeout
@@ -51,11 +51,14 @@ class PhoneApps(unittest.TestCase):
                 raise list_error
             return devices or []
         with patch.object(library.layout, "devices", return_value=self.RECS), \
-             patch.object(android_export, "find_adb", return_value=adb), \
+             patch.dict(library.os.environ, {"S2A_DIAG_PHONES": probe}), \
+             patch.object(android_export, "find_adb", return_value=adb) as fa, \
              patch.object(android_export, "enabled", return_value=enabled), \
              patch.object(android_export, "list_devices", side_effect=listed), \
              patch.object(android_export, "app_version", side_effect=lambda a, s, timeout: (versions or {})[s]) as av:
-            return library.phone_apps(c), av
+            got = library.phone_apps(c)
+            self.find_calls = fa.call_count
+            return got, av
 
     def test_ios_records_without_identifiers(self):
         got, _ = self.run_with(devices=[])
@@ -80,6 +83,14 @@ class PhoneApps(unittest.TestCase):
         got, av = self.run_with(enabled=False, devices=[dict(serial="SER1", state="device", model="X")])
         self.assertEqual(got["android"], {"error": "安卓出包关着"})
         self.assertEqual(av.call_count, 0)
+
+    def test_diag_phones_off_skips_adb(self):
+        # 作业层单测缺省 S2A_DIAG_PHONES=0（jobcase.py）：不找 adb、不列设备，iOS 记录照列
+        got, av = self.run_with(probe="0", devices=[dict(serial="SER1", state="device", model="X")])
+        self.assertEqual(got["android"], {"error": "S2A_DIAG_PHONES=0，不查"})
+        self.assertEqual((self.find_calls, av.call_count), (0, 0))
+        self.assertFalse(hasattr(self, "list_timeout"))
+        self.assertEqual(len(got["ios"]), 3)
 
     def test_list_devices_bounded(self):
         self.run_with(devices=[])
