@@ -8,7 +8,7 @@ compiles them against fake views and a fake OnBackInvokedDispatcher, and checks:
   all route to closePanel, which hides panel + scrim and unregisters; switching sections keeps it open;
   closePanel on a closed panel does nothing;
 - in game: back while editing touch buttons cancels the edit (endTouchEdit + loadTouchLayout), otherwise stops;
-- manifest: both activities opt in to enableOnBackInvokedCallback (Android 13+ ignores the callback without it).
+- manifest: library, main and game activities opt in to enableOnBackInvokedCallback (Android 13+ ignores the callback without it).
 Real gesture dispatch and drawing need device validation.
 """
 import argparse
@@ -140,7 +140,8 @@ def main():
         if not re.search(pat, lib):
             bad.append(f'{what} must call closePanel()')
     manifest = (app / 'AndroidManifest.xml').read_text(encoding='utf-8')
-    for act in ('.LibraryActivity', '.MainActivity'):
+    # 游戏实际跑在 GameActivity（:game 进程，继承 MainActivity）：只声明 MainActivity 时游戏里返回仍直接结束（12-05 vivo 实测）
+    for act in ('.LibraryActivity', '.MainActivity', '.GameActivity'):
         m = re.search(r'<activity\b[^>]*android:name="' + re.escape(act) + r'"[^>]*>', manifest, re.S)
         if not m or 'android:enableOnBackInvokedCallback="true"' not in m.group(0):
             bad.append(f'{act} must declare android:enableOnBackInvokedCallback="true"')
