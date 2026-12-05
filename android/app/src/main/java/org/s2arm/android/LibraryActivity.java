@@ -41,7 +41,7 @@ public final class LibraryActivity extends Activity {
     // 面板开着时系统返回键先收面板（#2535：原先返回键直接关掉游戏库）；面板收着不登记，返回照系统缺省。
     //   清单里本页声明 enableOnBackInvokedCallback="true"：不声明时 vivo Android 16（API 36）真机上回调不被询问、返回直接关页（12-05 实测）
     private final android.window.OnBackInvokedCallback panelBack = this::closePanel;
-    // 面板开着时盖在面板左边的半透明遮罩：点一下收起面板（12-05 jhz：设置抽屉打开后回不去；同时面板顶上有「✕ 关闭」）
+    // 面板开着时盖在面板左边的半透明遮罩：点一下收起面板（12-05 维护者：设置抽屉打开后回不去；同时面板顶上有「✕ 关闭」）
     private android.view.View scrim;
     private boolean panelBackRegistered;
     private LibraryShelf shelf;
