@@ -426,6 +426,35 @@ def rewrite_community(work, community, rewrite_all, out_dir, degrade):
     return out
 
 
+def recaps(root, table, out_dir):
+    """苹果改写阶段把社区补丁表写进产物根、能力阶段（pack/orch/stages.py _caps → tools/caps_policy.py decide）随后按它判 widen / fps60；
+    安卓的表由上面的改写（rewrite_community）出、不在产物根，刷新时的能力阶段看不到补丁（满屏原因写成「没有社区满屏补丁」、帧率补丁的 A/B 结论用不上）。
+    这里用同一个判定、同一份格式（--cpatch 交进包的那张表）重出安卓清单，写 <out_dir>/s2a_caps.tsv 代替产物根那份进包，返回它的路径。
+    满屏的值决定了上面扫不扫宽屏点：重判后不许变（按社区补丁只会改原因、不改值），变了报红不出包"""
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
+    from pack.orch import stages
+    r = subprocess.run([sys.executable, os.path.join(REPO, 'tools/caps_policy.py'), 'decide', os.environ.get('S2A_CAPS_REPO') or REPO, root,
+                        '--both', '--target', 'android', '--cpatch', table], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit('【红】安卓能力清单按社区补丁表重判失败：' + (r.stderr.strip() or r.stdout.strip())[-500:])
+    try:
+        content = dict(stages.Stages.caps_tables(r.stdout, 'android'))['s2a_caps.tsv']
+    except stages.StageError as error:
+        sys.exit('【红】安卓能力清单按社区补丁表重判的结果不认：' + str(error))
+    def widen(text):
+        return next((line.split('\t')[1] for line in text.splitlines() if line.startswith('widen\t')), None)
+    with open(os.path.join(root, 's2a_caps.tsv'), encoding='utf-8', errors='replace') as f:
+        before = widen(f.read())
+    if widen(content) != before:
+        sys.exit(f'【红】能力清单按社区补丁表重判后满屏值 {before} → {widen(content)}：宽屏点已按旧值改写，不出包')
+    out = os.path.join(out_dir, 's2a_caps.tsv')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(content)
+    print('能力清单：按进包的社区补丁表重判 ' + ' / '.join(l for l in content.splitlines() if l.startswith(('widen\t', 'fps60\t'))))
+    return out
+
+
 def stage_address_requirements(root, staging):
     """The shared v2 collector on the root's own main: static recognition only, no tables, no host logs."""
     root = Path(root)
@@ -541,7 +570,10 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
         else:
             out += [(f'shaders/{n}', os.path.join(shaders, n)) for n in sorted(os.listdir(shaders)) if n != 'work']
     # 社区补丁装载器表（#48 D2）：本次按安卓改写器出的那份已写进 staging（随下面的 modules/ 进包）；产物根里苹果改写阶段留下的 cpatch.tsv 不进安卓包
-    rewrite(os.path.join(root, 'exefs'), staging)
+    table = rewrite(os.path.join(root, 'exefs'), staging)
+    if table:   # 能力清单要按进包的社区补丁表判（同苹果：改写阶段先出 cpatch.tsv、能力阶段后判）；安卓的表这里才出，出完重判一次
+        caps = recaps(root, table, os.path.dirname(staging))
+        out = [(name, caps if name == 's2a_caps.tsv' else src) for name, src in out]
     # Reuse the Apple NRO export survey, not replacement SDK implementations.
     nro_table = os.path.join(os.path.dirname(staging), 'nro_exports.tsv')
     result = subprocess.run([sys.executable, os.path.join(REPO, 'tools/nro_exports.py'),

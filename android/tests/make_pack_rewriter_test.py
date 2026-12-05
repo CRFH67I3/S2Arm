@@ -232,7 +232,72 @@ class MakePackRewriterTest(unittest.TestCase):
         (index / 'INDEX.tsv').write_text('title_id\tpath\tkind\tlicense\n' +
                                          ''.join(f'0100000000ABCDEF\t{n}.pchtxt\tpchtxt\tMIT\n' for n in names))
         uid = {n: 'gfx:' + hashlib.sha256((index / f'{n}.pchtxt').read_bytes()).hexdigest()[:16] for n in names}
+        # 带补丁出包时 make_pack 按进包的补丁表重判能力清单（recaps），满屏值必须与产物根那份一致：合成根不在宽屏已验证名单，判定是 widen 0
+        (self.root / 's2a_caps.tsv').write_text('plat\tandroid\nwiden\t0\nfps60\t1\n')
         return str(index), uid
+
+    def test_job_prepared_widescreen_patch_reaches_package_and_caps(self):
+        """端到端（出包作业 → 安卓打包 → make_pack，12-04 真机局：作业查到 19 份补丁、包里一份没有、能力清单写「没有社区满屏补丁」）：
+        作业层 patches.prepare 按「S 级优化」缺省（请求不带 sgrade = 带）写进环境的补丁索引，经 pack/targets/android/package.build_environment 交给 make_pack，
+        一份 21:9 宽屏补丁（只写数据段 0x4010）进 modules/cpatch.tsv；包里的能力清单按这张表重判。期望手写：
+        cpatch.tsv 一行、编号 widescreen: 开头、画幅列 2.3333；s2a_caps.tsv widen 0、原因含「：有社区满屏补丁」。
+        负对照：① 打包环境放行表去掉补丁变量（修前）→ 包里没有 cpatch.tsv；② make_pack 不重判（修前）→ 原因仍是产物根那份、不提社区补丁"""
+        sys.path.insert(0, str(REPO / 'pack/jobs'))
+        sys.path.insert(0, str(REPO / 'pack/targets/android'))
+        import types
+        from unittest import mock
+        import patches
+        import package as android_package
+        build = (self.root / 'exefs/main').read_bytes()[0x40:0x4c].hex().upper()
+        index = self.directory / 'community' / 'widescreen'
+        index.mkdir(parents=True)
+        (index / 'ws.pchtxt').write_text(f'@nsobid-{build}\n@flag offset_shift 0x100\n@enabled\n00004010 AABBCCDD\n')
+        (index / 'INDEX.tsv').write_text('title_id\tpath\tkind\tlicense\taspect\n0100000000ABCDEF\tws.pchtxt\tpchtxt\tMIT\t21:9\n')
+        (self.root / 's2a_caps.tsv').write_text('plat\tandroid\n# 产物根那份（刷新时的能力阶段，看不到补丁）\n'
+                                                'widen\t0\t# 16:9：没有社区满屏补丁、也不在宽屏已验证名单\nfps60\t0\t# 原帧率\n')
+        job = {'PATH': os.environ.get('PATH', os.defpath)}
+        c = types.SimpleNamespace(r={}, private=str(self.directory / 'private'))   # 请求不带 sgrade：S 级优化缺省带
+        with mock.patch('cheats.fetch'), mock.patch('cheats.cheats_dir', return_value=self.directory / 'no-cheats'), \
+                mock.patch.object(patches, 'fetch', return_value=[str(index)]), mock.patch.object(patches, 'seed_sources', return_value=None), \
+                mock.patch.object(patches, 'packed_mark', return_value=None):
+            patches.prepare(c, {'id': '0100000000ABCDEF'}, str(self.root), job, target='android')
+        self.assertEqual(job.get('S2A_CPATCH_DIRS'), str(index))
+
+        def package_env(allowed=None):
+            with mock.patch.object(android_package, 'BUILD_ENV_ALLOWED', allowed or android_package.BUILD_ENV_ALLOWED):
+                env = android_package.build_environment(dict(os.environ, **job))
+            return {k: v for k, v in env.items() if k.startswith(('S2A_CPATCH', 'S2A_CHEATS', 'S2A_COMMUNITY'))}
+
+        def caps_widen(out):
+            return next(l for l in (out / 's2a_caps.tsv').read_text(encoding='utf-8').splitlines() if l.startswith('widen\t'))
+        out, result = self.make(**package_env())
+        rows = [l.split('\t') for l in (out / 'modules/cpatch.tsv').read_text(encoding='utf-8').splitlines()[1:]]
+        print(f'cpatch rows={[(r[0].split(":")[0], r[10]) for r in rows]} caps={caps_widen(out)!r}', flush=True)
+        self.assertEqual([(r[0].split(':')[0], r[10]) for r in rows], [('widescreen', '2.3333')])
+        self.assertTrue(caps_widen(out).startswith('widen\t0\t# ') and '：有社区满屏补丁' in caps_widen(out), caps_widen(out))
+        self.assertIn('能力清单：按进包的社区补丁表重判', result.stdout)
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        try:
+            old_allowed = android_package.BUILD_ENV_ALLOWED - {'S2A_CPATCH_DIRS', 'S2A_CPATCH', 'S2A_CHEATS_DIRS', 'S2A_COMMUNITY_SELECT'}
+            off, _ = self.make(out=self.directory / 'package-env-filtered', **package_env(old_allowed))
+            print('负对照①（打包环境滤掉补丁变量）：cpatch.tsv ' + ('在' if (off / 'modules/cpatch.tsv').exists() else '不在'), flush=True)
+            self.assertFalse((off / 'modules/cpatch.tsv').exists())
+            source = MAKE.read_text(encoding='utf-8')
+            wire = "        out = [(name, caps if name == 's2a_caps.tsv' else src) for name, src in out]\n"
+            self.assertEqual(source.count(wire), 1)
+            mutant = MAKE.with_name(f'.make_pack_no_recaps_{os.getpid()}.py')   # 同目录（兄弟模块按本脚本目录找）、隐藏名，用完即删
+            try:
+                mutant.write_text(source.replace(wire, ''), encoding='utf-8')
+                stale = self.directory / 'package-no-recaps'
+                r = self.command([sys.executable, str(mutant), str(stale), '--root', str(self.root)], dict(self.env, S2A_REWRITER='c', **package_env()))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            finally:
+                mutant.unlink(missing_ok=True)
+            print('负对照②（不重判）：' + repr(caps_widen(stale)), flush=True)
+            self.assertTrue((stale / 'modules/cpatch.tsv').exists())
+            self.assertNotIn('：有社区满屏补丁', caps_widen(stale))
+        finally:
+            print('【负对照结束】', flush=True)
 
     def cpatch_calls(self, wrapper):
         path = Path(wrapper + '.cpatch.jsonl')

@@ -208,6 +208,9 @@ BUILD_ENV_ALLOWED = frozenset({
     'S2A_VULKAN_PROFILE', 'S2A_VULKAN_REFS',
     # 启动器交来的游戏库商店横图（pack/jobs/android_export.py → make_pack 收进包里的 banner.jpg）
     'S2A_ANDROID_BANNER',
+    # 社区补丁 / 金手指（出包作业 pack/jobs/patches.prepare 按「S 级优化」勾选给；make_pack.community_patches → pack/orch/stages.community_selection 读，
+    #   同苹果改写阶段 pack/stage_rewrite.sh）。原先不在这张表里，作业层查到的补丁到不了安卓改写，包里一份都没有
+    'S2A_CPATCH_DIRS', 'S2A_CPATCH', 'S2A_CHEATS_DIRS', 'S2A_COMMUNITY_SELECT',
     # Windows 启动器随发版预编的工具（改写器等，pack/rewriter.py prebuilt_path）；开发机现编改写器用的 C 编译器 / CMake 生成器
     'S2A_PREBUILT_TOOLS', 'CC', 'CMAKE_GENERATOR',
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字

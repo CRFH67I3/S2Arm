@@ -397,7 +397,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         for name, body in (('widen_enable.handheld.tsv', 'fixture table'), ('widen_full.handheld.tsv', 'fixture table'), ('widen_verified.tsv', verified)):
             (root / name).write_text(body)
         stage = self.base / 'first/modules'; stage.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(stage))
         self.assertFalse(any(name.startswith('shaders/') for name, _ in entries))
@@ -405,7 +405,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         library = root / 'shaders/vulkan/direct'; library.mkdir(parents=True)
         (library / 'library.v1.json').write_text('fixture')
         third = self.base / 'third/modules'; third.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(third))
         self.assertEqual([name for name, _ in entries if name.startswith('shaders/')], ['shaders/vulkan/direct'])
@@ -413,7 +413,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         for lib in ('b-0be3f28548fd-vk', 'b-0be3f28548fd'):
             (root / 'shaders/direct' / lib).mkdir(parents=True); (root / 'shaders/direct' / lib / 'lib.idx').write_text('fixture')
         fourth = self.base / 'fourth/modules'; fourth.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(fourth))
         self.assertEqual([name for name, _ in entries if name.startswith('shaders/')],
@@ -421,7 +421,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         for name in ('widen_enable.handheld.tsv', 'widen_full.handheld.tsv', 'widen_verified.tsv'):
             self.assertEqual((stage / name).read_text(), (root / name).read_text())
         second_stage = self.base / 'second/modules'; second_stage.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '0'}):
             entries = producer.entries_from_root(str(root), str(second_stage))
         self.assertTrue(any(name.startswith('shaders/') for name, _ in entries))
