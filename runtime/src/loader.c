@@ -304,9 +304,6 @@ static void read_layout_text(module_t *m, struct loader_text *text) {
     if (!android_target) die("%s: 缺 TARGET " S2A_LOADER_TARGET "，不能执行苹果线程槽代码", path);
     if (!android_abi) die("%s: 缺 REWRITE_ABI " S2A_LOADER_ABI, path);
 #endif
-#if (defined(__ANDROID__) || defined(__OHOS__))
-    if (m->load_bias) die("%s: Android mapper does not support nonzero LOAD_BIAS", path);
-#endif
     if (!m->patch_off || (m->key_page_off + m->load_bias) % 0x4000 || m->key_page_size != 0x4000 || seen != (1u << KEY_N) - 1 || m->load_bias % 0x1000 || m->load_bias >= 0x4000)   // 键页按宿主页网格（基址前移 load_bias）对齐
         die("%s: 表头不全（PATCH_OFF / 键页 / 四把键），用 runtime/rewriter 重出", path);
     if (m->patch_off < 0 && (!m->image_size || !m->file_image_len || m->file_image_len % 0x4000 || m->patch_off % 0x4000 || m->key_page_off + m->key_page_size > m->image_size))
@@ -873,7 +870,7 @@ static void adopt_mapping(module_t *m, struct s2a_module *mapped) {
     if (l->patch_off != m->patch_off || l->key_page_off != m->key_page_off ||
         l->key_page_size != m->key_page_size || l->text_end != m->text_end ||
         l->image_size != m->image_size || l->file_image_len != m->file_image_len ||
-        l->patch2_off != m->patch2_off || l->patch2_len != m->patch2_len ||
+        l->patch2_off != m->patch2_off || l->patch2_len != m->patch2_len || l->load_bias != m->load_bias ||
         memcmp(l->key_idx, m->key_idx, sizeof m->key_idx)) {
         s2a_module_unmap(mapped);
         die("%s: 装载期间映射表头发生变化", m->name);

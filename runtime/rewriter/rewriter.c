@@ -5658,7 +5658,7 @@ static int outputs(void) {
             g->below ? (g->ohos ? "ohos-below-sp-v1" : "android-below-sp-v1")
                      : (g->ohos ? "ohos-sp-safe-v1" : "android-sp-safe-v1"));
   }
-  if (!noredzone() && g->bias)
+  if (!g->ohos && g->bias)
     fprintf(f, "# LOAD_BIAS\t0x%zx\n", g->bias);
   fprintf(f, "# PATCH_OFF\t");
   hex(f, g->po);
@@ -5861,9 +5861,9 @@ static void load(void) {
     g->po2 = (g->imagesize + 0xffff) & ~0xffffULL;   /* 后岛：键页后按 64 KB 对齐（只在双岛下用） */
     g->split = g->po2 / 2;
   } else {
-    /* 仅 Apple：data 起点落进 text 末尾所在的 16 KB 宿主页时，基址前移 bias 使「基址 + data」对齐宿主页；
+    /* Apple 与安卓（鸿蒙的签名模块映射不认，仍为 0）：data 起点落进 text 末尾所在的 16 KB 宿主页时，基址前移 bias 使「基址 + data」对齐宿主页；
      * 追加的键页、补丁区按同一网格对齐（同 patch_nso.py LOAD_BIAS / _al；不共页时 bias = 0，与原式相同） */
-    g->bias = !noredzone() && g->data < ((g->text + 0x3fff) & ~(size_t)0x3fff) ? (0x4000 - (g->data & 0x3fff)) & 0x3fff : 0;
+    g->bias = !g->ohos && g->data < ((g->text + 0x3fff) & ~(size_t)0x3fff) ? (0x4000 - (g->data & 0x3fff)) & 0x3fff : 0;
     size_t key0 = ((g->len + g->bias + 0x3fff) & ~0x3fffULL) - g->bias;   /* 不留空余时的键页：空余已够的模块布局与原先逐字节相同 */
     g->key = ((g->len + g->bias + KEY_TAIL_MIN + 0x3fff) & ~0x3fffULL) - g->bias;
     g->len += 0x4000 + (g->key - key0);   /* 键页后挪几页补丁区 po 跟着挪几页：po ≥ 键页末（key + 0x4000） */

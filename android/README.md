@@ -745,8 +745,10 @@ All of it is listed in one index.
   and the shared address-requirement collector; the Python backend needs the
   pinned Capstone/LZ4 modules. Android defaults are `spin=0`, `sdk_addr_cut=1`;
   explicit `S2A_REWRITE_SPIN` / `S2A_SDK_ADDR_CUT` settings are preserved.
-  Incomplete output, wrong target/ABI, rewrite gaps and nonzero `LOAD_BIAS`
-  are rejected before replacing an old package. The v2 address table is bound
+  Incomplete output, wrong target/ABI, rewrite gaps and an invalid `LOAD_BIAS`
+  are rejected before replacing an old package. A module whose data shares the
+  last text page carries `LOAD_BIAS` (as on Apple): the mapper places
+  `base + DATA_OFF` on a 16 KiB host page, so that page stays writable. The v2 address table is bound
   to the original NSO/NPDM and indexed beside both `exefs/main.npdm` and
   `modules/main.npdm`; changing it changes `contentRoot`.
   This is a development/test adapter for the unified Android target: the

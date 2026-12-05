@@ -89,8 +89,8 @@ def validate_module(directory, name, diagnostics=False):
         bias = int(h.get('LOAD_BIAS', '0'), 16)
     except ValueError:
         sys.exit(f'【红】module {name}: invalid LOAD_BIAS')
-    if bias:
-        sys.exit(f'【红】module {name}: Android does not support nonzero LOAD_BIAS')
+    if bias % 0x1000 or bias >= 0x4000:   # 数据与代码段末页共页时的装载偏置（同苹果，android/native/module.c 认）：4 KB 整数倍、小于一页
+        sys.exit(f'【红】module {name}: invalid LOAD_BIAS {bias:#x}')
     build = h.get('BUILD_ID', '').lower()
     if build and not re.fullmatch(r'[0-9a-f]{32}|[0-9a-f]{40}', build):
         sys.exit(f'【红】module {name}: invalid BUILD_ID')
