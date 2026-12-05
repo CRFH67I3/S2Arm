@@ -19,8 +19,11 @@ typedef struct {
     float dstSize[2];
     uint32_t swap_rb;
     uint32_t encode_srgb;   // 1 = 目标是无编码语义的 UNORM 交换链图，按 sRGB 写编码字节
+    float uprightSize[2];   // 旋转前逻辑窗口尺寸（与 wsi_single_pass.frag 同约定）
+    uint32_t transform;     // VkSurfaceTransformFlagBitsKHR: 1=ID, 2=ROT90, 4=ROT180, 8=ROT270
+    uint32_t _pad;
 } easu_push;
-_Static_assert(sizeof(easu_push) == 88, "push constant layout must match easu.frag");
+_Static_assert(sizeof(easu_push) == 104, "push constant layout must match easu.frag");
 
 // 8 位四通道（UNORM / SRGB）算同一个族：EASU 逐通道独立，字节序只影响写出时的分量次序。
 static int easu_is_8bit_rgba(VkFormat f) {
@@ -36,12 +39,20 @@ static int easu_is_bgr(VkFormat f) {
 
 #define EASU_FB_N 8
 enum present_pipe { PRESENT_EASU, PRESENT_ROTATE, PRESENT_SINGLE_PASS, PRESENT_PIPE_COUNT };
+
+// 上屏放大快速路径优化开关：1 = 满屏跳清屏 + LOAD_OP_DONT_CARE + 精确 SHADER_READ_ONLY 屏障（保 UBWC）；0 = 回退旧路径。
+static int easu_opt_on(void) {
+    return nvn_plat_flag("nvk_easu_opt", 1) != 0;
+}
+
+
 static struct {
     VkShaderModule vs, fs[PRESENT_PIPE_COUNT];
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkSampler sampler, linear_sampler;
     VkRenderPass pass;
+    VkRenderPass pass_dontcare;
     VkPipeline pipe[PRESENT_PIPE_COUNT];
     VkFormat fmt;
     int failed[PRESENT_PIPE_COUNT];
@@ -102,6 +113,7 @@ static void easu_close(void) {
     if (g_easu_q.pool) vkDestroyQueryPool(g.d, g_easu_q.pool, NULL);
     memset(&g_easu_q, 0, sizeof g_easu_q);
     for (unsigned i = 0; i < PRESENT_PIPE_COUNT; i++) if (g_easu.pipe[i]) vkDestroyPipeline(g.d, g_easu.pipe[i], NULL);
+    if (g_easu.pass_dontcare) vkDestroyRenderPass(g.d, g_easu.pass_dontcare, NULL);
     if (g_easu.pass) vkDestroyRenderPass(g.d, g_easu.pass, NULL);
     for (unsigned i = 0; i < PRESENT_PIPE_COUNT; i++) if (g_easu.fs[i]) vkDestroyShaderModule(g.d, g_easu.fs[i], NULL);
     if (g_easu.vs) vkDestroyShaderModule(g.d, g_easu.vs, NULL);
@@ -144,6 +156,7 @@ static int easu_pipelines_locked(VkFormat fmt, enum present_pipe mode) {
             vkDestroyPipeline(g.d, g_easu.pipe[i], NULL); g_easu.pipe[i] = VK_NULL_HANDLE;
         }
         easu_fb_clear_locked();   // 帧缓冲绑在旧通道上
+        if (g_easu.pass_dontcare) { vkDestroyRenderPass(g.d, g_easu.pass_dontcare, NULL); g_easu.pass_dontcare = VK_NULL_HANDLE; }
         if (g_easu.pass) { vkDestroyRenderPass(g.d, g_easu.pass, NULL); g_easu.pass = VK_NULL_HANDLE; }
     }
     if (!g_easu.vs && !easu_module(k_easu_vs, sizeof k_easu_vs, &g_easu.vs)) { g_easu.failed[mode] = 1; return 0; }
@@ -182,6 +195,20 @@ static int easu_pipelines_locked(VkFormat fmt, enum present_pipe mode) {
         ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO; ci.attachmentCount = 1; ci.pAttachments = &a;
         ci.subpassCount = 1; ci.pSubpasses = &sp;
         if (vkCreateRenderPass(g.d, &ci, NULL, &g_easu.pass) != VK_SUCCESS) { g_easu.failed[mode] = 1; return 0; }
+    }
+    if (!g_easu.pass_dontcare) {
+        VkAttachmentDescription a; memset(&a, 0, sizeof a);
+        a.format = fmt; a.samples = VK_SAMPLE_COUNT_1_BIT;
+        a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sp; memset(&sp, 0, sizeof sp);
+        sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sp.colorAttachmentCount = 1; sp.pColorAttachments = &ref;
+        VkRenderPassCreateInfo ci; memset(&ci, 0, sizeof ci);
+        ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO; ci.attachmentCount = 1; ci.pAttachments = &a;
+        ci.subpassCount = 1; ci.pSubpasses = &sp;
+        (void)vkCreateRenderPass(g.d, &ci, NULL, &g_easu.pass_dontcare);
     }
     VkPipelineShaderStageCreateInfo stages[2]; memset(stages, 0, sizeof stages);
     for (unsigned i = 0; i < 2; i++) { stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; stages[i].pName = "main"; }
@@ -277,7 +304,9 @@ static int easu_rects_prepare(struct nvn_gpu_view_s *sv, VkExtent2D dstExtent,
 }
 
 // 把 sv 按 crop→dst 放大画到 dstImg 的 dstrect 区域。返回 1 = 已录制；0 = 无法录制（调用方回落）。
-static int easu_compose(struct nvn_gpu_cmd_s *c, VkImage dstImg, VkExtent2D dstExtent, uint32_t dstLevel,
+static int easu_compose(struct nvn_gpu_cmd_s *c, VkImage dstImg, VkExtent2D dstExtent,
+                        VkExtent2D logicalExtent, VkSurfaceTransformFlagBitsKHR transform,
+                        VkRect2D physScissor, uint32_t dstLevel,
                         VkFormat dstfmt, struct nvn_gpu_view_s *sv, const struct easu_rects *rect,
                         int flip_y, uint32_t surface_gen, int encode_srgb) {
     struct nvn_gpu_tex_s *st = sv->tex;
@@ -285,33 +314,56 @@ static int easu_compose(struct nvn_gpu_cmd_s *c, VkImage dstImg, VkExtent2D dstE
     int32_t sx = rect->sx, sy = rect->sy, sw = rect->sw, sh = rect->sh;
     int32_t dx = rect->dx, dy = rect->dy, dw = rect->dw, dh = rect->dh;
 
+    const int opt = easu_opt_on();
+    const uint32_t swap_rb = (easu_is_bgr(st->format) != easu_is_bgr(dstfmt)) ? 1u : 0u;
+    const uint32_t enc = encode_srgb ? 1u : 0u;
+    const uint32_t full_cover = (dx == 0 && dy == 0 && (uint32_t)dw == logicalExtent.width && (uint32_t)dh == logicalExtent.height) ? 1u : 0u;
+
     pthread_mutex_lock(&g_easu_mu);
     int ready = easu_pipelines_locked(dstfmt, PRESENT_EASU);   // 通道与管线按目标格式建（源可以是另一种字节序）
+    VkPipeline use_pipe = g_easu.pipe[PRESENT_EASU];
+    VkSampler use_sampler = ready ? present_sampler_locked(VK_FILTER_NEAREST) : VK_NULL_HANDLE;
+    VkRenderPass use_pass = (opt && full_cover && g_easu.pass_dontcare) ? g_easu.pass_dontcare : g_easu.pass;
     VkFramebuffer fb = ready ? easu_framebuffer_locked(dstImg, dstExtent, dstLevel, surface_gen) : VK_NULL_HANDLE;
     VkQueryPool qp = g_easu_q.pool;
     pthread_mutex_unlock(&g_easu_mu);
+    {
+        static int last_mode = -1;
+        const int mode_tag = ((int)transform << 4) | (opt ? 4 : 0) | (use_pass == g_easu.pass_dontcare ? 1 : 0);
+        if (ready && mode_tag != last_mode) {
+            last_mode = mode_tag;
+            g_easu_q.sum_ns = 0; g_easu_q.n = 0;
+            char b[256];
+            snprintf(b, sizeof b, "EASU 管线模式：12-tap opt=%d dontcare=%d full_cover=%u swap_rb=%u encode_srgb=%u prerot=0x%x",
+                     opt,
+                     use_pass == g_easu.pass_dontcare, full_cover, swap_rb, enc, (unsigned)transform);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", b);
+        }
+    }
     // 隔一帧回读上一槽：池里两帧前的命令多半已完成，取不到就跳过，绝不等待。
     if (qp && g_easu_q.slot > 0) {
         uint32_t prev = (g_easu_q.slot + EASU_QSLOTS - 1u) % EASU_QSLOTS;
-        uint64_t r[2];
+        uint64_t r[2] = {0, 0};
         if (vkGetQueryPoolResults(g.d, qp, prev * 2u, 2, sizeof r, r, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && r[1] > r[0]) {
             g_easu_q.sum_ns += (uint64_t)((double)(r[1] - r[0]) * g_easu_q.period_ns);
             if (++g_easu_q.n >= 300) {
-                char b[220];
-                snprintf(b, sizeof b, "EASU 上屏 pass GPU 时间（近 %llu 帧平均）：%.3f 毫秒（只含该 pass，不含取图等待与缓存刷新）",
-                         (unsigned long long)g_easu_q.n, (double)g_easu_q.sum_ns / (double)g_easu_q.n / 1e6);
+                char b[260];
+                snprintf(b, sizeof b, "EASU 上屏 pass GPU 时间（近 %llu 帧平均，12-tap opt=%d）：%.3f 毫秒（只含该 pass，不含取图等待与缓存刷新）",
+                         (unsigned long long)g_easu_q.n, opt,
+                         (double)g_easu_q.sum_ns / (double)g_easu_q.n / 1e6);
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", b);
                 g_easu_q.sum_ns = 0; g_easu_q.n = 0;
             }
         }
     }
-    if (!fb) return 0;
+    if (!fb || !use_pipe || !use_sampler) return 0;
 
     VkDescriptorSet set;
     if (!alloc_sets(c, &g_easu.dsl, 1, &set, NULL, 0, 0)) return 0;   // 超分自己的描述符组不属于任何管线，不进回收（#1096）
     VkDescriptorImageInfo img; memset(&img, 0, sizeof img);
-    img.sampler = g_easu.sampler; img.imageView = sv->view; img.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    img.sampler = use_sampler; img.imageView = sv->view;
+    img.imageLayout = opt ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
     VkWriteDescriptorSet wr; memset(&wr, 0, sizeof wr);
     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr.dstSet = set; wr.dstBinding = 0;
     wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &img;
@@ -334,25 +386,36 @@ static int easu_compose(struct nvn_gpu_cmd_s *c, VkImage dstImg, VkExtent2D dstE
     p.con[3][0] = 0.0f; p.con[3][1] = 4.0f / fh; p.con[3][2] = 0.0f; p.con[3][3] = 0.0f;
     p.dstOrigin[0] = (float)dx; p.dstOrigin[1] = (float)dy;
     p.dstSize[0] = (float)dw; p.dstSize[1] = (float)dh;
-    p.swap_rb = (easu_is_bgr(st->format) != easu_is_bgr(dstfmt)) ? 1u : 0u;
+    p.swap_rb = swap_rb;
     // 与 backend_vulkan_wsi.inc 的 encode 谓词同一口径：sRGB 源 + 非线性 UNORM 交换链要写编码后的字节。
-    p.encode_srgb = encode_srgb ? 1u : 0u;
+    p.encode_srgb = enc;
+    p.uprightSize[0] = (float)logicalExtent.width;
+    p.uprightSize[1] = (float)logicalExtent.height;
+    p.transform = (uint32_t)transform;
 
-    full_barrier(c);
-    image_barrier(c, st, VK_IMAGE_LAYOUT_GENERAL);
-    VkViewport vp = {(float)dx, (float)dy, (float)dw, (float)dh, 0.0f, 1.0f};
-    VkRect2D sc = {{dx, dy}, {(uint32_t)dw, (uint32_t)dh}};
+    if (opt) {
+        // 精确源图屏障：过渡至 SHADER_READ_ONLY_OPTIMAL（解锁只读硬件压缩采样，避免 ALL_COMMANDS 全管线停顿）
+        image_barrier(c, st, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } else {
+        full_barrier(c);
+        image_barrier(c, st, VK_IMAGE_LAYOUT_GENERAL);
+    }
+    VkViewport vp = {(float)physScissor.offset.x, (float)physScissor.offset.y,
+                     (float)physScissor.extent.width, (float)physScissor.extent.height, 0.0f, 1.0f};
+    VkRect2D sc = physScissor;
     VkClearValue clear; memset(&clear, 0, sizeof clear); clear.color.float32[3] = 1.0f;
     VkRenderPassBeginInfo rp; memset(&rp, 0, sizeof rp); rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp.renderPass = g_easu.pass; rp.framebuffer = fb;
-    rp.renderArea = sc; rp.clearValueCount = 1; rp.pClearValues = &clear;
+    rp.renderPass = use_pass; rp.framebuffer = fb;
+    rp.renderArea = sc;
+    rp.clearValueCount = (use_pass == g_easu.pass_dontcare) ? 0u : 1u;
+    rp.pClearValues = (use_pass == g_easu.pass_dontcare) ? NULL : &clear;
     uint32_t qs = g_easu_q.slot % EASU_QSLOTS;
     if (qp) {
         vkCmdResetQueryPool(c->cb, qp, qs * 2u, 2);
         vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, qs * 2u);
     }
     vkCmdBeginRenderPass(c->cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_easu.pipe[PRESENT_EASU]);
+    vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, use_pipe);
     vkCmdSetViewport(c->cb, 0, 1, &vp);
     vkCmdSetScissor(c->cb, 0, 1, &sc);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_easu.layout, 0, 1, &set, 0, NULL);
