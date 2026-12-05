@@ -7061,8 +7061,29 @@ static void carry_rect(void *u, unsigned level, unsigned layer, uint32_t x, uint
     enc_b_copy_texture(blit(), c->from, d3 ? 0 : layer, level, MTLOriginMake(x, y, 0), MTLSizeMake(w, h, z), c->to, d3 ? 0 : layer, level, MTLOriginMake(x, y, 0));
     pkg_gpu_wrote(c->t, level, d3 ? 0 : layer, 1, x, y, w, h); c->rects++;
 }
-static uint64_t g_carry_tex, g_carry_rects;
-static void carry_gpu(const tex_t *t, id<MTLTexture> to, id<MTLTexture> from, const uint64_t *runs, int n, uint64_t bytes) {
+static uint64_t g_carry_tex, g_carry_rects, g_carry_scaled;
+static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsigned ss, unsigned dl, unsigned ds, const NVNcopyRegion *sr, const NVNcopyRegion *dr, int linear, int mirror);
+// The old host texture is the same texture at another storage size (internal resolution S2A_RES_SCALE / widen: storage ≠ the game's size, D-W6RA: 1.5× a 800x450 target is
+//   1200x675): every level / layer is drawn back to the game's size into a scratch of the new texture's shape (linear, as the readback copy_t2b), the rectangles are carried
+//   from that. nil = another shape in any other way, or the draw could not be made (copy_t2t_draw's reason)
+static id<MTLTexture> carry_rescaled(id<MTLTexture> to, id<MTLTexture> from) {
+    if (from.pixelFormat != to.pixelFormat || from.depth != to.depth || from.arrayLength != to.arrayLength || from.mipmapLevelCount != to.mipmapLevelCount
+        || from.textureType != to.textureType || from.sampleCount != to.sampleCount || to.textureType == MTLTextureType3D) return nil;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = to.textureType; d.pixelFormat = to.pixelFormat; d.width = to.width; d.height = to.height; d.arrayLength = to.arrayLength;
+    d.mipmapLevelCount = to.mipmapLevelCount; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> mid = [g_dev newTextureWithDescriptor:d]; if (!mid) return nil;
+    res_add(mid); defer_obj_release(mid);
+    NSUInteger nz = to.textureType == MTLTextureTypeCube ? 6 : to.textureType == MTLTextureTypeCubeArray ? to.arrayLength * 6 : to.arrayLength;
+    for (unsigned l = 0; l < to.mipmapLevelCount; l++) {
+        NVNcopyRegion sr = {0, 0, 0, (int)MAX(from.width >> l, 1u), (int)MAX(from.height >> l, 1u), 1}, dr = {0, 0, 0, (int)MAX(to.width >> l, 1u), (int)MAX(to.height >> l, 1u), 1};
+        for (unsigned z = 0; z < nz; z++) if (!copy_t2t_draw(from, mid, l, z, l, z, &sr, &dr, 1, 0)) return nil;
+    }
+    return mid;
+}
+static void carry_gpu(const tex_t *t, id<MTLTexture> to, id<MTLTexture> old, const uint64_t *runs, int n, uint64_t bytes) {
+    id<MTLTexture> mid = old.width != to.width || old.height != to.height ? carry_rescaled(to, old) : nil, from = mid ? mid : old;   // (参数不能改：本文件参数由调用方持有)
+    if (mid) g_carry_scaled++;
     if (from.pixelFormat != to.pixelFormat || from.width != to.width || from.height != to.height || from.depth != to.depth || from.arrayLength != to.arrayLength
         || from.mipmapLevelCount != to.mipmapLevelCount || from.textureType != to.textureType || from.sampleCount != to.sampleCount) {
         RED_ONCE(166, "texture ser=%llu turned packaged: its old host texture has another shape (format %lu → %lu, %lux%lu → %lux%lu, levels %lu → %lu), the %llu bytes the GPU wrote are not carried over",
@@ -7073,8 +7094,8 @@ static void carry_gpu(const tex_t *t, id<MTLTexture> to, id<MTLTexture> from, co
     carry_ctx c = {t, from, to, 0};
     for (int i = 0; i < n; i++) tex_bytes_gobs(t, runs[2 * i], runs[2 * i + 1], carry_rect, &c);
     uint64_t k = ++g_carry_tex; g_carry_rects += c.rects;
-    if (k <= 4 || !(k & (k - 1))) MLOG("texture ser=%llu %ux%ux%u format %#x levels %u turned packaged after GPU writes: %llu bytes (%llu rectangles) taken from its old host texture, the rest uploaded from guest memory (%llu textures, %llu rectangles so far)",
-                                       (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->d.levels, (unsigned long long)bytes, (unsigned long long)c.rects, (unsigned long long)k, (unsigned long long)g_carry_rects);
+    if (k <= 4 || !(k & (k - 1))) MLOG("texture ser=%llu %ux%ux%u format %#x levels %u turned packaged after GPU writes: %llu bytes (%llu rectangles) taken from its old host texture, the rest uploaded from guest memory (%llu textures, %llu rectangles so far; %llu textures drawn back from a resized storage first)",
+                                       (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->d.levels, (unsigned long long)bytes, (unsigned long long)c.rects, (unsigned long long)k, (unsigned long long)g_carry_rects, (unsigned long long)g_carry_scaled);
 }
 static id<MTLTexture> tex_mtl_(const tex_t *ct);
 // NVN formats whose Metal format is the other one of an sRGB / linear pair (g_pfv_srgb) of a format's Metal format: up to 4, zero-terminated (an RGBA8 texture has RGBA8_SRGB and RGBX8_SRGB)
