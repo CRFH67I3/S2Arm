@@ -815,7 +815,9 @@ public sealed partial class EnvironmentWindow
                 phones.Add((sn, S(d, "state"), S(d, "model")));
                 if (d.TryGetProperty("games", out var gs) && gs.ValueKind == JsonValueKind.Array)
                     installed[sn] = gs.EnumerateArray().Where(g => g.ValueKind == JsonValueKind.Object && S(g, "gameId").Length > 0)
-                        .Select(g => new AndroidInstalledGame(S(g, "gameId").ToUpperInvariant(), S(g, "name"), S(g, "packedBy"),
+                        // packedBy 是出包记录原样的 {packed_by_version, packed_by_build}（作业层 android_export，同 catalog android.packedBy），界面写版本字
+                        .Select(g => new AndroidInstalledGame(S(g, "gameId").ToUpperInvariant(), S(g, "name"),
+                            g.TryGetProperty("packedBy", out var pb) && pb.ValueKind == JsonValueKind.Object ? S(pb, "packed_by_version") : "",
                             g.TryGetProperty("matchesLibrary", out var m) && m.ValueKind is JsonValueKind.True or JsonValueKind.False ? m.GetBoolean() : null)).ToList();
             }
         return (phones, installed);
