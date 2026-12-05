@@ -114,6 +114,7 @@ extern uint64_t nvn_tex_level_offset(const nvn_texdesc *, unsigned) __attribute_
 extern uint32_t nvn_tex_level_gobs(const nvn_texdesc *, unsigned) __attribute__((weak));
 extern const char *nvk_shader_cs_lib_note(const uint8_t key[8]) __attribute__((weak));   // 计算阶段键没走出包预编库的原因（诊断，gfx_plat/nvk_shader.c；苹果侧没有这个符号）
 extern void s2a_fatal_note(const char *text) __attribute__((weak));   // 本线程现场注记（runtime/src/crash_android_fatal.inc；只编后端的宿主夹具没有这个符号）
+extern void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) __attribute__((weak));   // 最近绑定的管线环（runtime/src/crash_android_fatal.inc）：任何线程的致命行尾带 recent=
 extern int nvn_gob_switch2 __attribute__((weak));
 static struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkShaderModule module; VkPipeline pipe; } g_deswizzle;
 static uint64_t g_deswizzle_count, g_deswizzle_bytes, g_deswizzle_fallbacks;
@@ -5845,6 +5846,16 @@ static void pipe_fatal_note(const char *kind, const nvn_gpu_stage_desc *st, unsi
     }
     if (s2a_fatal_note) s2a_fatal_note(b);
 }
+// 程序键 8 字节按日志里的写法（逐字节十六进制，同 pipe_fatal_note）拼成一个 64 位数
+static uint64_t sh_key64(const struct nvn_gpu_shader_s *sh) {
+    uint64_t v = 0;
+    if (sh) for (unsigned k = 0; k < sizeof sh->src_key; ++k) v = (v << 8) | sh->src_key[k];
+    return v;
+}
+// 真换管线时记进最近绑定的管线环（Mali 甲族：GPU 执行期出错、驱动在别的线程崩，建管线时的 doing= 带不出来）
+static void pipe_ring_note(const nvn_gpu_stage_desc *st, int compute) {
+    if (s2a_fatal_pipe_note) s2a_fatal_pipe_note(sh_key64(st[0].sh), compute ? 0 : sh_key64(st[1].sh), compute);
+}
 static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreateFlags extra_flags,
                                      struct nvn_gpu_pipe_s **out, nvn_gpu_err *err, int *compile_required) {
     *out = NULL;
@@ -8302,7 +8313,7 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     if (c->has_dyn && (c->dyn.origin_ll != 0) != (p->key.origin_ll != 0)) { set_sticky(c, NVN_GPU_E_ARG, "绘制时的窗口原点（左下 = %d）与管线描述里的不一致", (int)c->dyn.origin_ll); return; }
     // 换游戏管线不动动态状态：所有游戏管线声明的动态状态是同一组（见建管线处的 dyn[7]；丢弃光栅化的管线例外，见下方 frag_state），按规范切换时保留；
     // 只声明了一部分的管线（矩形清除的）用过之后整份影子作废（nvn_gpu_clear_rect）。
-    if (!c->es.gpipe || c->es.gpipe != p->pipe) { xfb_pause(c); vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; }
+    if (!c->es.gpipe || c->es.gpipe != p->pipe) { xfb_pause(c); vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; pipe_ring_note(p->key.st, 0); }
     xfb_resume(c, p);   // 通道和管线到这里都不会再变（拆通道、补区域在上面）
     VkViewport vp;
     if (c->has_dyn && c->dyn.nvp) {
@@ -8619,6 +8630,7 @@ void nvn_gpu_dispatch(nvn_gpu_cmd ch, nvn_gpu_pipe ph, uint32_t x, uint32_t y, u
                            p->stage_push_off[NVN_GPU_SH_CS], p->stage_push_bytes[NVN_GPU_SH_CS],
                            c->push_data[NVN_GPU_SH_CS] + p->stage_push_off[NVN_GPU_SH_CS]);
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    pipe_ring_note(p->key.st, 1);
     // 之前录过缓冲作目标的传输（核心的池镜像同步、缓冲写 / 填 / 拷贝、贴图→缓冲）：契约说之后的读看到新值（nvn_backend.h buf_write），
     // 传输自己只在开头带屏障，这里补一道再派发；连续派发之间不加（NVN 不保证无屏障的派发之间的顺序，游戏屏障另走 nvn_gpu_barrier）
     if (c->xfer_dirty && !g_test_no_xfer_bar) full_barrier(c);

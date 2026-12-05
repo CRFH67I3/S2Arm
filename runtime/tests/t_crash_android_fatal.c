@@ -369,9 +369,34 @@ static void check_fatal_note(char *out, size_t cap) {
     s2a_fatal_note(NULL);
 }
 
+// 最近绑定的管线环（Mali 甲族：GPU 执行期出错、驱动在别的线程崩）：别的线程记的管线也要出现在本线程的致命行，新在前、只打最近 8 条
+static void *ring_other_thread(void *arg) {
+    (void)arg;
+    s2a_fatal_pipe_note(0x1111111111111111ull, 0x2222222222222222ull, 0);
+    s2a_fatal_pipe_note(0x0102030405060708ull, 0, 1);
+    s2a_fatal_pipe_note(0x3333333333333333ull, 0x4444444444444444ull, 0);
+    return NULL;
+}
+static void check_fatal_pipe_ring(char *out, size_t cap) {
+    emit_line(out, cap, 0x7000000080, 0, 0, NULL, 0);
+    eq("管线环：还没记过时致命行不带 recent=", 0, count_str(out, " recent="));
+    pthread_t t; pthread_create(&t, NULL, ring_other_thread, NULL); pthread_join(t, NULL);
+    emit_line(out, cap, 0x7000000080, 0, 0, NULL, 0);
+    eq("管线环：别的线程记的 3 条出现在本线程致命行，新在前（图形 vs:fs，计算 cs+键）", 1,
+       count_str(out, " recent=3333333333333333:4444444444444444,cs0102030405060708,1111111111111111:2222222222222222"));
+    for (uint64_t k = 1; k <= 20; ++k) s2a_fatal_pipe_note(k, k << 32, 0);
+    emit_line(out, cap, 0x7000000080, 0, 0, NULL, 0);
+    eq("管线环：记满 20 条只打最近 8 条（第 20 条在前、第 13 条在后）", 1,
+       count_str(out, " recent=0000000000000014:0000001400000000,0000000000000013:0000001300000000,0000000000000012:0000001200000000,"
+                      "0000000000000011:0000001100000000,0000000000000010:0000001000000000,000000000000000f:0000000f00000000,"
+                      "000000000000000e:0000000e00000000,000000000000000d:0000000d00000000"));
+    eq("管线环：第 12 条已挤出最近 8 条", 0, count_str(out, "000000000000000c:"));
+}
+
 int main(void) {
     static char out[8192];
     check_fatal_note(out, sizeof out);
+    check_fatal_pipe_ring(out, sizeof out);
     // ① SIGABRT：abort() 必须按 SIGABRT 终止，不是 exit(134)；无旧处置可链 → 行尾无 chained
     int ws = run_case(SIGABRT, TRIG_ABORT, MODE_DEFAULT, out, sizeof out);
     check_fatal_line(out, SIGABRT);

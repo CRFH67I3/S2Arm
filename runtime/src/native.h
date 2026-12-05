@@ -179,6 +179,7 @@ void s2a_low_files(const char *when);       // Mach 低区 + 窗口尾部文件�
 #endif
 void s2a_lowva_crash_note(void);   // 崩溃现场打一行低区账（不拿锁）
 void s2a_fatal_note(const char *text);   // 安卓 / 鸿蒙：本线程现场注记（致命行出自本线程时行尾带 doing=）；NULL 清掉（crash_android_fatal.inc）
+void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute);   // 安卓 / 鸿蒙：最近绑定的管线环（图形 a = vs、b = fs 程序键；计算 a = cs），致命行尾带 recent=（任何线程）
 void *s2a_lowva_test_mutex(void);   // 单测：账本锁（验 note 无锁）
 // 低区账判定纯函数（lowva.c，单测直接代实数）：可选申请的保留量 / 比例上限 / 缺口（0 = 够）
 uint64_t s2a_lowva_opt_reserve(uint64_t learned, uint64_t t);
