@@ -582,6 +582,13 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameLanguagesTest "$android_dir/.." "$android_dir/app/src/main/res"
 s2a_gate_step "$PY" "$android_dir/tests/game_language_reference_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/game_language_settings_test.py"
+# 游戏音量（GameVolume / GameVolumeSettings，按款 0–100，同 iOS #1186）：五档、起局变量与「100 不设」、文案对 iOS，按款文件读写；
+# 起局设 S2A_AUDIO_VOLUME、局内五档当场走 JNI、游戏库滑条、接线（含负对照）。真 AAudio 会话乘它（一半 / 原样 / 局中）见 tests/android_game_volume_test.sh
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/GameVolume.java" \
+    "$android_dir/tests/GameVolumeTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.GameVolumeTest "$android_dir/.." "$android_dir/app/src/main/res"
+s2a_gate_step "$PY" "$android_dir/tests/game_volume_settings_test.py"
 # 游戏内金手指面板（Cheats / CheatsPanel，同 iOS，四指菜单进入）：切段、列哪些、版本口径（Mac #2489：公开库来源且不符不列，全等）、开关 / 状态文件、导入、文案对 iOS；
 # 切段逐个对服务层 Cheats.Parse 原文、列表逐个对启动器 listing()（C# / Python 当参照，含负对照）；接线（JNI 登记、起局顺序、四指菜单、目录、状态表、范围）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \

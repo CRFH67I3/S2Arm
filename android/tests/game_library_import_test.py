@@ -199,6 +199,10 @@ STUBS = {
  static java.util.List<String> supported(android.content.Context c, String t) throws java.io.IOException, BootContract.BadGame {return java.util.List.of();}
  static String note(android.content.Context c, String t, java.util.List<String> s) {return null;}
  static void show(android.app.Activity a, String t, java.util.List<String> s, Runnable r) {throw new AssertionError("game language unexpectedly opened");} }''',
+# 游戏音量另有 GameVolumeTest / game_volume_settings_test；这里面板只读按钮上的字，点开滑条不该走到
+'org/s2arm/android/GameVolumeSettings.java': '''package org.s2arm.android; final class GameVolumeSettings {
+ static String item(android.content.Context c, String t) {return "sound";}
+ static void showLibrary(android.app.Activity a, String t, Runnable r) {throw new AssertionError("game volume unexpectedly opened");} }''',
 # #528 第 13 项：社区补丁页另有 community_patch_settings_test；这里面板读表回「包里没有」，点开 / 起局快照不该走到
 'org/s2arm/android/CommunityPatchSettings.java': '''package org.s2arm.android; final class CommunityPatchSettings {
  static String table(android.content.Context c, String t) throws java.io.IOException, BootContract.BadGame {return null;}
