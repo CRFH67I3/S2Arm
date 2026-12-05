@@ -2697,6 +2697,19 @@ class JobsTests(unittest.TestCase):
         counters = recheck.call_args.args[1]
         self.assertEqual((counters["直连库·翻译与收尾"]["done"], counters["直连库·翻译与收尾"]["total"]), (20000, 99084))
 
+    def test_stage_progress_overall_counts_every_counter_read_that_second(self):
+        # 12-05 Windows 安卓直连步：同一秒读到两个并行计数（直连抽取已满、S2Arm 抽取 1000/5963），主计数只是后一个。
+        #   整单进度按两个的平均算（overall.py ③）：4 步等权、直连第 3 步 → (2 + (1 + 1000/5963) / 2) / 4；只看主计数会是 (2 + 1000/5963) / 4
+        self.c.overall.plan([{"id": i, "expected": None, "source": "none", "samples": 0} for i in ("unpack", "refresh", "direct", "android")])
+        self.c.milestone = "direct"
+        progress = self.root / "progress.tsv"
+        progress.write_text("1\t直连库·直连抽取\t5961\t5961\n2\t抽取·S2Arm\t1000\t5963\n", encoding="utf-8")
+        self.c.stage_progress(progress, 0)
+        self.assertEqual(self.c.job["overall"], round((2 + (1 + 1000 / 5963) / 2) / 4, 4))
+        last = json.loads(self.c.events.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((last["done"], last["total"]), (1000, 5963))
+        self.assertNotIn("updates", last, "各计数只给整单进度算，不进事件")
+
     def test_protocol_has_ordered_events_and_measured_counters(self):
         self.c.begin("phase", 2, 5)
         self.c.emit(done=5, total=10, unit="files")

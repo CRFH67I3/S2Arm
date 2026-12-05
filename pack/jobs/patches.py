@@ -22,6 +22,7 @@ import re
 import sys
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 BASE = "https://dl.s2arm.com/patches/v2"
@@ -49,9 +50,12 @@ def module_bids(exefs):
 def _get(url):
     if url.startswith("/") or url.startswith("file:"):
         return Path(url[5:] if url.startswith("file:") else url).read_bytes()
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    # 要压缩传输（12-05 Windows 出包机所在网络：清单 index.json 原样 824 KB 要 5.7 秒，压缩后 318 KB 2.2 秒）；解压同样封 MAX_BYTES
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         data = r.read(MAX_BYTES + 1)
+        if (r.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+            data = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data, MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("太大")  # 非玩家句
     return data
@@ -194,12 +198,20 @@ def _local(have, snap, snap_get, key):
 _MANIFEST = {}
 
 
+def manifest():
+    """云端清单，按下载站地址只取一次（取不到的 None 也记下，不再白等超时）；每次出包从 prepare 开头重取一次（那里先清掉）。
+    12-05 Windows 出包机实测：一次出包的 prepare 里取了四次（金手指、统一包、补丁记号的 _has_fpsl、version_key 各一次），每次 4–10 秒，
+    解包读满后整体停了 30 秒；界面那时写着「校验合并结果并写入缓存」，校验与写缓存本身只用 0.2 秒"""
+    base = _base()
+    if base not in _MANIFEST:
+        _MANIFEST[base] = cloud_manifest()
+    return _MANIFEST[base]
+
+
 def version_key(c, gid, main_bid=""):
     """这款在补丁库里的包版本（老游戏补 S 级优化的记号用，pack/jobs/rewrite_refresh.py sgrade_key）：按程序号的包 + 按主程序构建号的包各自的 sha256
-    （云端清单优先，取不到用随启动器装的快照）。云端清单一个进程只取一次（一次更新核几十款不重复请求）"""
-    if "cloud" not in _MANIFEST:
-        _MANIFEST["cloud"] = cloud_manifest()
-    cloud = _MANIFEST["cloud"]
+    （云端清单优先，取不到用随启动器装的快照）。云端清单一个进程只取一次（manifest，一次更新核几十款不重复请求）"""
+    cloud = manifest()
     snap, _ = _snapshot(c)
     keys = [f"g/{gid.upper()}"] + ([f"b/{main_bid[:16].upper()}"] if len(main_bid) >= 16 else [])
     src = cloud if cloud is not None else snap
@@ -208,7 +220,7 @@ def version_key(c, gid, main_bid=""):
 
 def sources(c):
     """（云端清单, 快照清单, 快照取包函数）：一次出包取一次，统一包与管线种子共用（不重复请求下载站清单）"""
-    return (cloud_manifest(),) + _snapshot(c)
+    return (manifest(),) + _snapshot(c)
 
 
 def items_for(c, gid, main_bid, src=None):
@@ -360,6 +372,7 @@ def prepare(c, game, extraction, env, target="mac"):
     不查库、改写阶段整体不编（S2A_CPATCH=none，pack/stage_rewrite.sh 也不再从本机补丁库目录兜底）；管线种子不是社区补丁，照带"""
     off = (getattr(c, "r", None) or {}).get("sgrade") is False
     c.sgrade_packed = None
+    _MANIFEST.pop(_base(), None)   # 这次出包现取一次云端清单，下面金手指、统一包、补丁记号共用（manifest）
     try:   # 记下这款这次出包的选择：老游戏补 S 级优化（pack/jobs/rewrite_refresh.py）按它决定补不补
         import layout
         layout.update_info(c, game["id"].upper(), sgradeOff=off)

@@ -894,10 +894,11 @@ class Context:
             self.seq += 1
             state = extra.pop("state", self.job["state"])
             transient = extra.pop("transient", False)   # 只给标准输出、不进事件记录（出包编排转发子作业事件：子作业自己的记录里已有，剃刀 H13）
+            updates = extra.pop("updates", None)   # 这一秒读到的各个计数（stage_progress）：只给整单进度算本步完成度，不进事件
             if kind == "plan":
                 self.overall.plan(extra.get("milestones"))
             overall = self.overall.feed(kind, now - self.t0, getattr(self, "milestone", None), state, self.number, self.count, done, total,
-                                        sub=kind == "progress" and "counters" in extra)   # 阶段工具的子计数（emit_stage_counter）
+                                        sub=kind == "progress" and "counters" in extra, updates=updates)   # 阶段工具的子计数（emit_stage_counter）
             if overall is not None:
                 extra["overall"] = overall
                 self.job["overall"] = overall
@@ -995,7 +996,7 @@ class Context:
         seen = getattr(self, "_counters", None)
         if seen is None:
             seen = self._counters = {}
-        last, fine = None, None
+        last, fine, updates = None, None, {}
         # 行尾 \r\n 也认（协议是 LF；Windows 上用文本模式写的工具会写成 CRLF，末列带 \r 就整行判成不是数字、进度丢掉）
         lines = [line.rstrip("\r") for line in chunk[:end].decode(errors="replace").split("\n")]
         for line in lines:
@@ -1019,11 +1020,12 @@ class Context:
                 self._activity_counters = {}
             self._activity_counters[name] = c
             last = c
+            updates[name] = (name, done, total)   # 整单进度要这一秒读到的每个计数（几个计数并行时不只看主计数，overall.py ③）
             if total >= 20 or name.startswith("直连库·"):  # 非玩家句
                 fine = c
         if last is not None:
             main = fine or last
-            self.emit_stage_counter(main)
+            self.emit_stage_counter(main, updates=list(updates.values()))
             direct_space_recheck(self, seen)   # 直连段按本局实际消耗外推复核盘（#498 重构发进度后挪到这里）
         else:
             if previous and activity.data is None:
@@ -1032,7 +1034,7 @@ class Context:
                 self.stage_activity()
         return pos + end + 1
 
-    def emit_stage_counter(self, main, pulse=False):
+    def emit_stage_counter(self, main, pulse=False, updates=None):
         activity = getattr(self, "_batch_activity", None)
         data = activity.snapshot() if activity else None
         active = data is not None and data["stage"] == main["name"]
@@ -1051,7 +1053,7 @@ class Context:
         # 编批库的计数是源码 MB（Build.cs Ticker「直连库·编批库（MB）」）：单位照实写，原先一律「项」，界面显示「1894 / 64490 项」（#944）
         unit = "MB" if main["name"].endswith("（MB）") else "项"  # 非玩家句
         self.emit(message=message, done=main["done"], total=main["total"], unit=unit, counters=counters,
-                  **({"activity": data} if active else {}))
+                  **({"activity": data} if active else {}), **({"updates": updates} if updates is not None else {}))
 
     def stage_activity(self):
         activity = getattr(self, "_batch_activity", None)

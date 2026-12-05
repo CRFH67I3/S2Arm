@@ -231,6 +231,26 @@ for t in ('metal', 'metallib'): sys.stdout.flush(); subprocess.run([os.path.join
                 run.timing.close()
 
 
+class RefreshStep(unittest.TestCase):   # 「准备资源」一步的步序计数（pack/jobs/overall.py ④）：名字同作业层里程碑标签，共几段按阶段清单数
+    def test_name_matches_milestone_label(self):
+        sys.path.insert(0, str(R / 'pack/jobs')); import milestones
+        self.assertEqual(oneclick_win.REFRESH_STEP, dict((m[0], m[1]) for m in milestones.MILESTONES)['refresh'])
+        self.assertEqual(oneclick_win.REFRESH_STEP, milestones.ANDROID_LABELS['refresh'][0])
+
+    def test_units_and_spans(self):
+        # 期望手写：iOS / Mac = 播种 1 + 八个轻阶段 8 = 9；安卓（pack/targets/android/target.json）= 播种 1 + 不在链上的 sysdata、aoc、caps、romfsidx、nacp 5
+        #   + 链上 direct_lib 之前的 direct_profile 1 = 7；直连链关着就不算 direct_profile = 6。每次调用接着上一次的已做完往下报；没设 run.span 不加参数
+        self.assertEqual(oneclick_win.refresh_units('ios'), 9)
+        self.assertEqual(oneclick_win.refresh_units('android'), 7)
+        pkg = oneclick_win.android_package()
+        with patch.object(oneclick_win, 'android_package', return_value=type('P', (), {'refresh_plan': staticmethod(pkg.refresh_plan), 'direct_enabled': staticmethod(lambda: False)})):
+            self.assertEqual(oneclick_win.refresh_units('android'), 6)
+        run = type('Run', (), {})(); run.span = [0, 7]
+        self.assertEqual([oneclick_win.step_span(run, n) for n in (1, 5, 1)],
+                         [['--step-progress', '准备资源,0,7'], ['--step-progress', '准备资源,1,7'], ['--step-progress', '准备资源,6,7']])
+        self.assertEqual(oneclick_win.step_span(type('Run', (), {})(), 1), [])
+
+
 class RmtreeLoud(unittest.TestCase):
     """11-16 维护者：rmtree(ignore_errors=True) 遇到只读文件会静默留残留。期望手写：① 不在的目录不报错；② 只读的项（Windows 只读位 / 别处父目录无写权限）
     去掉只读后删干净；③ 还删不掉：strict 抛 OSError 且带「删不掉」和路径，非 strict 只说一句黄、不抛"""

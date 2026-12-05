@@ -258,6 +258,35 @@ class PatchesTests(unittest.TestCase):
         finally:
             patches._get = real
 
+    def test_cloud_manifest_fetched_once_per_job(self):
+        # 12-05 Windows 出包机：一次出包的 prepare 里云端清单取了 4 次（金手指、统一包、补丁记号 _has_fpsl、version_key），每次 4–10 秒。
+        #   期望手写：同一下载站，sources 两次 + version_key 一次 → index.json 只取 1 次；换一个下载站地址另取 1 次
+        real, calls = patches._get, []
+        patches._get = lambda url: (calls.append(url), real(url))[1]
+        try:
+            patches.sources(self.c); patches.sources(self.c); patches.version_key(self.c, GID, MAIN)
+            self.assertEqual([Path(u).name for u in calls], ["index.json"])
+            other = self.t / "site2"; shutil.copytree(self.base, other)
+            with patch.dict(os.environ, {"S2A_PATCH_BASE": str(other)}):
+                patches.sources(self.c)
+            self.assertEqual([Path(u).name for u in calls], ["index.json", "index.json"])
+        finally:
+            patches._get = real
+
+    def test_get_asks_for_gzip_and_unpacks_it(self):
+        # 清单 824 KB 原样传 5.7 秒、压缩传 2.2 秒（12-05 Windows 出包机所在网络）：请求带 Accept-Encoding: gzip，回的是压缩的就解开。期望手写
+        body = json.dumps(dict(schema=2, bundles={})).encode()
+        class Resp:
+            def __init__(self, data, enc): self.data, self.headers = data, {"Content-Encoding": enc} if enc else {}
+            def read(self, n): return self.data[:n]
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        seen = []
+        for data, enc in ((gzip.compress(body), "gzip"), (body, None)):
+            with patch.object(patches.urllib.request, "urlopen", lambda req, timeout: (seen.append(req.get_header("Accept-encoding")), Resp(data, enc))[1]):
+                self.assertEqual(patches._get("https://example.invalid/index.json"), body)
+        self.assertEqual(seen, ["gzip", "gzip"])
+
     def test_cloud_update_not_downloaded_falls_back_to_snapshot(self):
         # 内置补丁库优先（11-14 维护者）：云端清单说这款的包更新了、但这个包没下下来（下载站只剩清单）→ 用随启动器装的快照里那份，不是一条都不打
         old_g = [dict(self.bundles[f"g/{GID}"][0], name="old.pchtxt")]

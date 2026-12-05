@@ -53,12 +53,15 @@ static partial class P {
 //   12-04 普查：13.0.1 补丁 + 99 个 DLC 的整合 xci 导入检查崩在「Too many open files」——原先每打开一份内容就 new LocalStorage 新开一个句柄、从不关，
 //   索引的截断核对一份一个、导入检查每份清单 / 内容又各一个，两百多个撞上 macOS 缺省每进程 256 个的上限（启动器从 Finder 起也是 256）。
 //   句柄数现在只随源文件个数涨，与内容个数、打开次数无关；并行抽取各线程照旧各拿一份视图，同一句柄上按偏移读互不干扰。
+//   Windows 上句柄要以重叠 I/O 打开（FileOptions.Asynchronous）：同步句柄上的读由系统按句柄串行（同一文件对象一次只走一个同步 I/O），
+//   32 路读线程退成一路、队列深度 1。12-05 Windows 出包机：4 GB 镜像冷读解包 18.2 秒 → 4.1 秒（输出 romfs.std 逐字节相同）；Mac / Linux 的 pread 本来就并发，不变
 sealed class SourceSlice : IStorage {
     static readonly ConcurrentDictionary<string, Lazy<SafeFileHandle>> Handles = new();
     readonly SafeFileHandle handle; readonly long start, size;
     SourceSlice(SafeFileHandle h, long start, long size) { handle = h; this.start = start; this.size = size; }
-    static SafeFileHandle Open(string path) =>
-        Handles.GetOrAdd(System.IO.Path.GetFullPath(path), p => new Lazy<SafeFileHandle>(() => File.OpenHandle(p, FileMode.Open, FileAccess.Read, FileShare.Read))).Value;
+    internal static SafeFileHandle Open(string path) =>
+        Handles.GetOrAdd(System.IO.Path.GetFullPath(path), p => new Lazy<SafeFileHandle>(() => File.OpenHandle(p, FileMode.Open, FileAccess.Read, FileShare.Read,
+            OperatingSystem.IsWindows() ? FileOptions.Asynchronous : FileOptions.None))).Value;
     internal static IStorage Of(string path, long start, long size) => new SourceSlice(Open(path), start, size);
     internal static IStorage Whole(string path) { var h = Open(path); return new SourceSlice(h, 0, RandomAccess.GetLength(h)); }
     // 越界与 LocalStorage 同口径报 OutOfRange：索引的截断核对（读声明的最后一个字节）靠它认出被截断的内容
