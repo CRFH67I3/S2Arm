@@ -198,6 +198,8 @@ uint32_t nvk_fu_unsafe_ms(void) __attribute__((weak));
 #pragma weak rp_occl_active
 // 弱链接[replay]：nvk_fu_reflect_on
 int nvk_fu_reflect_on(void) __attribute__((weak));
+// 弱链接[replay]：nvn_vk_ub_opt_on
+int nvn_vk_ub_opt_on(void) __attribute__((weak));
 static int rp_fu_enabled(void) { return nvn_vk_pipe_demand_on && nvn_vk_pipe_demand_on(); }
 static uint64_t rp_fu_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 // 跨提交累计量，不进 rp_rec（rp_rec.h 边界）：一帧跨多次提交，每个 worker 一份会把帧预算拆碎、计数清零。
@@ -781,9 +783,30 @@ static int alloc_copy(nvn_gpu_cmd c, uint64_t n, const void *src, nvn_gpu_slice 
 //       一台骁龙 8 至尊版手机上（洞内走动，每帧）改内存前要等约 260 次，原先每次都等录制线程把这一笔前面排着的绘制记录全录完，
 //       游戏线程 15.1% 耗在等待；代拷只付这一笔自己的 memcpy。代拷只保证这一笔，所以要对每一笔相交的都做，不能只管最新那笔。
 //   关（0）：原来的做法，等最新一条相交的票号（nvn_gpu_arena_fill_wait 保证更旧的随之做完）。
-enum { UBF_MIN = 256, UBF_N = 256 };
+enum { UBF_MIN = 256, UBF_N = 256, UBF_HOT_N = 128 };
 static struct { uint64_t lo, hi, t; } g_ubf[UBF_N];   // 交出去的填充：来源区间与票号，按交出顺序环形存放（票号递增）；代拷 / 等过的那条把区间清空（hi = lo）
-static uint32_t g_ubf_w; static uint64_t g_ubf_done;   // 交出去的条数；已知填完的最大票号（水位：≤ 它的都填完了）
+static uint32_t g_ubf_w; static uint64_t g_ubf_done, g_ubf_top_t;   // 交出去的条数；已知填完的最大票号；最新一笔入队票号（快退用）
+// 热覆写 UBO 页预测表（4 KiB 粒度）：同一页被 OP_UPDATE_UB 撞车代拷/等待 >= 2 次后，后续直接走就地 alloc_copy，
+// 消除高频就地改写环形 UBO 造成的无效异步 OP_FILL 入队、自旋锁竞争与录制线程空解包；冷流式 UBO 仍保持全异步卸载。
+static struct { uint64_t page; uint8_t hits; } g_ubf_hot[UBF_HOT_N];
+static int ubf_opt_on(void) { return nvn_vk_ub_opt_on ? nvn_vk_ub_opt_on() : (nvn_plat_flag("nvk_ub_opt", 1) != 0); }
+static uint32_t ubf_hot_slot(uint64_t page) { return (uint32_t)((page * 0x9E3779B97F4A7C15ull) >> 57) & (UBF_HOT_N - 1); }
+static void ubf_hot_note(uint64_t addr) {
+    const uint64_t page = addr >> 12;
+    const uint32_t s = ubf_hot_slot(page);
+    if (g_ubf_hot[s].page == page) {
+        if (g_ubf_hot[s].hits < 255) g_ubf_hot[s].hits++;
+    } else {
+        g_ubf_hot[s].page = page;
+        g_ubf_hot[s].hits = 1;
+    }
+}
+static int ubf_is_hot(const void *src) {
+    if (!ubf_opt_on()) return 0;
+    const uint64_t page = (uint64_t)(uintptr_t)src >> 12;
+    const uint32_t s = ubf_hot_slot(page);
+    return g_ubf_hot[s].page == page && g_ubf_hot[s].hits >= 2;
+}
 static int ubf_on(void) { static int v = -1; static unsigned k; if (v < 0 || !(++k & 255)) v = nvn_plat_flag("nvk_ub_fill", 1) != 0; return v; }
 static int g_ubf_steal = -1; static unsigned g_ubf_steal_k;   // 开关 nvk_ub_fill_steal 的缓存（每 256 次重读；会话重开清掉）
 static int ubf_steal_on(void) { if (g_ubf_steal < 0 || !(++g_ubf_steal_k & 255)) g_ubf_steal = nvn_plat_flag("nvk_ub_fill_steal", 1) != 0; return g_ubf_steal; }
@@ -794,8 +817,9 @@ static void ubf_take(uint32_t i) {   // 代拷第 i 条（只管它自己），�
     g_ubf[i].hi = g_ubf[i].lo;   // 已拷完：之后的写不再与它相交
 }
 void rp_ub_fill_fence(uint64_t addr, uint64_t len) {
-    if (!g_ubf_w || !len) return;
+    if (!g_ubf_w || !len || g_ubf_top_t <= g_ubf_done) return;
     g_ubf_done = nvn_gpu_arena_fill_wait(0);
+    if (g_ubf_top_t <= g_ubf_done) return;
     const uint64_t hi = addr + len;
     const int steal = ubf_steal_on();
     int hit = 0;
@@ -803,13 +827,14 @@ void rp_ub_fill_fence(uint64_t addr, uint64_t len) {
         const uint32_t i = (g_ubf_w - 1 - k) % UBF_N;
         if (g_ubf[i].t <= g_ubf_done) break;
         if (!(g_ubf[i].lo < hi && addr < g_ubf[i].hi)) continue;
+        ubf_hot_note(g_ubf[i].lo);
         if (!steal) { g_ubf_done = nvn_gpu_arena_fill_wait(g_ubf[i].t); rp_perf_add(RP_PERF_UBO_FILL_WAIT_N, 1); return; }   // 等最新一条相交的：更旧的随之填完
         ubf_take(i); hit = 1;   // 代拷：每一笔相交的都要拷完（代拷不带着更旧的）
     }
     if (hit) rp_perf_add(RP_PERF_UBO_FILL_WAIT_N, 1);   // 与关着时同口径：碰上相交、没填完的改内存次数
 }
 static int alloc_fill(nvn_gpu_cmd c, uint64_t n, const void *src, nvn_gpu_slice *sl) {
-    if (n < UBF_MIN || !ubf_on()) return alloc_copy(c, n, src, sl);
+    if (n < UBF_MIN || !ubf_on() || ubf_is_hot(src)) return alloc_copy(c, n, src, sl);
     const uint32_t align = caps_cached()->min_ubo_align ? caps_cached()->min_ubo_align : 256;
     nvn_gpu_err err = {0};
     const uint64_t a0 = g_btm ? dt_now() : 0;
@@ -823,6 +848,7 @@ static int alloc_fill(nvn_gpu_cmd c, uint64_t n, const void *src, nvn_gpu_slice 
             if (ubf_steal_on()) ubf_take(i); else g_ubf_done = nvn_gpu_arena_fill_wait(g_ubf[i].t);
         }
         g_ubf[i].lo = (uint64_t)(uintptr_t)src; g_ubf[i].hi = g_ubf[i].lo + n; g_ubf[i].t = t;
+        if (t > g_ubf_top_t) g_ubf_top_t = t;
         rp_perf_add(RP_PERF_UBO_FILL_N, 1);
     }
     if (a0) { const uint64_t a2 = dt_now(); g_bt[6] += a1 - a0; g_bt[7] += a2 - a1; }
@@ -3177,7 +3203,7 @@ done:
 }
 
 void rp_draw_stats(uint64_t *draws, uint64_t *skips) { if (draws) *draws = g_draws; if (skips) *skips = g_skips; }
-void rp_draw_reset(void) { struct rp_rec *const R = rp_rec_cur; g_prebind.cmd = NULL; g_land_bound = -1; rp_access_reset(&g_compute_access); g_compute_access_on = -1; g_ndispatch_access = 0; g_caps_ok = 0; g_ubf_w = 0; memset(g_ubf, 0, sizeof g_ubf); g_ubf_steal = -1; g_arena_reason_n = 0; g_arena_reason_full = 0;   // 会话重开：能力表重新取
+void rp_draw_reset(void) { struct rp_rec *const R = rp_rec_cur; g_prebind.cmd = NULL; g_land_bound = -1; rp_access_reset(&g_compute_access); g_compute_access_on = -1; g_ndispatch_access = 0; g_caps_ok = 0; g_ubf_w = 0; g_ubf_done = 0; g_ubf_top_t = 0; memset(g_ubf, 0, sizeof g_ubf); memset(g_ubf_hot, 0, sizeof g_ubf_hot); g_ubf_steal = -1; g_arena_reason_n = 0; g_arena_reason_full = 0;   // 会话重开：能力表重新取
     g_spill_on = -1; g_spill_said = 0;
     rp_tm_reset();   // 分时抽样的开关也重新读（#1103）
     memset(g_ind_drv_ok, 0, sizeof g_ind_drv_ok); memset(g_ind_drv, 0, sizeof g_ind_drv); memset(g_lb, 0, sizeof g_lb);   // #941

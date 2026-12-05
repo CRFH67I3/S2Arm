@@ -238,8 +238,15 @@ static void tex_fold_log_window(void) {
     nvn_plat_log(NVN_PLAT_LOG_INFO, "tex-clear-fold", line);
 }
 
+#if defined(__ANDROID__)
+int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
+#endif
 static uint64_t present_impl(const tex_t *t, const int crop[4], int *accepted);
 uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
+#if defined(__ANDROID__)
+    static _Thread_local int t_pres_qos_set;
+    if (!t_pres_qos_set) { t_pres_qos_set = 1; if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(-4); }
+#endif
     pthread_mutex_lock(&g_pmu); const int surf = g_surf != NULL; pthread_mutex_unlock(&g_pmu);
     const uint64_t seq = atomic_load_explicit(&g_adpf_seq, memory_order_relaxed);
     if (!surf) { if (s2a_adpf_invisible) s2a_adpf_invisible(); }

@@ -626,6 +626,32 @@ static void test_api35_legacy_report2(void) {
     enabled = 1;
 }
 
+static void test_pipeline_ebusy_circuit_breaker(void) {
+    s2a_adpf_test_reset();
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 42;
+    caps = 15;
+    pipeline_limit = 5;
+    pipeline_result = EBUSY;
+    const int pipe0 = pipeline_creates;
+    frame(80000, 12, 16666667);   // refusal #1
+    frame(81100, 12, 16666667);   // refusal #2
+    frame(82200, 12, 16666667);   // refusal #3 -> latches circuit-breaker
+    CHECK(pipeline_creates == pipe0 + 3);
+    // Even 60s later, no further binder retries while latched
+    frame(145000, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 3 && !s2a_adpf_session_active());
+    // Lifecycle reset clears the circuit-breaker
+    pipeline_result = 0;
+    s2a_adpf_set_foreground(0);
+    s2a_adpf_set_foreground(1);
+    frame(146000, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 4 && s2a_adpf_session_active());
+    s2a_adpf_stop();
+    pipeline_limit = 8;
+}
+
 int main(void) {
     test_lifecycle();
     test_pipeline_refused();
@@ -641,6 +667,7 @@ int main(void) {
     test_graphics_wait_for_completion();
     test_platform_default();
     test_api35_legacy_report2();
+    test_pipeline_ebusy_circuit_breaker();
     if (failed) { fprintf(stderr, "adpf: %d checks failed\n", failed); return 1; }
     printf("adpf host lifecycle: passed\n"); return 0;
 }

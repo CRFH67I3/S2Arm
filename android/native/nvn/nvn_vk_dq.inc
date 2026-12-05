@@ -18,6 +18,9 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #define VKLOG(...) do { char dq_b_[256]; snprintf(dq_b_, sizeof dq_b_, __VA_ARGS__); nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", dq_b_); } while (0)
 #define DQ_U __attribute__((unused))
 
@@ -62,6 +65,32 @@ static pthread_t g_dq_rec_th;                          // 录制线程（读它�
 static _Atomic int g_dq_spin = 200;
 static _Atomic int g_dq_poll_us;
 static _Atomic uint64_t g_dq_wake_bytes;
+// 低功耗优化开关 debug.s2a.nvk_dq_opt（缺省开；0 = 退回旧 sched_yield / 逐条唤醒 / 逐条 seq_cst 便于真机 A/B）
+static _Atomic int g_dq_opt = 1;
+static int dq_read_opt_flag(void) {
+#ifdef __ANDROID__
+    char val[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.s2a.nvk_dq_opt", val) > 0 && val[0]) {
+        if (val[0] == '0' && !val[1]) return 0;
+        if (val[0] == '1' && !val[1]) return 1;
+    }
+#endif
+    const char *ev = getenv("S2A_NVK_DQ_OPT");
+    if (ev && ev[0]) {
+        if (ev[0] == '0' && !ev[1]) return 0;
+        if (ev[0] == '1' && !ev[1]) return 1;
+    }
+    return nvn_plat_flag("nvk_dq_opt", 1) != 0;
+}
+static inline void dq_cpu_pause(void) {
+#if defined(__aarch64__)
+    for (int k_ = 0; k_ < 16; k_++) __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    for (int k_ = 0; k_ < 16; k_++) __asm__ __volatile__("pause" ::: "memory");
+#else
+    sched_yield();
+#endif
+}
 enum { DQ_POLL_MAX_US = 2000 };
 // 诊断读数（nvk_diag 的 GPUTIME 位 开着才计；backend_vulkan_wsi.inc 随「对象读数」每 300 帧打一行）
 static _Atomic int g_dq_stat;
@@ -107,7 +136,11 @@ static void vk_dq_drain(void) {
     if (atomic_load_explicit(&g_dq_rd, memory_order_acquire) >= w) return;
     const uint64_t t0 = atomic_load_explicit(&g_dq_stat, memory_order_relaxed) ? dq_now_ns() : 0;
     __atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED); dq_wake();
-    for (int i = 0; i < 2000 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) sched_yield();   // the recorder is usually a few calls behind
+    if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
+        for (int i = 0; i < 64 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) dq_cpu_pause();
+    } else {
+        for (int i = 0; i < 2000 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) sched_yield();   // the recorder is usually a few calls behind
+    }
     if (atomic_load_explicit(&g_dq_rd, memory_order_acquire) >= w) goto done;
     pthread_mutex_lock(&g_dq_mu); atomic_fetch_add(&g_dq_draining, 1);
     while (atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w) { pthread_cond_signal(&g_dq_cv);
@@ -125,10 +158,18 @@ static void *dq_rec_begin(uint32_t op, VkCommandBuffer cb, size_t n) {   // room
     pthread_spin_lock(&g_dq_pl);   // released by dq_rec_end
     size_t off = (size_t)(g_dq_w % dq_RING);
     if (off + need > dq_RING) {   // the rest of the ring is skipped
-        while (g_dq_w + (dq_RING - off) - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING) { dq_wake(); sched_yield(); }
+        for (int sp_ = 0; g_dq_w + (dq_RING - off) - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING; sp_++) {
+            dq_wake();
+            if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed) && sp_ < 32) dq_cpu_pause();
+            else sched_yield();
+        }
         dq_rec_hdr *h = (dq_rec_hdr *)(g_dq_ring + off); h->op = OP_WRAP; h->size = (uint32_t)(dq_RING - off); g_dq_w += dq_RING - off; atomic_store_explicit(&g_dq_pub, g_dq_w, memory_order_release); off = 0;
     }
-    while (g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING) { dq_wake(); sched_yield(); }
+    for (int sp_ = 0; g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING; sp_++) {
+        dq_wake();
+        if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed) && sp_ < 32) dq_cpu_pause();
+        else sched_yield();
+    }
     dq_rec_hdr *h = (dq_rec_hdr *)(g_dq_ring + off); h->op = op; h->size = (uint32_t)need; h->cb = cb;
     return h + 1;
 }
@@ -211,7 +252,10 @@ static void dq_fill_run(const a_memfill *a) {   // 录制线程
         memcpy(a->d, a->s, (size_t)a->n);
         atomic_store_explicit(w, FILL_W(a->seq, FILL_DONE), memory_order_release);
     } else if (e == FILL_W(a->seq, FILL_BUSY)) {
-        while (atomic_load_explicit(w, memory_order_acquire) == FILL_W(a->seq, FILL_BUSY)) sched_yield();   // 生产者正拷这一笔：拷完才能推进水位
+        for (int sp_ = 0; atomic_load_explicit(w, memory_order_acquire) == FILL_W(a->seq, FILL_BUSY); sp_++) {
+            if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed) && sp_ < 32) dq_cpu_pause();
+            else sched_yield();
+        }
     }   // 否则生产者已拷完（2，或槽已换成更新的票号）：跳过
     atomic_store_explicit(&g_fill_done, a->seq, memory_order_release);
 }
@@ -226,7 +270,10 @@ static int dq_fill_take(uint64_t t) {
         return 1;
     }
     if (e != FILL_W(t, FILL_BUSY)) return 0;
-    while (atomic_load_explicit(&sl->w, memory_order_acquire) == FILL_W(t, FILL_BUSY)) sched_yield();   // 录制线程拷到一半：等的只是这一笔的 memcpy
+    for (int sp_ = 0; atomic_load_explicit(&sl->w, memory_order_acquire) == FILL_W(t, FILL_BUSY); sp_++) {
+        if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed) && sp_ < 32) dq_cpu_pause();
+        else sched_yield();
+    }
     return 2;
 }
 
@@ -297,6 +344,7 @@ static void dq_run(const dq_rec_hdr *h) {
 #ifdef __ANDROID__
 // 录制线程是每帧必经的帧线程：常驻进 ADPF 会话（android/native/adpf_hint.c），不靠忙线程扫描的阈值。弱引用：没链 ADPF 的夹具地址为空
 void s2a_adpf_pin_self(void) __attribute__((weak));
+int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 void s2a_capacity_enter_recorder(int creator_tid) __attribute__((weak));
 void s2a_capacity_leave(int role) __attribute__((weak));
 static void dq_leave_capacity(void *unused) {
@@ -308,6 +356,7 @@ static void *dq_recorder_main(void *arg) {
     (void)arg; 
 #ifdef __ANDROID__
     pthread_setname_np(pthread_self(), "s2a-vk-record");
+    if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(-2);
     if (s2a_capacity_enter_recorder) s2a_capacity_enter_recorder((int)(intptr_t)arg);
     pthread_cleanup_push(dq_leave_capacity, NULL);
     if (s2a_adpf_pin_self) s2a_adpf_pin_self();
@@ -320,7 +369,12 @@ static void *dq_recorder_main(void *arg) {
         uint64_t pub = atomic_load(&g_dq_pub);
         if (r == pub) {
             const int spin = atomic_load_explicit(&g_dq_spin, memory_order_relaxed);
-            for (int i = 0; i < spin && (pub = atomic_load(&g_dq_pub)) == r; i++) sched_yield();   // the producer usually queues the next call within microseconds
+            if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
+                const int uspin = spin > 48 ? 48 : spin;
+                for (int i = 0; i < uspin && (pub = atomic_load_explicit(&g_dq_pub, memory_order_acquire)) == r; i++) dq_cpu_pause();
+            } else {
+                for (int i = 0; i < spin && (pub = atomic_load(&g_dq_pub)) == r; i++) sched_yield();   // the producer usually queues the next call within microseconds
+            }
             if (pub == r) {
                 int wait_us = 0, tmo = 0;   // wait_us：这一觉的定时醒间隔，每次进睡眠从 nvk_dq_poll_us 起，醒来没活就翻倍
                 pthread_mutex_lock(&g_dq_mu);
@@ -340,7 +394,19 @@ static void *dq_recorder_main(void *arg) {
                 if (atomic_load_explicit(&g_dq_stat, memory_order_relaxed)) { const uint64_t t0 = atomic_exchange_explicit(&g_dq_t0, 0, memory_order_relaxed); if (t0) dq_hist_add(g_dq_hw, &g_dq_hw_max, dq_now_ns() - t0); }   // 读数：睡着后第一条记录等了多久
             }
         }
-        while (r != pub) { const dq_rec_hdr *h = (const dq_rec_hdr *)(g_dq_ring + r % dq_RING); atomic_store_explicit(&g_dq_cur_op, h->op, memory_order_relaxed); dq_run(h); r += h->size; atomic_store(&g_dq_rd, r); }   // seq_cst (a plain stlr on arm64): the read position is stored, then g_dq_draining is read, against the drainer's "count it, then read the position"
+        if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
+            unsigned nrec_ = 0;
+            while (r != pub) {
+                const dq_rec_hdr *h = (const dq_rec_hdr *)(g_dq_ring + r % dq_RING);
+                atomic_store_explicit(&g_dq_cur_op, h->op, memory_order_relaxed);
+                dq_run(h);
+                r += h->size;
+                if ((++nrec_ & 15u) == 0u) atomic_store_explicit(&g_dq_rd, r, memory_order_release);
+            }
+            atomic_store_explicit(&g_dq_rd, r, memory_order_seq_cst);
+        } else {
+            while (r != pub) { const dq_rec_hdr *h = (const dq_rec_hdr *)(g_dq_ring + r % dq_RING); atomic_store_explicit(&g_dq_cur_op, h->op, memory_order_relaxed); dq_run(h); r += h->size; atomic_store(&g_dq_rd, r); }
+        }   // seq_cst (a plain stlr on arm64): the read position is stored, then g_dq_draining is read, against the drainer's "count it, then read the position"
         if (atomic_load(&g_dq_draining)) { pthread_mutex_lock(&g_dq_mu); pthread_cond_broadcast(&g_dq_dcv); pthread_mutex_unlock(&g_dq_mu); }
     }
 #ifdef __ANDROID__
@@ -372,7 +438,11 @@ static DQ_U uint64_t vk_dq_fill_wait(uint64_t t) {
     uint64_t d = atomic_load_explicit(&g_fill_done, memory_order_acquire);
     if (!t || d >= t) return d;
     dq_wake();
-    for (int i = 0; i < 2000 && (d = atomic_load_explicit(&g_fill_done, memory_order_acquire)) < t; i++) sched_yield();
+    if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
+        for (int i = 0; i < 64 && (d = atomic_load_explicit(&g_fill_done, memory_order_acquire)) < t; i++) dq_cpu_pause();
+    } else {
+        for (int i = 0; i < 2000 && (d = atomic_load_explicit(&g_fill_done, memory_order_acquire)) < t; i++) sched_yield();
+    }
     if (d < t) { vk_dq_drain(); d = atomic_load_explicit(&g_fill_done, memory_order_acquire); }
     return d;
 }
@@ -564,11 +634,30 @@ static DQ_U VKAPI_ATTR VkResult VKAPI_CALL w_vkResetCommandBuffer(VkCommandBuffe
 
 // 录制线程等活的调试开关（见 g_dq_spin 处）：开会话时读一次，之后跟着 dq_poll 每 64 次提交再读（用例也靠这个在运行中切）
 static void dq_tune(void) {
+    const int opt = dq_read_opt_flag();
+    const int prev_opt = atomic_exchange_explicit(&g_dq_opt, opt, memory_order_relaxed);
     atomic_store_explicit(&g_dq_spin, nvn_plat_flag("nvk_dq_spin", 200), memory_order_relaxed);
     const int poll_us = nvn_plat_flag("nvk_dq_poll_us", 0);
     if (atomic_exchange_explicit(&g_dq_poll_us, poll_us, memory_order_relaxed) != poll_us) dq_wake();   // 睡法变了：叫醒睡着的录制线程，它每圈重读睡法，醒来就按新的睡
-    const int kb = nvn_plat_flag("nvk_dq_wake_kb", 0);
+    int kb = -1;
+#ifdef __ANDROID__
+    {
+        char val_[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("debug.s2a.nvk_dq_wake_kb", val_) > 0 && val_[0]) {
+            char *end_ = NULL;
+            long v_ = strtol(val_, &end_, 10);
+            if (end_ != val_ && v_ >= 0 && v_ <= 1024) kb = (int)v_;
+        }
+    }
+#endif
+    if (kb < 0) kb = nvn_plat_flag("nvk_dq_wake_kb", -1);
+    if (kb < 0) kb = opt ? 32 : 0;   // 批量唤醒阈值（32 KiB）：降低无效唤醒频次，commit/present 仍立即唤醒零延迟
     atomic_store_explicit(&g_dq_wake_bytes, kb > 0 ? (uint64_t)kb << 10 : 0, memory_order_relaxed);
+    static int logged = 0;
+    if (!logged || prev_opt != opt) {
+        logged = 1;
+        VKLOG("两级回放优化=%d（debug.s2a.nvk_dq_opt；wake_kb=%d）", opt, kb);
+    }
 }
 // 开关（调试属性 nvk_dq，缺省开——11-17 旷野之息神庙场景调试包关 / 开 / 关交错：回放每帧 39.2 / 28.1 / 39.0 ms、帧率 18.4 / 23.5 / 18.4）：在提交处读——那里队列刚清空；别的线程这时还有没做完的记录也没关系，它之后的直接调用会先清空队列。
 static void dq_poll(void) {
