@@ -2894,7 +2894,23 @@ static int lp_gate_test(void) {
     return failures ? 1 : 0;
 }
 
+#ifdef S2A_TEST_FILL_FACTS
+int fill_facts_case(int phase, FILE *bytes, int bench);
+#endif
 int main(int argc, char **argv) {
+#ifdef S2A_TEST_FILL_FACTS
+    if (argc >= 3 && !strcmp(argv[1], "--fill-facts")) {
+        FILE *bytes = fopen(argv[2], "wb");
+        if (!bytes) return 1;
+        int rc = 0;
+        for (int phase = 0; phase < 4; phase++) {
+            memset(&rp_S, 0, sizeof rp_S);
+            separate_fixture = phase == 2 ? 2 : 1;
+            rc |= fill_facts_case(phase, bytes, argc == 4);
+        }
+        return fclose(bytes) || rc;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--tess-request")) return tess_request_test(NULL, NULL, NULL, 0);
     if (argc == 5 && (!strcmp(argv[1], "--emit-tess") || !strcmp(argv[1], "--execute-tess")))
         return tess_request_test(argv[2], argv[3], argv[4], !strcmp(argv[1], "--execute-tess"));

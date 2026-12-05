@@ -62,6 +62,17 @@ def main():
         host_link.run(base + list(extra_flags) + [str(p) for p in src] + [strip, '-lm', '-o', str(exe)], check=True, timeout=60)
         return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=30, env=env)
 
+    if sys.argv[1:] == ['--fill-facts']:
+        identity = out/'fill-facts.bin'
+        result = run('fill-facts', ROOT/'android/tests/fill_facts_test.c',
+                     args=('--fill-facts', str(identity)), extra_flags=('-DS2A_TEST_FILL_FACTS',))
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        if result.returncode:
+            return result.returncode
+        assert identity.read_bytes() == bytes.fromhex((ROOT/'android/tests/golden/fill_facts_identity.hex').read_text(encoding='ascii'))
+        return 0
+
     if sys.argv[1:] == ['--fu-reflection']:
         import base64
         exe = out/'graphics-fu-reflection'

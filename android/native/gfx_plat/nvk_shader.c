@@ -628,10 +628,11 @@ struct facts {
     struct s2a_compile_graphics_src gfx;
     uint32_t color_writes; // channel masks of bound attachments only
     int unused_unaligned_ssbo;  // 旧口径有非对齐绑定，槽证明后才清掉
-    struct s2a_compile_texture_src tex[S2A_COMPILE_TEXTURE_MAX]; int ntex;
-    char tfmt[S2A_COMPILE_TEXTURE_MAX][S2A_TEX_FORMAT_MAX], tsmp[S2A_COMPILE_TEXTURE_MAX][S2A_TEX_SAMPLER_MAX];
+    int ntex;
     uint32_t ubo_use[6];
     struct img_miss img[RP_PROG_STAGES][8];   // [阶段][高槽]：why = IMGF_*（0 = 事实给了）
+    struct s2a_compile_texture_src tex[S2A_COMPILE_TEXTURE_MAX];
+    char tfmt[S2A_COMPILE_TEXTURE_MAX][S2A_TEX_FORMAT_MAX], tsmp[S2A_COMPILE_TEXTURE_MAX][S2A_TEX_SAMPLER_MAX];
 };
 
 // c2 字 72..86（组合槽 32..39）与图像表重叠，来源同 iOS tex_slot_h。
@@ -725,22 +726,63 @@ static void ubo_default_fact_note(int st, unsigned cbuf, unsigned word, long id)
              ubo_st_name(st), cbuf, word, id, (int)rp_S.tex_base, (int)rp_S.tex_pool_n);
     nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
 }
+// 一笔图形请求内同号只查登记表一次。存有效视图的事实，含缺项；各槽仍独立决定如何处理缺项。
+struct texture_snapshot {
+    int id;
+    uint32_t format, target, layers;
+    uint16_t next;
+    uint8_t present;
+};
+struct texture_snapshots {
+    uint16_t head[256], count;
+    // 每阶段最多 32 个组合槽、8 个图像槽、128 个分离槽和 64 个学到的常量槽。
+    struct texture_snapshot entries[RP_PROG_STAGES * (32 + 8 + 128 + UBO_NEED_COORDS)];
+};
+
+static struct texture_snapshot read_texture_snapshot(int id) {
+    tex_t t;
+    view_t view;
+    int has_view = 0;
+    struct texture_snapshot snap = {.id = id};
+    if (rp_tex_snap_by_id(id, &t, &view, &has_view)) {
+        snap.present = 1;
+        snap.format = has_view && view.set_format ? view.format : t.d.format;
+        snap.target = has_view && view.set_target ? view.target : t.d.target;
+        snap.layers = t.d.depth;
+    }
+    return snap;
+}
+
+static struct texture_snapshot lookup_texture_snapshot(struct texture_snapshots *cache, int id) {
+    if (!cache) return read_texture_snapshot(id);  // 计算请求的常量槽沿用直接查询
+    unsigned bucket = ((uint32_t)id * 2654435761u) >> 24;
+    for (uint16_t link = cache->head[bucket]; link; link = cache->entries[link - 1].next) {
+        if (cache->entries[link - 1].id == id) return cache->entries[link - 1];
+    }
+    struct texture_snapshot snap = read_texture_snapshot(id);
+    snap.next = cache->head[bucket];
+    cache->entries[cache->count++] = snap;
+    cache->head[bucket] = cache->count;
+    return snap;
+}
+
 // 把阶段 st 学到的每个坐标补成编译事实，接在 tex[n0..) 后面（tfmt / tsmp 是各项事实的字符串存放处），返回新的项数；最多填到 cap 项。
 // 图形（struct facts）和计算（resolve_compute_slow 的局部数组）共用这一份：口径只此一处，两边不会各自走样。
-static int ubo_facts_into(int st, struct s2a_compile_texture_src *tex, char (*tfmt)[S2A_TEX_FORMAT_MAX], char (*tsmp)[S2A_TEX_SAMPLER_MAX], int n0, int cap) {
+static int ubo_facts_into(int st, struct s2a_compile_texture_src *tex, char (*tfmt)[S2A_TEX_FORMAT_MAX], char (*tsmp)[S2A_TEX_SAMPLER_MAX], int n0, int cap, struct texture_snapshots *cache) {
     const struct ubo_need *e = ubo_need_find(st);
     int ntex = n0;
     for (unsigned i = 0; e && i < e->n && ntex < cap; i++) {
         long id = ubo_tex_id(st, e->c[i].cbuf, e->c[i].word);
-        tex_t t; view_t tv; int has_tv = 0; struct s2a_nvn_texture_fact nf; char why[96];
+        struct s2a_nvn_texture_fact nf; char why[96];
         if (id < 0) continue;   // ubo_tex_id 已具名报过
-        if (!rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) {
+        struct texture_snapshot snap = lookup_texture_snapshot(cache, (int)id);
+        if (!snap.present) {
             // 号没登记（越过池容量 / 池里没登记；0xFFFFF 常是游戏的「这一路不用贴图」哨兵）：Ryujinx 取到默认描述符、整笔照画。
             //   事实同组合槽（默认事实只此一份）。不是红行：计数 + 每局首次一行，号越界在读数里仍看得见
             s2a_nvn_default_texture_fact(id, rp_S.tex_base, (uint32_t)rp_S.tex_pool_n, &nf);
             ubo_default_fact_note(st, e->c[i].cbuf, e->c[i].word, id);
-        } else if (request_texture_fact((uint32_t)(has_tv && tv.set_format ? tv.format : t.d.format), (uint32_t)(has_tv && tv.set_target ? tv.target : t.d.target), t.d.depth, &nf, why, sizeof why)) {
-            char b[240]; snprintf(b, sizeof b, "常量缓冲句柄的贴图出不了编译事实：贴图号 %ld 格式 0x%x 目标 %u：%s", id, (unsigned)(has_tv && tv.set_format ? tv.format : t.d.format), (unsigned)(has_tv && tv.set_target ? tv.target : t.d.target), why);
+        } else if (request_texture_fact(snap.format, snap.target, snap.layers, &nf, why, sizeof why)) {
+            char b[240]; snprintf(b, sizeof b, "常量缓冲句柄的贴图出不了编译事实：贴图号 %ld 格式 0x%x 目标 %u：%s", id, snap.format, snap.target, why);
             red1("ubo_handle_no_fact", b); continue;
         }
         int n = ntex++;
@@ -749,7 +791,7 @@ static int ubo_facts_into(int st, struct s2a_compile_texture_src *tex, char (*tf
     }
     return ntex;
 }
-static void ubo_facts_add(struct facts *f, int st) { f->ntex = ubo_facts_into(st, f->tex, f->tfmt, f->tsmp, f->ntex, S2A_COMPILE_TEXTURE_MAX); }
+static void ubo_facts_add(struct facts *f, int st, struct texture_snapshots *cache) { f->ntex = ubo_facts_into(st, f->tex, f->tfmt, f->tsmp, f->ntex, S2A_COMPILE_TEXTURE_MAX, cache); }
 // 快路摘要用：这份着色器学过的每个坐标此刻指向的贴图的编译事实（格式 / 目标 / 深度；读不到记「无」）
 static uint64_t ubo_fact_sig(int st) {
     const struct ubo_need *e = ubo_need_find(st);
@@ -783,7 +825,11 @@ static int adv_blend_fact(const struct rp_shader_req *q) {
     return (int)(m | (unsigned)(bl->adv_overlap & 3u) << 8 | (unsigned)(bl->adv_premul & 1u) << 10);
 }
 static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_compile_context *pc, struct facts *f, uint32_t stages, int nst) {
-    memset(f, 0, sizeof *f);
+    // gfx 含规范编码器读取的可选字段。清到数组之前，数组只读取本次写满的 [0,ntex)。
+    memset(f, 0, offsetof(struct facts, tex));
+    struct texture_snapshots cache;
+    memset(cache.head, 0, sizeof cache.head);
+    cache.count = 0;
     struct s2a_compile_graphics_src *g = &f->gfx;
     g->topology = topology(q->prim);
     g->rt_count = q->rt_count;
@@ -814,10 +860,11 @@ static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_co
     // 组合贴图槽事实：顶点、片元各 32 槽。槽里是「贴图号 | 采样器号 << 20」；没绑过的槽读作池里的第 0 项。
     for (int st = 0; st < nst; st++) if (stages & (1u << st)) for (int slot = 0; slot < 32; slot++) {
         uint64_t h = rp_S.tex[st][slot]; long id = h ? (long)(h & 0xFFFFF) : (long)rp_S.tex_base;
-        tex_t t; view_t tv; int has_tv = 0; struct s2a_nvn_texture_fact nf; char why[96];
-        if (rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) {
+        struct texture_snapshot snap = lookup_texture_snapshot(&cache, (int)id);
+        struct s2a_nvn_texture_fact nf; char why[96];
+        if (snap.present) {
             // 格式、目标都取绑定视图的（视图自己设了就用它的）：声明的采样数值型要和绑上去的视图一致，坐标归一与否只看有效目标
-            if (request_texture_fact((uint32_t)(has_tv && tv.set_format ? tv.format : t.d.format), (uint32_t)(has_tv && tv.set_target ? tv.target : t.d.target), t.d.depth, &nf, why, sizeof why)) continue;   // 表达不了的格式 / 目标：不出事实，编译器按缺项准确失败
+            if (request_texture_fact(snap.format, snap.target, snap.layers, &nf, why, sizeof why)) continue;   // 表达不了的格式 / 目标：不出事实，编译器按缺项准确失败
         } else s2a_nvn_default_texture_fact(id, rp_S.tex_base, (uint32_t)rp_S.tex_pool_n, &nf);   // 没登记：Ryujinx GetTextureDescriptor 的默认描述符（默认事实只此一份，texture_facts.c）
         int n = f->ntex++;
         memcpy(f->tfmt[n], nf.format, sizeof f->tfmt[n]); memcpy(f->tsmp[n], nf.sampler_type, sizeof f->tsmp[n]);
@@ -828,12 +875,13 @@ static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_co
         uint64_t handles[8]; graphics_high_handles(st, handles);
         for (int slot = 0; slot < 8; slot++) {
             long id = handles[slot] ? (long)(handles[slot] & 0xFFFFF) : (long)rp_S.tex_base;
-            tex_t t; view_t tv; int has_tv = 0; struct s2a_nvn_texture_fact nf; char why[96];
+            struct texture_snapshot snap = lookup_texture_snapshot(&cache, (int)id);
+            struct s2a_nvn_texture_fact nf; char why[96];
             struct img_miss *miss = &f->img[st][slot];
             miss->why = IMGF_GIVEN; miss->id = (int32_t)id; miss->handle = (uint32_t)handles[slot];
-            if (!rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) { miss->why = handles[slot] ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue; }
-            miss->fmt = (uint32_t)(has_tv && tv.set_format ? tv.format : t.d.format);
-            miss->target = (uint32_t)(has_tv && tv.set_target ? tv.target : t.d.target); miss->layers = (uint32_t)t.d.depth;
+            if (!snap.present) { miss->why = handles[slot] ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue; }
+            miss->fmt = snap.format;
+            miss->target = snap.target; miss->layers = snap.layers;
             if (request_texture_fact(miss->fmt, miss->target, miss->layers, &nf, why, sizeof why)) { miss->why = IMGF_NO_FACT; continue; }
             int n = f->ntex++;
             memcpy(f->tfmt[n], nf.format, sizeof f->tfmt[n]); memcpy(f->tsmp[n], nf.sampler_type, sizeof f->tsmp[n]);
@@ -847,15 +895,15 @@ static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_co
     for (int st = 0; st < nst; st++) if (stages & (1u << st)) for (int slot = 0; slot < 128; slot++) {
         uint64_t h = rp_S.tex[st][128 + slot];
         long id = h ? (long)(h & 0xFFFFF) : (long)rp_S.tex_base;
-        tex_t t; view_t tv; int has_tv = 0; struct s2a_nvn_texture_fact nf; char why[96];
-        if (!rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) continue;
-        if (request_texture_fact((uint32_t)(has_tv && tv.set_format ? tv.format : t.d.format),
-                (uint32_t)(has_tv && tv.set_target ? tv.target : t.d.target), t.d.depth, &nf, why, sizeof why)) continue;
+        struct texture_snapshot snap = lookup_texture_snapshot(&cache, (int)id);
+        struct s2a_nvn_texture_fact nf; char why[96];
+        if (!snap.present) continue;
+        if (request_texture_fact(snap.format, snap.target, snap.layers, &nf, why, sizeof why)) continue;
         int n = f->ntex++;
         memcpy(f->tfmt[n], nf.format, sizeof f->tfmt[n]); memcpy(f->tsmp[n], nf.sampler_type, sizeof f->tsmp[n]);
         f->tex[n] = (struct s2a_compile_texture_src){ubo_st_name(st), (uint32_t)(90 + 2 * slot), 2, f->tsmp[n], f->tfmt[n], nf.is_buffer, nf.normalized, 1, nf.array_length};
     }
-    for (int st = 0; st < nst; st++) if (stages & (1u << st)) ubo_facts_add(f, st);   // 句柄在用户常量缓冲里的贴图（见 ubo_need_learn）
+    for (int st = 0; st < nst; st++) if (stages & (1u << st)) ubo_facts_add(f, st, &cache);   // 句柄在用户常量缓冲里的贴图（见 ubo_need_learn）
 }
 
 #include "nvk_shader_fact_cache.h"
@@ -1456,7 +1504,13 @@ static struct work_snap *snap_capture(const struct facts *f, const struct s2a_in
                                       const struct s2a_direct_compile_context *pc, uint32_t stages, int nst) {
     struct work_snap *s = (struct work_snap *)calloc(1, sizeof *s);
     if (!s) return NULL;
-    s->f = *f;
+    // The submit-thread scratch keeps its previous tail. Transfer only live facts
+    // and their backing strings into this zero-initialized, independently owned snapshot.
+    memcpy(&s->f, f, offsetof(struct facts, tex));
+    size_t n = (size_t)f->ntex;
+    memcpy(s->f.tex, f->tex, n * sizeof f->tex[0]);
+    memcpy(s->f.tfmt, f->tfmt, n * sizeof f->tfmt[0]);
+    memcpy(s->f.tsmp, f->tsmp, n * sizeof f->tsmp[0]);
     for (int i = 0; i < s->f.ntex; i++) {   // 指针修正：事实里的字符串原本指向提交线程的 static 存储
         s->f.tex[i].sampler_type = s->f.tsmp[i];
         s->f.tex[i].format = s->f.tfmt[i];
@@ -2257,7 +2311,7 @@ static struct entry *work_run(const struct work_snap *s, enum nvn_lf_event lf_re
         in.texture_array_length = s->tex_pool_n; in.sampler_array_length = s->samp_pool_n;
         in.transform_feedback_enabled = s->tf_on;
         in.gfx = s->f.gfx;
-        memcpy(in.textures, s->f.tex, sizeof in.textures);
+        memcpy(in.textures, s->f.tex, (size_t)s->f.ntex * sizeof in.textures[0]);
         in.texture_count = s->f.ntex;
         in.handle_table_entries = HANDLE_TABLE_ENTRIES;
         if (s->stages & 0x18u) {
@@ -3258,7 +3312,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
     }
     // 句柄在用户常量缓冲里的贴图（cbufSlot 3..18）：按编译器上一次报缺的坐标学（ubo_need_learn，cs 也认），之后这份着色器每次建请求都读那个字、按登记快照给事实。
     //   没学过任何坐标时（绝大多数计算着色器）不走这一步。读不到 / 没登记照图形口径处理（具名报告 / 默认事实），不猜类型。
-    if (g_ubo_need_n) ntex = ubo_facts_into(5, tex, tfmt, tsmp, ntex, CS_TEX_N);
+    if (g_ubo_need_n) ntex = ubo_facts_into(5, tex, tfmt, tsmp, ntex, CS_TEX_N, NULL);
     struct nvk_compute_texture_facts tf = {tex, ntex, 1};
     int unaligned = 0;
     for (int i = 0; i < 16; i++) if (rp_S.ssbo[5][i].addr && pc.storage_buffer_offset_alignment && rp_S.ssbo[5][i].addr % pc.storage_buffer_offset_alignment) unaligned = 1;

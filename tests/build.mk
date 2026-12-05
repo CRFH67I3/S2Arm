@@ -34,3 +34,8 @@ endif
 android-texture-fact-lookup-test:
 	bash tests/android_texture_fact_lookup_test.sh
 TEST_TARGETS += android-texture-fact-lookup-test
+
+.PHONY: android-fill-facts-test
+android-fill-facts-test:
+	python3 android/tests/nvk_shader_pool_test.py --fill-facts
+TEST_TARGETS += android-fill-facts-test
