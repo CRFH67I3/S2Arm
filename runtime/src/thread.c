@@ -2106,6 +2106,21 @@ static _Atomic int g_unpaired_n;   // 回客体时发现 DM_BLOCK 未配对的�
 //   重新制造环路（外层宿主函数还持着锁时取核），比原本的 bug 更隐蔽。
 //   纯宿主线程（无槽）走尾跳、根本不进这里；下面的 thread_current_or_null 是双保险。
 //   先 park 再取核，同 svc_exit：park 内先 core_release 再等恢复，反了就是暂停期间白占一个核。
+// 门里的暂停停靠点（gate.c：读计数器门、自旋闸返回前调；#2253 D-J8E3 PICO PARK 2）：按计数器忙等的游戏线程几乎全部时间在门块 / 宿主
+//   （s2a_tick_wait 满 2 ms 后睡）里，暂停方 Mach 挂起只收停在模块原代码上的现场（门块借着 x29 / x30），2 秒内撞不上就判死——
+//   0.7.1 iPad 上 SuspendThread 重试 74035 次，最后一次挂在门块返回点（pc = lr，补丁区）。这里认 SetThreadActivity 暂停（与生命周期冻结，
+//   同 s2a_guest_return），自己停进 pause_park；上下文取门帧（thr_context3 的门帧分支：pmach 在恢复时已清），pc = 原指令 + 4 =
+//   门返回后接着执行的位置，计数器值已写进目标寄存器（调用方在算完之后调）。停完恢复原来的门帧记录（这条线程不在系统调用里，svc_regs
+//   之前那份照旧给下一次系统调用前的读者）。即时存档冻结不在这里停（park_at 1 / 2 是系统调用入口 / 出口语义），同 s2a_guest_return
+void s2a_gate_stop(uint64_t *regs, uint64_t orig) {
+    thr_t *t = thread_current_or_null(); if (!t) return;
+    if (!atomic_load(&t->pause) && !(atomic_load(&g_frz) && !atomic_load(&g_snap_frz))) return;
+    uint64_t *sr = t->svc_regs, sp = t->svc_pc; int had = t->held_core != 0;
+    t->svc_regs = regs; t->svc_pc = orig; t->park_at = 0;
+    pause_park(t);
+    t->svc_regs = sr; t->svc_pc = sp;
+    if (had) core_acquire(t);
+}
 void s2a_guest_return(void) {
     if (!lazy_core()) return;
     thr_t *t = thread_current_or_null(); if (!t) return;
