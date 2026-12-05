@@ -54,5 +54,12 @@ r3 = subprocess.run([sys.executable, os.path.join(H, 'translator', 'shader_split
                     env=dict(os.environ, S2A_PROGRESS=pf3, J='2', DM_GAME='01002B30028F6000'), capture_output=True, text=True)
 g3 = lines(pf3, '直连库·直连抽取')
 ck(f'③ 直连抽取开跑就报 0：第一行 = 0/30（真 {g3[0] if g3 else "无"}；本局退 {r3.returncode}）', bool(g3) and g3[0] == (0, 30))
+# ④ 直连库的步序计数（12-05）：名字 = 出包里程碑这一步的标签「编译着色器库」（整单只对同名步序计数放宽「总数 ≥ 20」），第一步写 0/5、第二步 1/5
+sys.path.insert(0, os.path.join(H, 'graphics', 'tools', 'direct')); import direct_lib
+G = os.path.join(T, 'g'); os.makedirs(os.path.join(G, 'romfs')); os.makedirs(os.path.join(G, 'exefs')); open(os.path.join(G, 'exefs', 'main'), 'wb').close()
+pf4 = os.path.join(T, 'p4.tsv'); os.environ['S2A_PROGRESS'] = pf4
+lb = direct_lib.Lib([G, os.path.join(T, 'o4')]); lb.prog('一'); lb.prog('二')
+g4 = lines(pf4, '编译着色器库')
+ck(f'④ 直连库步序计数名「编译着色器库」：0/5、1/5（真 {g4}）', g4 == [(0, 5), (1, 5)])
 print('抽取按文件进度单测全过' if not bad else '抽取按文件进度单测有不通'); sys.exit(1 if bad else 0)
 PY

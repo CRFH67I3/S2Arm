@@ -389,15 +389,16 @@ class Lib:
         self.cleanup = []   # 退出时按序做
         self.ticker = None; self.ps = 0
 
-    # 进度：出包进度协议（tools/progress.py Ticker，写 S2A_PROGRESS）：阶段「直连库」= 第几步 / 5 步；日志里每步另打一行「[直连库] 第 k/5 步 …」给人看
+    # 进度：出包进度协议（tools/progress.py Ticker，写 S2A_PROGRESS）：步序计数「编译着色器库」= 第几步 / 5 步；日志里每步另打一行「[直连库] 第 k/5 步 …」给人看。
+    #   名字同出包里程碑这一步的标签（pack/jobs/milestones.py direct）：整单只认总数 ≥ 20 的计数，名字与本步标签相同的步序计数例外（12-05：原名「直连库」，安卓编库那几秒整单不认、界面停在 74%）
     def prog(self, msg):
         self.ps += 1
         say(f'第 {self.ps}/5 步 {msg}')
-        if self.ticker is None: self.ticker = Ticker('直连库', 5, every=0)
+        if self.ticker is None: self.ticker = Ticker('编译着色器库', 5, every=0)
         else: self.ticker.step()
 
     def prog_done(self):
-        if self.ticker is None: self.ticker = Ticker('直连库', 5, every=0)
+        if self.ticker is None: self.ticker = Ticker('编译着色器库', 5, every=0)
         self.ticker.step(5)
 
     def deg(self, cls, n, hint, note):
