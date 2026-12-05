@@ -27,7 +27,7 @@ public sealed record BatchStep(string GameId, string Platform);
 /// <summary>batch.py show / 各命令打印的批次。</summary>
 public sealed record BatchState(IReadOnlyList<BatchItem> Items, string? Location, string? Paused, BatchStep? Next, BatchSummary Summary)
 {
-    public static readonly string[] Platforms = ["iphone", "mac"];
+    public static readonly string[] Platforms = ["iphone", "mac", "appletv", "android"];   // 同 pack/jobs/batch.py PLATFORMS：原先只认两种，批里带安卓整页读不出
     public static readonly string[] States = ["pending", "running", "completed", "failed", "cancelled"];
 
     /// <summary>还没出完的款数（还有平台没出的 + 取消的；暂停着时失败的也算，等「重试」）：顶栏「上次还有 N 款没出完」（同 Mac，审计 P1-168）。</summary>

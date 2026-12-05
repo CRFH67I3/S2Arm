@@ -454,6 +454,11 @@ public sealed partial class EnvironmentWindow : Window
         var ipaReady = ipa is not null && File.Exists(ipa);
         locations.Children.Add(SettingRow(T("settings.locations.ipa"), ipaReady ? null : T("settings.locations.ipa_none"),
             ipaReady ? Action("progress.reveal_ipa", () => Reveal(ipa!)) : null, ipaReady ? ipa : null));
+        // 安卓两件套的交付文件夹 <游戏库>/Android/（pack/jobs/android_export.py：每款一个 <程序号> 子文件夹）
+        var android = connectedFolder is null ? null : Path.Combine(connectedFolder, "Android");
+        var androidReady = android is not null && Directory.Exists(android);
+        locations.Children.Add(SettingRow(T("settings.locations.android"), androidReady ? null : T("settings.locations.android_none"),
+            androidReady ? Action("settings.open", () => OpenFolder(android!)) : null, androidReady ? android : null));
         locations.Children.Add(SettingRow(T("settings.locations.space"), libraryId is null ? T("settings.locations.not_set") : null,
             libraryId is null ? null : Action("storage.open", OpenStorage, !libraryBusy)));   // 没库时存储总览只有空页，先写「还没设置」，建好库再给按钮
         body.Children.Add(Card(locations));

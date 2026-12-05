@@ -287,11 +287,13 @@ public sealed partial class EnvironmentWindow
         finally { EndJob(front); Render(); }
     }
 
-    // 欢迎页三步做完后的下一步：打开这款的导出确认页（0.6.4 改版；原先「一键出包」进出包页的平台卡，新手不知道接着点什么）
+    // 欢迎页三步做完后的下一步：进这款的出包页（平台卡：iPhone / iPad、Apple TV、安卓 Beta…），同 Mac oneClickExport。
+    //   0.6.4 起曾进导出确认页，那页只有 iPhone 设备，只出安卓包的玩家走不下去（0.7.0 开放安卓）
     public void StartOneClick(LibraryGame game)
     {
         welcomeGameId = null;
-        OpenExport(game);
+        selectedGame = game.Id;
+        OpenBuild();
     }
 
     // 两栏的下限：右栏 580 + 左栏放得下「大标题一行至少一个完整词」约 380 + 左右边距

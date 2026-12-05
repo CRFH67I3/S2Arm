@@ -200,6 +200,16 @@ public sealed partial class EnvironmentWindow
         return wordmarkBitmap = Bitmap.DecodeToWidth(stream, 480);
     }
 
+    /// <summary>游戏库「导出…」（大卡 / 列表卡）去哪，同 Mac homePrimary：做过 iPhone 版 → 导出确认页（签名、装到哪台）；
+    /// 没做过 → 这款的出包页（平台卡里有安卓 Beta；0.7.0 前一律去导出确认页，那页只有 iPhone 设备）</summary>
+    private void OpenExportOrBuild(LibraryGame game)
+    {
+        if (game.IphoneReady) { OpenExport(game); return; }
+        libraryFolder = libraryFolderBox.Text ?? libraryFolder;
+        selectedGame = game.Id;
+        OpenBuild();
+    }
+
     /// <summary>顶部选中游戏的主操作（有横图的大图叠加、无横图的封面卡片两分支共用）：只有两件事——更新（做过 iPhone 版才有，ExportFlow.cs）+「导出…」
     /// （0.6.4 改版，维护者 11-21：原先的「推到 iPhone」「导出自签包」「更新这款 = 推」并进导出确认页；出包页只从右键菜单「出包」进，给其它平台用）。</summary>
     private StackPanel HeroActions(LibraryGame hero)
@@ -211,8 +221,8 @@ public sealed partial class EnvironmentWindow
         var exportText = upgrading ? SGradeUpgradingTitle(hero) : T("library.hero.export");
         // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮
         var export = UpdateStateOf(hero) == ExportChoice.Update.Suggested
-            ? Action("library.hero.export", () => OpenExport(hero), exportEnabled)
-            : Primary(exportText, () => OpenExport(hero), exportEnabled);
+            ? Action("library.hero.export", () => OpenExportOrBuild(hero), exportEnabled)
+            : Primary(exportText, () => OpenExportOrBuild(hero), exportEnabled);
         if (upgrading) export.Content = exportText;
         export.VerticalAlignment = VerticalAlignment.Center;
         AutomationId(export, "library.hero.export");
@@ -350,7 +360,7 @@ public sealed partial class EnvironmentWindow
             var missing = game.LocationState == "missing";
             var select = missing
                 ? Action("library.select", () => _ = MissingAsync(game), !BusyFor(game))
-                : Action("library.hero.export", () => OpenExport(game), !PhoneBlockedFor(game) && game.LocationState != "offline" && !SGradeUpgrading(game));   // 出包 / 手机作业在跑也能去（排队）；升 S 级优化中不可点
+                : Action("library.hero.export", () => OpenExportOrBuild(game), !PhoneBlockedFor(game) && game.LocationState != "offline" && !SGradeUpgrading(game));   // 出包 / 手机作业在跑也能去（排队）；升 S 级优化中不可点
             if (SGradeUpgrading(game)) select.Content = SGradeUpgradingTitle(game);
             select.VerticalAlignment = VerticalAlignment.Center;
             // secondary: show past result if one exists and game is not currently running
