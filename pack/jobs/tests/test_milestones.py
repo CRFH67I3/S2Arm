@@ -299,7 +299,7 @@ class ExportModeLabelTests(unittest.TestCase):
         self.assertEqual(m.label_of(c, "ipa")[0], "编 App 与签名")
 
     def test_android_labels_say_android(self):
-        """出安卓包时「准备资源」「编译着色器库」的作用说明不说苹果设备 / 苹果显卡（负对照：label_of 不看计划种类 → 红）"""
+        """出安卓包时「准备资源」「编译着色器库」的作用说明不说苹果设备 / 苹果显卡（label_of 改回不看计划种类时这条会红）"""
         import milestones as m
         c = types.SimpleNamespace(r={}, milestone_kind="android_push")
         for mid in ("refresh", "direct"):
