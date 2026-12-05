@@ -12,6 +12,8 @@
 //   Ballot -> uvec4(pred ? 1 : 0, 0, 0, 0); reductions and inclusive scans -> own value; exclusive scans -> identity
 //   (only the operations whose identity is zero); SubgroupLocalInvocationId -> 0; Eq / Ge / Le mask -> bit 0 set;
 //   Gt / Lt mask -> 0. The GroupNonUniform* capabilities are dropped with them.
+// Same handling as the Eden emulator's commit a594c8d60e (per-stage supportedStages, single-lane fallback); the code here
+// is written from the Vulkan / SPIR-V specifications, nothing is copied.
 // Anything else (other group operations, SubgroupSize / SubgroupId builtins, a builtin pointer passed on (store, copy,
 // call, phi, select, atomic, ExtInst) or chained with a non-constant index, several entry points) -> unchanged,
 // status NVK_SG_UNSUPPORTED.
