@@ -445,6 +445,44 @@ refl('TMML 句柄在寄存器（0x36a）', True,
      [MOVC(4, 0), MOVC(5, 0), MOVC(6, 0), inst(0x36a, rd=(16, 0), ra=(24, 4), rb=(32, 6), dim=(61, 1), mask=(72, 0x3), rc=(64, RZ), res=(81, PT)), MOVI(2, 0), MOVI(3, 0)],
      has_lod, '同上，句柄在第二源块第一个寄存器')
 
+# 句柄在寄存器的另一批写法（#2049，0400DDB020648000 直连现编 168 支里 100 支被拒，九成是计算着色器）：TLD / TXQ 句柄在统一寄存器（0xf66 / 0xf6f，40..46，同 0xf60 一族）；
+#   TXD 句柄在寄存器（0x36d）却排在第一源块最前（Mesa NAK nak_nir_lower_tex：TXD 的句柄进 src0，其余进 src1），这里梯度用立即数、句柄单独从 c[3] 字 0x10 读，
+#   取错块就追不到常量缓冲；存储图像四条（0x998 SULD、0x99c SUST、0x394 SUATOM、0x3a0 SURED = 各自绑定式减 0x1ff）句柄在 64..71 的寄存器，40..59 为 0
+#   （CuAssembler sm_86 SULD_R_ARI_R / SUST_ARI_R_R 样本、玩家报告里 74 条原指令字）。期望：翻得出，图像四条反射里有 img_ubo 槽 0（c3）字节 0x40、MSL 有对应读 / 写 / 原子
+def tex_cbuf(fn, what):
+    def f(msl, j):
+        b = binds(j)
+        if fn not in msl: return f'MSL 里没有 {what}'
+        return None if b and not any(k in ('tex_pool', 'samp_pool') for k, _ in b) else f'绑定 {b}（期望追到常量缓冲里的句柄，不是整个池）'
+    return f
+refl('TLD 句柄在统一寄存器（0xf66）', True,
+     [MOVC(4, 0), MOVC(5, 0), ULDC2(4, 0x20 + 8), inst(0xf66, rd=(16, 0), ra=(24, 4), rb=(32, RZ), ur=(40, 4), dim=(61, 1), mask=(72, 0xf), rc=(64, RZ), res=(81, PT), lod=(87, 1)),
+      MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)], has('.read(', '整数坐标读'), 'TLD = 整数坐标读，其余字段同 0xb66')
+refl('TXD 句柄在寄存器、排第一源块最前（0x36d）', True,
+     [MOVC(4, 0x10), MOVC(5, 0), MOVC(6, 1), MOVI(8, 0), MOVI(9, 0), MOVI(10, 0), MOVI(11, 0), inst(0x36d, rd=(16, 0), ra=(24, 4), rb=(32, 8), dim=(61, 1), mask=(72, 0xf), rc=(64, RZ), res=(81, PT)),
+      MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)], tex_cbuf('gradient2d', '带梯度的取样'), 'A = (句柄 R4, 坐标 R5、R6)，B = 四个梯度；句柄错取 B 的第一个（立即数 0）就追不到 c[3]')
+refl('TXQ 句柄在统一寄存器（0xf6f）', True,
+     [ULDC2(4, 0x20 + 8), MOVI(5, 0), inst(0xf6f, rd=(16, 0), ra=(24, 5), ur=(40, 4), mask=(72, 0x3), rc=(64, RZ)), MOVI(2, 0), MOVI(3, 0)],
+     has('get_width(', '尺寸查询'), 'TXQ 尺寸（查询 0），Ra = 细节层级')
+IMG = lambda op, **f: inst(op, ra=(24, 4), dim=(61, 3), hreg=(64, 8), **f)   # 二维，坐标 R4、R5，句柄 R8 ← c[3] 字 0x10（字节 0x40）
+def img_ubo_has(fn):
+    def f(msl, j):
+        b = [(x.get('kind'), x.get('reg'), x.get('off')) for x in json.loads(j).get('bindings', [])]
+        return None if ('img_ubo', 0, 0x40) in b and fn in msl else f'绑定 {b}，MSL 里 {fn}：{fn in msl}'
+    return f
+refl('SULD 句柄在寄存器（0x998）', True,
+     [MOVC(4, 0), MOVC(5, 0), MOVC(8, 0x10), IMG(0x998, rd=(16, 0), mask=(72, 0xf)), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)],
+     img_ubo_has('.read('), '格式化读（0xb97 的句柄在寄存器形式）')
+refl('SUST 句柄在寄存器（0x99c）', True,
+     [MOVC(4, 0), MOVC(5, 0), MOVC(8, 0x10), MOVI(0, 1), MOVI(1, 2), MOVI(2, 3), MOVI(3, 4), IMG(0x99c, rb=(32, 0), mask=(72, 0xf)), MOVI(0, 0), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)],
+     img_ubo_has('.write('), '格式化写（0xb9b 的句柄在寄存器形式）')
+refl('SUATOM.ADD 句柄在寄存器（0x394）', True,
+     [MOVC(4, 0), MOVC(5, 0), MOVC(6, 0), MOVC(8, 0x10), inst(0x394, rd=(16, 7), ra=(24, 4), rb=(32, 6), dim=(61, 3), w2=(64, 0x001ee000 | 8)), MOVI(0, 0), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)],
+     img_ubo_has('atomic_fetch_add'), '0x593 的句柄在寄存器形式，字 2 低 8 位 = 句柄寄存器')
+refl('SURED.OR 句柄在寄存器（0x3a0）', True,
+     [MOVC(4, 0), MOVC(5, 0), MOVC(6, 0), MOVC(8, 0x10), inst(0x3a0, ra=(24, 4), rb=(32, 6), dim=(61, 3), w2=(64, 0x0010e000 | 6 << 23 | 8)), MOVI(0, 0), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)],
+     img_ubo_has('atomic_fetch_or'), '0x59f 的句柄在寄存器形式')
+
 # 0x80d 守卫带剔除（11-06，上游参考实现（MIT）8feddfee）：顶点着色器位置之后两条，立即数 0xc4321111（无谓词结果）、立即数 0x80000000 比较 6（结果守卫一个 EXIT）。
 #   宿主不知道硬件凭什么丢，按「从不丢」翻：谓词恒假、EXIT 不走，顶点照常写输出。期望：顶点着色器翻得过；同一指令放在片元着色器里（不是这一式）照旧拒翻
 def vs_shader(body):
