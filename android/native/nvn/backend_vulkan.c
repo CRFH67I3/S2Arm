@@ -31,6 +31,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 #include "nvn_vk_dirty_spv.h"
 #include "backend_vulkan_dirty_copy_spv.h"
@@ -670,6 +673,8 @@ struct nvn_gpu_vk {
     uint64_t failed;
     uint64_t last_signal;
     uint64_t *submitted;
+    VkFence fence_pool[16];      // 提交用 VkFence 复用池（持 g_mu），消除高频 vkCreateFence/vkDestroyFence
+    uint32_t fence_pool_n;
     uint32_t nsub, capsub;
     struct vk_segment *qhead, *qtail;
     struct vk_segment *active_segment;   // g_mu：已出队，worker 尚未处理完 Vulkan 等待
@@ -1469,6 +1474,24 @@ static void texmem_drain(VkDevice d) {
     for (uint32_t i = 0; i < g_texmem_n; i++) vkFreeMemory(d, g_texmem[i].m, NULL);
     g_texmem_n = 0; g_texmem_bytes = 0;
     pthread_mutex_unlock(&g_texmem_mu);
+}
+
+// 开关读数统一走 nvn_plat_flag：调试包（S2A_ANDROID_DEBUG_ENV）且 debug.s2a.debug_env=1 时认 debug.s2a.<名>，玩家包只用缺省值（同 plat_nvn.c 调试门）
+static int nvk_opt_flag(const char *prop_suffix, const char *env_name, int dflt) {
+    (void)env_name;
+    return prop_suffix ? (nvn_plat_flag(prop_suffix, dflt) != 0) : dflt;
+}
+
+int nvn_vk_ub_opt_on(void) {
+    static _Atomic int cur = -1;
+    static _Atomic uint32_t k = 0;
+    uint32_t n = atomic_fetch_add_explicit(&k, 1u, memory_order_relaxed);
+    int v = atomic_load_explicit(&cur, memory_order_relaxed);
+    if (v < 0 || !(n & 63u)) {
+        v = nvk_opt_flag("nvk_ub_opt", "S2A_NVK_UB_OPT", 1);
+        atomic_store_explicit(&cur, v, memory_order_relaxed);
+    }
+    return v;
 }
 
 // 调用方持 g_mu。贴图 / 视图没有 retired 回调，最后一次引用结束即可销毁。
@@ -2462,6 +2485,43 @@ static int gpu_time_take(struct vk_segment *s, int adpf, uint64_t *adpf_ns) {
 // 三条时间线（回放层上屏处每 5 秒取走，rp_present.c）：调试读数 nvk_diag 的 GPUTIME 位 的段首尾时间戳按窗口累计——GPU 段内纳秒 / 段与段之间空着的纳秒 / 段数
 static _Atomic uint64_t g_gtw[3];
 void nvn_gpu_gputime_win_take(uint64_t out[3]) { for (int i = 0; i < 3; i++) out[i] = atomic_exchange_explicit(&g_gtw[i], 0, memory_order_relaxed); }
+static VkResult fence_acquire(struct nvn_gpu_vk *vk, VkFence *out) {
+    *out = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_mu);
+    if (vk->fence_pool_n > 0) {
+        *out = vk->fence_pool[--vk->fence_pool_n];
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (*out) return VK_SUCCESS;
+    VkFenceCreateInfo fi;
+    memset(&fi, 0, sizeof fi);
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    return vkCreateFence(vk->d, &fi, NULL, out);
+}
+
+static void fence_release(struct nvn_gpu_vk *vk, VkFence f, int recycle) {
+    if (!f) return;
+    if (recycle && !vk->closing && !atomic_load(&vk->device_lost) &&
+        vkResetFences(vk->d, 1, &f) == VK_SUCCESS) {
+        pthread_mutex_lock(&g_mu);
+        if (!vk->closing && vk->fence_pool_n < 16u) {
+            vk->fence_pool[vk->fence_pool_n++] = f;
+            pthread_mutex_unlock(&g_mu);
+            return;
+        }
+        pthread_mutex_unlock(&g_mu);
+    }
+    vkDestroyFence(vk->d, f, NULL);
+}
+
+static void fence_pool_drain_locked(struct nvn_gpu_vk *vk) {
+    for (uint32_t i = 0; i < vk->fence_pool_n; i++) {
+        if (vk->fence_pool[i]) vkDestroyFence(vk->d, vk->fence_pool[i], NULL);
+        vk->fence_pool[i] = VK_NULL_HANDLE;
+    }
+    vk->fence_pool_n = 0;
+}
+
 static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
     const uint64_t adpf_epoch = s->cmd ? s->cmd->adpf_session : 0;
     const uint64_t adpf_seq = s->cmd ? s->cmd->adpf_seq : 0;
@@ -2612,7 +2672,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
         if (published_ns) diag_fence_note(s->signal, DIAG_PUBLISHED, published_ns, 0, 0);
     }
     if (s->diag_trace) diag_end_fence(s->signal);
-    if (s->fence) vkDestroyFence(vk->d, s->fence, NULL);
+    if (s->fence) fence_release(vk, s->fence, !failed && s->executed);
     int embedded = s->embedded;
     finish_cmd(s->cmd, s->executed);
     if (!embedded) free(s);
@@ -3346,6 +3406,7 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     dset_close();   // 在途段都完成了：增长池整池销毁（组随池一起没了；布局只在会话收尾销毁，下面销毁完管线之后才轮到它，所以回收表不用跟着布局摘表）
     prs_close();    // 整池组回收的空闲组：连池销毁
     easu_close();
+    pthread_mutex_lock(&g_mu); fence_pool_drain_locked(&g); pthread_mutex_unlock(&g_mu);
     cold_guard_close();
     struct nvn_gpu_pipe_s *p = g.pipes;
     g.pipes = NULL;
@@ -10884,11 +10945,8 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
     // 结束录制并提交。
     VkResult r = vkEndCommandBuffer(c->cb);
     if (r == VK_SUCCESS) {
-        VkFenceCreateInfo fi;
-        memset(&fi, 0, sizeof fi);
-        fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         VkFence fence = VK_NULL_HANDLE;
-        r = vkCreateFence(g.d, &fi, NULL, &fence);
+        r = fence_acquire(&g, &fence);
         if (r == VK_SUCCESS) {
             VkSubmitInfo si;
             memset(&si, 0, sizeof si);
@@ -10923,7 +10981,7 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
             }
             if (r == VK_ERROR_DEVICE_LOST) device_loss_report(&g, s, LOSS_SUBMIT_UNCERTAIN);
             atomic_store(&g.submitting, NULL);
-            vkDestroyFence(g.d, fence, NULL);
+            fence_release(&g, fence, 0);
             err = err ? err : &(nvn_gpu_err){0};
             fail(err, NVN_GPU_E_DEVICE, "vkQueueSubmit 失败");
         } else {

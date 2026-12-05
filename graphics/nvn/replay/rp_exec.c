@@ -1285,8 +1285,15 @@ void rp_prefix_test_sync(uint64_t *published) { *published = 0; if (g_test_sync_
 
 void nvn_be_exec(const uint8_t *p) { rp_split_prescan(p); (void)exec_list(p); }
 
+#if defined(__ANDROID__)
+int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
+#endif
 // 一次 NVN 队列提交（hle_nvn.c nvnQueueSubmitCommands）。跨队列停靠（等别的队列还没回放的信号）未接：见 OP_SIGNAL_EVENT+WAIT。
 void nvn_be_submit(void *q, const uint64_t *h, int n) {
+#if defined(__ANDROID__)
+    static _Thread_local int t_sub_qos_set;
+    if (!t_sub_qos_set) { t_sub_qos_set = 1; if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(-4); }
+#endif
     __atomic_fetch_add(&g_fr_subs, 1, __ATOMIC_RELAXED);   // 帧级账：这一帧提交了几次
     g_in_submit = 1;
     nvn_hle_queue_enter(q);

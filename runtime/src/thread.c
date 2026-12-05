@@ -989,6 +989,8 @@ static void set_qos(qos_class_t want) {
     pthread_get_qos_class_np(pthread_self(), &got, &rp);
     if (rc || got != want) { static _Atomic int n; if (!atomic_fetch_add(&n, 1)) LOG("【红】游戏线程 QoS 设 %#x 失败：rc=%d 读回 %#x", want, rc, got); }
 }
+#elif defined(__ANDROID__)
+int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 #endif
 #if defined(__APPLE__)
 // 时钟抢占 tramp 的专用栈（#515）：tramp 是 C 代码，原先跑在被抢线程的游戏栈上、只从原 sp 往下让 256 字节。游戏可以把活数据留在 sp 以下
@@ -1033,6 +1035,8 @@ static void *thread_main(void *p) {
     thr_t *t = p;
 #if defined(__APPLE__)
     set_qos(guest_qos(0, t->mask));
+#elif defined(__ANDROID__)
+    if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->mask == (1ull << 3) ? 4 : 2);
 #endif
     thread_bind_host(t);
     glock(); while (!t->started && !atomic_load(&g_session_stop)) thread_condition_wait(t, &t->cv, NULL); pthread_mutex_unlock(&G);
@@ -1287,6 +1291,8 @@ uint32_t s2a_thread_main_init(void) {
     set_qos(guest_qos(1, 7));
     atomic_store(&g_main_mach, pthread_mach_thread_np(pthread_self()));   // 心跳读它的调度档 / 当前优先级（s2a_guest_main_sched）
     if (wg_on() && g_wg_mode != 2) wg_join_self("游戏主线程");
+#elif defined(__ANDROID__)
+    if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(0);
 #endif
     thread_bind_host(t);
 #if (defined(__ANDROID__) || defined(__OHOS__))
@@ -1927,6 +1933,8 @@ static void *preempt_watchdog(void *a) {
     // （gate-host 高负载下 t_thread ⑫ 偶发红就是这个）。设成与游戏主线程同档的最高用户 QoS，保证不被挪能效核。
 #if defined(__APPLE__)
     s2a_qos_set_self(S2A_QOS_PREEMPT_WATCHDOG);
+#elif defined(__ANDROID__)
+    if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(0);
 #endif
     long per_ns = 500000;              // 周期缺省 0.5 ms；量抢占延迟分布 / 调优时可用 S2A_PREEMPT_PERIOD_US 配（微秒）
     const char *pv = getenv("S2A_PREEMPT_PERIOD_US");
@@ -3031,6 +3039,8 @@ static void *snap_thread_main(void *arg) {
     snap_thr_rec *r = &g_snap_thr[(uintptr_t)arg]; thr_t *t = g_snap_t[(uintptr_t)arg];
 #if defined(__APPLE__)
     set_qos(guest_qos(t->is_main, t->mask));
+#elif defined(__ANDROID__)
+    if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->is_main ? 0 : (t->mask == (1ull << 3) ? 4 : 2));
 #endif
     if (pthread_setspecific(g_keythr, t)) die("恢复线程 TSD 失败");
     { char nm[24]; snprintf(nm, sizeof nm, "nx-%llu", (unsigned long long)t->id); pthread_setname_np(nm); }

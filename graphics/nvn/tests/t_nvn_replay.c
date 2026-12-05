@@ -63,6 +63,7 @@ static int g_flag_buf_dirtylog = -1, g_dirtylog_dflt = -1;   // 用例设：开�
 static int g_flag_land_noresync = -1;
 static int g_flag_vf_key = 1;      // 用例设：开关 nvk_vf_key 的值（缺省同产品：视图表按存储认视图）；每 256 次取视图重读一次，换值后要用 vf_push() 推一下
 static int g_flag_ub_steal = -1;   // 用例设：开关 nvk_ub_fill_steal（-1 = 缺省）；rp_draw 缓存它，换值后要 pass_fresh（会话重开清缓存）
+static int g_flag_ub_opt = -1;     // 用例设：开关 nvk_ub_opt（-1 = 缺省）
 static int g_flag_split_pass = -1, g_flag_diag_load_dc, g_flag_diag_store_dc;   // 用例设：开关 nvk_split_pass（-1 = 缺省）、诊断开关 nvk_diag_load_dontcare / nvk_diag_store_dontcare
 static int g_flag_pool_stats;   // 用例设：开关 pool_stats（缺省同产品：关）
 static int g_flag_gland;   // 用例设：开关 nvk_tex_gpu_land（产品缺省开；这里缺省 0：别的用例不受按需落回的推迟影响）
@@ -104,6 +105,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_clear_only_attachments")) return g_flag_clear_only_attachments < 0 ? dflt : g_flag_clear_only_attachments;
     if (!strcmp(name, "nvk_pass_area")) return g_flag_pass_area;
     if (!strcmp(name, "nvk_ub_fill_steal")) return g_flag_ub_steal < 0 ? dflt : g_flag_ub_steal;
+    if (!strcmp(name, "nvk_ub_opt")) return g_flag_ub_opt < 0 ? dflt : g_flag_ub_opt;
     if (!strcmp(name, "nvk_split_pass")) return g_flag_split_pass < 0 ? dflt : g_flag_split_pass;
     if (!strcmp(name, "nvk_diag_load_dontcare")) return g_flag_diag_load_dc;
     if (!strcmp(name, "nvk_diag_store_dontcare")) return g_flag_diag_store_dc;
@@ -4789,6 +4791,58 @@ static void t_ub_fill_steal_all(void) {
     CHECK(g_pmem[PG + 300] == 0xB2);
     g_snap_prog = NULL; g_flag_ub_steal = -1; pass_fresh();
 }
+// 热覆写 UBO 页预测表（g_ubf_hot，4 KiB 页粒度，开关 nvk_ub_opt）：
+// 同一 4 KiB 页连续被 OP_UPDATE_UB 撞车代拷 2 次后，后续绘制绕过异步 OP_FILL 直接就地拷（不再产生无效 OP_FILL 与代拷/等待），
+// 另一页未撞车的冷 UBO 仍保持异步 OP_FILL；关掉 nvk_ub_opt 后全部退回异步 OP_FILL。
+static void ub_fill_hot_run(int ub_opt) {
+    g_flag_ub_steal = 1;
+    g_flag_ub_opt = ub_opt;
+    pass_fresh(); g_gdraws = g_resolves = g_resolve_rc = 0; g_arena_used = 0;
+    memset(g_bind_calls, 0, sizeof g_bind_calls); memset(g_nfb, 0, sizeof g_nfb);
+    memset(g_pmem, 0, sizeof g_pmem); nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    const uint64_t base = (uint64_t)(uintptr_t)g_pmem, hot = base + PG, cold = base + 3 * PG;
+    memset(g_pmem + PG, 0x11, 512);
+    memset(g_pmem + 3 * PG, 0x22, 512);
+    prog_t pg; memset(&pg, 0, sizeof pg); pg.magic = MAGIC('P','R','O','G'); pg.serial = 1995; pg.nstage = 2;
+    g_snap_prog = &pg; g_snap_ok = 3; memset(g_snap_keys, 0, sizeof g_snap_keys); memset(g_snap_stage, 0xff, sizeof g_snap_stage);
+    for (int i = 0; i < 2; i++) { g_snap_stage[i] = (uint8_t)i; g_snap_keys[i][0] = (uint8_t)(i + 0x71); }
+    stream s = {0}; q_env(&s);
+    g_fprog.nent[1] = 1; g_fprog.ent[1][0].cls = NVN_GPU_RES_UBO; g_fprog.ent[1][0].src_kind = NVN_RB_CBUF;
+    p_bind_program_id *id = put(&s, OP_BIND_PROGRAM, sizeof *id); id->prog = &pg; id->serial = pg.serial; id->stages = 0x1f;
+    // 4 轮热页绘制 + 紧随 OP_UPDATE_UB 覆写：前 2 轮触发撞车进入热表，第 3/4 轮（开预测时）走就地拷贝不发 OP_FILL
+    const uint8_t pats[4] = { 0xA1, 0xA2, 0xA3, 0xA4 };
+    for (int k = 0; k < 4; k++) {
+        p_bind_buf *ub = put(&s, OP_BIND_UBO, sizeof *ub); ub->stage = 1; ub->index = 0; ub->addr = hot; ub->size = 512;
+        q_draw(&s);
+        uint8_t *r = put(&s, OP_UPDATE_UB, 16 + 8);
+        uint64_t d = hot + (uint64_t)k * 8, n = 8;
+        memcpy(r, &d, 8); memcpy(r + 8, &n, 8); memset(r + 16, pats[k], 8);
+    }
+    // 第 5 笔：另一页冷 UBO，未撞车，无论开关如何都走异步 OP_FILL
+    { p_bind_buf *ub = put(&s, OP_BIND_UBO, sizeof *ub); ub->stage = 1; ub->index = 0; ub->addr = cold; ub->size = 512; q_draw(&s); }
+    end(&s);
+    uint64_t pf[RP_PERF_N]; rp_perf_take(pf);
+    fill_reset(1); submit1(&s);
+    const int waits = g_fill_waits, takes = g_fill_takes, nlog = g_fill_nlog;
+    fake_complete(NVN_GPU_DONE_OK); fill_reset(0);
+    rp_perf_take(pf);
+    CHECK(g_gdraws == 5 && waits == 0);
+    if (ub_opt) {
+        CHECK(nlog == 3 && takes == 2);
+        CHECK(pf[RP_PERF_UBO_FILL_N] == 3 && pf[RP_PERF_UBO_FILL_STEAL_N] == 2 && pf[RP_PERF_UBO_FILL_WAIT_N] == 2);
+        if (nlog == 3) {
+            CHECK(g_fill_log[0].d[0] == 0x11);   // 第 1 笔热页异步填充：改前值
+            CHECK(g_fill_log[1].d[0] == 0xA1 && g_fill_log[1].d[8] == 0x11);   // 第 2 笔热页异步填充
+            CHECK(g_fill_log[2].d[0] == 0x22 && g_fill_log[2].d[511] == 0x22); // 冷页仍走异步 OP_FILL
+        }
+    } else {
+        CHECK(nlog == 5 && takes == 4);
+        CHECK(pf[RP_PERF_UBO_FILL_N] == 5 && pf[RP_PERF_UBO_FILL_STEAL_N] == 4 && pf[RP_PERF_UBO_FILL_WAIT_N] == 4);
+    }
+    CHECK(g_pmem[PG + 0] == 0xA1 && g_pmem[PG + 8] == 0xA2 && g_pmem[PG + 16] == 0xA3 && g_pmem[PG + 24] == 0xA4);
+    g_snap_prog = NULL; g_flag_ub_steal = -1; g_flag_ub_opt = -1; pass_fresh();
+}
+static void t_ub_fill_hot_predictor(void) { ub_fill_hot_run(1); ub_fill_hot_run(0); }
 // 上一笔的程序有片元阶段并带一条绑定，这一笔换成只有顶点阶段的程序：片元阶段要收到一次零条的绑定（清掉旧的），
 // 否则后端拿旧的片元绑定去配没有片元布局的管线
 static void t_stage_dropped_clears_binds(void) {
@@ -9965,7 +10019,7 @@ int main(int argc, char **argv) {
     t_state_reserved_bits();
     t_pipe_fail_table();
     t_gs_dirty_and_topology();
-    t_gs_bind(); t_tessellation(); t_ub_fill_async(); t_ub_fill_steal_all(); t_storage_null_binding(); t_storage_sync_before_pass(); t_vtx_store_war(); t_stage_dropped_clears_binds(); t_sbuf_window(); t_sbuf_past_pool_end();
+    t_gs_bind(); t_tessellation(); t_ub_fill_async(); t_ub_fill_steal_all(); t_ub_fill_hot_predictor(); t_storage_null_binding(); t_storage_sync_before_pass(); t_vtx_store_war(); t_stage_dropped_clears_binds(); t_sbuf_window(); t_sbuf_past_pool_end();
     t_graphics_high_slots();
     t_graphics_pool();
     t_tbuf_replay();
