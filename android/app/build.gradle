@@ -181,8 +181,11 @@ android {
         buildConfigField 'String', 'S2A_COMMIT', '"' + (runVersion.getProperty('commit') ?: '').replaceAll('[^0-9a-f]', '') + '"'
         minSdk 34
         targetSdk 36
-        versionCode gameDir ? Integer.parseInt(game.versionCode ?: '1') : 1   // game_apk.py --version-code
-        versionName gameDir ? "${game.version} (S2Arm 0.1.0-dev)" : '0.1.0-dev'
+        // 通用 App 的版本（12-05 D-79BG）：导出源码树时 write_run_version 按界面版本字算好写进同一份 s2a-version.properties
+        //   （package.py app_version：v0.7.1 → versionName 0.7.1、versionCode 7001）；开发机直接编（没有这份）→ 1 / 0.1.0-dev
+        def appVersionName = runVersion.getProperty('versionName') ?: '0.1.0-dev'
+        versionCode gameDir ? Integer.parseInt(game.versionCode ?: '1') : Integer.parseInt(runVersion.getProperty('versionCode') ?: '1')   // game_apk.py --version-code
+        versionName gameDir ? "${game.version} (S2Arm ${appVersionName})" : appVersionName
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake {
             arguments "-DS2A_ANDROID_NATIVE_MODE=${nativeMode}"
