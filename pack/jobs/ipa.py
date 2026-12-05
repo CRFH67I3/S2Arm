@@ -253,7 +253,7 @@ def _build(c):
         from build import ensure_extract, seed_from_sibling, oneclick_kuan
         logs = c.logs / c.task
         make_dirs(logs)
-        extraction = ensure_extract(c, game, selected_packages(game), env, logs)
+        extraction = ensure_extract(c, game, selected_packages(game), env, logs, prefetch=True)
         import patches   # 金手指 / 社区补丁（11-12）：解包后按真构建号查库，交改写阶段（同 build.prepare）
         patches.prepare(c, game, extraction, env, target="ios")   # iPhone 包不带画面类补丁（patches.fetch）
         env["S2A_NRO_KEPT_DIR"] = str(layout.nro_kept(c, gid))   # 运行时留下的 NRO（#8be819；装 iPhone 前从机上拉回，install.pull_kept_nros）

@@ -8,10 +8,10 @@ import time
 
 
 class Ticker:
-    def __init__(self, stage, total, every=1.0, done=0):
+    def __init__(self, stage, total, every=1.0, done=0, path=None):   # path：调用方自己给进度文件（进程环境里没有 S2A_PROGRESS 时，如作业进程里的后台线程）
         self.stage, self.total, self.every = stage, max(int(total), 0), every
         self.done, self.last = min(self.total, max(int(done), 0)), 0.0
-        self.path = os.environ.get("S2A_PROGRESS")
+        self.path = path or os.environ.get("S2A_PROGRESS")
         self._write(force=True)
 
     def step(self, n=1):
