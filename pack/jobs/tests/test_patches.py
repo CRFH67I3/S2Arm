@@ -312,7 +312,7 @@ class PatchesTests(unittest.TestCase):
         c = self.prefetch_ctx("pre"); prog = self.t / "progress.tsv"
         pre = patches.start_prefetch(c, dict(id=GID), self.t, {"S2A_PROGRESS": str(prog)})
         pre.thread.join(10)
-        self.assertEqual(calls, ["index.json", f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"])
+        self.assertEqual((calls[0], sorted(calls[1:])), ("index.json", sorted([f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"])))
         calls.clear(); env = {}
         patches.prepare(c, dict(id=GID), self.t, env)
         self.assertEqual(calls, [], "提前下载过：prepare 不再连网")
@@ -322,6 +322,21 @@ class PatchesTests(unittest.TestCase):
             rel = Path("priv/community-cache/games") / GID / cat / "INDEX.tsv"
             self.assertEqual((self.t / "pre" / rel).read_text(), (self.t / "plain" / rel).read_text())
         self.assertIsNone(getattr(c, "patch_prefetch", None))
+
+    def test_prefetch_downloads_bundles_at_the_same_time(self):
+        # 三个包同时下（下载站单条连接限速，串行 13.6–16.6 秒、同时 5.1–5.5 秒）：假下载要等三个都开始了才放行（串行时第一个等 5 秒超时、没取到）
+        import threading
+        self.pso = b"R\t" + b"00" * 432 + b"\n"; self.publish()
+        real, gate = patches._get, threading.Barrier(3, timeout=5)
+        def get(url, tick=None):
+            if not url.endswith("index.json"):
+                gate.wait()
+            return real(url) if tick is None else real(url, tick)
+        patches._get = get; self.addCleanup(setattr, patches, "_get", real)
+        c = self.prefetch_ctx("pre")
+        patches.start_prefetch(c, dict(id=GID), self.t, {}).thread.join(20)
+        got = sorted(p.name for p in (self.t / "pre/priv/community-cache/v2").rglob("*.gz"))
+        self.assertEqual(got, sorted([f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"]))
 
     def test_prefetch_reports_bytes(self):
         # 进度协议：「下载社区补丁（字节） 已收 / 总数」。期望按下载站上的文件手算：先是清单 index.json 的字节数 m（0/m 起），
@@ -344,7 +359,7 @@ class PatchesTests(unittest.TestCase):
         time.sleep(0.6)
         self.assertEqual(calls, ["index.json"])
         nso(x / "exefs" / "main", MAIN); pre.thread.join(10)
-        self.assertEqual(calls, ["index.json", f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"])
+        self.assertEqual((calls[0], sorted(calls[1:])), ("index.json", sorted([f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"])))
         calls.clear(); y = self.t / "never"
         pre = patches.start_prefetch(self.prefetch_ctx("pre2"), dict(id=GID), y, {})
         time.sleep(0.6); pre.stop(); pre.thread.join(5)

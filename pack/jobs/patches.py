@@ -438,10 +438,12 @@ class Prefetch:
             keys = [f"g/{self.gid}", f"g/{self.gid}.pso"] + ([f"b/{bid}"] if bid else [])
             if tick:
                 tick.size(sum(_download_size(self.c, k, cloud, snap) for k in keys), last=True)
-            for k in keys:
-                if self.stopped():
-                    return
-                bundle_bytes(self.c, k, cloud, snap, snap_get, tick and tick.got)   # 包的字节数上面已按清单记进总数：这里只记收到的
+            # 几个包同时下（各开一条连接）：下载站单条连接限速，Windows 出包机实测三个文件串行 13.6–16.6 秒、同时下 5.1–5.5 秒。
+            #   各包写各自的缓存文件，互不相干；包的字节数上面已按清单记进总数，这里只记收到的
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(keys)) as pool:
+                for f in [pool.submit(bundle_bytes, self.c, k, cloud, snap, snap_get, tick and tick.got) for k in keys if not self.stopped()]:
+                    f.result()
         except Exception as e:   # 提前下载只是省时间：出错 prepare 照原样再查
             print(f"补丁：解包时提前下载没做完（{type(e).__name__}: {e}），接着照常查库", file=sys.stderr)
 
@@ -473,6 +475,7 @@ class _Bytes:
         spec = importlib.util.spec_from_file_location("_s2a_progress", Path(pre.c.engine) / "tools" / "progress.py")
         self.mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.mod)
         self.pre, self.total, self.done, self.last, self.ticker = pre, 0, 0, False, None
+        self.lock = threading.Lock()   # 几个包同时下，各线程都来记
 
     def size(self, n, last=False):
         self.last = self.last or last
@@ -488,9 +491,10 @@ class _Bytes:
     def got(self, n):
         if self.pre.stopped():
             raise InterruptedError("出包已取消")  # 非玩家句
-        self.done += n
-        if self.ticker and (self.last or self.done < self.total):
-            self.ticker.update(self.done)
+        with self.lock:
+            self.done += n
+            if self.ticker and (self.last or self.done < self.total):
+                self.ticker.update(self.done)
 
 
 def start_prefetch(c, game, extraction, env):
