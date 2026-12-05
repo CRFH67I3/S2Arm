@@ -202,15 +202,23 @@ static void deliver(double target_s, int64_t vsync_ns) {
         }
     }
     if (!g_slot_phase_set) {
-        int64_t rem = target_ns % 16666667LL;
-        if (rem < 0) rem += 16666667LL;
+        // 拍在 60Hz 槽里的位置，和下面算槽号用同一张精确网格（1e9 / 60 ns）：原先按整数 16666667 取余，每槽差 1/3 ns、随开机时长累积，
+        //   开机 6 天约差 10 ms，超出 ±8.33 ms 裕度，相位对歪（12-05 开机 6 天的机器上 120Hz 用例必红）。r60 = 槽内偏移 × 60（单位 1/60 ns），
+        //   (t × 60) mod 1e9 = ((t mod 1e9) × 60) mod 1e9，全程整数不溢出
+        int64_t r60 = ((target_ns % 1000000000LL) * 60) % 1000000000LL;
+        if (r60 < 0) r60 += 1000000000LL;
+        const int64_t rem = r60 / 60;
         // 原生 60Hz（周期 >= 14ms）居中对齐到 0.5 槽（±8.33ms 抗抖动裕度）；高刷屏（120Hz）对齐 0.25 槽（两拍落在 0.25 / 0.75）
         const int64_t half_off = (live_period >= 14000000ull) ? 8333333LL : 4166667LL;
         g_slot_phase_ns = rem - half_off;
         g_slot_phase_set = 1;
         g_slot_locked_period_ns = live_period;
     }
-    int64_t s = (int64_t)((double)(target_ns - g_slot_phase_ns) * 60.0 / 1e9);
+    // 槽位 = (target − phase) × 60 / 1e9 向零截断（同原式口径），整数精确算：原先经 double，(target − phase) × 60 超过 2^53
+    //   （开机约 1.74 天以后）就有纳秒级舍入误差，节拍压在槽边界附近时多算 / 少算一槽（12-05 开机 6 天的机器上 120Hz 用例必红）。
+    //   商与余数同号，两项之和正好是整体的向零截断；60 × 余数 < 6e10 不溢出
+    const int64_t sd = target_ns - g_slot_phase_ns;
+    int64_t s = (sd / 1000000000LL) * 60 + ((sd % 1000000000LL) * 60) / 1000000000LL;
     if (s > g_slot) g_slot = s;
     pthread_cond_broadcast(&g_lk_cv);
     pthread_mutex_unlock(&g_lk_mu);
