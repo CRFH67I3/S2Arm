@@ -75,6 +75,23 @@ class PatchesTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(self.fps).hexdigest(), (fps / "INDEX.tsv").read_text(encoding="utf-8"))
         self.assertTrue(str(fps).startswith(str(self.t / "lane")))
 
+    def test_quality_table_leaves_out_rejected_patch(self):
+        # 期望手写（12-05 维护者：真机画面不对的补丁在质量表 pack/patch_quality.tsv 标「不纳入」，出包整份不进索引，各平台一起生效）：
+        #   不放表时 Mac / 安卓都收 widescreen；表里按内容 sha256 前 16 位标了这份宽屏补丁后，两边都不再有 widescreen 目录，fps 照收；
+        #   结论不是「不纳入」的行不剔
+        self.assertIn("widescreen", [Path(d).name for d in patches.fetch(self.c, dict(id=GID), str(self.exefs))])
+        table = self.t / "quality.tsv"
+        sha16 = hashlib.sha256(self.ws).hexdigest()[:16]
+        table.write_text("# 注释\nsha16\ttitle_id\tverdict\treason\n" + f"{sha16}\t{GID}\t不纳入\t真机画面不全\n", encoding="utf-8")
+        with patch.object(patches, "QUALITY", table):
+            for target in ("mac", "android"):
+                names = [Path(d).name for d in patches.fetch(self.c, dict(id=GID), str(self.exefs), target)]
+                self.assertNotIn("widescreen", names, target)
+                self.assertIn("fps", names, target)
+        table.write_text(f"sha16\ttitle_id\tverdict\treason\n{sha16}\t{GID}\t待查\t-\n", encoding="utf-8")
+        with patch.object(patches, "QUALITY", table):
+            self.assertIn("widescreen", [Path(d).name for d in patches.fetch(self.c, dict(id=GID), str(self.exefs), "android")])
+
     def test_ios_package_leaves_out_graphics_patches(self):
         # 期望手写：同一份统一包，Mac 收 fps / widescreen / gfx 三类，iPhone（target="ios"）不收没写方向的 gfx（11-13「画面补丁 iOS 不进包」，旧包条目都没有 dir）
         self.bundles[f"g/{GID}"].append(it(b"lod", "pchtxt", "gfx", "lod.pchtxt", [GID], []))

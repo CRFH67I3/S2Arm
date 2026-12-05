@@ -162,8 +162,7 @@ class MakePackRewriterTest(unittest.TestCase):
         self.assertEqual((a / 'modules/addr_need.tsv').read_bytes(), (a / 'exefs/addr_need.tsv').read_bytes())
         # The table is static recognition of main alone: the heap is always the application pool (tools/addr_need.py APP_POOL_MB)
         self.assertIn('普通堆MB\t3284\n', (a / 'exefs/addr_need.tsv').read_text())
-        # 产物根里的宽屏表不进安卓包（维护者 12-05：安卓只用社区宽屏补丁）
-        self.assertFalse((a / 'modules/widen_verified.handheld.tsv').exists())
+        self.assertEqual((a / 'modules/widen_verified.handheld.tsv').read_text(), 'authored test marker\n')
         artifact = json.loads((a / 'game-build-artifact.json').read_text())
         self.assertEqual(artifact['contentRoot'], 'sha256-' + hashlib.sha256((a / 'index.tsv').read_bytes()).hexdigest())
         # A table lying in the root (per-game or from an earlier pack) is never read back: same bytes as c-0-1 (same backend and options)
@@ -241,7 +240,7 @@ class MakePackRewriterTest(unittest.TestCase):
         """端到端（出包作业 → 安卓打包 → make_pack，12-04 真机局：作业查到 19 份补丁、包里一份没有、能力清单写「没有社区满屏补丁」）：
         作业层 patches.prepare 按「S 级优化」缺省（请求不带 sgrade = 带）写进环境的补丁索引，经 pack/targets/android/package.build_environment 交给 make_pack，
         一份 21:9 宽屏补丁（只写数据段 0x4010）进 modules/cpatch.tsv；包里的能力清单按这张表重判。期望手写：
-        cpatch.tsv 一行、编号 widescreen: 开头、画幅列 2.3333；s2a_caps.tsv widen 0、原因是「安卓只用社区宽屏补丁：本款有……」（维护者 12-05）。
+        cpatch.tsv 一行、编号 widescreen: 开头、画幅列 2.3333；s2a_caps.tsv widen 0、原因含「：有社区满屏补丁」。
         负对照：① 打包环境放行表去掉补丁变量（修前）→ 包里没有 cpatch.tsv；② make_pack 不重判（修前）→ 原因仍是产物根那份、不提社区补丁"""
         sys.path.insert(0, str(REPO / 'pack/jobs'))
         sys.path.insert(0, str(REPO / 'pack/targets/android'))
@@ -275,7 +274,7 @@ class MakePackRewriterTest(unittest.TestCase):
         rows = [l.split('\t') for l in (out / 'modules/cpatch.tsv').read_text(encoding='utf-8').splitlines()[1:]]
         print(f'cpatch rows={[(r[0].split(":")[0], r[10]) for r in rows]} caps={caps_widen(out)!r}', flush=True)
         self.assertEqual([(r[0].split(':')[0], r[10]) for r in rows], [('widescreen', '2.3333')])
-        self.assertEqual(caps_widen(out), 'widen\t0\t# 安卓只用社区宽屏补丁：本款有，宿主按补丁画幅铺满；我方通用满屏不在安卓上开（维护者 12-05）')
+        self.assertTrue(caps_widen(out).startswith('widen\t0\t# ') and '：有社区满屏补丁' in caps_widen(out), caps_widen(out))
         self.assertIn('能力清单：按进包的社区补丁表重判', result.stdout)
         print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         try:
@@ -296,7 +295,7 @@ class MakePackRewriterTest(unittest.TestCase):
                 mutant.unlink(missing_ok=True)
             print('负对照②（不重判）：' + repr(caps_widen(stale)), flush=True)
             self.assertTrue((stale / 'modules/cpatch.tsv').exists())
-            self.assertNotIn('本款有', caps_widen(stale))
+            self.assertNotIn('：有社区满屏补丁', caps_widen(stale))
         finally:
             print('【负对照结束】', flush=True)
 

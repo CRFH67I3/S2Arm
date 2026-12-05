@@ -762,7 +762,7 @@ class Stages:
         try:
             base, plan = self._caps_plan(current, deps)
             replay = ('s2a_caps.tsv', 's2a_caps.all.tsv', 'caps.log', '.stage_caps', '.stage_caps.deps') + \
-                (('widen_verified.tsv',) if plan is not None else ())   # 安卓这一路径归本阶段（只清不写，维护者 12-05）：重放到新现行时一并删掉旧标记（同 pack/stage_caps.sh）
+                (('widen_verified.tsv',) if plan else ())   # 安卓标记是本阶段产物：重放到新现行时按它换（同 pack/stage_caps.sh）
             key = base
             if read(current / f'.stage_{stage}') == deps.key(base):
                 return self._result(stage, start, current, key, skipped=True)
@@ -790,8 +790,16 @@ class Stages:
     @staticmethod
     def _caps_android_rewrite(current, pid, deps):
         """安卓（F7 #1574，同 pack/stage_caps.sh）：改写由 android/tools/make_pack.py 出包时跑、模块不进产物根，没有 .stage_rewrite——
-        键改按「安卓改写键（改写器源码指纹 + 后端键 + ABI / spin / sdkcut）」；返回 (改写键, '')。
-        安卓只用社区宽屏补丁（维护者 12-05）：不再按宽屏已验证表匹配安卓行、键里不拼 verified=，第二项恒 ''（只用来标「安卓」）"""
+        键改按「宽屏已验证表的安卓行 + 安卓改写键（改写器源码指纹 + 后端键 + ABI / spin / sdkcut）」；返回 (改写键, 安卓验证行或 '')"""
+        bid = (current / 'exefs/main').read_bytes()[0x40:0x50].hex()
+        table = Path(deps.env.get('S2A_WIDEN_DIR') or REPO / 'graphics/widen/tables') / 'verified.tsv'
+        verified = ''
+        if table.is_file():
+            for line in read(table).splitlines():
+                cols = line.split('\t')
+                if not line.startswith('#') and len(cols) > 3 and cols[0].upper() == pid and cols[1].lower() == bid and cols[3].lower() == 'android':
+                    verified = line
+                    break
         abi = re.search(r"^REWRITE_ABI = '([^']+)'", read(REPO / 'android/tools/make_pack.py'), re.M)
         if not abi:
             raise StageError('取不到安卓改写 ABI（android/tools/make_pack.py REWRITE_ABI）')
@@ -799,7 +807,9 @@ class Stages:
         rk, _ = deps.python('pack/rewriter.py', 'key')
         rwk = (f"target=android rewriter={sd.strip()}:{rk.strip()} abi={abi[1]} spin={deps.env.get('S2A_REWRITE_SPIN', '0')}"
                f" sdkcut={deps.env.get('S2A_SDK_ADDR_CUT', '1')}")
-        return rwk, ''
+        if verified:
+            rwk += ' verified=' + hashlib.sha256(verified.encode()).hexdigest()[:16]
+        return rwk, verified
 
     @staticmethod
     def _caps_plan(current, deps):
@@ -829,13 +839,15 @@ class Stages:
         rows = ''.join(line + '\n' for line in read(REPO / 'docs/名单_验证账.tsv').splitlines()
                        if line.split('\t', 1)[0].upper() == pid.upper())
         deps.record('pack/gen_caps.sh')
-        return digest(rows + 'rewrite=' + rewrite + '\n' + signal_hash), verified   # 第二项：安卓 = ''（不再写验证标记，维护者 12-05），苹果 = None
+        return digest(rows + 'rewrite=' + rewrite + '\n' + signal_hash), verified   # 第二项：安卓 = 验证行（可为 ''），苹果 = None
 
     @staticmethod
     def _caps(output, deps, verified=None):
         target = 'apple' if verified is None else 'android'
-        if target == 'android':   # 克隆根可能带别的平台或旧版写的宽屏验证标记：先清；安卓不再重建（维护者 12-05 安卓只用社区宽屏补丁，同 pack/stage_caps.sh）
+        if target == 'android':   # 克隆根可能带别的平台或已撤销的旧标记：先清，再按当前安卓验证账重建（同 pack/stage_caps.sh）
             (output / 'widen_verified.tsv').unlink(missing_ok=True)
+            if verified:
+                text(output / 'widen_verified.tsv', verified + '\n')
         lines, _ = deps.python('tools/caps_policy.py', 'decide',
                                deps.env.get('S2A_CAPS_REPO') or REPO, output, '--both', '--target', target,
                                log=output / 'caps.log')

@@ -86,8 +86,7 @@ def sources(root, cpatch=None):
     # 第三层不靠逐款表、每款都有（10-29 画面线：八方2 / 0100152000022000 第二层 0 个点也满屏、多档过），逐款表只是增强
     w = ['第三层通用满屏'] + [n for n in sorted(fs) if n.startswith('widen_enable.') and n.endswith('.tsv')] + (['widen_verified.tsv'] if has('widen_verified.tsv') else []) \
         + [n for n in sorted(fs) if n.startswith('widen_full.') and n.endswith('.tsv')]
-    # 自适应满屏族（wsauto:<族>:w / :n，pack/cpatch.py 由社区宽屏补丁合成）同样是社区宽屏补丁：原先只认 widescreen:，有 wsauto 的款清单写成「没有社区满屏补丁」（12-05）
-    if any(r.get('编号', '').startswith(('widescreen:', 'wsauto:')) for r in cp): w.append('社区宽屏补丁')
+    if any(r.get('编号', '').startswith('widescreen:') for r in cp): w.append('社区宽屏补丁')
     if any(n.endswith('.widen.tsv') and nonempty(n) for n in fs): w.append('通用宽屏改写')
     f = (['fps.tsv'] if has('fps.tsv') else []) + (['社区帧率补丁'] if any(r.get('编号', '').startswith('fps:') for r in cp) else [])
     if not f and engine_l1(root): f.append('引擎通用第一层（Unity / UE4 放开交换间隔）')
@@ -408,15 +407,6 @@ def patch_ab(repo, pid, bid, want):   # 本款本构建号最新一条同局 A/B
     return a if a and a.get('结论') == want and (a.get('日期') or '') >= PATCH_AB_SINCE else None
 
 
-# 安卓只用社区宽屏补丁（维护者 12-05：「通用满屏补丁已经够丰富了，多引入一层多一份风险」）：安卓上我方通用满屏这一层彻底不开，
-#   patch_only 与 S2A_CAPS_OWN 两种口径都恒为 0，不看 widen_verified / widen_enable / 强信号；社区宽屏补丁走自己的开关（runtime/src/cpatch.c、widen.c ws_yield）。
-#   apple（iOS / Mac）口径不变
-def android_widen(src):
-    if '社区宽屏补丁' in src['widen']:
-        return (0, '安卓只用社区宽屏补丁：本款有，宿主按补丁画幅铺满；我方通用满屏不在安卓上开（维护者 12-05）')
-    return (0, '16:9：安卓只用社区宽屏补丁，本款没有（我方通用满屏不在安卓上开，维护者 12-05）')
-
-
 def decide(repo, root, all_caps=False, target='apple', cpatch=None):
     """target ∈ IMPL 的键（apple / android）：强信号失效键、验证账内容哈希、已实测行全部按该平台口径查（F7：苹果验过的行不放行安卓包）；cpatch 见 sources"""
     pid, bid = ident(root); src = sources(root, cpatch)
@@ -425,17 +415,14 @@ def decide(repo, root, all_caps=False, target='apple', cpatch=None):
         # 满屏两者合成一套（维护者 11-15「批了，两者合成一套」，取代 11-13 撤我方通用满屏的满屏那一半）：有社区满屏补丁的款补丁在宿主压过本键（runtime/src/caps.c）；
         #   没有补丁、但本包在宽屏已验证名单（产物根 widen_verified.tsv，graphics/widen/tables/verified.tsv 按程序号 + main 构建号）→ 我方通用满屏缺省开；
         #   登记过强信号（判过坏）照旧关；其余 16:9。玩家在设置里手动开 / 关照旧生效
-        if target == 'android':
-            widen = android_widen(src)   # 安卓只用社区宽屏补丁（维护者 12-05，见 android_widen）
-        else:
-            wv = 'widen_verified.tsv' in src['widen']
-            sw = None
-            if wv and pid and bid:
-                sw = strong(repo, pid, bid, signal_hashes(repo_reader(repo), target))[0]['widen']
-            widen = (1, '缺省开：本包在宽屏已验证名单（没有社区满屏补丁时用我方通用满屏，维护者 11-15 两者合成一套）') if wv and not sw else \
-                (0, sw) if sw else \
-                (0, '我方通用满屏关：有社区满屏补丁，宿主按补丁画幅铺满（补丁优先，runtime/src/widen.c ws_yield）') if '社区宽屏补丁' in src['widen'] else \
-                (0, '16:9：没有社区满屏补丁、也不在宽屏已验证名单（维护者 11-15 两者合成一套：验过的才开我方通用满屏）')
+        wv = 'widen_verified.tsv' in src['widen']
+        sw = None
+        if wv and pid and bid:
+            sw = strong(repo, pid, bid, signal_hashes(repo_reader(repo), target))[0]['widen']
+        widen = (1, '缺省开：本包在宽屏已验证名单（没有社区满屏补丁时用我方通用满屏，维护者 11-15 两者合成一套）') if wv and not sw else \
+            (0, sw) if sw else \
+            (0, '我方通用满屏关：有社区满屏补丁，宿主按补丁画幅铺满（补丁优先，runtime/src/widen.c ws_yield）') if '社区宽屏补丁' in src['widen'] else \
+            (0, '16:9：没有社区满屏补丁、也不在宽屏已验证名单（维护者 11-15 两者合成一套：验过的才开我方通用满屏）')
         ab = patch_ab_green(repo, pid, bid) if fps else None
         # 判红（11-24 #2201 维护者）：原因带「逻辑速度同局 A/B 红」，宿主据此在档位梯子压回时不给「再试 60 帧」（runtime/src/caps.c s2a_caps_fps_fast）
         red = patch_ab(repo, pid, bid, '红') if fps and not ab else None
@@ -458,7 +445,7 @@ def decide(repo, root, all_caps=False, target='apple', cpatch=None):
         src['fps60'].append(f'逻辑速度同局 A/B 绿（ρ {a.get("ρ")}、q {a.get("q")}，放开出图间隔）' if a and a.get('结论') == '绿'
                             else '引擎通用：放开出图间隔（全引擎，同局 A/B 判红才关）'); disp = 1
     if not (all_caps or st['fps60']) and pid and bid and src['fps60']: st['fps60'] = fps60_measured(repo, root, pid, bid, target)   # 有来源、没登记强信号：再看实测
-    if target != 'android' and not (all_caps or st['widen']) and pid and bid and src['widen']: st['widen'] = widen_measured(repo, root, pid, bid, target)   # 宽屏同理：开 / 关实测对照（安卓不算，见下方 android_widen）
+    if not (all_caps or st['widen']) and pid and bid and src['widen']: st['widen'] = widen_measured(repo, root, pid, bid, target)   # 宽屏同理：开 / 关实测对照
     # 满屏发布缺省关（维护者 11-02 19:0x：保持 16:9 两侧黑边，有补丁的款由补丁打开——补丁 [caps] widen 1 在宿主压过本清单，runtime/src/caps.c）：
     #   --all-caps（实验 / 调试包）照旧有来源即开；本包带 widen_verified.tsv（真机验过的逐款表）照旧开；玩家在设置里手动开照旧生效；
     #   安卓同口径（F7：标记只由 stage_caps.sh 按平台列写进产物根，apple 行验过的款不会冒出安卓标记）
@@ -469,7 +456,6 @@ def decide(repo, root, all_caps=False, target='apple', cpatch=None):
         if st[cap]: out[cap] = (0, st[cap])
         elif src[cap]: out[cap] = (1, '默认开：来源 ' + '、'.join(src[cap]) + ''.join(f'；强信号 {x}' for x in stale[cap]))
         else: out[cap] = (0, f'强信号：静态无来源（没有任何{name}来源）')
-    if target == 'android': out['widen'] = android_widen(src)   # S2A_CAPS_OWN 旧口径下安卓也不开我方通用满屏（维护者 12-05）
     out['fps60_display'] = disp if out['fps60'][0] == 1 else 0
     return out
 
