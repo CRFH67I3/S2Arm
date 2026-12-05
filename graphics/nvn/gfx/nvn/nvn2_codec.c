@@ -99,52 +99,13 @@ void s2a_av1_reset(void *h) __attribute__((weak));   // 换代（游戏 Flush）
 static void *gsym(const char *n) { void *p = guest_sym(n); if (!p) die("Switch 2 视频解码接管：游戏 SDK 缺符号 %s", n); return p; }
 static size_t al(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
-// ---------- 宿主触发的 SystemEvent：原生层事件 + SDK 自己的 AttachReadableHandleToSystemEvent 填游戏的 SystemEventType ----------
-// 游戏线程上调（Attach 是 SDK 代码）。返回原生事件号：任何线程 s2a_event_signal / s2a_event_clear；游戏照常用 SDK 的 Wait / TryWait / 多重等待（读端句柄走 svc）
-static uint64_t sev_attach(void *sev, int autoclear) {
-    uint32_t hr = 0; uint64_t ev = s2a_event_create(&hr, NULL);
-    if (!ev) die("Switch 2 宿主事件：建事件失败（句柄表满）");
-    static void (*attach)(void *, uint32_t, int, int);
-    if (!attach) attach = (void (*)(void *, uint32_t, int, int))gsym("_ZN2nn2os33AttachReadableHandleToSystemEventEPNS0_15SystemEventTypeEjbNS0_14EventClearModeE");
-    // 托管：SDK 销毁事件时关掉这个句柄；清除方式 0 = 手动、1 = 自动
-    attach(sev, hr, 1, autoclear ? 1 : 0);
-    return ev;
-}
-
-// ---------- nn::vi::GetDisplayVsyncEvent（nvn2.c 的 vi 接管表弱引用）----------
-// 金刚 / raiders（11-04，main 导入）：Switch 2 sdk 原路径要 nn::gs 已启动，中止。宿主事件挂到游戏 SystemEvent（托管、自动清除），宿主线程按 60 Hz 触发。
-//   事实取自 参考实现（MIT）dm/host/hle_sdk16.c h_vi_VsyncEvent（777a5f6c），代码自写
-static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-// 线程随会话走（审计 P1-80）：起线程时记下会话代号，进程内重启（会话代号变了）就退出并放掉自己那份事件引用。原先永不退出，每局多留一条 60 Hz 醒的线程、一直给上一局的事件发信号
+// 宿主触发的 SystemEvent（nvn2_sev_attach）与 nn::vi::GetDisplayVsyncEvent 的宿主实现在 nvn2_vi.c（苹果与安卓共用；这里是 Apple 视频解码，安卓不链）
 // 弱链接[nvntest]：s2a_session_generation（会话代号，runtime/src/session.c；NVN 单测不链原生层，链接行按这行放行未定义，runtime/build.mk 自动收）
 unsigned s2a_session_generation(void) __attribute__((weak));
-typedef struct { uint64_t ev; unsigned gen; } vi_vs_arg;
-static _Atomic int g_vi_vs_live;   // 活着的 vsync 线程数（单测读）
-int nvn2_vi_vsync_live(void) { return atomic_load(&g_vi_vs_live); }
-static void *vi_vsync_thread(void *p) {
-    vi_vs_arg a = *(vi_vs_arg *)p; free(p);
-    const uint64_t period = 1000000000ull / 60;
-    for (uint64_t next = mono_ns() + period;; next += period) {
-        uint64_t t = mono_ns(); if (next > t) { struct timespec ts = {(time_t)((next - t) / 1000000000ull), (long)((next - t) % 1000000000ull)}; nanosleep(&ts, NULL); }
-        if (s2a_session_generation && s2a_session_generation() != a.gen) break;   // 这一局结束了
-        s2a_event_signal(a.ev);
-        if (mono_ns() > next + 4 * period) next = mono_ns();   // 落后太多不追（机器卡住后不连发）
-    }
-    s2a_event_release(a.ev); atomic_fetch_sub(&g_vi_vs_live, 1);
-    return NULL;
-}
-uint32_t nvn2_vi_vsync_event(void *sev, void *disp) {
-    (void)disp; uint64_t ev = sev_attach(sev, 1); pthread_t th;
-    vi_vs_arg *a = malloc(sizeof *a); if (!a) die("vi::GetDisplayVsyncEvent：内存不足");
-    a->ev = ev; a->gen = s2a_session_generation ? s2a_session_generation() : 0; atomic_fetch_add(&g_vi_vs_live, 1);
-    if (pthread_create(&th, NULL, vi_vsync_thread, a)) die("vi::GetDisplayVsyncEvent：起不了宿主 vsync 线程");
-    pthread_detach(th);
-    LOG("vi::GetDisplayVsyncEvent：宿主线程按 60 Hz 触发（自动清除）"); return 0;
-}
 uint64_t nvn2_chat_video_size(int w, int h, int count); uint32_t nvn2_chat_video_init(void *type, int w, int h, int count, void *buf, uint64_t size);
 void nvn2_chat_video_fini(void *type); uint32_t nvn2_chat_video_handle(const void *type, int i);   // 定义见下（GameChat 摄像头视频存储，#116）
 void nvn2_chat_video_register(void *size, void *init, void *fini, void *handle);   // nvn2.c（声明不放 nvn2.h：别让头文件改动牵动别处）
-__attribute__((constructor)) static void vi_vsync_reg(void) { nvn2_vi_vsync_register((void *)nvn2_vi_vsync_event); nvn2_sev_attach_register(sev_attach);
+__attribute__((constructor)) static void chat_video_reg(void) {
     nvn2_chat_video_register((void *)nvn2_chat_video_size, (void *)nvn2_chat_video_init, (void *)nvn2_chat_video_fini, (void *)nvn2_chat_video_handle); }
 
 // ---------- 同步计数器与 nn::syncpt::sdk 事件 ----------
@@ -228,7 +189,7 @@ static Result sp_create(uint32_t *t) {
     // SDK 无空槽时的结果
     if (s < 0) { LOG("【红】Switch 2 视频：%d 个同步点事件槽都在用", SP_SLOTS); *t = 0; return 0x80f3; }
     // 槽的 SystemEvent 第一次用时在这个游戏线程上建、之后一直留着（SDK 的槽事件也留着）；手动清除，同 SDK
-    if (!ev) { ev = sev_attach(g_slot[s].ev, 0); pthread_mutex_lock(&g_sp_mu); g_slot[s].hev = ev; pthread_mutex_unlock(&g_sp_mu); }
+    if (!ev) { ev = nvn2_sev_attach(g_slot[s].ev, 0); pthread_mutex_lock(&g_sp_mu); g_slot[s].hev = ev; pthread_mutex_unlock(&g_sp_mu); }
     s2a_event_clear(ev);
     *t = (uint32_t)s;
     return RES_OK;
@@ -1208,7 +1169,7 @@ static Result cv_init(void *t, int codec, uint32_t w, uint32_t h) {
     pthread_mutex_init(&d->mu, NULL); pthread_cond_init(&d->cv, NULL);
     d->ctr = sp_alloc(); d->handed = sp_value(d->ctr);
     // SDK 放它的位置（sdk+0x336250）
-    d->ready_ev = sev_attach((uint8_t *)t + 8, 1);
+    d->ready_ev = nvn2_sev_attach((uint8_t *)t + 8, 1);
     pthread_mutex_lock(&g_dec_mu);
     int k = -1; for (int i = 0; i < 64; i++) { if (g_dec[i] && g_dec[i]->guest == t) die("Switch 2 视频：解码器 %p 初始化两次", t); if (!g_dec[i] && k < 0) k = i; }
     if (k < 0) die("Switch 2 视频：同时在用的解码器超过 64 个");
@@ -1835,7 +1796,7 @@ static Result enc_create(void *guest, uint32_t width, uint32_t height, int rate,
     if (!st) st = VTCompressionSessionPrepareToEncodeFrames(e->vt);
     pthread_mutex_unlock(&e->mu);
     if (st) { CV_RED(encopen, "Switch 2 视频：H.264 VideoToolbox 会话建不出 %d（%ux%u）", (int)st, width, height); enc_teardown(e, 0); return RES_FAIL; }
-    *(void **)guest = e; e->ready_ev = sev_attach((uint8_t *)guest + 8, 1);
+    *(void **)guest = e; e->ready_ev = nvn2_sev_attach((uint8_t *)guest + 8, 1);
     pthread_mutex_lock(&g_enc_mu); int slot = -1;
     for (int i = 0; i < CV_ENC_SESSIONS; i++) if (!g_enc[i]) { slot = i; break; }
     if (slot >= 0) g_enc[slot] = e;
