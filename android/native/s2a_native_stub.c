@@ -115,3 +115,5 @@ const char *s2a_cheats_dir(void) { return ""; }   // 安卓没有金手指界面
 // 系统键盘桥接：诊断目标没有输入框，回 0 = 不交互（服务层退回自动应答，不算失败）
 int s2a_host_text_input(int64_t id, const char *json, s2a_text_input_cb cb) { (void)id; (void)json; (void)cb; return 0; }
 void s2a_host_text_input_cancel(int64_t id) { (void)id; }
+// 安卓输入框（android/core-runtime/AndroidTextInput.cs）启动时来登记；诊断目标没有公用分发，登记了也不会被调到
+void s2a_text_input_provide(s2a_text_input_begin_fn begin, s2a_text_input_cancel_fn cancel) { (void)begin; (void)cancel; }
