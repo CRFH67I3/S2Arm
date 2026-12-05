@@ -580,10 +580,13 @@ struct nvn_gpu_surface_s { int x; };
 static struct nvn_gpu_surface_s g_fake_surf;
 static int g_acq_script[4], g_acq_i, g_rebuilds, g_presents; static nvn_gpu_present_desc g_last_pd;   // 脚本：0 成功 / 其它 = 错误码
 uint64_t plat_now_ns(void) { return 5000000000ull; }
+static uint32_t g_dr_w = 1280, g_dr_h = 720;   // 取到的交换链图尺寸（缺省 1280x720）
+static double g_cp_aspect;   // 社区满屏补丁画幅替身（生产在 runtime/src/cpatch.c s2a_cpatch_present_aspect，回放核心按弱引用调）：0 = 没开
+double s2a_cpatch_present_aspect(void) { return g_cp_aspect; }
 nvn_gpu_rc nvn_gpu_drawable_acquire(nvn_gpu_surface s, uint64_t timeout_ns, void *plat_frame, nvn_gpu_drawable *out, nvn_gpu_err *err) {
     (void)s; (void)timeout_ns; (void)plat_frame; (void)err; int code = g_acq_i < 4 ? g_acq_script[g_acq_i] : 0; g_acq_i++;
     memset(out, 0, sizeof *out); if (code) return (nvn_gpu_rc){code};
-    out->w = 1280; out->h = 720; out->gen = 1; out->token = 1; return (nvn_gpu_rc){NVN_GPU_OK}; }
+    out->w = g_dr_w; out->h = g_dr_h; out->gen = 1; out->token = 1; return (nvn_gpu_rc){NVN_GPU_OK}; }
 nvn_gpu_rc nvn_gpu_surface_rebuild(nvn_gpu_surface s, nvn_gpu_err *err) { (void)s; (void)err; g_rebuilds++; return (nvn_gpu_rc){NVN_GPU_OK}; }
 nvn_gpu_rc nvn_gpu_present(nvn_gpu_surface s, const nvn_gpu_drawable *dr, const nvn_gpu_present_desc *d, uint64_t ticket, nvn_gpu_presented_fn presented, void *user, nvn_gpu_err *err) {
     (void)s; (void)dr; (void)err; g_presents++; g_last_pd = *d; nvn_gpu_shown sh = {ticket, NVN_GPU_SHOWN_UNKNOWN, 0}; presented(user, &sh); return (nvn_gpu_rc){NVN_GPU_OK}; }
@@ -8544,6 +8547,24 @@ static void t_present_adpf(void) {
     rp_present_set_surface(NULL, 0);
 }
 
+// 社区满屏补丁画幅（rp_present.c 接 s2a_cpatch_present_aspect，同 Metal 上屏 present_blit）：游戏出 16:9 尺寸的图（1920x1080），屏 2376x1080（19.8:9）。
+//   期望按 pf_viewport 定义手算：没开补丁 → 等比贴合，高 1080 贴满、宽 1920，左右各 (2376-1920)/2 = 228 黑边；
+//   补丁画幅 2.2（= 2376/1080）→ 拉满整屏 0,0 2376x1080；定画幅变体 2.0 → 高贴满、宽 2160，左右各 (2376-2160)/2 = 108 窄边，不变形
+static void t_present_cpatch_aspect(void) {
+    pass_fresh(); rp_present_reset(); memset(g_acq_script, 0, sizeof g_acq_script); g_acq_i = 0;
+    tex_t t = mk_tex(73, 0, NVN_FORMAT_RGBA8, 1920, 1080, 1, 0);
+    rp_present_set_surface(&g_fake_surf, 60); g_dr_w = 2376; g_dr_h = 1080;
+    const double want[3] = {0, 2.2, 2.0}; const int32_t dst[3][4] = {{228, 0, 1920, 1080}, {0, 0, 2376, 1080}, {108, 0, 2160, 1080}};
+    for (int i = 0; i < 3; i++) {
+        g_cp_aspect = want[i]; nvn_be_present(&t, 0, NULL);
+        printf("cpatch present aspect %.1f: dst=%d,%d %dx%d expected %d,%d %dx%d\n", want[i], g_last_pd.dst[0], g_last_pd.dst[1], g_last_pd.dst[2], g_last_pd.dst[3],
+               dst[i][0], dst[i][1], dst[i][2], dst[i][3]);
+        CHECK(!memcmp(g_last_pd.dst, dst[i], sizeof dst[i]));
+    }
+    g_cp_aspect = 0; g_dr_w = 1280; g_dr_h = 720;
+    rp_present_set_surface(NULL, 0); nvn_be_tex_release(&t); pass_fresh(); rp_present_reset();
+}
+
 // 上屏线程 CPU（rp_present_tc_note / _take）：只把同一线程相邻两次上屏配对；第一次没有起点不计；跨线程、时间倒退的记成不计样本；
 // 取走即清零、起点保留；会话 reset 清起点。修前（没有这项）：新层没有任何「墙钟 vs 线程 CPU」读数（#1501 差距 9）。
 static void *tc_other_thread(void *p) { (void)p; rp_present_tc_note(500, 7); return NULL; }
@@ -9963,6 +9984,7 @@ int main(int argc, char **argv) {
     t_present_thread_cpu();
     t_present(); t_present_adpf();
     { uint64_t tc[4]; rp_present_tc_take(tc); CHECK(tc[2] + tc[3] >= 1); }   // 真上屏路径接上了：t_present 里多次成功上屏至少配出一个样本
+    t_present_cpatch_aspect();
     t_framelog_fence();
     t_view_pin();
     t_view_storage_key();

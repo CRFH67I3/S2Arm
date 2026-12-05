@@ -1335,6 +1335,9 @@ void load_modules_from_source(const struct s2a_loader_source *source, const char
     if (cpatch_rc != ENOENT && (cpatch_rc || (!cpatch.bytes && cpatch.length))) die("APK 读取 cpatch.tsv 失败 rc=%d", cpatch_rc);
     // 随包金手指原文（同目录装载 s2a_cpatch_load 里的 seed_cheats）：读面不能列目录，按名单 cheat-src.list 放进金手指目录（runtime/src/cpatch.c）
     { void s2a_cheats_seed_source(const struct s2a_loader_source *); s2a_cheats_seed_source(source); }
+    // 补丁优先（widen.c ws_yield）：读面没有模块目录，装模块前按这张表判好本款开没开社区满屏补丁（装宽屏点时就读屏幕宽）；没有这张表 = 没开
+    void s2a_cpatch_ws_source(const void *, size_t);
+    s2a_cpatch_ws_source(cpatch_rc == ENOENT ? NULL : cpatch.bytes, cpatch_rc == ENOENT ? 0 : cpatch.length);
     create_keys();
     if (plat_tsd_init()) die("TSD 初始化失败");
     for (int i = 0; i < n; i++) {

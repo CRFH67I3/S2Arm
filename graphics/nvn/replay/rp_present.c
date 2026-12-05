@@ -28,6 +28,8 @@ __attribute__((weak)) void s2a_direct_diag_frame(void);
 // 弱链接[replay]：rp_shader_tally_window
 __attribute__((weak)) void rp_shader_tally_window(void);
 // 弱链接[replay]：nvn_gpu_stats
+// 弱链接[replay]：s2a_cpatch_present_aspect（runtime/src/cpatch.c：社区满屏补丁开着时游戏按这个画幅画世界、出 16:9 尺寸的图，上屏拉满到它；没开 0。回放核心宿主单测不链运行时）
+__attribute__((weak)) double s2a_cpatch_present_aspect(void);
 
 enum { PT_RING = 256 };
 // 上屏线程的线程 CPU 时间（#1501 差距 9，旧层 nvn_vk_frame_stats.c 的「墙钟 vs 线程 CPU」）：相邻两次成功上屏之间，
@@ -285,8 +287,11 @@ static uint64_t present_impl(const tex_t *t, const int crop[4], int *accepted) {
     int c[4]; int fit = pf_crop_fit(crop, t->d.width, t->d.height, c);
     if (fit >= 0) memcpy(d.crop, c, sizeof c);   // 非法裁剪：按整张显示
     double cw = d.crop[2] > 0 ? (double)d.crop[2] : (double)t->d.width, ch = d.crop[3] > 0 ? (double)d.crop[3] : (double)t->d.height;
-    pf_vp vp = pf_viewport(dr.w, dr.h, cw, ch);
-    {   // 铺满方式（nvk_present_fill，缺省 0 = 等比加黑边，与改前相同）：1 = 拉伸到整屏（画面与屏的比例差 ≤ 15% 才拉）；
+    // 社区满屏补丁开着（自适应画幅 / 定画幅变体）：游戏按补丁画幅画世界、出的仍是 16:9 尺寸的图，按补丁画幅拉满（同 Metal 上屏 nvn_mtl.m present_blit）；
+    //   这时画面本就按屏幕比例画好，不再走下面的显示层铺满选项
+    const double ca = s2a_cpatch_present_aspect ? s2a_cpatch_present_aspect() : 0;
+    pf_vp vp = ca > 0 ? pf_viewport(dr.w, dr.h, ca, 1) : pf_viewport(dr.w, dr.h, cw, ch);
+    if (!(ca > 0)) {   // 铺满方式（nvk_present_fill，缺省 0 = 等比加黑边，与改前相同）：1 = 拉伸到整屏（画面与屏的比例差 ≤ 15% 才拉）；
         //   2 = 等比放大、裁掉多出的边（窄屏裁左右、宽屏裁上下，角上的界面可能被裁；比例差 1%–30% 才裁）。
         //   这是显示层的选项：游戏自己没有按屏幕比例出图时用，不改游戏的出图尺寸。矩形怎么算见 nvn_present_fit.h pf_fill。
         static int fill = -1; static unsigned tick;

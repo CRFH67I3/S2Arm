@@ -380,6 +380,8 @@ s2a_gate_step "$out/spv-compliance-test"
 s2a_gate_step "$PY" "$android_dir/tests/nvk_shutdown_test.py"
 # 上屏线程 CPU（rp_present.c，#1501 差距 9）：同线程配对 / 跨线程与时间倒退不计 / 首次只记起点 / 取走清零 / 会话清起点 / 上屏接线，6 个点变异各撤一处必红（纯宿主 C）
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/present_tc_mutation_test.py"
+# 上屏接社区满屏补丁画幅（rp_present.c s2a_cpatch_present_aspect，同 Metal 上屏）：补丁开着时 16:9 的图按补丁画幅拉满；撤接线的负对照必红（纯宿主 C）
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/present_cpatch_mutation_test.py"
 # GS 脏位、阶段绑定、管线和原始图元拒绝的独立回退反证。
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/gs_replay_mutation_test.py"
 # 变异测试共用的进程内目标文件复用（tools/cc_cache.py）：命中 / 只改头文件必须重编 / 改源文件 / 关缓存 / 编译错误照报

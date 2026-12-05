@@ -78,6 +78,8 @@ static struct cp_fx *g_fx; static int g_nfx, g_cfx;
 static double g_fx_aspect;   // 开着那份的画幅；0 = 没有开着的（g_ad_lock 保护）
 // 界面把一款的几份定画幅变体并成一项「满屏补丁（按屏幕比例自动选）」，开关写这个总编号（ios/cpatch_model.m）；单份编号照旧认。状态也按它记一行
 #define CP_FX_ALL "widescreen:auto"
+// 补丁优先（s2a_cpatch_ws_enabled）在 APK 读面起局时的结论：装模块前按读面里的 cpatch.tsv 扫好（s2a_cpatch_ws_source）；-1 = 本局还没交过读面的表
+static int g_src_ws = -1, g_src_ws_docked;
 
 // FPS controls and their writer must already be stopped. Only release host
 // registrations; the loader restores the next session's pristine module data.
@@ -96,6 +98,7 @@ void s2a_cpatch_session_reset(void) {
     for (int i = 0; i < g_nfu; i++) free(g_fu[i].spec);
     memset(g_fu, 0, sizeof g_fu); g_nfu = g_nfud = 0; atomic_store(&g_nfps, 0); atomic_store(&g_tier_ok, 0); g_fps_target = 0; g_fps_on = -1; g_fps_want = 0;
     memset(g_slotm, 0, sizeof g_slotm); g_nslotm = 0; g_fl30 = 0;
+    g_src_ws = -1; g_src_ws_docked = 0;
 }
 
 static int in_list(const char *list, const char *id) {
@@ -490,6 +493,9 @@ static void cpatch_load_stream(module_t *m, FILE *f) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         int s2a_ios_screen_h(void); double s2a_ios_screen_aspect(void);   // widen.c：当前屏宽高比（口径见那里）
         if (!(A > 0) && s2a_ios_screen_h() > 0) A = s2a_ios_screen_aspect();
+#elif defined(__ANDROID__) || defined(__OHOS__)
+        double s2a_android_screen_aspect(void);   // widen.c：同 iOS 口径的真屏宽高比；起局前宿主已核过 Surface 尺寸（bridge.cpp 起局要它），没有回 0
+        if (!(A > 0)) A = s2a_android_screen_aspect();
 #endif
         s2a_cpatch_aspect(A > 0 ? A : g_aspect);
     }
@@ -575,6 +581,18 @@ double s2a_cpatch_present_aspect(void) {
 static int ws_scan(const char *dir, int need_docked);
 int s2a_cpatch_ws_enabled(const char *dir) { return ws_scan(dir, 0); }
 int s2a_cpatch_ws_needs_docked(const char *dir) { return ws_scan(dir, 1); }
+// APK 读面起局（安卓 / 鸿蒙）没有表目录：答装模块前按读面里同一张表扫好的结论（s2a_cpatch_ws_source）；本局还没交过读面的表回 -1（不知道）
+int s2a_cpatch_ws_source_enabled(void) { return g_src_ws; }
+static void ws_scan_file(FILE *f, int *any_out, int *docked_out);
+// loader.c load_modules_from_source 读到 cpatch.tsv 后、装第一个模块前调（没有这张表的包交 NULL）：屏幕宽在装模块时就读，补丁优先要先判好
+void s2a_cpatch_ws_source(const void *bytes, size_t length) {
+    g_src_ws = g_src_ws_docked = 0;
+    const char *on = getenv("S2A_CPATCH_ON");
+    if (!bytes || !length || (on && !strcmp(on, "none"))) return;
+    FILE *f = fmemopen((void *)(uintptr_t)bytes, length, "r");   // 只读打开，不写回调用方的租约内存
+    if (!f) die("APK 社区补丁表无法读取 errno=%d", errno);
+    ws_scan_file(f, &g_src_ws, &g_src_ws_docked);
+}
 // need_docked：开着的满屏补丁里有没有「只改主机档渲染宽高」的（定画幅变体 widescreen:、或出包没补齐掌机档的自适应一族 模式 docked）。
 //   有开着的、两档都补齐的自适应一族（模式 both）时，定画幅变体按 fx_select 让位、用不上，不算（11-15 #1152：iPhone 15 Pro 被强制主机档、渲染 2344×1080，
 //   是掌机档的 2.75 倍像素，GPU 受限只有个位数帧；自适应本身带掌机档参数，按玩家选的模式跑就行）
@@ -583,6 +601,12 @@ static int ws_scan(const char *dir, int need_docked) {
     const char *on = getenv("S2A_CPATCH_ON");
     if (on && !strcmp(on, "none")) return 0;
     char p[1100]; snprintf(p, sizeof p, "%s/cpatch.tsv", dir); FILE *f = fopen(p, "r"); if (!f) return 0;
+    int any, docked; ws_scan_file(f, &any, &docked);
+    return need_docked ? docked : any;
+}
+// 一张表扫出两项（读完关掉 f）：any = 有开着的满屏补丁；docked = 其中有只改主机档渲染尺寸的（口径见上 ws_scan）
+static void ws_scan_file(FILE *f, int *any_out, int *docked_out) {
+    const char *on = getenv("S2A_CPATCH_ON");
     char *line = NULL; size_t cap = 0; int any = 0, fixed = 0, ad_docked = 0, ad_both = 0;   // 同 cpatch_load_stream：行按需变长，超长行不被拆成两行误读
     while (getline(&line, &cap, f) >= 0) {
         char *c[12] = {0}; char *s = line; for (int i = 0; i < 12 && s; i++) { c[i] = s; s = strchr(s, '\t'); if (s) *s++ = 0; }
@@ -595,7 +619,7 @@ static int ws_scan(const char *dir, int need_docked) {
         if (!ad) fixed = 1; else if (c[11] && !strncmp(c[11], "docked", 6)) ad_docked = 1; else ad_both = 1;
     }
     free(line); fclose(f);
-    return need_docked ? ad_docked || (fixed && !ad_both) : any;
+    *any_out = any; *docked_out = ad_docked || (fixed && !ad_both);
 }
 // 60 帧开关（fps.c 起局一次、运行中每次切换调）：帧率类各位一起置开 / 关；它们的数据写入写补丁值 / 写回原值（原值在装载时核过）
 // 补丁优先（11-13 维护者：有 120 帧补丁就盖过我们的 60 帧，有 60 帧补丁就盖过我们自己的 60 帧，满屏同理）：帧率补丁开着、目标高于 60 时，
