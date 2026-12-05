@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 import time
 
-from .roots import ROMFS_IMAGE, Conflict, Roots, UnsafeRoot, cleanup_after, copy_file, directory_link, is_link, plain_entries, remove_owned, remove_patterns, rename_dir, text
+from .roots import ROMFS_IMAGE, SHARED_TREES, Conflict, Roots, UnsafeRoot, cleanup_after, copy_file, directory_link, is_link, plain_entries, remove_owned, remove_patterns, rename_dir, text
 from .stages import ENTRY, LIGHT_ORDER, REWRITE_OUTPUTS, StageError, Stages
 
 
@@ -53,6 +53,8 @@ def seed(roots, game, source, *, move_romfs=False):
         for name in names:
             if (source / name).is_dir():
                 remove_owned(w / name)
+                if name in SHARED_TREES:   # aoc/：整目录换成这次解包的（同 aoc 阶段），显式声明，提交时不按「原地改」核（12-05 D-CHH9：
+                    tx.replaced(name)      #   带追加内容的款第二次起每次播种都撞「原地改了共用数据 aoc/…」，整单红）
                 src = source / name
                 # move_romfs（只给一键出包自己的解包目录，下次解包整目录重建）：同卷就把 RomFS 整目录改名搬进来（一次操作），不逐文件克隆
                 #   （11-06 维护者实测：0100F2C0115B6000 30.5 万个文件，Windows 出包机播种 1253 秒，逐文件克隆约 1 毫秒一个）
@@ -62,7 +64,7 @@ def seed(roots, game, source, *, move_romfs=False):
                     tick.step(sum(1 for e in plain_entries(w / 'romfs') if not e.is_dir()))
                 else:
                     # RomFS 不可变：Windows NTFS 同卷建硬链接代替逐文件实拷（#291，copy_file link_ok）；别的目录（exefs 等产物要可写）照旧
-                    roots._copy_tree(src.resolve(), w / name, tick=tick.step, link_ok=name == 'romfs')
+                    roots._copy_tree(src.resolve(), w / name, tick=tick.step, link_ok=name == 'romfs', hardlink=name in SHARED_TREES)
         if image is not None:
             remove_owned(w / 'romfs'); remove_owned(w / ROMFS_IMAGE)
             copy_file(image, w / ROMFS_IMAGE, link_ok=True); tick.step()
