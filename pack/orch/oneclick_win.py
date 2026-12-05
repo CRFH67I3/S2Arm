@@ -515,7 +515,8 @@ def stages(run, game, x, src_dir, own=False):
     #   而本单解包步编在 run.out/bin（11-09 Windows 出包机 GRID 两单：nx_unpack 源码改了、身份变了，解包步现编成功、轻阶段退 75「离线还原资产未就绪」）。
     #   选一次（预编件 → 已编的 → 现编），显式交下去，两处不再各认各的目录
     env = dict(os.environ, PYTHONUTF8='1', S2A_GAME_SRC=str(src_dir), S2A_SEED_AOC='1', S2A_NX_UNPACK=str(nx_unpack(run)))
-    run.step('播种', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--from-extract', str(x), *(['--move-romfs'] if own else []), '--stages', ''], 'seed.log', env=env))
+    span = step_span(run, 1)
+    run.step('播种', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--from-extract', str(x), *(['--move-romfs'] if own else []), '--stages', '', *span], 'seed.log', env=env))
     # RomFS 索引阶段按合同 --no-restore 编（不在阶段里悄悄下载）：新检出的代码树（Windows 出包机道按提交新建，11-05 海贼无双4 联调退 75）先在这里还原一次；
     #   包都在本机 NuGet 全局缓存里时不联网，缺包才会去源取
     proj = R / 'services/romfs_index'
@@ -523,7 +524,9 @@ def stages(run, game, x, src_dir, own=False):
         run.step('还原 RomFS 索引依赖', lambda: run.sh(['dotnet', 'restore', str(proj), '-nologo', '-v', 'q'], 'romfs_index_restore.log'))
     # 安卓：轻阶段取自唯一的阶段清单（pack/targets/android/target.json refresh 里不在 direct 链上、Windows 要跑的那些；Mac pack/refresh.sh 读同一份）
     names, label = ('all-light', '八个轻阶段') if os.environ.get('S2A_PACK_PLAT') != 'android' else (android_light(), '安卓轻阶段')
-    run.step(label, lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', names], 'light.log', env=env))
+    from pack.orch.stages import LIGHT_ORDER
+    span = step_span(run, len(LIGHT_ORDER) if names == 'all-light' else len([n for n in names.split(',') if n]))
+    run.step(label, lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', names, *span], 'light.log', env=env))
     from pack.orch import current   # 现行指针文件（轻阶段刚提交过：已是指针，不会走到迁移）
     found = current.read(roots, game)
     if found is None:
@@ -852,10 +855,40 @@ def android_light():
     return ','.join(sorted((r['id'] for r in android_package().refresh_plan('windows') if not r['chain']), key=LIGHT_ORDER.index))
 
 
+# 作业层「准备资源」里程碑的标签（pack/jobs/milestones.py）：这一步里的播种、各轻阶段、链上 direct_lib 之前的阶段串成一个「已做完几段 / 共几段」计数，
+#   名字与标签相同，整单进度按它推这一步（pack/jobs/overall.py ④）。各段是黑盒（Git Bash 阶段、dotnet 索引…），没有更细的真实计数；原先这一步十几秒整体不动
+REFRESH_STEP = '准备资源'  # 非玩家句
+
+
+def refresh_units(target):
+    """「准备资源」这一步共几段：播种 1 段 + 轻阶段各 1 段 + 安卓链上 direct_lib 之前要单跑的各 1 段（直连链关着就不跑）"""
+    if target != 'android':
+        from pack.orch.stages import LIGHT_ORDER
+        return 1 + len(LIGHT_ORDER)
+    pkg = android_package()
+    pre = 0
+    for r in (pkg.refresh_plan('windows') if pkg.direct_enabled() else ()):
+        if r['chain'] and r['windows'] == 'direct_lib':
+            break
+        pre += bool(r['chain'])
+    return 1 + len([n for n in android_light().split(',') if n]) + pre
+
+
+def step_span(run, units):
+    """下一次 pack.orch.refresh 调用要接着报的「准备资源」计数参数（--step-progress 名字,已做完,共几段）；本单没开计数（run.span 没设）→ 不加参数"""
+    span = getattr(run, 'span', None)
+    if not span:
+        return []
+    arg = ['--step-progress', f'{REFRESH_STEP},{span[0]},{span[1]}']
+    span[0] += units
+    return arg
+
+
 def refresh_stage(run, game, name):
     """单跑一个产物根阶段（pack.orch.refresh --stages <名>）→ 跑完的现行根"""
     roots = run.out / 'roots'
-    run.step(f'安卓 {name}', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', name], f'{name}.log'))
+    span = step_span(run, 1)
+    run.step(f'安卓 {name}', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', name, *span], f'{name}.log'))
     from pack.orch import current
     return Path(os.path.realpath(current.read(roots, game)))
 
@@ -1025,6 +1058,7 @@ def main(argv=None):
         if WIN: host_decoder_gate(run, x); glslc_gate(run, x)
         if a.patches: community_patches(run, x, tid, a.target)
         game = 't' + tid.lower()
+        run.span = [0, refresh_units(a.target)]
         cur = stages(run, game, x, src_dir, own=not a.from_extract)   # 本单自己解的包（下次解包整目录重建）：播种整目录搬 RomFS；--from-extract 是别人的目录，照旧克隆
         if a.target == 'android':   # 同 Mac 一键出包：抽取 + 直连库 → 工作根（shaders/direct → 库）→ package.py
             cur, dlib = android_chain(run, game, cur, a.jobs, tid)

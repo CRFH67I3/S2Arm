@@ -101,7 +101,7 @@ def build(c, extra_env=None, on_line=None):
             import patches
             logs = c.private / 'logs' / c.task
             logs.mkdir(parents=True, exist_ok=True)
-            extraction = ensure_extract(c, game, selected_packages(game), env, logs)
+            extraction = ensure_extract(c, game, selected_packages(game), env, logs, prefetch=True)
             patches.prepare(c, game, extraction, env, target='android')
             c.begin('安卓出包')
             if exe:

@@ -141,6 +141,33 @@ class Replay(unittest.TestCase):
         self.assertEqual(o.feed("progress", 3.0, "ipa", "running", done=19, total=19), 0.75, "总数 19 不认")
         self.assertEqual(o.feed("progress", 4.0, "ipa", "running", done=5, total=20, sub=True), round((3 + 0.25) / 4, 4), "总数 20 认")
 
+    def test_untimed_parallel_counters_average(self):
+        # 12-05 Windows 安卓直连步：直连抽取 5961 项与 S2Arm 抽取 5963 项并行，前者先满。原先整体跟着先满的那个到 95% 停住（还剩十几秒）；
+        #   现在 = 本步出现过的各计数完成比例的平均（跑完的按满记）。期望手算，4 步等权，直连是第 3 步（前面 2 步）
+        o = self.untimed()
+        self.assertEqual(o.feed("stage", 0.1, "direct", "running"), 0.5)
+        a1 = round((2 + 1297 / 5961) / 4, 4)
+        self.assertEqual(o.feed("progress", 1.0, "direct", "running", done=1297, total=5961, sub=True, updates=[("A", 1297, 5961)]), a1)
+        self.assertEqual(o.feed("progress", 2.0, "direct", "running", done=0, total=5963, sub=True, updates=[("B", 0, 5963)]), a1,
+                         "B 刚出现：平均 (1297/5961 + 0) / 2 变小，整体不回退")
+        self.assertEqual(o.feed("progress", 3.0, "direct", "running", done=3947, total=5963, sub=True, updates=[("A", 5961, 5961), ("B", 3947, 5963)]),
+                         round((2 + (1 + 3947 / 5963) / 2) / 4, 4), "A 满、B 66%：本步按 (1 + 3947/5963) / 2，不是 A 一满就到 95%")
+        self.assertEqual(o.feed("progress", 4.0, "direct", "running", done=5000, total=5963, sub=True, updates=[("B", 5000, 5963)]),
+                         round((2 + (1 + 5000 / 5963) / 2) / 4, 4), "A 跑完不再出现，按满记")
+        self.assertEqual(o.feed("progress", 5.0, "direct", "running", done=5963, total=5963, sub=True, updates=[("B", 5963, 5963)]),
+                         round((2 + 0.95) / 4, 4), "都满：封 STEP_CAP")
+
+    def test_untimed_step_own_sequence_counter(self):
+        # 编排层按本步各子阶段报的「已做完几段 / 共几段」，名字同本步标签（准备资源，共 7 段）：总数不足 20 也认；别的小计数照旧不认。期望手算
+        o = overall.Overall()
+        o.plan([dict(m, label=l) for m, l in zip(self.UNTIMED, ("解包", "准备资源", "编译着色器库", "打安卓包"))])
+        o.feed("stage", 0.1, "refresh", "running")
+        self.assertEqual(o.feed("progress", 1.0, "refresh", "running", done=1, total=6, sub=True, updates=[("播种", 1, 6)]), 0.25, "播种 1/6 不认")
+        self.assertEqual(o.feed("progress", 2.0, "refresh", "running", done=1, total=7, sub=True, updates=[("准备资源", 1, 7)]), round((1 + 1 / 7) / 4, 4))
+        self.assertEqual(o.feed("progress", 3.0, "refresh", "running", done=6, total=7, sub=True, updates=[("准备资源", 6, 7), ("播种", 6, 6)]), round((1 + 6 / 7) / 4, 4))
+        o.feed("stage", 4.0, "direct", "running")
+        self.assertEqual(o.feed("progress", 5.0, "direct", "running", done=3, total=7, sub=True, updates=[("准备资源", 3, 7)]), 0.5, "别的步里同名小计数不认（标签是编译着色器库）")
+
     def test_timed_ignores_counters(self):
         # 有历史：仍按已用时 ÷ expected，计数器满了也不影响（原行为）
         o = overall.Overall()

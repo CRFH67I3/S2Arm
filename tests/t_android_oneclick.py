@@ -258,6 +258,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         self.assertEqual(pack_calls[1][1]['S2ARM_ANDROID_VK_BACKEND'], 'nvk')   # 缺省出新回放层
         make_env = pack_calls[0][1]
         self.assertEqual((make_env['S2A_REWRITE_SPIN'], make_env['S2A_ANDROID_SKIP_APPLE_ARTIFACTS']), ('0', '1'))
+        self.assertEqual([e.get('PYTHONUNBUFFERED') for _, e in pack_calls], ['1', '1'])   # make_pack 输出不缓冲：android.log 逐行实时到达
         for forbidden in ('S2A_CPATCH_TSV', 'S2A_REWRITER', 'S2A_REWRITER_C', 'PYTHONPATH', 'S2ARM_ANDROID_GAME_DIR'):
             self.assertNotIn(forbidden, make_env)
         # 不再有每款 APK：不跑 Gradle 组装、不跑 game_apk.py、不组装 / 签名

@@ -15,12 +15,21 @@ from .roots import ROMFS_IMAGE, SHARED_TREES, Conflict, Roots, UnsafeRoot, clean
 from .stages import ENTRY, LIGHT_ORDER, REWRITE_OUTPUTS, StageError, Stages
 
 
-def _ticker(stage, total):
+def _ticker(stage, total, done=0):
     """tools/progress.py 的 Ticker（同一份进度协议写端）；按文件路径载入，不改 sys.path"""
     import importlib.util
     spec = importlib.util.spec_from_file_location('_s2a_progress', Path(__file__).resolve().parents[2] / 'tools' / 'progress.py')
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-    return mod.Ticker(stage, total)
+    return mod.Ticker(stage, total, done=done)
+
+
+def step_ticker(spec):
+    """--step-progress 名字,已做完,共几段 → 本次调用每做完一段（播种算一段、每个阶段一段）往下记一段的 Ticker；没给 → None。
+    出包编排（pack/orch/oneclick_win.py）把同一个里程碑里的几次调用串成一个计数：名字用里程碑标签，作业层整单进度按它推这一步（pack/jobs/overall.py ④）"""
+    if not spec:
+        return None
+    name, done, total = spec.rsplit(',', 2)
+    return _ticker(name, int(total), done=int(done))
 
 
 def seed(roots, game, source, *, move_romfs=False):
@@ -109,6 +118,7 @@ def main(argv=None):
     parser.add_argument('--roots', type=Path)
     parser.add_argument('--from-extract', type=Path)
     parser.add_argument('--move-romfs', action='store_true', help='解包目录是本单自己的（下次解包整目录重建）：同卷时 RomFS 整目录搬进产物根，原处留联接')
+    parser.add_argument('--step-progress', metavar='名字,已做完,共几段', help='本次的播种与各阶段各记一段，接着这个计数往下报（出包进度协议，见 step_ticker）')
     args = parser.parse_args(argv)
     names = [s for s in args.stages.split(',') if s]
     if names == ['all-light']:
@@ -119,13 +129,16 @@ def main(argv=None):
         parser.error('阶段顺序必须为 ' + ' → '.join(LIGHT_ORDER))
     try:
         roots = Roots(args.roots)
+        tick = step_ticker(args.step_progress)
         if args.from_extract:
             current = seed(roots, args.game, args.from_extract, move_romfs=args.move_romfs)
             print(f'🟢 {args.game} 播种，现行 → {current.name}')
+            if tick: tick.step()
         engine = Stages(roots)
         for stage in names:
             result = engine.execute(args.game, stage)
             print(f'🟢 {stage} {result["seconds"]:.6f}秒；现行 → {result["version"]}；键={result["key"]}；跳过={result["skipped"]}')
+            if tick: tick.step()
         return 0
     except StageError as error:
         print(('【黄】' if error.code in (3, 75) else '【红】') + str(error), file=sys.stderr)

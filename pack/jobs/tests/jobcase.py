@@ -137,7 +137,7 @@ def fake_context(root, **override):
         lock=lock, idle=idle, lock_holder=lambda: dict(taskId="t"),
         emit=lambda kind="progress", message="", *a, **k: c.events.append((kind, message)),
         begin=lambda stage, number=1, count=1, key=None, keychain=False: c.stages.append(stage),
-        progress=lambda done, total: None, redact=lambda value, **k: value,
+        progress=lambda done, total: None, stage_progress=lambda path, pos, final=False: pos, redact=lambda value, **k: value,
         diagnostic=diagnostic, describe_failure=lambda error, *a, **k: dict(message=str(error)), report_failure=lambda error: None,
         fonts_dir=lambda: None, env=lambda: dict(os.environ),
         run=loud("run"), catalog=loud("catalog"), game=loud("game"), finish=loud("finish"), stop=loud("stop"),
