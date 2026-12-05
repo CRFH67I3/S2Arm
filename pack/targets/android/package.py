@@ -249,13 +249,32 @@ def packed_by():
     return core.packed_by(ROOT)
 
 
+def app_version(display):
+    """通用 App 的 versionName / versionCode（12-05 D-79BG：玩家在系统设置里看到的一直是写死的 0.1.0-dev）：
+    versionName = 界面版本字去掉开头的 v（「v0.7.1」→「0.7.1」，开发版「v0.7.1-dev+1a2b3c4」→「0.7.1-dev+1a2b3c4」）；
+    versionCode = X·1000000 + Y·1000 + Z（发版号越新越大，覆盖安装与应用商店按它判新旧）。没有版本字 → None（Gradle 用开发机缺省）"""
+    m = re.match(r'v?(\d+)\.(\d+)\.(\d+)', display or '')
+    if not m:
+        return None
+    x, y, z = (int(g) for g in m.groups())
+    if y > 999 or z > 999:
+        raise ValueError(f'版本字 {display} 的次版本号 / 修订号超过 999，versionCode 排不下')
+    return display[1:] if display.startswith('v') else display, x * 1000000 + y * 1000 + z
+
+
 def write_run_version(destination):
     """运行版本（12-03）：导出的源码树里写 build/s2a-version.properties，Gradle 编进 BuildConfig（S2A_DISPLAY_VERSION / S2A_COMMIT），
-    起局日志「运行版本」一行读它。导出树没有 .git，只能在这里按引擎根（开发树 git 现算 / 发版快照读 engine.json）算好写进去"""
+    起局日志「运行版本」一行读它；有版本字时同写 versionName / versionCode（app_version）。
+    导出树没有 .git，只能在这里按引擎根（开发树 git 现算 / 发版快照读 engine.json）算好写进去"""
     v = packed_by()
+    display = v.get('packed_by_version', '')
+    lines = [f'displayVersion={display}', f"commit={v.get('packed_by_build', '')}"]
+    app = app_version(display)
+    if app:
+        lines += [f'versionName={app[0]}', f'versionCode={app[1]}']
     out = destination / 'build' / 's2a-version.properties'
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(f"displayVersion={v.get('packed_by_version', '')}\ncommit={v.get('packed_by_build', '')}\n", encoding='ascii')
+    out.write_text('\n'.join(lines) + '\n', encoding='ascii')
 
 
 def export_sources(destination, env):
