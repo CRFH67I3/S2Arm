@@ -166,7 +166,7 @@ public sealed partial class EnvironmentWindow
         var box = new StackPanel { Spacing = 4, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
         Button button;
         if (state == ExportChoice.Update.Suggested)
-            button = Primary(T("update.hint.button") + " · " + android, () => _ = UpdateAndroidAsync(game),
+            button = Primary(T("update.hint.button") + " · " + android, () => _ = ExportAndroidAsync(game),
                 !PhoneBlockedFor(game) && !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game) && !androidUpdating.Contains(game.Id));
         else
         {
@@ -573,8 +573,8 @@ public sealed partial class EnvironmentWindow
         var box = new StackPanel { Spacing = 10 };
         box.Children.Add(Muted(T("exportgame.android.note"), 13));
         box.Children.Add(AndroidPhoneRow(game));
-        var go = Action("exportgame.android.start", () => StartAndroidExport(game, AndroidPhone),
-            !PhoneBlockedFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game));
+        var go = Action("exportgame.android.start", () => _ = ExportAndroidAsync(game),   // 同详情区「更新这款」：点下时现读手机列表再定推不推
+            !PhoneBlockedFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game) && !androidUpdating.Contains(game.Id));
         AutomationId(go, "exportgame.android.start");
         box.Children.Add(go);
         return box;

@@ -146,10 +146,10 @@ struct ExportSheetView: View {
                     Text(t("exportgame.android.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     AndroidPhoneRow(model: model, language: loc.lang.sharedCode, id: "exportsheet.android.phone")
                     Button(t("exportgame.android.start")) {
-                        model.exportAndroidOnly([id], serial: model.androidPhone)
+                        Task { await model.exportAndroid(id) }   // 同游戏页「更新这款」：点下时现读手机列表再定推不推
                         dismiss()
                     }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("exportsheet.android.start")
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("exportsheet.android.start").disabled(model.androidUpdating.contains(id))
                 }
                 .accessibilityIdentifier("exportsheet.android")
                 .onAppear { model.loadAndroidPhones() }

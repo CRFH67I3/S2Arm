@@ -1018,10 +1018,11 @@ public sealed partial class EnvironmentWindow
     /// <summary>只出这一款的安卓包（导出确认页「出安卓包」、总控台「推到这台安卓手机」）：不看出包页勾的平台，serial = 出好推到哪台（null = 只出两个文件）。
     /// 记在 androidOnly，起单时（RunPackAsync）取走；watch = 跳到进度页（总控台一次排几款时留在原页）</summary>
     private readonly Dictionary<string, string?> androidOnly = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>点安卓「更新这款」（详情区按钮、控制口 /android-update）：推不推按点下时现读的手机列表定（不读已装游戏，秒回）。
+    /// <summary>出这款的安卓包、有手机就推过去：详情区安卓「更新这款」、导出确认页「出安卓包」、控制口 /android-update 都走这一个（不各写一份）。
+    /// 推不推按点下时现读的手机列表定（不读已装游戏，秒回）；推给哪台照旧按 AndroidPhone（出包页选过就按选的，选「不装」就只出包）。
     /// 不先读的话，刚打开启动器、开机那次带已装游戏的读取还没回来时点，列表是空的，只出包不推（12-05 实测，同 Mac updateAndroid）。
     /// 现读期间这款的按钮置灰（androidUpdating，防连点出两单）；回这次推给哪台（null = 没连手机，只出包）</summary>
-    private async Task<string?> UpdateAndroidAsync(LibraryGame game)
+    private async Task<string?> ExportAndroidAsync(LibraryGame game)
     {
         if (!androidUpdating.Add(game.Id)) return null;
         Render();

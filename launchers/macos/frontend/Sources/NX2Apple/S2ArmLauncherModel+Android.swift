@@ -96,15 +96,16 @@ extension S2ArmLauncherModel {
         ["game", "launcher", "engine"].contains(code) ? "android.update.reason." + code : nil
     }
 
-    /// 点安卓「更新这款」：重出这款的安卓包（同导出确认页「出安卓包」一条路），连着唯一一台可用的安卓手机就接着推过去。
+    /// 出这款的安卓包、有手机就推过去：游戏页安卓「更新这款」、导出确认页「出安卓包」、控制口 /android-update 都走这一个（不各写一份）。
     ///   推不推按点下时现读的手机列表定（不读已装游戏，秒回）：不先读的话，刚打开启动器、开机那次带已装游戏的读取还没回来时点，
-    ///   列表是空的，只出包不推（12-05 实测）。现读期间这款的按钮置灰（androidUpdating），回 这次推给哪台（nil = 没连手机，只出包）
+    ///   列表是空的，只出包不推（12-05 实测）。推给哪台照旧按 androidPhone（出包页选过就按选的，选「不装」就只出包）。
+    ///   现读期间这款的按钮置灰（androidUpdating），回这次推给哪台（nil = 没连手机 / 选了不装，只出包）
     @discardableResult
-    func updateAndroid(_ game: GameSummary) async -> String? {
-        androidUpdating.insert(game.id); defer { androidUpdating.remove(game.id) }
+    func exportAndroid(_ id: String) async -> String? {
+        androidUpdating.insert(id); defer { androidUpdating.remove(id) }
         await refreshAndroidPhones()
         let serial = androidPhone
-        exportAndroidOnly([game.id], serial: serial)
+        exportAndroidOnly([id], serial: serial)
         return serial
     }
 }

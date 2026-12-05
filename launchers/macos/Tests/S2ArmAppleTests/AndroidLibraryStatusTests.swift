@@ -98,7 +98,7 @@ import TestPixels
         for _ in 0..<300 where model.games.count != 1 { try? await Task.sleep(for: .milliseconds(10)) }
         model.loadAndroidPhones()
         for _ in 0..<300 where model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
-        await model.updateAndroid(try XCTUnwrap(model.games.first))
+        await model.exportAndroid(try XCTUnwrap(model.games.first).id)
         for _ in 0..<500 where runner.plans.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         let plan = try XCTUnwrap(runner.plans.first)
         let items = plan["items"] as? [[String: Any]] ?? []
@@ -116,10 +116,26 @@ import TestPixels
         model.refresh()
         for _ in 0..<300 where model.games.count != 1 { try? await Task.sleep(for: .milliseconds(10)) }
         model.androidPhones = []   // 手机列表还没读出来（开机那次读取没回来 / 本机没有 adb 开机没问）
-        let serial = await model.updateAndroid(try XCTUnwrap(model.games.first))
+        let serial = await model.exportAndroid(try XCTUnwrap(model.games.first).id)
         XCTAssertEqual(serial, "R5CT00PROBE", "点下时现读到连着的那台")
         for _ in 0..<500 where runner.plans.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(try XCTUnwrap(runner.plans.first)["androidSerial"] as? String, "R5CT00PROBE", "出好推过去，不是只出不推")
+    }
+
+    /// 只出安卓的一单只有一条路：导出确认页「出安卓包」和游戏页「更新这款」都走 exportAndroid（点下时现读手机列表再定推不推），不各写一份。
+    ///   前端源码里拿 model.androidPhone 直接起 exportAndroidOnly 的只剩总控台（那一区本身就是读出来的那台手机）。
+    ///   负对照：确认页退回直接 exportAndroidOnly([id], serial: model.androidPhone) → 红
+    func testAndroidExportHasOnePath() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("frontend/Sources/NX2Apple")
+        let sheet = try String(contentsOf: dir.appendingPathComponent("ExportSheetView.swift"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("await model.exportAndroid(id)"), "导出确认页「出安卓包」没走 exportAndroid")
+        var direct: [String] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
+            let text = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains("exportAndroidOnly(") && line.contains("androidPhone") { direct.append(name) }
+        }
+        XCTAssertEqual(direct, ["LauncherView+PhoneConsole.swift"], "拿 androidPhone 直接起只出安卓的单：只该剩总控台")
     }
 
     /// 控制口 POST /android-update：同游戏页安卓「更新这款」——没这款 400；没出过 / 无需更新 409（按钮不出 / 置灰时也不做）；

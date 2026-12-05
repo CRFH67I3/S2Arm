@@ -195,7 +195,7 @@ public sealed partial class EnvironmentWindow
                     return ControlReply.Bad(androidState == ExportChoice.Update.UpToDate ? "这款的安卓包无需更新" : "这款没出过安卓包（或安卓出包关着）", 409);
                 if (PhoneBlockedFor(androidGame) || BusyFor(androidGame) || androidGame.LocationState is "missing" or "offline" || SGradeUpgrading(androidGame) || androidUpdating.Contains(androidGame.Id))
                     return ControlReply.Bad("这款有作业在跑、存放位置没连上或在做 S 级优化升级：等它好了再来", 409);
-                var pushedTo = await UpdateAndroidAsync(androidGame);   // 同按钮：现读手机列表后定推不推
+                var pushedTo = await ExportAndroidAsync(androidGame);   // 同按钮：现读手机列表后定推不推
                 return ControlReply.Json(new Dictionary<string, object?> { ["ok"] = true, ["serial"] = pushedTo ?? "" });
             }
             case ("POST", "/selfsign"):   // 同游戏库「导出自签包」（同 Mac 控制口）
