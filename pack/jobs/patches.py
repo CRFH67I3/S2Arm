@@ -49,11 +49,11 @@ def module_bids(exefs):
 
 
 def _get(url, tick=None):
-    """tick：每收到一段就以收到的字节数调一次（提前下载报字节进度，Prefetch）"""
+    """tick：每收到一段就以收到的字节数调一次（提前下载报字节进度，Prefetch）；它有 size 时先以这次要收的字节数（Content-Length，没有 = 0）调一次"""
     if url.startswith("/") or url.startswith("file:"):
         data = Path(url[5:] if url.startswith("file:") else url).read_bytes()
         if tick:
-            tick(len(data))
+            getattr(tick, "size", lambda n: None)(len(data)); tick(len(data))
         return data
     # 要压缩传输（12-05 Windows 出包机所在网络：清单 index.json 原样 824 KB 要 5.7 秒，压缩后 318 KB 2.2 秒）；解压同样封 MAX_BYTES
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
@@ -61,6 +61,7 @@ def _get(url, tick=None):
         if tick is None:
             data = r.read(MAX_BYTES + 1)
         else:
+            getattr(tick, "size", lambda n: None)(int(r.headers.get("Content-Length") or 0))
             parts, got = [], 0
             while got <= MAX_BYTES:
                 part = r.read(min(64 << 10, MAX_BYTES + 1 - got))
@@ -126,10 +127,10 @@ def _snapshot(c):
     return bundles, fetch
 
 
-def cloud_manifest():
-    """云端清单（每次出包现取，同下载站 index.json）→ bundles；取不到 = None（离线 / 下载站不通：只用本地）"""
+def cloud_manifest(tick=None):
+    """云端清单（每次出包现取，同下载站 index.json）→ bundles；取不到 = None（离线 / 下载站不通：只用本地）。tick 同 _get"""
     try:
-        d = json.loads(_get(_base() + "/index.json"))
+        d = json.loads(_get(_base() + "/index.json") if tick is None else _get(_base() + "/index.json", tick))
         return d.get("bundles", {}) if d.get("schema") == 2 else None
     except Exception as e:
         print(f"补丁清单：云端没取到（{type(e).__name__}），用本地", file=sys.stderr)
@@ -401,7 +402,9 @@ class Prefetch:
     清单只要下载站地址，解包一开始就取；构建号要等解包写出 exefs/main（NSO 头 0x40，同 module_bids；exefs 在资源分区之前解出，实测解包开头 0.1 秒内就有，
     取清单要一两秒）。拿到构建号再一起下三个包：要下多少字节一次定下来，只用一个字节计数（中途换总数或接第二个计数，整体进度会停住等它追上）。
     只是把 bundle_bytes 提前调一遍：下的、存的、核 sha256 的、打的字都同 prepare 原来那样，下载结果与出包产物不变；之后 prepare 走的是同一份私有缓存。
-    下载进度按出包进度协议写「下载社区补丁（字节） 已收 / 总数」（总数 = 云端清单里要下的这几个包的 size），作业层读到就并进整单进度（overall.py ③）。
+    下载进度按出包进度协议写「下载社区补丁（字节） 已收 / 总数」：总数先是清单本身的字节数（响应头 Content-Length，收到响应头就有，一般在解包读满之前），
+    清单解开后加上要下的这几个包的 size（云端清单里的），总数只变这一次、已收只增不减。作业层读到就并进整单进度（overall.py ③）：
+    计数要在解包计数满之前出现，整体进度才会在解包读满后接着走（后出现的计数从 0 起，平均值掉下去，要等它追上来）。
     出错只记一行、不抛：prepare 照原样再查一遍，原有的报错和黄字一个不少。作业取消或 stop() 后在下一段数据 / 下一个包之前停"""
     def __init__(self, c, game, extraction, progress=None):
         self.c, self.gid, self.main = c, game["id"].upper(), Path(extraction) / "exefs" / "main"
@@ -427,30 +430,24 @@ class Prefetch:
 
     def _run(self):
         try:
-            _MANIFEST.pop(_base(), None)   # 这次出包现取一次云端清单（同 prepare 原来开头那样），后面 prepare 共用
-            cloud, snap, snap_get = sources(self.c)
+            tick = _Bytes(self) if self.progress else None
+            _MANIFEST[_base()] = cloud_manifest(tick)   # 这次出包现取一次云端清单（同 prepare 原来开头那样），后面 prepare 共用（manifest）
+            cloud = _MANIFEST[_base()]
+            snap, snap_get = _snapshot(self.c)
             bid = self._bid()
             keys = [f"g/{self.gid}", f"g/{self.gid}.pso"] + ([f"b/{bid}"] if bid else [])
-            total = sum(_download_size(self.c, k, cloud, snap) for k in keys)
-            tick = None
-            if total and self.progress:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location("_s2a_progress", Path(self.c.engine) / "tools" / "progress.py")
-                mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-                ticker = mod.Ticker(PREFETCH, total, path=self.progress)
-                def tick(n):
-                    if self.stopped():
-                        raise InterruptedError("出包已取消")  # 非玩家句
-                    ticker.step(n)
+            if tick:
+                tick.size(sum(_download_size(self.c, k, cloud, snap) for k in keys), last=True)
             for k in keys:
                 if self.stopped():
                     return
-                bundle_bytes(self.c, k, cloud, snap, snap_get, tick)
+                bundle_bytes(self.c, k, cloud, snap, snap_get, tick and tick.got)   # 包的字节数上面已按清单记进总数：这里只记收到的
         except Exception as e:   # 提前下载只是省时间：出错 prepare 照原样再查
             print(f"补丁：解包时提前下载没做完（{type(e).__name__}: {e}），接着照常查库", file=sys.stderr)
 
     def stop(self):
         self.halt.set()
+
 
     def wait(self, c, progress=None):
         """等后台下完：每 0.5 秒查一次取消；有进度文件就接着读（解包已结束，没人读它了），整体进度按下载字节照常走"""
@@ -466,6 +463,34 @@ class Prefetch:
                 c.stage_progress(progress, pos, final=True)
         finally:
             self.stop()
+
+
+class _Bytes:
+    """Prefetch 的字节计数（出包进度协议，tools/progress.py Ticker 写）。先按清单的 Content-Length 报（size），收清单时不报满：
+    清单收完、总数还要加上包的字节数，中途报一次「收满」整体进度会先冲上去。包的字节数记进总数（size(n, last=True)）之后才照常报到满"""
+    def __init__(self, pre):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_s2a_progress", Path(pre.c.engine) / "tools" / "progress.py")
+        self.mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.mod)
+        self.pre, self.total, self.done, self.last, self.ticker = pre, 0, 0, False, None
+
+    def size(self, n, last=False):
+        self.last = self.last or last
+        if n > 0 or (last and self.ticker):
+            self.total += max(n, 0)
+            self.ticker = self.mod.Ticker(PREFETCH, self.total, done=min(self.done, self.total), path=self.pre.progress)
+            if self.last:
+                self.ticker.update(self.done)
+
+    def __call__(self, n):
+        self.got(n)
+
+    def got(self, n):
+        if self.pre.stopped():
+            raise InterruptedError("出包已取消")  # 非玩家句
+        self.done += n
+        if self.ticker and (self.last or self.done < self.total):
+            self.ticker.update(self.done)
 
 
 def start_prefetch(c, game, extraction, env):

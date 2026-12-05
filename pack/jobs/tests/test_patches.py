@@ -324,13 +324,16 @@ class PatchesTests(unittest.TestCase):
         self.assertIsNone(getattr(c, "patch_prefetch", None))
 
     def test_prefetch_reports_bytes(self):
-        # 进度协议：「下载社区补丁（字节） 已收 / 总数」，总数 = 要下的三个包在下载站上的字节数，最后一行收满
+        # 进度协议：「下载社区补丁（字节） 已收 / 总数」。期望按下载站上的文件手算：先是清单 index.json 的字节数 m（0/m 起），
+        #   清单收完后总数加上要下的三个包的字节数 n、从 m 接着报（m/(m+n)），最后一行收满 (m+n)/(m+n)
         self.pso = b"R\t" + b"00" * 432 + b"\n"; self.publish()
+        m = (self.base / "index.json").stat().st_size
         n = sum((self.base / f).stat().st_size for f in (f"g/{GID}.json.gz", f"g/{GID}.pso.tsv.gz", "b/FF1D1C05670DB602.json.gz"))
         c = self.prefetch_ctx("pre"); prog = self.t / "progress.tsv"
         patches.start_prefetch(c, dict(id=GID), self.t, {"S2A_PROGRESS": str(prog)}).thread.join(10)
-        rows = [l.split("\t")[1:] for l in prog.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual((rows[0], rows[-1]), (["下载社区补丁（字节）", "0", str(n)], ["下载社区补丁（字节）", str(n), str(n)]))
+        rows = [l.split("\t")[2:] for l in prog.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(all(l.split("\t")[1] == "下载社区补丁（字节）" for l in prog.read_text(encoding="utf-8").splitlines()))
+        self.assertEqual((rows[0], rows[1], rows[-1]), (["0", str(m)], [str(m), str(m + n)], [str(m + n), str(m + n)]))
 
     def test_prefetch_waits_for_main_build_then_stops_on_request(self):
         # exefs/main 还没解出来：先取清单，等 main 出现（读出构建号）再一起下三个包；叫停后一个包都不下
