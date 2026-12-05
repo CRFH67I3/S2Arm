@@ -11292,15 +11292,31 @@
   "en": "This game's shader library couldn't be rebuilt this time: the game files needed to rebuild it are no longer in the library. The original is still there: click \"Rebuild\" to rebuild the whole package from it (takes a while)."
  },
  {
+  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
+  "en": "This game's shader library couldn't be rebuilt this time: the game files needed to rebuild it are no longer in the library. The original is still there: go to this game's page in the library, click \"Update this game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
+ },
+ {
   "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。点「重新添加原件…」选这款的原件，找回后再点「重新出包」从原件重新出整个包。",
   "en": "This game's shader library couldn't be rebuilt this time: neither the game files needed to rebuild it nor this game's original file are available. Click \"Re-add original…\" to pick this game's original; once it's found, click \"Rebuild\" to rebuild the whole package from it."
+ },
+ {
+  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+  "en": "This game's shader library couldn't be rebuilt this time: neither the game files needed to rebuild it nor this game's original file are available. Go to this game's page in the library, click \"Update this game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
  },
  {
   "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，点「重新出包」可以从原件重新出整个包（时间较长）。",
   "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough): the original is still there; click \"Rebuild\" to rebuild the whole package from it (takes a while)."
  },
  {
+  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
+  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough): the original is still there; go to this game's page in the library, click \"Update this game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
+ },
+ {
   "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。点「重新添加原件…」选这款的原件，找回后再点「重新出包」从原件重新出整个包。",
   "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough), but its original file is no longer available. Click \"Re-add original…\" to pick this game's original; once it's found, click \"Rebuild\" to rebuild the whole package from it."
+ },
+ {
+  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough), but its original file is no longer available. Go to this game's page in the library, click \"Update this game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
  }
 ]

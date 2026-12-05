@@ -298,6 +298,36 @@ import TestPixels
         XCTAssertEqual(calls(shown()), 0, "找回原件后：只剩建议句 + 按钮")
     }
 
+    // 导出 / 推送（作业层 refresh_local 不在游戏页）的黄字原句（pack/jobs/install.py *_ELSEWHERE，照抄）：导出页没有「重新出包」「重新添加原件…」按钮，
+    //   六种语言的显示都不许叫玩家点这两颗按钮，改指去游戏页点「更新这款」；各语言都有自己的译文（不落回英文 / 简中原句）
+    static let exportLines = [
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。"]
+
+    func testExportLinesNeverPointAtMissingButtons() {
+        func quoted(_ label: String, _ lang: String) -> String {
+            switch lang {
+            case "en": return "\"" + label + "\""
+            case "es": return "«" + label + "»"
+            case "fr": return "« " + label + " »"
+            default: return "「" + label + "」"
+            }
+        }
+        for line in Self.exportLines {
+            for lang in ["zh-Hans", "zh-Hant", "en", "ja", "es", "fr"] {
+                let shown = BackendText.translate(line, language: lang)
+                if lang != "zh-Hans" { XCTAssertNotEqual(shown, line, "\(lang) 缺译文：\(line)") }
+                if !["zh-Hans", "zh-Hant", "en"].contains(lang) { XCTAssertNotEqual(shown, BackendText.translate(line, language: "en"), "\(lang) 缺译文（落回英文）") }
+                for key in ["update.repackButton", "update.relink"] {
+                    XCTAssertFalse(shown.contains(quoted(BackendText.launcherText(key, language: lang), lang)), "\(lang)：导出页没有「\(key)」按钮，不许叫玩家点它：\(shown)")
+                }
+                XCTAssertTrue(shown.contains(quoted(BackendText.launcherText("update.hint.button", language: lang), lang)), "\(lang)：指去游戏页点「更新这款」：\(shown)")
+            }
+        }
+    }
+
     // ---- 导出确认页：设备行 ----
 
     private func phone(_ device: String, installed: Bool = true, by: PhoneOverview.InstalledBy? = nil, shellCurrent: Bool = true, online: String? = "usb",
