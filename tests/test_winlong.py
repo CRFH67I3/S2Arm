@@ -226,7 +226,7 @@ class LongPathTest(unittest.TestCase):
         with patch.dict(sys.modules, {"_winapi": types.SimpleNamespace(CreateJunction=create)}), \
              patch.object(sr, "entry_dir", side_effect=AssertionError("够短时不该去建入口目录")), \
              contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertIsNone(sr.enter(r"D:\s2a\scratch\f_rc3\job\library"))   # Windows 实机上的实际游戏库（32 字符）
+            self.assertIsNone(sr.enter(r"D:\Games\S2Arm\library\Android"))   # 常见的浅目录游戏库（31 字符）
         create.assert_not_called()
         self.assertIn("够短", err.getvalue())
 
