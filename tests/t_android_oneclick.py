@@ -409,7 +409,9 @@ class AndroidDeliveryTest(unittest.TestCase):
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(stage))
         self.assertFalse(any(name.startswith('shaders/') for name, _ in entries))
-        self.assertIn(('s2a_caps.tsv', str(root / 's2a_caps.tsv')), entries)
+        # 夹具是旧口径清单 widen=1：进包那份换成 stage 上一级的 0 副本（维护者 12-05 安卓只用社区宽屏补丁）
+        self.assertIn(('s2a_caps.tsv', str(self.base / 'first/s2a_caps.tsv')), entries)
+        self.assertIn('widen\t0\t', (self.base / 'first/s2a_caps.tsv').read_text())
         library = root / 'shaders/vulkan/direct'; library.mkdir(parents=True)
         (library / 'library.v1.json').write_text('fixture')
         third = self.base / 'third/modules'; third.mkdir(parents=True)
@@ -426,14 +428,14 @@ class AndroidDeliveryTest(unittest.TestCase):
             entries = producer.entries_from_root(str(root), str(fourth))
         self.assertEqual([name for name, _ in entries if name.startswith('shaders/')],
                          ['shaders/vulkan/direct', 'shaders/direct/b-0be3f28548fd-vk'])
-        for name in ('widen_enable.handheld.tsv', 'widen_full.handheld.tsv', 'widen_verified.tsv'):
-            self.assertEqual((stage / name).read_text(), (root / name).read_text())
+        for name in ('widen_enable.handheld.tsv', 'widen_full.handheld.tsv', 'widen_verified.tsv'):   # 宽屏表不进安卓包（维护者 12-05）
+            self.assertFalse((stage / name).exists(), name)
         second_stage = self.base / 'second/modules'; second_stage.mkdir(parents=True)
         with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '0'}):
             entries = producer.entries_from_root(str(root), str(second_stage))
         self.assertTrue(any(name.startswith('shaders/') for name, _ in entries))
-        self.assertTrue((second_stage / 'widen_enable.handheld.tsv').is_file())
+        self.assertFalse((second_stage / 'widen_enable.handheld.tsv').exists())
 
     def test_ios_entry_does_not_require_android_target_files(self):
         isolated = self.base / 'apple-engine' / 'pack'
