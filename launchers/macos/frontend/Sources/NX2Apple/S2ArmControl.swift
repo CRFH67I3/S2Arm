@@ -406,7 +406,9 @@ import S2ArmAppleAdapter
         func describe(_ s: JobSession) -> [String: Any] {
             let phase: String
             switch s.phase { case .running: phase = "running"; case .stopping: phase = "cancelling"; case .finished(let st): phase = st.rawValue }
-            return ["kind": s.kind.rawValue, "gameId": s.gameID ?? NSNull(), "name": s.name, "phase": phase, "stage": s.stage, "message": s.message, "taskId": s.taskID ?? NSNull()]
+            // overall：整单进度 0–1（作业层事件里最新的 overall，pack/jobs/overall.py；没有为 null），同 Windows ControlState，给测试 / 验收读
+            return ["kind": s.kind.rawValue, "gameId": s.gameID ?? NSNull(), "name": s.name, "phase": phase, "stage": s.stage, "message": s.message, "taskId": s.taskID ?? NSNull(),
+                    "overall": s.progress.overall.map { $0 as Any } ?? NSNull()]
         }
         let session: Any = m.session.map(describe) ?? NSNull()
         let phoneSession: Any = m.phoneSession.map(describe) ?? NSNull()   // 手机槽（装机等，可与出包同时跑）
