@@ -616,5 +616,57 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual((self.builds, r.get("reused")), (n + 1, None))
 
 
+
+class CatalogStatusTests(unittest.TestCase):
+    """游戏库目录的安卓状态（catalog_status，12-05）：没出过 → None；出过 → 两件套路径 + 出包版本 + update 原因码。
+    期望按约定手写：原因码只有 game / launcher / engine 三种；两件套被动过 / 删掉 / 记录没了 → None（当没出过）"""
+    SHARED = dict(packedBy=dict(packed_by_version="1.0", packed_by_build="abc"), engine="")
+    GID = ReuseTests.GID
+    setUp, tearDown, fake_build, job = ReuseTests.setUp, ReuseTests.tearDown, ReuseTests.fake_build, ReuseTests.job   # 借出包替身，不重跑 ReuseTests 的用例
+
+    def status(self, shared=SHARED):
+        c = types.SimpleNamespace(library=self.lib)
+        return android_export.catalog_status(c, self.game, shared)
+
+    def test_never_packed(self):
+        self.assertIsNone(self.status())
+
+    def test_packed_fields(self):
+        self.job(serial=None)
+        out = self.lib / "Android" / self.GID
+        got = self.status()
+        self.assertEqual({k: got[k] for k in ("s2arm", "img", "folder", "packedBy", "update")},
+                         dict(s2arm=str(out / "N.s2arm"), img=str(out / "N.img"), folder=str(out),
+                              packedBy=dict(packed_by_version="1.0", packed_by_build="abc"), update=[]))
+        self.assertEqual(got["at"], os.stat(out / "N.s2arm").st_mtime_ns // 1_000_000_000)
+
+    def test_update_reasons(self):
+        """每变一项只多出对应的原因码；回到一致后为空"""
+        self.job(serial=None)
+        out = self.lib / "Android" / self.GID
+        cases = [("不变", self.status(), [])]
+        cases.append(("出包版本变了", self.status(dict(self.SHARED, packedBy=dict(packed_by_version="1.1", packed_by_build="def"))), ["launcher"]))
+        cases.append(("预编引擎变了", self.status(dict(self.SHARED, engine="e" * 64)), ["engine"]))
+        cases.append(("共用身份取不到：不判 launcher / engine", self.status(None), []))
+        self.game["packages"][1]["version"] = 131072
+        cases.append(("更新版本变了", self.status(), ["game"]))
+        cases.append(("三项都变", self.status(dict(packedBy={}, engine="e")), ["game", "launcher", "engine"]))
+        self.game["packages"][1]["version"] = 65536
+        cases.append(("改回来", self.status(), []))
+        self.assertEqual([(n, got["update"]) for n, got, want in cases if got is None or got["update"] != want], [])
+        self.assertTrue((out / android_export.RECEIPT).is_file())
+
+    def test_gone_or_touched_is_none(self):
+        out = self.lib / "Android" / self.GID
+        cases = []
+        for name, act in (("动过 .img", lambda: os.utime(out / "N.img", ns=(1, 1))),
+                          ("删了 .s2arm", lambda: (out / "N.s2arm").unlink()),
+                          ("记录没了", lambda: (out / android_export.RECEIPT).unlink())):
+            self.job(serial=None)
+            ok_before = self.status() is not None
+            act()
+            cases.append((name, ok_before and self.status() is None))
+        self.assertEqual([n for n, ok in cases if not ok], [])
+
 if __name__ == "__main__":
     unittest.main()
