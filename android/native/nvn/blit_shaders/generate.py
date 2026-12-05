@@ -44,6 +44,7 @@ easl = ['// SPDX-License-Identifier: Apache-2.0',
 with tempfile.TemporaryDirectory(prefix='s2a-easu-shaders-') as directory:
     emit(directory, 'fullscreen.vert', 'vs', easl, 'k_easu_')
     emit(directory, 'easu.frag', 'fs', easl, 'k_easu_')
+    emit(directory, 'easu_fast.frag', 'fast_fs', easl, 'k_easu_')
 (here.parent/'nvn_vk_easu_spv.h').write_text('\n'.join(easl)+'\n')
 
 # DrawTexture built-in quad (#1452). Own header so the headers above stay byte-identical.
