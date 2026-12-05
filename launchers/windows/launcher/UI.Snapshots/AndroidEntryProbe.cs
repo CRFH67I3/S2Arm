@@ -283,8 +283,8 @@ static class AndroidEntryProbe
         foreach (var (shape, json) in new[] {
             ("旧作业层", """{"enabled":true,"devices":[{"serial":"R5CT00PROBE","state":"device","model":"Pixel Probe"}]}"""),
             ("新作业层", """{"enabled":true,"devices":[{"serial":"R5CT00PROBE","state":"device","model":"Pixel Probe","appInstalled":true,"appVersion":"0.7.2","games":[""" +
-              """{"gameId":"0100bbbb00000000","name":"Beta Probe Game","packedBy":"0.7.2","matchesLibrary":true},""" +
-              """{"gameId":"0100AAAA00000000","name":"Alpha Probe Game","packedBy":"0.7.1","matchesLibrary":false}]}]}""") })
+              """{"gameId":"0100bbbb00000000","name":"Beta Probe Game","packedBy":{"packed_by_version":"v0.7.2","packed_by_build":"abc1234"},"matchesLibrary":true},""" +
+              """{"gameId":"0100AAAA00000000","name":"Alpha Probe Game","packedBy":{"packed_by_version":"v0.7.1","packed_by_build":"def5678"},"matchesLibrary":false}]}]}""") })
             Case($"总控台·安卓手机上装了哪些游戏（{shape}）", w =>
             {
                 var (phones, installed) = EnvironmentWindow.ParseAndroidDevices(JsonDocument.Parse(json).RootElement);
@@ -303,8 +303,8 @@ static class AndroidEntryProbe
                 if (ids.Contains("console.android.installedUnknown")) problems.Add("回了 games 还写「暂时看不到」");
                 if (!Texts(w).Contains(T(w, "console.android.installedTitle"))) problems.Add("没有「这台安卓手机上的游戏」标题");
                 var beta = Row(ready.Id); var alpha = Row(fresh.Id);
-                if (beta != string.Join(" | ", "Beta Probe Game", T(w, "console.android.packedBy").Replace("{0}", "0.7.2"), T(w, "console.android.matches"))) problems.Add("一致那款：" + beta);
-                if (alpha != string.Join(" | ", "Alpha Probe Game", T(w, "console.android.packedBy").Replace("{0}", "0.7.1"), T(w, "console.android.differs"))) problems.Add("不一致那款：" + alpha);
+                if (beta != string.Join(" | ", "Beta Probe Game", T(w, "console.android.packedBy").Replace("{0}", "v0.7.2"), T(w, "console.android.matches"))) problems.Add("一致那款：" + beta);
+                if (alpha != string.Join(" | ", "Alpha Probe Game", T(w, "console.android.packedBy").Replace("{0}", "v0.7.1"), T(w, "console.android.differs"))) problems.Add("不一致那款：" + alpha);
                 if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
                 Shot(w, "console_android_only_installed");
             });

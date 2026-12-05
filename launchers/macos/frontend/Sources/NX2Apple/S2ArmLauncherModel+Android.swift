@@ -73,7 +73,9 @@ extension S2ArmLauncherModel {
         guard let list = row?["games"] as? [[String: Any]] else { return nil }
         return list.compactMap { g in
             guard let id = g["gameId"] as? String, !id.isEmpty else { return nil }
-            return AndroidInstalledGame(gameId: id.uppercased(), name: g["name"] as? String ?? "", packedBy: g["packedBy"] as? String ?? "",
+            // packedBy 是出包记录原样的 {packed_by_version, packed_by_build}（作业层 android_export，同 catalog android.packedBy），界面写版本字
+            let packedBy = (g["packedBy"] as? [String: Any])?["packed_by_version"] as? String ?? ""
+            return AndroidInstalledGame(gameId: id.uppercased(), name: g["name"] as? String ?? "", packedBy: packedBy,
                                         matchesLibrary: g["matchesLibrary"] as? Bool)
         }
     }

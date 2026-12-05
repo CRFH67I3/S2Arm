@@ -161,11 +161,11 @@ import XCTest
         XCTAssertTrue(model.consoleShown && model.consoleAndroidOnly, "总览回了空表（从没连过 iPhone）：同样整页给安卓")
         // 新作业层（androidDevices 带 games: true）的样子：每台 appInstalled / appVersion / games[{gameId, name, packedBy, matchesLibrary}]
         model.androidPhones = [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe", "appInstalled": true, "appVersion": "0.7.2",
-                                "games": [["gameId": "0100bbbb00000000", "name": "Beta Probe Game", "packedBy": "0.7.2", "matchesLibrary": true],
-                                          ["gameId": "0100AAAA00000000", "name": "Alpha Probe Game", "packedBy": "0.7.1", "matchesLibrary": false]]]]
+                                "games": [["gameId": "0100bbbb00000000", "name": "Beta Probe Game", "packedBy": ["packed_by_version": "v0.7.2", "packed_by_build": "abc1234"], "matchesLibrary": true],
+                                          ["gameId": "0100AAAA00000000", "name": "Alpha Probe Game", "packedBy": ["packed_by_version": "v0.7.1", "packed_by_build": "def5678"], "matchesLibrary": false]]]]
         XCTAssertEqual(S2ArmLauncherModel.androidInstalled(model.consoleAndroidPhone), [
-            .init(gameId: "0100BBBB00000000", name: "Beta Probe Game", packedBy: "0.7.2", matchesLibrary: true),
-            .init(gameId: "0100AAAA00000000", name: "Alpha Probe Game", packedBy: "0.7.1", matchesLibrary: false)], "作业层回了：照读（游戏号大写、名字、出包版本、一致与否）")
+            .init(gameId: "0100BBBB00000000", name: "Beta Probe Game", packedBy: "v0.7.2", matchesLibrary: true),
+            .init(gameId: "0100AAAA00000000", name: "Alpha Probe Game", packedBy: "v0.7.1", matchesLibrary: false)], "作业层回了：照读（游戏号大写、名字、出包版本、一致与否）")
         try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only_installed", width: 1280, height: 1000)
         model.androidEnabled = false; model.phoneOverview = nil
         XCTAssertFalse(model.consoleShown, "安卓出包关着、也没有 iPhone 总览：不出")
