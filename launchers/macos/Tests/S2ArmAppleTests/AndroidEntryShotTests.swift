@@ -127,6 +127,7 @@ final class AndroidShotRunner: JobProcessRunner {
     var games: [[String: Any]] = []
     var checks: [[String: Any]] = []   // preflight（环境检查）回的检查项
     var plans: [[String: Any]] = []    // 起过的出包编排作业（export）的计划，按起的顺序
+    var androidRequests: [[String: Any]] = []   // androidDevices 作业的请求（核带没带 games: true）
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void,
                onExit: @escaping (Int32) -> Void) throws -> JobProcessHandle {
@@ -139,7 +140,9 @@ final class AndroidShotRunner: JobProcessRunner {
         case "catalog": result = ["games": games, "keys": [:]]
         case "preflight": result = ["checks": checks]
         case "export": if let plan = request["plan"] as? [String: Any] { plans.append(plan) }
-        case "androidDevices": result = ["enabled": true, "devices": [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe"]]]
+        case "androidDevices":   // 旧作业层的样子：不认 games 开关、不回 games
+            androidRequests.append(request)
+            result = ["enabled": true, "devices": [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe"]]]
         default: break
         }
         let event: [String: Any] = ["schema": 1, "taskId": request["taskId"] as? String ?? "", "type": "result", "state": "succeeded", "result": result, "message": ""]

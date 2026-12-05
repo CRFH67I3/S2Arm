@@ -27,6 +27,22 @@ struct WelcomeView: View {
 
     private var language: String { loc.lang.sharedCode }
     private func w(_ id: String) -> String { BackendText.launcherText("welcome." + id, language: language) }
+
+    /// 长介绍句里的设备名窄窗时不拆到两行（同 Windows WelcomePage.KeepTogether，两端同一张词表）：词里的空格换成不断行空格，
+    ///   相邻两个非 ASCII 字之间插 U+2060（WORD JOINER，零宽、不画）——中日文本来逐字可断，「安卓手机」会断成「安卓 / 手机」
+    static let deviceTerms = ["iPhone / iPad", "安卓手机", "安卓手機", "Android スマホ", "Android phones", "Android phone",
+                              "téléphones Android", "téléphone Android", "teléfonos Android", "teléfono Android"]
+    static func keepTogether(_ text: String) -> String {
+        deviceTerms.reduce(text) { out, term in
+            var glued = ""
+            for c in term {
+                if c == " " { glued.append("\u{00A0}"); continue }
+                if let last = glued.last, last != "\u{00A0}", !last.isASCII, !c.isASCII { glued.append("\u{2060}") }
+                glued.append(c)
+            }
+            return out.replacingOccurrences(of: term, with: glued)
+        }
+    }
     private func check(_ id: String) -> ToolCheck? { model.checks.first { $0.id == id } }
 
     private var macReady: Bool { model.welcomeEnvironmentReady }   // 只差 Xcode / Metal 也往下走：它们只在出 iPhone / Mac 包时用（下面那两行写明）
@@ -150,7 +166,7 @@ struct WelcomeView: View {
             journey.padding(.bottom, 34)
             Text(w("title")).font(.manrope(44, .heavy)).tracking(-1.4)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(w("lead")).font(.manrope(16)).foregroundStyle(.secondary)
+            Text(Self.keepTogether(w("lead"))).font(.manrope(16)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
             Text(w("soon") + " · " + loc.t("library.localNote"))
                 .font(.manrope(13, .semibold)).foregroundStyle(LauncherPalette.cream.opacity(0.75))

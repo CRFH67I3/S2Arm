@@ -339,7 +339,7 @@ public sealed partial class EnvironmentWindow
             if (games.Length > 0) head.Children.Add(SGradeUpgradeEntry());
             body.Children.Add(head);
         }
-        if (catalog is not null && phoneOverview is not null) body.Children.Add(ConsoleRow());   // 首位固定「S2Arm」（0.6.0 开关后面），不算进游戏数
+        if (catalog is not null && ConsoleShown) body.Children.Add(ConsoleRow());   // 首位固定「S2Arm」（0.6.0 开关后面），不算进游戏数；有 iPhone 或安卓手机任一就出
         foreach (var game in games)
         {
             var line = new Grid { ColumnDefinitions = new ColumnDefinitions("72,*,Auto"), ColumnSpacing = 18 };
@@ -348,7 +348,7 @@ public sealed partial class EnvironmentWindow
             detail.Children.Add(Label(game.Name, 18));
             detail.Children.Add(Label(T("library.version") + " · " + game.Version));
             if (game.Missing.Count > 0)
-                detail.Children.Add(Label(T("library.requirements") + " · " + string.Join(" / ", game.Missing)));
+                detail.Children.Add(Label(T("library.requirements") + " · " + string.Join(" / ", game.Missing.Select(B))));   // 缺件原因是作业层原句：按界面语言翻（机读字段不动）
             // iPhone / Mac dual status line
             detail.Children.Add(GameStatusLine(game));
             detail.Children.Add(GameSizesLine(game.Sizes));   // 这款各部分大小（游戏库结构 v3「查」，StoragePage.cs）

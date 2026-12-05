@@ -286,6 +286,7 @@ struct AndroidPhoneRow: View {
     @ObservedObject var model: S2ArmLauncherModel
     let language: String
     let id: String
+    var games = false   // 刷新时连已装游戏一起要（只总控台）
     private func x(_ key: String) -> String { BackendText.launcherText("export." + key, language: language) }
 
     var body: some View {
@@ -304,7 +305,7 @@ struct AndroidPhoneRow: View {
                 LauncherDropdown(options: phones + [("", x("android.skip"))], selection: model.androidPhone ?? "", label: x("android.device")) { model.androidPhoneChoice = $0 }
                     .controllerID(id)
             }
-            Button(x("android.refresh")) { model.loadAndroidPhones() }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
+            Button(x("android.refresh")) { model.loadAndroidPhones(games: games) }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
         }
     }
 }
