@@ -60,7 +60,7 @@ class PackProgressTest(unittest.TestCase):
             (root / 'exefs' / 'main').write_bytes(b'm' * 40)
             (root / 'b.bin').write_bytes(b'y' * 23)
             with unittest.mock.patch.dict(os.environ, {'S2A_PROGRESS': str(progress)}):
-                steps = package.announce(package.load_img(), root)
+                steps = package.announce(root)
                 steps.step()
             self.assertEqual(lines(progress), [[package.REWRITE_STAGE, '0', '40'],
                                                [package.COPY_STAGE, '0', '163'], [package.IMG_STAGE, '0', '163'],

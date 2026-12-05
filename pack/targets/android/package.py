@@ -350,17 +350,26 @@ def tree_bytes(root):
     return sum(os.path.getsize(os.path.join(d, n)) for d, _, ns in os.walk(root, followlinks=True) for n in ns)
 
 
-def announce(img, root):
+def _ticker():
+    """tools/progress.py 的 Ticker：按本文件所在仓加载（不经 ROOT：单测把 ROOT 换成假仓时，进度预报照样能写，也不借 img 模块）"""
+    spec = importlib.util.spec_from_file_location('s2a_progress', Path(__file__).resolve().parents[3] / 'tools/progress.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Ticker
+
+
+def announce(root):
     """进本步就把这一步里会出现的计数各报一行 0：整单进度按本步各计数的平均算（pack/jobs/overall.py ③），
     后出现的计数没先占位时，前一个跑满、后一个才出现，平均值先到顶再掉下去，整体停住（12-05 第一次出安卓包「打安卓包」开头 6–15 秒不动）。
     → 步序计数（每做完一段 step）"""
     t0 = time.monotonic()
     est = max(tree_bytes(root), 1)
     print(f'进度预报：产物根 {est} 字节，估算用时 {time.monotonic() - t0:.2f} 秒')
-    img.Ticker(REWRITE_STAGE, max(tree_bytes(Path(root) / 'exefs'), 1))
-    img.Ticker(COPY_STAGE, est)
-    img.Ticker(IMG_STAGE, est)
-    return img.Ticker(STEP, PHASES, every=0)
+    Ticker = _ticker()
+    Ticker(REWRITE_STAGE, max(tree_bytes(Path(root) / 'exefs'), 1))
+    Ticker(COPY_STAGE, est)
+    Ticker(IMG_STAGE, est)
+    return Ticker(STEP, PHASES, every=0)
 
 
 def load_img():
@@ -508,8 +517,7 @@ def package(root, out, engine=None):
                 tool = build_source / 'android/tools'
             stage = Path(output_tmp)
             pack = stage / 'pack'
-            img = load_img()
-            steps = announce(img, root)
+            steps = announce(root)
             # 一遍出包（12-05）：make_pack 只跑一遍（改写一遍、原始资源拷一遍、摘要算一遍），describe 从这份包算描述符
             #   （刚出好的包不再整读重算摘要），再由 make_pack --attach-graphics 挂上。描述符在 shaders/ 下、不进 gameContentRoot，
             #   与原先「带 --direct-graphics 再整包出一遍」逐字节相同（android/tests/direct_pack_test.py 一遍 / 两遍对拍）。
@@ -575,7 +583,7 @@ def package(root, out, engine=None):
                       '本包不含离线着色器，设备首遇按现行口径现编。')
             # 游戏原始资源进 game.img（IMG v1，与 iOS 同一实现、同一字节布局）；派生件照旧按文件留在 pack/，index.tsv 按手机版本目录重写
             steps.step()
-            image_pack(img, root, pack, modules)
+            image_pack(load_img(), root, pack, modules)
             steps.step()
             old = out / f'.{DELIVERY}.old'
             shutil.rmtree(old, ignore_errors=True)
