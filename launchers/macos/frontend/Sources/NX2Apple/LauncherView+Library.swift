@@ -433,9 +433,9 @@ struct HeroAndroidUpdateButton: View {
         let state = model.androidUpdateButton(game)
         let android = txt("batch.android")
         if case .update = state {
-            Button { model.updateAndroid(game) } label: { Label(txt("update.hint.button") + " · " + android, systemImage: "arrow.triangle.2.circlepath").lineLimit(1).fixedSize() }
+            Button { Task { await model.updateAndroid(game) } } label: { Label(txt("update.hint.button") + " · " + android, systemImage: "arrow.triangle.2.circlepath").lineLimit(1).fixedSize() }
                 .controllerButtonStyle(ConsolePlayButtonStyle())
-                .disabled(model.mainHolds(game.id) || model.phoneHolds(game.id) || model.exportQueue.contains { $0.game.id == game.id })
+                .disabled(model.mainHolds(game.id) || model.phoneHolds(game.id) || model.exportQueue.contains { $0.game.id == game.id } || model.androidUpdating.contains(game.id))
                 .controllerID("hero.androidUpdate").accessibilityIdentifier("hero.androidUpdate")
         } else if state == .upToDate {
             Button {} label: { Label(txt("update.hint.upToDate") + " · " + android, systemImage: "checkmark.circle").lineLimit(1).fixedSize() }

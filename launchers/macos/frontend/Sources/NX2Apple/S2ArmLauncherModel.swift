@@ -1381,6 +1381,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 安卓（开关后，S2ArmLauncherModel+Android.swift）：androidDevices 作业回报的开关与已连接手机、玩家选的那台（nil = 只连一台就用它）
     @Published var androidEnabled = true   // 同后端缺省开；只有 androidDevices 明说关才关（S2ArmLauncherModel+Android）
     @Published var androidPhones: [[String: Any]] = []
+    @Published var androidUpdating: Set<String> = []   // 点了安卓「更新这款」、正在现读手机列表的款（按钮置灰，防连点出两单）
     /// 本机已经有 adb 了没有（不下载，S2ArmLauncherModel.localADB）：启动时、点进总控台现查时只在有 adb 时顺带问安卓手机。单测换成固定值
     var adbPresent: () -> Bool = { S2ArmLauncherModel.localADB() }
     @Published var androidPhoneChoice: String?

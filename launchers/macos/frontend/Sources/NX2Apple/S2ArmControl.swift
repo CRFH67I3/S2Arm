@@ -96,10 +96,10 @@ import S2ArmAppleAdapter
             guard case .update = model.androidUpdateButton(g) else {
                 return .bad(model.androidUpdateButton(g) == .upToDate ? "这款的安卓包无需更新" : "这款没出过安卓包（或安卓出包关着）", code: 409)
             }
-            if model.mainHolds(g.id) || model.phoneHolds(g.id) || model.exportQueue.contains(where: { $0.game.id == g.id }) {
+            if model.mainHolds(g.id) || model.phoneHolds(g.id) || model.exportQueue.contains(where: { $0.game.id == g.id }) || model.androidUpdating.contains(g.id) {
                 return .bad("这款有作业在跑或在排队：等它结束再来", code: 409)
             }
-            model.updateAndroid(g); return .ok(["serial": model.androidPhone ?? ""])
+            return .ok(["serial": await model.updateAndroid(g) ?? ""])   // 同按钮：现读手机列表后定推不推，回推给哪台（空 = 没连手机，只出包）
         case ("POST", "/selfsign"):   // 同导出确认页都不勾设备（签名按设置里的）：能直接导出的直接导出，没出过 / 旧格式的先出 iPhone 包再导出
             guard let g = game() else { return .bad("没有这个 gameId") }
             if let b = g.iphoneExportable ? phoneBusy() : busy() { return b }
