@@ -39,6 +39,9 @@ PACK = "pack/orch/oneclick_win.py:env_items"   # 出包件自检的唯一来源�
 PACK_OWN = {"python", "metal"}
 # 只有签名装机才用：不是导入和出包的前提，缺了或认不出都只提示，装机时真失败再说具体原因
 SIGNING_ONLY = {"impactor", "anisette", "apple_driver", "apple_usb"}
+# 只有 iPhone / iPad 包才用、且缺了也照出（Metal 只预编着色器库：缺了 oneclick_win 黄字提示、不带库照出，首次进画面现编）：
+#   不是导入、出安卓包的前提，缺了只提示「出 iPhone / iPad 包时需要」，不挡欢迎页第一步（不许堵门）
+IPA_ONLY = {"metal"}
 METAL_NAME = "Metal 编译器（出 iPhone / iPad 包用）"   # 检查项名（玩家看得到）：Metal 只是 iPhone / iPad 包的着色器预编工具
 OFFICIAL = {"metal": "https://developer.apple.com/download/all/?q=metal%20developer%20tools%20for%20windows",   # 苹果下载区里直接搜好 Metal Developer Tools for Windows（要登录 Apple 账号，免费的就行）。原先指 /metal/tools/ 总介绍页：英文、首屏是 Mac 上的 Xcode，Windows 下载藏在页面中段（11-11 新用户首装实测）
             "apple_driver": "https://apps.microsoft.com/detail/9np83lwlpz9k",    # 微软商店 Apple Devices
@@ -925,8 +928,9 @@ def check(request, *, probe=None):
     for c in checks:
         signing = c["id"] in SIGNING_ONLY
         c["requiredFor"] = ["install"] if signing else ["prepare", "ipa"]
-        # 只有「确实缺 / 确实不符」才挡；认不出（unverified / error）和探测失败只提示
-        c["blocking"] = not signing and c["status"] in ("missing", "mismatch") and not c.pop("probeUnknown", False)
+        # 只有「确实缺 / 确实不符」才挡；认不出（unverified / error）和探测失败只提示；只有 iPhone / iPad 包才用的件只提示
+        c["blocking"] = (not signing and c["id"] not in IPA_ONLY and c["status"] in ("missing", "mismatch")
+                         and not c.pop("probeUnknown", False))
     return {"schema": 1, "ready": bool(checks) and not any(c["blocking"] for c in checks), "checks": checks}
 
 

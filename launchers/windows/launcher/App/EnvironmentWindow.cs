@@ -87,7 +87,7 @@ public sealed partial class EnvironmentWindow : Window
         //   原先只在还没查过时查，玩家装好切回来还显示没装，要自己点「重新检查」或重开（11-11 新用户首装实测）。5 秒内不重复查
         Activated += (_, _) =>
         {
-            if (busy || (report is not null && report.Ready) || DateTime.UtcNow - lastAutoCheck < TimeSpan.FromSeconds(5)) return;
+            if (busy || (report is not null && report.Ready && MetalHint is null) || DateTime.UtcNow - lastAutoCheck < TimeSpan.FromSeconds(5)) return;
             lastAutoCheck = DateTime.UtcNow; _ = CheckAsync();
         };
         DockPanel.SetDock(pageTop, Dock.Top); DockPanel.SetDock(pageBottom, Dock.Bottom);

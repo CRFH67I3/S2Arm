@@ -132,6 +132,12 @@ def main():
                        "--confirm-probe", str(Path(temporary) / "out"), "--data-root=" + str(Path(temporary) / "data")], env)
             if "✓ 推游戏遇到旧 App 的确认页" not in out.stdout:
                 raise RuntimeError("confirm probe did not report success")
+        # 欢迎页缺 Metal 不堵门：第 1 步打勾、Metal 只提示，放密钥 / 下一步照出（UI.Snapshots/WelcomeMetalProbe.cs）
+        with tempfile.TemporaryDirectory(prefix="s2arm-welcome-metal-probe-") as temporary:
+            out = run([dotnet, "run", "--project", str(probe), "--no-build", "--configuration", "Release", "--",
+                       "--welcome-metal-probe", str(Path(temporary) / "out"), "--data-root=" + str(Path(temporary) / "data")], env)
+            if "✓ 欢迎页缺 Metal 不堵门" not in out.stdout:
+                raise RuntimeError("welcome metal probe did not report success")
         if args.negative_controls:
             with tempfile.TemporaryDirectory(prefix="s2arm-ui-negative-") as temporary:
                 target = Path(temporary).resolve()
