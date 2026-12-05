@@ -8,7 +8,6 @@ from pathlib import Path
 import platform
 import shutil
 import sys
-import tempfile
 
 from pack.contracts.validate import ContractError, validate
 
@@ -22,17 +21,6 @@ def check_request(request):
     system, arch = platform.system(), platform.machine()
     if (system, arch) not in {('Darwin', 'arm64'), ('Linux', 'x86_64'), ('Linux', 'aarch64'), ('Windows', 'AMD64')}:
         raise ContractError('Android 宿主目标需要 Apple Silicon Mac、Linux x64/arm64 或 64 位 Windows。')
-
-
-def selected_sources(c, packages, stage):
-    """出包输入：游戏库里这款选中的原件（library.source_path：导入时记的绝对路径，原地只读）。不复制、不重算整份哈希——
-    库里的包身份按 NCA content ID 算（library.source_identity，11-09 起），不是整文件 SHA-256；原件在不在由 require_game 核。
-    同 iPhone 出包：macOS / Linux 在 stage 里按身份软链（library.stage_sources），返回 [stage]；Windows 建软链要权限，直接返回原件路径（oneclick_win 收多个原件）。"""
-    from library import source_path, stage_sources
-    if os.name == 'nt':
-        return list(dict.fromkeys(str(source_path(c, p)) for p in packages))
-    stage_sources(c, packages, stage)
-    return [str(stage)]
 
 
 HOST_ABI = 'android-arm64'   # s2arm.json / catalogue.json 的 host_abi：手机上的通用 App 只认这个值（拿了 iPhone 的 .s2arm 报 abi_mismatch）
@@ -101,14 +89,20 @@ def build(c, extra_env=None):
             raise Failure('没有共享字体：指定含 .bfttf 文件的字体目录，或先安装 pack/fonts/requirements.txt 并运行 python3 pack/fonts/make_open_fonts.py <目录> 生成开源替代字体。')
         out = contained(c.library, c.library / 'Android' / gid)
         out.mkdir(parents=True, exist_ok=True)
-        stage = Path(tempfile.mkdtemp(prefix='android-src-', dir=c.private))
         events = c.private / 'logs' / (c.task + '-android.events.jsonl')
         events.parent.mkdir(parents=True, exist_ok=True)
         events.write_text('')
         try:
-            sources = selected_sources(c, selected_packages(game), stage)
-            c.begin('安卓出包')
             env = c.env()
+            # 同 iPhone 出包（pack/jobs/ipa.py）：各平台共用解包（游戏库/cache/<程序号>/extract，校验快照对得上就复用），一键出包从这里往下（--from-extract）；
+            #   解包后按真构建号查社区补丁 / 金手指（patches.prepare，按出包页「S 级优化」勾选；手机包过滤口径同 iOS），结果经环境交改写阶段（android/tools/make_pack.py）
+            from build import ensure_extract
+            import patches
+            logs = c.private / 'logs' / c.task
+            logs.mkdir(parents=True, exist_ok=True)
+            extraction = ensure_extract(c, game, selected_packages(game), env, logs)
+            patches.prepare(c, game, extraction, env, target='android')
+            c.begin('安卓出包')
             if exe:
                 for name in tuple(env):
                     if name.startswith('DOTNET_ROOT_'):
@@ -122,11 +116,11 @@ def build(c, extra_env=None):
             log = c.private / 'logs' / (c.task + '-android.log')
             if os.name == 'nt':   # Windows：同 iPhone 的 win_oneclick，原生 Python 编排（pack/orch/oneclick_win.py --target android），从引擎根按包起
                 env.update(S2A_FONTS=str(fonts), S2A_KEYS=str(c.keys))
-                c.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', *sources, '--target', 'android', '--out', out,
-                       '--title-id', gid, '--events', events], log, env=env, cwd=c.engine)
+                c.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--from-extract', extraction, '--target', 'android', '--out', out,
+                       '--events', events], log, env=env, cwd=c.engine)
             else:
-                c.run(['bash', c.engine / 'pack/oneclick/oneclick.sh', *sources, '--target', 'android', '--keys', c.keys, '--fonts', fonts,
-                       '--out', out, '--title-id', gid, '--events', events], log, env=env)
+                c.run(['bash', c.engine / 'pack/oneclick/oneclick.sh', '--from-extract', extraction, '--target', 'android', '--keys', c.keys, '--fonts', fonts,
+                       '--out', out, '--events', events], log, env=env)
             result = oneclick_result(events) or {}
             if not result.get('ok'):
                 raise Failure('安卓出包没有报告本轮交付物。')
@@ -140,5 +134,3 @@ def build(c, extra_env=None):
                         outputBytes=s2arm.stat().st_size + img.stat().st_size)
         except (OSError, KeyError, ValueError, ContractError) as error:
             raise Failure('安卓交付物校验失败，请查看任务日志。', code='artifact_invalid') from error
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)

@@ -397,7 +397,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         for name, body in (('widen_enable.handheld.tsv', 'fixture table'), ('widen_full.handheld.tsv', 'fixture table'), ('widen_verified.tsv', verified)):
             (root / name).write_text(body)
         stage = self.base / 'first/modules'; stage.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(stage))
         self.assertFalse(any(name.startswith('shaders/') for name, _ in entries))
@@ -405,7 +405,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         library = root / 'shaders/vulkan/direct'; library.mkdir(parents=True)
         (library / 'library.v1.json').write_text('fixture')
         third = self.base / 'third/modules'; third.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(third))
         self.assertEqual([name for name, _ in entries if name.startswith('shaders/')], ['shaders/vulkan/direct'])
@@ -413,7 +413,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         for lib in ('b-0be3f28548fd-vk', 'b-0be3f28548fd'):
             (root / 'shaders/direct' / lib).mkdir(parents=True); (root / 'shaders/direct' / lib / 'lib.idx').write_text('fixture')
         fourth = self.base / 'fourth/modules'; fourth.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '1'}):
             entries = producer.entries_from_root(str(root), str(fourth))
         self.assertEqual([name for name, _ in entries if name.startswith('shaders/')],
@@ -421,32 +421,11 @@ class AndroidDeliveryTest(unittest.TestCase):
         for name in ('widen_enable.handheld.tsv', 'widen_full.handheld.tsv', 'widen_verified.tsv'):
             self.assertEqual((stage / name).read_text(), (root / name).read_text())
         second_stage = self.base / 'second/modules'; second_stage.mkdir(parents=True)
-        with patch.object(producer, 'rewrite'), patch.object(producer, 'stage_address_requirements', return_value='need'), \
+        with patch.object(producer, 'rewrite', return_value=None), patch.object(producer, 'stage_address_requirements', return_value='need'), \
              patch.dict(os.environ, {'S2A_ANDROID_SKIP_APPLE_ARTIFACTS': '0'}):
             entries = producer.entries_from_root(str(root), str(second_stage))
         self.assertTrue(any(name.startswith('shaders/') for name, _ in entries))
         self.assertTrue((second_stage / 'widen_enable.handheld.tsv').is_file())
-
-    def test_selected_library_files_are_linked_not_copied(self):
-        from types import SimpleNamespace
-        sys.path.insert(0, str(ROOT / 'pack/jobs'))
-        from core import Failure
-        from pack.targets.android.adapter import selected_sources
-        library = self.base / 'library'; library.mkdir()
-        legacy = library / 'game.nsp'; legacy.write_bytes(b'fixture source')   # 0.1.0-beta.3 及以前：复制进游戏库、记相对路径
-        outside = self.base / 'originals'; outside.mkdir()
-        original = outside / 'base.xci'; original.write_bytes(b'outside source')   # 现行：导入时记原件绝对路径，原件原地只读（可在库外）
-        stage = self.base / 'input'
-        context = SimpleNamespace(library=library, check=lambda: None, progress=lambda *_: None)
-        packages = [dict(path='game.nsp', sha256='a' * 64), dict(path=str(original), sha256='b' * 64),
-                    dict(path=str(original), sha256='b' * 64)]   # 整合版一个 xci 列两次：只进一份
-        self.assertEqual(selected_sources(context, packages, stage), [str(stage)])
-        linked = sorted(p.name for p in stage.iterdir())
-        self.assertEqual(linked, ['a' * 64 + '.nsp', 'b' * 64 + '.xci'])
-        self.assertEqual((stage / ('b' * 64 + '.xci')).read_bytes(), b'outside source')   # 软链到原件，不复制
-        self.assertTrue((stage / ('b' * 64 + '.xci')).is_symlink())
-        with self.assertRaises(Failure):   # 相对路径越出游戏库照旧拒绝（library.source_path → contained）
-            selected_sources(context, [dict(path='../escape.nsp', sha256='c' * 64)], self.base / 'input2')
 
     def test_ios_entry_does_not_require_android_target_files(self):
         isolated = self.base / 'apple-engine' / 'pack'
