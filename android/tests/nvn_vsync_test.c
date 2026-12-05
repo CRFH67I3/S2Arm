@@ -142,8 +142,20 @@ static void *fire_plan(void *arg) {
     for (; p->slots || p->frac; p++) { t_sleep_ms(6); if (p->slots) fire_slots(p->slots); else fire_frac(p->frac); }
     return NULL;
 }
+// 计划线程不分离：下一个计划开始前等上一个发完、且节拍线程把最后一拍消费掉。wait_tick 按「上次等待返回时的槽位」起算
+//   （按帧节奏，见 nvn_vsync_android.c），上一个用例没发完的拍若落进下一个用例的等待，会被算成前进——12-05 实测空载 30 次红 9–14 次
+//   （第 4 节 120Hz：4a 的第二拍晚到，4b 本该超时却放行）
+static pthread_t g_plan_th; static int g_plan_live;
+static void plan_join(void) {
+    if (g_plan_live) { pthread_join(g_plan_th, NULL); g_plan_live = 0; }
+    for (int i = 0; i < 1000; i++) {
+        pthread_mutex_lock(&fk.mu); int pending = fk.pending; pthread_mutex_unlock(&fk.mu);
+        if (!pending) break;
+        t_sleep_ms(1);
+    }
+}
 #define PLAN(...) do { static const struct planstep p[] = { __VA_ARGS__, {0, 0} }; \
-    pthread_t th; pthread_create(&th, NULL, fire_plan, (void *)p); pthread_detach(th); } while (0)
+    plan_join(); pthread_create(&g_plan_th, NULL, fire_plan, (void *)p); g_plan_live = 1; } while (0)
 
 // 用户回调侧（契约层验证）：记拍数、tick_n、target_at
 static struct { _Atomic uint64_t n; _Atomic int64_t last_n; _Atomic int calls; _Atomic double last_at; } usr;
