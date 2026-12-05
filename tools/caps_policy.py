@@ -86,7 +86,8 @@ def sources(root, cpatch=None):
     # 第三层不靠逐款表、每款都有（10-29 画面线：八方2 / 0100152000022000 第二层 0 个点也满屏、多档过），逐款表只是增强
     w = ['第三层通用满屏'] + [n for n in sorted(fs) if n.startswith('widen_enable.') and n.endswith('.tsv')] + (['widen_verified.tsv'] if has('widen_verified.tsv') else []) \
         + [n for n in sorted(fs) if n.startswith('widen_full.') and n.endswith('.tsv')]
-    if any(r.get('编号', '').startswith('widescreen:') for r in cp): w.append('社区宽屏补丁')
+    # 自适应满屏族（wsauto:<族>:w / :n，pack/cpatch.py 由社区宽屏补丁合成）同样是社区宽屏补丁：原先只认 widescreen:，有 wsauto 的款清单写成「没有社区满屏补丁」（12-05）
+    if any(r.get('编号', '').startswith(('widescreen:', 'wsauto:')) for r in cp): w.append('社区宽屏补丁')
     if any(n.endswith('.widen.tsv') and nonempty(n) for n in fs): w.append('通用宽屏改写')
     f = (['fps.tsv'] if has('fps.tsv') else []) + (['社区帧率补丁'] if any(r.get('编号', '').startswith('fps:') for r in cp) else [])
     if not f and engine_l1(root): f.append('引擎通用第一层（Unity / UE4 放开交换间隔）')

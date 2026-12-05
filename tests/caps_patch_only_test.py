@@ -77,6 +77,11 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(vr, 'widen_verified.tsv'), 'w').write('0100000000000000\t' + '0' * 32 + '\tx\tandroid\n')
     g = cp.decide(REPO, wsr, target='android')['widen']; ck(f'⑥a 安卓 + 社区宽屏补丁 → {HAS}（{g}）', g == HAS)
     g = cp.decide(REPO, nor, target='android')['widen']; ck(f'⑥b 安卓 + 没有补丁 → {NONE}（{g}）', g == NONE)
+    wa = root(os.path.join(d, 'a_wsauto'))   # 只有自适应满屏族（wsauto:<族>:w / :n）：同样是社区宽屏补丁（12-05：原先只认 widescreen:，清单写成「没有」）
+    with open(os.path.join(wa, 'cpatch.tsv'), 'a') as f:
+        f.write('wsauto:cccc:w\tmain\t1\twidescreen\tx\t\to\t\t1\t\t2.3333\nwsauto:cccc:n\tmain\t1\twidescreen\tx\t\to\t\t1\t\t2.3333\n')
+    g = cp.decide(REPO, wa, target='android')['widen']; ck(f'⑥b2 安卓 + 只有 wsauto 族 → {HAS}（{g}）', g == HAS)
+    g = cp.decide(REPO, wa, target='apple')['widen']; ck(f'⑥b2 对照：apple 只有 wsauto 族 → 0、原因「有社区满屏补丁」（{g}）', g[0] == 0 and g[1].startswith('我方通用满屏关：有社区满屏补丁'))
     g = cp.decide(REPO, vr, target='android')['widen']; ck(f'⑥c 安卓 + widen_verified.tsv（安卓行）+ 我方宽屏表 → 仍 0（{g}）', g == NONE)
     g = cp.decide(REPO, vr, target='apple')['widen']; ck(f'⑥c 对照：apple 同一根 → 1（已验证名单，{g}）', g[0] == 1 and '已验证名单' in g[1])
     os.environ['S2A_CAPS_OWN'] = '1'
