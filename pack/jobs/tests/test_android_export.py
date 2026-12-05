@@ -668,5 +668,65 @@ class CatalogStatusTests(unittest.TestCase):
             cases.append((name, ok_before and self.status() is None))
         self.assertEqual([n for n, ok in cases if not ok], [])
 
+
+class PhoneGamesTests(unittest.TestCase):
+    """手机总控台（12-05）：phone_games 读手机上 媒体目录/games/<程序号>/game.img 的 IMG 头比资源包号。期望按约定手写"""
+    A, B, C = "0100000000000A00", "0100000000000B00", "0100000000000C00"
+
+    @staticmethod
+    def head(gid, pid):   # pack/img.py HDR：<8sII16s64s5Q
+        return struct.pack("<8sII16s64s5Q", b"S2AIMG01", 1, 0, gid.encode(), pid.encode(), 0, 0, 0, 0, 0)
+
+    def adb(self, installed=True, blocks=None, version="0.7.1"):
+        def fake(adb, serial, *args, timeout=600):
+            cmd = " ".join(map(str, args))
+            if "pm path" in cmd:
+                return (0, "package:/data/app/base.apk\n") if installed else (1, "")
+            if "dumpsys package" in cmd:
+                return 0, f"    versionCode=7001 minSdk=34\n    versionName={version}\n"
+            if "game.img" in cmd:
+                out = ""
+                for name, data in blocks or []:
+                    out += f"== /sdcard/Android/media/org.s2arm.android/games/{name}/\n"
+                    out += "".join(f" {b:02x}" + ("\n" if i % 16 == 15 else "") for i, b in enumerate(data)) + "\n"
+                return 0, out
+            raise AssertionError(cmd)
+        return fake
+
+    def test_not_installed(self):
+        with mock.patch.object(android_export, "_adb", side_effect=self.adb(installed=False)):
+            self.assertEqual(android_export.phone_games("adb", "S", {}), dict(appInstalled=False, appVersion=None, games=[]))
+
+    def test_games_against_library(self):
+        library = {self.A: dict(name="甲", packId="p" * 64, packedBy=dict(packed_by_version="0.7.1")),
+                   self.B: dict(name="乙", packId="q" * 64, packedBy=dict(packed_by_version="0.7.0")),
+                   self.C: dict(name="丙", packId=None, packedBy=None)}
+        blocks = [(self.A.lower(), self.head(self.A, "p" * 64)), (self.B, self.head(self.B, "x" * 64)),
+                  (self.C, self.head(self.C, "y" * 64)), ("notagame", self.head(self.A, "p" * 64)),
+                  ("0100000000000D00", b"not an image" * 20), ("*", b"")]
+        with mock.patch.object(android_export, "_adb", side_effect=self.adb(blocks=blocks)):
+            got = android_export.phone_games("adb", "S", library)
+        self.assertEqual(got, dict(appInstalled=True, appVersion="0.7.1", games=[
+            dict(gameId=self.A, name="甲", packId="p" * 64, matchesLibrary=True, packedBy=dict(packed_by_version="0.7.1")),
+            dict(gameId=self.B, name="乙", packId="x" * 64, matchesLibrary=False, packedBy=None),
+            dict(gameId=self.C, name="丙", packId="y" * 64, matchesLibrary=None, packedBy=None)]))
+
+    def test_img_pack_id(self):
+        self.assertEqual(android_export.img_pack_id(self.head(self.A, "abc")), "abc")
+        self.assertIsNone(android_export.img_pack_id(b"S2AIMG01" + b"\0" * 10))
+        self.assertIsNone(android_export.img_pack_id(b"NOTIMG01" + b"\0" * 200))
+
+    def test_devices_job_games_only_when_asked(self):
+        c = types.SimpleNamespace(r=dict(games=True), catalog=lambda: {"games": []})
+        devs = [dict(serial="S1", state="device", model="m"), dict(serial="S2", state="unauthorized", model="n")]
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                mock.patch.object(android_export, "list_devices", side_effect=lambda _: [dict(d) for d in devs]), \
+                mock.patch.object(android_export, "phone_games", return_value=dict(appInstalled=True, appVersion="v", games=[])) as pg:
+            got = android_export.devices_job(c)
+            pg.assert_called_once_with("adb", "S1", {})   # 没连好的手机不去读
+            self.assertEqual(got["devices"][0]["appInstalled"], True); self.assertNotIn("games", got["devices"][1])
+            c.r = {}
+            self.assertEqual(android_export.devices_job(c)["devices"], devs)   # 不带 games：形状不变
+
 if __name__ == "__main__":
     unittest.main()
