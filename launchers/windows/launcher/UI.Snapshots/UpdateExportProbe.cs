@@ -273,8 +273,10 @@ static class UpdateExportProbe
                 w.GetType().GetMethod("AcceptUpdateReport", F)!.Invoke(w, [stale, UpdateReport("repack", "要整款重新出包")]); Settle(w);
                 Check(fails, "更新回了 repack：不自动排整款重出、不跳出包页", !fake.Created(stale.Id, "iphone") && repackFlag[stale.Id]
                     && (string?)Get(w, "page") != "batch");
-                Check(fails, "更新回了 repack：按钮下给建议 +「重新出包」", ButtonShown()
-                    && Texts(w).Contains("建议重新出包：这次的提速要从原件重新出整个包才能拿到。时间较长，不点也能照旧玩现在这份。"));
+                Check(fails, "更新回了 repack（没说原因）：按钮下给通用建议句 +「重新出包」，那条黄字不重复列", ButtonShown()
+                    && Texts(w).Contains("建议重新出包：这款要从原件重新出整个包才能更新完。时间较长。")
+                    && !Texts(w).Any(t => t.Contains("要整款重新出包")));
+                Check(fails, "更新回了 repack、原因清空：按钮不出灰色「无需更新」", Buttons(w).Any(b => Id(b) == "library.hero.update" && Text(b) == "更新这款") && !Buttons(w).Any(b => Text(b) == "无需更新"));
                 Check(fails, "点「重新出包」：这款排进整款重出（只出 iPhone、不装设备、不连手机）",
                     ClickRepack() && !batchAfter && (bool)Get(w, "batchInstallAfter")! == false && !Jobs(w, "Phone"));
                 Check(fails, "点「重新出包」：排进出包页且清单只有这一款", (string?)Get(w, "page") == "batch"
@@ -294,8 +296,8 @@ static class UpdateExportProbe
             hintMap[stale.Id] = ["shader"]; repackFlag.Remove(stale.Id);
             Check(fails, "repackNote：只缺着色器链、上次没回 repack → 不显示", !NoteShown() && !Ids(w).Contains("update.repackButton"));
             hintMap[stale.Id] = ["hostAbi", "shader"];
-            Check(fails, "repackNote：原因含 hostAbi → 显示建议 +「重新出包」", ButtonShown()
-                && Texts(w).Contains("建议重新出包：这次的提速要从原件重新出整个包才能拿到。时间较长，不点也能照旧玩现在这份。"));
+            Check(fails, "repackNote：原因含 hostAbi → 显示运行环境约定那句 +「重新出包」", ButtonShown()
+                && Texts(w).Contains("建议重新出包：运行环境的约定变了，只换着色器库不够，要从原件重新出整个包。时间较长。"));
             hintMap.Remove(stale.Id); repackFlag[stale.Id] = true;
             Check(fails, "repackNote：上次更新回了 repack → 原因清空后照样显示", ButtonShown());
             Save(w, Path.Combine(outDir, "hero_6_repack_note.png"));

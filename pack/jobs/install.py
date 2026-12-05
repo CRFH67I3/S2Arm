@@ -3665,12 +3665,13 @@ def refresh_local(c, gid):
     import host_update, sgrade_bf
     from rewrite_refresh import refresh_ios
     # 要整款重出时：原件在 → facts.action = repack（前端接着从原件整款重出）；原件不在 → relinkSource（先找回原件，找回后前端同样接着重出）。
+    #   facts.why 说为什么要重出：hostAbi = 运行环境的约定变了；shaderSource = 着色器库要重编、游戏库里的原料不在（前端按它出那一句建议）。
     #   一次作业只给一条要重出的黄字（约定号变了与着色器链没原料同时出现时，重出一次两样都解决）
     repack = (layout.program_info(c, gid) or {}).get("hostAbi", 1) != host_update.HOST_ABI
     if repack:   # 约定号变了：换库 / 刷程序消不掉这条原因
         have = sources_present(c, gid)
         c.diagnostic(UPDATE_NEEDS_REPACK if have else UPDATE_NEEDS_REPACK_NO_SOURCE, code="update_incomplete", severity="warning",
-                     facts={"action": "repack" if have else "relinkSource"})
+                     facts={"action": "repack" if have else "relinkSource", "why": "hostAbi"})
     rechain = sgrade_bf.rechain_ios(c, gid)
     if rechain in ("no_source", "no_tools"):
         trace(c, f"{gid} 着色器链更新了，这次没重编着色器库（原因见上一行；「建议更新」照旧提示）")  # 非玩家句
@@ -3679,9 +3680,9 @@ def refresh_local(c, gid):
         elif repack:
             pass   # 上面已给要整款重出的那条：重出会连着色器库一起出新的
         elif sources_present(c, gid):
-            c.diagnostic(UPDATE_NEEDS_REPACK_SOURCE, code="update_incomplete", severity="warning", facts={"action": "repack"})
+            c.diagnostic(UPDATE_NEEDS_REPACK_SOURCE, code="update_incomplete", severity="warning", facts={"action": "repack", "why": "shaderSource"})
         else:
-            c.diagnostic(UPDATE_NEEDS_SOURCE, code="update_incomplete", severity="warning", facts={"action": "relinkSource"})
+            c.diagnostic(UPDATE_NEEDS_SOURCE, code="update_incomplete", severity="warning", facts={"action": "relinkSource", "why": "shaderSource"})
     refresh_ios(c, [gid])
 
 
