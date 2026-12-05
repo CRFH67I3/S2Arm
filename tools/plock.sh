@@ -1,6 +1,6 @@
 #!/bin/bash
 # 进程间互斥锁（审计 P1-27，11-02 出包线）：出包锁 / 刷新锁 / 产物根提交锁 / 登记锁等共用这一份。source 后用：
-#   plock_take <锁文件> <等待上限秒（0 = 只试一次）> → 0 取到（PLOCK_PID = 持锁小进程 pid，调用方当场存进自己的变量：同一 shell 里可能先后拿几把）；
+#   plock_take <锁文件> <等待上限秒（0 = 只试一次，- = 不设上限：等到持锁者放锁或退出）> → 0 取到（PLOCK_PID = 持锁小进程 pid，调用方当场存进自己的变量：同一 shell 里可能先后拿几把）；
 #                                                   1 到上限没取到；2 起不了持锁进程 / 锁文件打不开（报红，不当被占空等）
 #   plock_release <持锁小进程 pid>                                → 放锁（结束持锁小进程，内核随之放锁）
 #   plock_holder <锁文件>                                         → 现持锁者 pid（只作「谁在用」的提示，不是判据）
@@ -17,7 +17,7 @@ plock_take() {
     p=$(python3 "$PLOCK_PY" "$f" "$me" take plock_hold 2> /dev/null); rc=$?
     if [ $rc = 0 ]; then PLOCK_PID=$p; printf '%s\n' "$me" > "$f.holder" 2> /dev/null; return 0; fi
     [ $rc = 1 ] || { echo "【红】进程锁：持锁小进程起不来（返回 ${rc}，锁文件 ${f}）" >&2; return 2; }
-    [ $((SECONDS - t0)) -lt "$max" ] || return 1
+    [ "$max" = - ] || [ $((SECONDS - t0)) -lt "$max" ] || return 1
     sleep "${PLOCK_POLL_S:-1}"
   done
 }

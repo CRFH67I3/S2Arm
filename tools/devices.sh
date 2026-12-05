@@ -61,7 +61,7 @@ _s2a_dc_seen() { printf '%s\n' "$1" | grep -F -- "$2" | grep -qE '(^|[[:space:]]
 s2a_device_pick() {
   local spec=${1:-any} b=${2:-} sd=${S2A_SCHED_DIR:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/sched} n best= bk= k ld u p mx=${S2A_DEVICE_PICK_LOCK:-$HOME/.s2arm/devpick} i L
   [ -n "${S2A_TEST_ROOT:-}" ] && mx=$S2A_TEST_ROOT/devpick
-  mkdir -p "${mx%/*}"; for i in $(seq 100); do mkdir "$mx" 2> /dev/null && break; p=$(cat "$mx/pid" 2> /dev/null); [ -n "$p" ] && ! kill -0 "$p" 2> /dev/null && rm -rf "$mx"; sleep 0.1; done; echo $$ > "$mx/pid" 2> /dev/null
+  local mxp=; source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plock.sh"; PLOCK_POLL_S=0.1 plock_take "$mx.flock" 10 && mxp=$PLOCK_PID   # 内核文件锁（tools/plock.sh）：持锁者退出（含 kill -9）内核即放锁；原 mkdir 锁在「建了锁目录、还没写 pid」时被杀会让后来者永远干等
   local dcl=; [ "${S2A_DEVICE_NO_USB_CHECK:-0}" != 1 ] && dcl=$(_s2a_dc_list)
   for n in $(s2a_device_ids "$spec"); do
     [ -f "$sd/pause/$n" ] && continue
@@ -73,7 +73,7 @@ s2a_device_pick() {
     { [ -z "$bk" ] || [ "$k" \< "$bk" ]; } && { bk=$k; best=$n; }
   done
   if [ -n "$best" ]; then L=$(s2a_device_field "$best" lock); mkdir -p "${L%.lock}.claim"; : > "${L%.lock}.claim/$$_$(date +%s)"; fi
-  rm -rf "$mx"; [ -n "$best" ] || { echo "【红】没有可用的 ${spec} 测试设备（都不在 devicectl 列表里（USB / 局域网都没连上）或调度暂停中）" >&2; return 1; }
+  plock_release "$mxp"; [ -n "$best" ] || { echo "【红】没有可用的 ${spec} 测试设备（都不在 devicectl 列表里（USB / 局域网都没连上）或调度暂停中）" >&2; return 1; }
   echo "$best"; }
 # 登记过的测试设备按硬件 UDID 在「自有设备」那条路认的位置登一份它的锁与电量目录（11-13：一条线没读到设备表——工作树找不到 machine.local，
 #   名单是占位——就走 S2A_DEVICE_OWN=1 的自有设备路径，对同一台测试设备另起一把锁 ~/.s2arm/devices/<UDID>/device.lock，和按名单取锁的线同时上机）。

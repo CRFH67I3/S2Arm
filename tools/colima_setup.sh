@@ -33,11 +33,13 @@ fi
 if colima status > /dev/null 2>&1; then say "② colima 已在跑"
 else
   L=$CH/s2a-start.lock
-  until mkdir "$L" 2> /dev/null; do p=$(cat "$L/pid" 2> /dev/null); [ -n "$p" ] && ! kill -0 "$p" 2> /dev/null && { rm -f "$L/pid"; rmdir "$L"; continue; }
-    colima status > /dev/null 2>&1 && break; say "别的进程（pid ${p:-?}）在起 colima，等"; sleep 10; done
-  if [ -d "$L" ] && [ ! -s "$L/pid" ]; then echo $$ > "$L/pid"; trap 'rm -f "$L/pid"; rmdir "$L" 2> /dev/null' EXIT
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plock.sh"; lp=   # 内核文件锁（tools/plock.sh）：持锁者退出（含 kill -9）内核即放锁；原 mkdir 锁在「建了锁目录、还没写 pid」时被杀会让后来者永远干等
+  until plock_take "$L.flock" 0; do [ $? = 2 ] && { say "【红】取不到起 colima 的锁（$L.flock）"; exit 1; }
+    colima status > /dev/null 2>&1 && break; say "别的进程（pid $(plock_holder "$L.flock")）在起 colima，等"; sleep 10; done
+  [ -n "$PLOCK_PID" ] && lp=$PLOCK_PID
+  if [ -n "$lp" ]; then
     s=$(date +%s); colima status > /dev/null 2>&1 || colima start --arch aarch64 --cpu 4 --memory 6 --disk 30 || { say "【红】colima start 失败"; exit 1; }
-    rm -f "$L/pid"; rmdir "$L" 2> /dev/null; trap - EXIT; say "② colima 起好（$(( $(date +%s) - s )) 秒）"; fi
+    plock_release "$lp"; say "② colima 起好（$(( $(date +%s) - s )) 秒）"; fi
 fi
 # lavapipe（Mesa CPU Vulkan）+ libvulkan：安卓 S 级真 Vulkan 用例（android/linux_ctest.sh 末段）要（11-06：登记在 gate-host 跑的 test.sh 里，gate-host / 本机都没有 lavapipe，main 安卓钩子一直红）
 colima ssh -- bash -c 'command -v cmake > /dev/null && command -v g++ > /dev/null && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ] && [ -e /usr/lib/aarch64-linux-gnu/libvulkan.so ] && exit 0
