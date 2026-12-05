@@ -5,6 +5,7 @@
     <string name="preview_description">Versión de puesta en marcha del host de Android. La ejecución de juegos aún no está conectada.</string>
     <string name="native_unavailable">No se pudo iniciar el host nativo. Consulta el registro de S2Arm para ver los detalles.</string>
     <string name="import_game">Importar paquete de juego…</string>
+    <string name="panel_close">Cerrar</string>
     <string name="import_save">Importar copia de seguridad de partidas…</string>
     <string name="import_save_select_game">Elige primero el juego cuya partida guardada quieres importar.</string>
     <string name="import_save_reading">Comprobando la copia de seguridad…</string>
