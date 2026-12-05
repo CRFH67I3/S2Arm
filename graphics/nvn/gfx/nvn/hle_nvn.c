@@ -26,6 +26,7 @@
 #include "nvn2_cmd.h"   // NVN2 推常量 / DLSS 的记录格式与对象布局
 #include "nvn_hmap.h"   // 虚拟池按池指针查（g_vph）
 #include "nvn_drvscan.h"   // nvn_drv_nvrm_recode：NvColorFormat 换成游戏自带驱动的编码
+#include "nvn_host_wait_lock.h"   // 取提交锁：争用时登记安全等待，先放锁再撤销登记（xq_lock）
 #include "nvn_gpu_busy.h"   // GPU 忙累计：拿到第一笔逐帧读数之前 s2a_gpu_busy_ms 报 -1（没有读数）
 #include <dlfcn.h>
 #include "../../../../runtime/include/s2a_lowva.h"   // #1143：安卓的虚拟池预留记进低区账（vpool_lv）
@@ -2969,17 +2970,14 @@ __attribute__((weak)) void nvn_be_finish_wait(uint64_t fence) { (void)fence; }
 // 提交锁的等待要对停世界可见（#2495）：安卓上持锁的回放线程会在回放安全点（nvn_plat_safepoint）停驻、仍持着锁，
 //   等这把锁的游戏线程阻塞在宿主互斥量上——既不在游戏代码上应答停世界信号，也没登记安全等待，停世界只能等到预算耗尽 abort
 //   （0100CD4012DCA000：nvnQueueSubmitCommands 等锁，4 次 × 2 秒全超时）。拿不到锁时先登记「宿主侧安全等待」
-//   （等锁期间不碰游戏内存），拿到后过返回屏障再往下走。没有这类事务的平台不链这两个函数（弱符号为空），等同直接加锁
+//   （等锁期间不碰游戏内存），等锁空出来。没有这类事务的平台不链这两个函数（弱符号为空），等同直接加锁。
+//   撤销登记（wait_end）要过返回屏障、取回虚拟核：有停世界时在那里停驻、核被占时在那里等。所以先放锁再撤销、撤销后重新 trylock——
+//   持着锁撤销 = 持着提交锁停驻，别的线程重取这把锁（没登记的那一下）就回不了安全点，停世界 2 秒到期（S2Harmony H-STW2S，同修 #388）；见 nvn_host_wait_lock.h
 // 弱链接[host,ios,nvntest]：s2a_android_guest_host_wait_begin（安卓运行时 android/native/runtime/fault/thread_android.inc 提供）
 // 弱链接[host,ios,nvntest]：s2a_android_guest_host_wait_end（同上）
 void s2a_android_guest_host_wait_begin(void) __attribute__((weak));
 void s2a_android_guest_host_wait_end(void) __attribute__((weak));
-static void xq_lock(void) {
-    if (!pthread_mutex_trylock(&g_sub_mu)) return;
-    if (s2a_android_guest_host_wait_begin) s2a_android_guest_host_wait_begin();
-    pthread_mutex_lock(&g_sub_mu);
-    if (s2a_android_guest_host_wait_end) s2a_android_guest_host_wait_end();
-}
+static void xq_lock(void) { nvn_host_wait_lock(&g_sub_mu, s2a_android_guest_host_wait_begin, s2a_android_guest_host_wait_end); }   // nvn_host_wait_lock.h
 static void xq_unlock(void) { pthread_mutex_unlock(&g_sub_mu); }
 // 提交锁给回放核心（graphics/nvn/replay/rp_entry.c）：ReadTexels 读 GPU 内容要开一段旁路段，开段 / 交段与栅栏值分配都归提交线程，
 //   和 nvnQueueSubmitCommands 串行。苹果后端不调它（nvn_mtl.m 的读回走自己的旧队列），对苹果没有行为变化
