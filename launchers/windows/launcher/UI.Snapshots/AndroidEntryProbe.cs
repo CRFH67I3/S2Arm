@@ -155,8 +155,32 @@ static class AndroidEntryProbe
             var items = JsonSerializer.Serialize(plan);
             if (!items.Contains("\"platforms\":[\"android\"]") || plan.GetValueOrDefault("androidSerial") as string != "R5CT00PROBE" || only.Contains(ready.Id))
                 throw new InvalidOperationException("只出安卓的计划：" + items);
+            Set(w, "readAndroidPhonesOverride", (Func<Task>)(() => Task.CompletedTask));   // 现读手机列表：读回的还是这一台
             Click(w, "exportgame.android.start");
             if ((string)Get(w, "page")! != "progress" || ((LibraryGame?)Get(w, "packGame"))?.Id != ready.Id) throw new InvalidOperationException($"点「出安卓包」后进了 {Get(w, "page")}，出的是 {((LibraryGame?)Get(w, "packGame"))?.Id}");
+        });
+
+        // 导出确认页「出安卓包」和详情区「更新这款」走同一个 ExportAndroidAsync：手机列表还没读出来就点，点下时现读、照样推（不留第二条路）。
+        //   负对照：确认页按钮退回 StartAndroidExport(game, AndroidPhone) → 现读 0 次、只出不推
+        Case("导出确认页「出安卓包」点下时现读手机列表：列表没读出来也推", w =>
+        {
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)>());   // 还没读出来
+            w.GetType().GetMethod("OpenExport", F)!.Invoke(w, [ready, null, null]); Dispatcher.UIThread.RunJobs(); Render(w);
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)>());   // 进页那次读取也还没回来
+            var reads = 0;
+            Set(w, "readAndroidPhonesOverride", (Func<Task>)(() =>
+            {
+                reads++;
+                Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+                return Task.CompletedTask;
+            }));
+            Set(w, "batchRunning", true);   // 一批在出：这一单排队，排队记录里看得到推哪台
+            Click(w, "exportgame.android.start");
+            Dispatcher.UIThread.RunJobs();
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            if (reads != 1 || !only.Contains(ready.Id) || only[ready.Id] as string != "R5CT00PROBE")
+                throw new InvalidOperationException($"现读 {reads} 次，只出安卓记录 {(only.Contains(ready.Id) ? only[ready.Id] ?? "null（只出不推）" : "没有")}");
+            Set(w, "batchRunning", false);
         });
 
         Case("总控台·安卓（Beta）手机一区：所选逐款排队、留在原页", w =>

@@ -99,7 +99,7 @@ import S2ArmAppleAdapter
             if model.mainHolds(g.id) || model.phoneHolds(g.id) || model.exportQueue.contains(where: { $0.game.id == g.id }) || model.androidUpdating.contains(g.id) {
                 return .bad("这款有作业在跑或在排队：等它结束再来", code: 409)
             }
-            return .ok(["serial": await model.updateAndroid(g) ?? ""])   // 同按钮：现读手机列表后定推不推，回推给哪台（空 = 没连手机，只出包）
+            return .ok(["serial": await model.exportAndroid(g.id) ?? ""])   // 同按钮：现读手机列表后定推不推，回推给哪台（空 = 没连手机，只出包）
         case ("POST", "/selfsign"):   // 同导出确认页都不勾设备（签名按设置里的）：能直接导出的直接导出，没出过 / 旧格式的先出 iPhone 包再导出
             guard let g = game() else { return .bad("没有这个 gameId") }
             if let b = g.iphoneExportable ? phoneBusy() : busy() { return b }
