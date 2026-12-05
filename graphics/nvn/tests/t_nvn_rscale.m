@@ -888,6 +888,32 @@ int main(int argc, char **argv) {
       printf("  原尺寸存储%s、视图缓存里从旧存储做的视图 %d 个（期望：%s）\n", wold ? "还活着" : "已释放", held, on ? "已释放、0 个" : "还活着（没换存储）、0 个");
       REQUIRE(held == 0); REQUIRE(on ? wold == nil : wold != nil); }
     done();
+
+    // 36. 缩放过的渲染目标被 CPU 写了存储、转成随包贴图（D-W6RA：1.5 倍下 800x450 的目标存储 1200x675，转随包时旧存储「形状不同」，GPU 写的内容不带过去 → 花屏）。
+    //     做法：C 整张清绿（GPU 写，on 时存储是 SW x SH）；CPU 往存储开头写 16 字节 = 纹素 (0..3, 0) 的蓝，nvnMemoryPoolFlushMappedRange 发布（游戏 flush 路径：
+    //     nvn_be_tex_cpu_written）；再提交一次把 C 整张 CopyTextureToBuffer（随包贴图在这次解析：tex_mtl_ 转随包 + carry_gpu）。
+    //     期望（按 NVN 语义手算：存储就是那块内存）：纹素 (0..3, 0) 蓝，其余全绿。已知边界（不判，同 t_nvn_promote_keep）：CPU 写过的那个 GOB
+    //     （块线性的第一个 GOB = 512 字节 = 纹素 (0..15, 0..7)）按客体内存整块重传，块里 CPU 没写的 124 个纹素是客体内存里的 0——四种模式（含不缩放的 off）一样。
+    //     off 模式存储同尺寸（对照：修前修后都绿）。
+    //     反证：carry_gpu 里不先缩回游戏尺寸（carry_rescaled 返回 nil），on 模式除 CPU 写的那页外读回的是客体内存里的 0
+    phase = "36 缩放过的目标被 CPU 写存储、转随包：GPU 写的内容按游戏尺寸带过去";
+    { NVNtexture C; make_tex(&C, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+      const tex_t *tc = (const tex_t *)&C; uint64_t sc0 = g_carry_scaled;
+      begin(); clear_rt(&C, NULL, 0, GREEN); submit(); storage_is(&C, SCALED_ST, SW, SH);
+      dm_guest_write_prepare(tc->mem, 16);   // 写跟踪把存储设了只读（同 t_nvn_promote_keep：CPU 写前先放开）
+      for (int i = 0; i < 4; i++) memcpy((uint8_t *)tc->mem + 4 * i, BLUE, 4);
+      API(nvnMemoryPoolFlushMappedRange)(&pool, (ptrdiff_t)((uint8_t *)tc->mem - (uint8_t *)storage), 16);
+      memset((uint8_t *)storage + BUF_OFFSET, 0xA5, W * H * 4);
+      NVNcopyRegion all = {0, 0, 0, W, H, 1};
+      begin(); API(nvnCommandBufferCopyTextureToBuffer)(&commands, &C, NULL, &all, pa + BUF_OFFSET, 0); submit();
+      paint(want, W, H, GREEN, NULL, 0, 1, 1); for (int i = 0; i < 4; i++) memcpy(want + 4 * i, BLUE, 4);
+      int bad = 0, bx0 = W, by0 = H, bx1 = -1, by1 = -1, s0 = -1;
+      for (int i = 0; i < W * H; i++) if ((i % W >= 16 || i / W >= 8 || i < 4) && memcmp((uint8_t *)storage + BUF_OFFSET + 4 * i, want + 4 * i, 4)) { bad++; int x = i % W, y = i / W; if (s0 < 0) s0 = i;
+          bx0 = MIN(bx0, x); by0 = MIN(by0, y); bx1 = MAX(bx1, x); by1 = MAX(by1, y); }
+      if (bad) { const uint8_t *q = (uint8_t *)storage + BUF_OFFSET + 4 * s0; printf("  不同的纹素外接框 (%d,%d)–(%d,%d)，第一个 (%d,%d) = %02x%02x%02x%02x\n", bx0, by0, bx1, by1, s0 % W, s0 / W, q[0], q[1], q[2], q[3]); }
+      printf("  读回 %dx%d（除第一个 GOB 里 CPU 没写的 124 个）与期望不同的纹素 %d 个（期望 0）；缩回游戏尺寸再带过去 %llu 次（期望 on 1 / off 0）\n", W, H, bad, (unsigned long long)(g_carry_scaled - sc0), on);
+      REQUIRE(bad == 0); REQUIRE(g_carry_scaled - sc0 == (uint64_t)on); }
+    done();
     unlink(map); unlink(user);
     if (fails) { printf("t_nvn_rscale %s：%u 组、%u 项里 %u 项不通\n", argv[1], cases, checks, fails); return 1; }
 
