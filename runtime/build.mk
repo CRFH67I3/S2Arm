@@ -244,6 +244,8 @@ ios: ios-ns2pro
 	  /usr/bin/plutil -insert UIRequiresFullScreen -bool YES $(IOS_APP)/Info.plist; /usr/bin/plutil -insert UIStatusBarHidden -bool YES $(IOS_APP)/Info.plist; \
 	  fi   # 方向四个都声明（竖屏倒置：Duo 镜头一侧朝下握也能竖屏分屏，#1364 应用层放开全部方向，但系统按 Info.plist 取交集，原先没写倒置就转不过去）；全屏、无状态栏；以上文件共享 / 屏幕方向 / 主屏快捷项 / 高刷键只有 iPhone 有（Apple TV 不写，11-15）
 	@[ $(S2A_APPLE_OS) != tvos ] || /usr/bin/plutil -insert UIUserInterfaceStyle -string Dark $(IOS_APP)/Info.plist   # 电视：深色界面（同电视系统缺省）
+	@[ $(S2A_APPLE_OS) != tvos ] || { /usr/bin/plutil -insert GCSupportedGameControllers -json '[{"ProfileName":"ExtendedGamepad"},{"ProfileName":"MicroGamepad"}]' $(IOS_APP)/Info.plist && \
+	  /usr/bin/plutil -insert GCSupportsControllerUserInteraction -bool YES $(IOS_APP)/Info.plist; }   # 电视：苹果要求用游戏手柄的 tvOS App 声明支持的手柄类型（#2381 PS4 手柄、#1758 D-52EA 盖世小鸡 Switch 模式：启动器界面能用、游戏内一次按键都没收到）
 	@/usr/bin/plutil -insert LSSupportsGameMode -bool YES $(IOS_APP)/Info.plist   # 声明支持系统游戏模式（10-20 维护者二分：动森整机 5.88 → 3.37 W、30 帧不变，性能核 3.9 → 2.2 GHz；旧 S2A 包有此键、S2Arm 漏了）
 	@/usr/bin/plutil -insert LSApplicationCategoryType -string public.app-category.games $(IOS_APP)/Info.plist   # 系统靠类别认出是游戏才进游戏模式（11-01 调研：LSSupportsGameMode 之外还要类别键）
 	@/usr/bin/plutil -insert GCSupportsGameMode -bool YES $(IOS_APP)/Info.plist   # 部署目标 iOS 18.0 < 18.6：LSSupportsGameMode 18.6 起才认，18.0–18.5 靠旧键
