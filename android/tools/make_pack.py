@@ -11,8 +11,8 @@ product root or game data.
 
 Layout = what pack/ipa.sh packs (exefs/main.npdm, romfs/, romfs.s2aidx, ctl/control.nacp,
 systemdata/, aoc.tsv, aoc/, shaders/) + modules/: <module>.patched.bin / .fixups.tsv /
-.gates.tsv from runtime/rewriter with S2A_TARGET=android and main.npdm (Android widens only through
-community widescreen patches, 维护者 12-05: no generic widen sites or tables). index.tsv lists every file as path<TAB>bytes<TAB>sha256; game-build-artifact.json
+.gates.tsv (/ .widen.tsv) from runtime/rewriter with S2A_TARGET=android, main.npdm and the
+widen tables. index.tsv lists every file as path<TAB>bytes<TAB>sha256; game-build-artifact.json
 (A0 v1, android/contracts; contentRoot = sha256-<index hash>) sits beside it, outside
 the index it names; manifest.json ({"version": 2, files, total, index_sha256}) is written last,
 so its presence means complete. ctl/control.nacp is required (the artifact's title id).
@@ -129,14 +129,8 @@ def degrade_line(gaps):
             f'模块 {" ".join(sorted(m for m, per in gaps.items() if per))}），缺口点保持原指令，玩到用到它们的地方可能出错')
 
 
-OLD_WIDEN_YELLOW = '【黄】旧口径清单（widen=1），安卓只用社区宽屏补丁，按 0 出'
-OLD_WIDEN_LINE = 'widen\t0\t# 旧口径清单 widen=1，安卓只用社区宽屏补丁，按 0 出（我方通用满屏不在安卓上开，维护者 12-05）\n'
-
-
-def android_caps_widen(exefs):
-    """Validate the per-product Android capability manifest that enters the package; returns its widen value ('0' / '1').
-    安卓只用社区宽屏补丁（维护者 12-05）：这个值不再决定扫不扫宽屏点（改写从不扫、不传点表），只用来认出旧口径清单（1）按 0 出；
-    清单坏了（不是安卓头、widen 缺失 / 重复 / 值无效）照旧报红。"""
+def android_widen_enabled(exefs):
+    """Read the same per-product Android capability manifest that enters the package."""
     caps = Path(exefs).parent / 's2a_caps.tsv'
     try:
         lines = caps.read_text(encoding='utf-8').splitlines()
@@ -147,22 +141,7 @@ def android_caps_widen(exefs):
     rows = [line.split('\t') for line in lines[1:] if line.split('\t', 1)[0] == 'widen']
     if len(rows) != 1 or len(rows[0]) < 2 or rows[0][1] not in ('0', '1'):
         sys.exit('【红】Android 能力清单 widen 缺失、重复或值无效')
-    return rows[0][1]
-
-
-def android_caps_zeroed(caps_path, out_dir):
-    """旧口径清单（widen=1，安卓 caps_policy 在 维护者 12-05 之前会给）按 0 出：写一份 widen 行改成 0 的副本到 out_dir 进包，返回它的路径；
-    已是 0 → None（原样进包）。不拦（不许堵门）：宿主 runtime/src/caps.c 读到 widen 1 会开我方通用满屏，所以进包的那份必须是 0。"""
-    with open(caps_path, encoding='utf-8') as f:
-        lines = f.readlines()
-    def old(line):
-        return line.rstrip('\r\n').split('\t')[:2] == ['widen', '1']
-    if not any(old(line) for line in lines):
-        return None
-    out = os.path.join(out_dir, 's2a_caps.tsv')   # 【黄】已由 rewrite() 打过，这里不重复
-    with open(out, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(''.join(OLD_WIDEN_LINE if old(line) else line for line in lines))
-    return out
+    return rows[0][1] == '1'
 
 
 def community_patches(exefs):
@@ -208,10 +187,7 @@ class RewriteBytes:
 def rewrite(exefs, staging):
     """Rewrite with explicit Android semantics; never fall back after C failure.
     Returns the loader table of community patches (cpatch.tsv next to staging) or None."""
-    # 安卓只用社区宽屏补丁（维护者 12-05「通用满屏补丁已经够丰富了，多引入一层多一份风险」）：不扫宽屏候选、不给改写器传点表，
-    #   清单只校验；旧口径 widen=1 打黄按 0 出（进包那份由 entries_from_root 换成 0），不拦
-    if android_caps_widen(exefs) == '1':
-        print(OLD_WIDEN_YELLOW)
+    widen_enabled = android_widen_enabled(exefs)
     os.makedirs(staging, exist_ok=True)
     if list(Path(staging).glob('*.widen.tsv')):
         sys.exit('【红】Android 改写目录包含残留宽屏点表')
@@ -234,15 +210,37 @@ def rewrite(exefs, staging):
     command = rewrite_command()
     community = community_patches(exefs)
     progress = RewriteBytes(exefs, 2 if community else 1)
-    with tempfile.TemporaryDirectory(prefix='s2a-android-rewrite-') as tmp:
-        # 社区补丁工作目录（cpatch.py plan / prune 的「产物根」）：exefs、我方帧率表与每轮的改写点 / 缺口表；
-        #   没有宽屏点表（安卓不扫，维护者 12-05），pack/cpatch.py 合成自适应满屏时按 0 个我方宽屏点照常合成
+    # widen=0 不扫描也不传点表；启用时临时点表保活到所有模块改写完成。
+    with tempfile.TemporaryDirectory(prefix='s2a-widen-sites-') as tmp:
+        sites = None
+        if widen_enabled:
+            sites = os.path.join(tmp, 'widen_sites.tsv')
+            try:
+                scan = subprocess.run([os.environ.get('PY', sys.executable), os.path.join(REPO, 'graphics/widen/scan/wide_scan.py'),
+                                       exefs, '--tsv', sites], env=env, capture_output=True, text=True)
+            except OSError as error:
+                sys.exit(f'【红】宽屏候选扫描无法启动: {error}')
+            if scan.returncode:
+                sys.exit(f'【红】宽屏候选扫描失败 ({scan.returncode}): '
+                         f'{(scan.stdout + scan.stderr).strip().splitlines()[-1:]}')
+            try:
+                path = Path(sites)
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError('未输出常规点表')
+                lines = path.read_text(encoding='utf-8').splitlines()
+                if not lines or lines[0] != '模块\t偏移\t种类\t证据':
+                    raise ValueError('点表格式无效')
+            except (OSError, UnicodeError, ValueError) as error:
+                sys.exit(f'【红】宽屏候选扫描结果无效: {error}')
+        # 社区补丁工作目录（cpatch.py plan / prune 的「产物根」）：exefs、我方帧率表、宽屏点表与每轮的改写点 / 缺口表
         work = os.path.join(tmp, 'cpatch') if community else None
         if work:
             os.makedirs(work)
             os.symlink(os.path.abspath(exefs), os.path.join(work, 'exefs'))
             if fps_table.is_file():
                 shutil.copy2(fps_table, os.path.join(work, 'fps.tsv'))
+            if sites:
+                shutil.copy2(sites, os.path.join(work, 'widen_sites.tsv'))
 
         gaps = {}   # 最后一轮改写各模块的缺口 {模块: {类别: 处数}}：降级继续的汇总（每轮重记）
 
@@ -265,7 +263,7 @@ def rewrite(exefs, staging):
                 if not os.path.isfile(src):
                     continue
                 try:
-                    r = subprocess.run(command + [src, staging, m], env=run_env, capture_output=True, text=True)
+                    r = subprocess.run(command + [src, staging, m] + ([sites] if sites is not None else []), env=run_env, capture_output=True, text=True)
                 except OSError as error:
                     sys.exit(f'【红】rewrite of {m} could not start: {error}')
                 if r.returncode not in (0, 3):   # 3 = 有缺口、产物照出：下面降级或交社区补丁剔
@@ -297,7 +295,7 @@ def rewrite(exefs, staging):
         done, _ = rewrite_all()
         table = None
         if community:
-            # 表随模块进 modules/（同苹果模块目录的 cpatch.tsv）：APK 起局经同一资源读面验签读它（runtime/src/loader.c）
+            # 表随模块进 modules/（同宽屏表、同苹果模块目录的 cpatch.tsv）：APK 起局经同一资源读面验签读它（runtime/src/loader.c）
             table = rewrite_community(work, community, rewrite_all, staging, degrade)
         if 'main' not in done:
             sys.exit(f'no exefs/main in {exefs}')
@@ -458,7 +456,7 @@ def recaps(root, table, out_dir):
     """苹果改写阶段把社区补丁表写进产物根、能力阶段（pack/orch/stages.py _caps → tools/caps_policy.py decide）随后按它判 widen / fps60；
     安卓的表由上面的改写（rewrite_community）出、不在产物根，刷新时的能力阶段看不到补丁（满屏原因写成「没有社区满屏补丁」、帧率补丁的 A/B 结论用不上）。
     这里用同一个判定、同一份格式（--cpatch 交进包的那张表）重出安卓清单，写 <out_dir>/s2a_caps.tsv 代替产物根那份进包，返回它的路径。
-    原先「重判后满屏值不许变」的红随扫宽屏点一起撤（维护者 12-05：安卓不扫宽屏点、widen 恒 0，旧口径清单的 1 在这里正好重判成 0，不该拦）"""
+    满屏的值决定了上面扫不扫宽屏点：重判后不许变（按社区补丁只会改原因、不改值），变了报红不出包"""
     if REPO not in sys.path:
         sys.path.insert(0, REPO)
     from pack.orch import stages
@@ -470,6 +468,12 @@ def recaps(root, table, out_dir):
         content = dict(stages.Stages.caps_tables(r.stdout, 'android'))['s2a_caps.tsv']
     except stages.StageError as error:
         sys.exit('【红】安卓能力清单按社区补丁表重判的结果不认：' + str(error))
+    def widen(text):
+        return next((line.split('\t')[1] for line in text.splitlines() if line.startswith('widen\t')), None)
+    with open(os.path.join(root, 's2a_caps.tsv'), encoding='utf-8', errors='replace') as f:
+        before = widen(f.read())
+    if widen(content) != before:
+        sys.exit(f'【红】能力清单按社区补丁表重判后满屏值 {before} → {widen(content)}：宽屏点已按旧值改写，不出包')
     out = os.path.join(out_dir, 's2a_caps.tsv')
     with open(out, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -596,8 +600,6 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
     if table:   # 能力清单要按进包的社区补丁表判（同苹果：改写阶段先出 cpatch.tsv、能力阶段后判）；安卓的表这里才出，出完重判一次
         caps = recaps(root, table, os.path.dirname(staging))
         out = [(name, caps if name == 's2a_caps.tsv' else src) for name, src in out]
-    else:   # 没重判：旧口径清单的 widen=1 换成 0 再进包（维护者 12-05 安卓只用社区宽屏补丁；宿主读到 1 会开我方通用满屏）
-        out = [(name, (android_caps_zeroed(src, os.path.dirname(staging)) or src) if name == 's2a_caps.tsv' else src) for name, src in out]
     # Reuse the Apple NRO export survey, not replacement SDK implementations.
     nro_table = os.path.join(os.path.dirname(staging), 'nro_exports.tsv')
     result = subprocess.run([sys.executable, os.path.join(REPO, 'tools/nro_exports.py'),
@@ -617,8 +619,16 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
         print('Vulkan direct candidate: retain all signed modules; direct load excludes ' + ', '.join(replaced))
     requirements = stage_address_requirements(root, staging)
     out.append(('exefs/addr_need.tsv', requirements))
-    # 产物根里的宽屏三张表（widen_enable* / widen_full* / widen_verified.tsv）不进安卓包：安卓只用社区宽屏补丁（维护者 12-05），
-    #   runtime/src/widen.c 在 modules/ 里读不到它们，我方通用满屏没有开的入口
+    for t in sorted(os.listdir(root)):   # widescreen tables travel with the modules (runtime/src/widen.c reads them there)
+        if t.startswith(('widen_enable', 'widen_full', 'widen_verified')):
+            if t == 'widen_verified.tsv':
+                # F7：验证标记带平台列，只收含安卓行的那份；苹果行（或老的 5 列行）不是安卓验证 → 不进包
+                with open(os.path.join(root, t), encoding='utf-8', errors='replace') as vf:
+                    if not any(len(c) > 3 and c[3].strip().lower() == 'android'
+                               for c in (line.split('\t') for line in vf)
+                               if c[0].strip() and not c[0].startswith('#')):
+                        continue
+            shutil.copy2(os.path.join(root, t), os.path.join(staging, t))
     out.append(('modules', staging))
     return out
 

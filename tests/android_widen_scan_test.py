@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise Android's real rewrite entry with a controlled rewriter.
-
-安卓只用社区宽屏补丁（维护者 12-05）：清单 widen=0 / widen=1（旧口径）都不跑宽屏候选扫描、改写器只收 4 个参数（不收点表）；
-widen=1 打一行【黄】按 0 出、不拦。期望手写：改写器命令 = ['rewriter', <exefs/main>, <staging>, 'main']。"""
-import contextlib
+"""Exercise Android's real rewrite entry with a controlled scanner and rewriter."""
 import importlib.util
-import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -17,42 +12,47 @@ pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
 
-def run_case(value):
+def run_case(kind):
     with tempfile.TemporaryDirectory(prefix='android-widen-test-') as temp:
         root = Path(temp)
         exefs, out = root / 'exefs', root / 'out'
         exefs.mkdir()
         (exefs / 'main').write_bytes(b'synthetic')
         (exefs / 'main.npdm').write_bytes(b'synthetic')
-        (root / 's2a_caps.tsv').write_text('plat\tandroid\nwiden\t' + value + '\n')
-        scans, rewritten = [], []
+        (root / 's2a_caps.tsv').write_text('plat\tandroid\nwiden\t' + ('0' if kind == 'disabled' else '1') + '\n')
+        rewritten = []
 
         def invoke(args, **kwargs):
-            if any('wide_scan' in str(a) for a in args):
-                scans.append(args)   # 反证用：真去扫就照常出一张合法点表，让后面「不许扫描 / 不许收点表」的判据来判红
-                Path(args[-1]).write_text('模块\t偏移\t种类\t证据\nmain\t0x1234\tf2w\ttest\n')
+            if str(args[1]).endswith('wide_scan.py'):
+                if kind == 'start-error':
+                    raise OSError('scanner unavailable')
+                if kind == 'scan-error':
+                    return SimpleNamespace(returncode=9, stdout='', stderr='synthetic scan error')
+                if kind != 'missing-output':
+                    Path(args[-1]).write_text('模块\t偏移\t种类\t证据\n' + ('' if kind == 'empty' else 'main\t0x1234\tf2w\ttest\n'))
                 return SimpleNamespace(returncode=0, stdout='', stderr='')
-            rewritten.append([str(a) for a in args])
+            rewritten.append(args)
+            assert len(args) == (4 if kind == 'disabled' else 5)
+            if kind != 'disabled':
+                assert Path(args[4]).is_file(), 'candidate table must outlive the rewriter'
+                assert Path(args[4]).read_text().startswith('模块\t偏移')
             for suffix in ('sites.tsv', 'gaps.tsv'):
                 (out / ('main.' + suffix)).write_text('')
             return SimpleNamespace(returncode=0, stdout='', stderr='')
 
-        stream = io.StringIO()
         with mock.patch.object(pack, 'rewrite_command', return_value=['rewriter']), \
-             mock.patch.object(pack, 'validate_module'), mock.patch.object(pack.subprocess, 'run', side_effect=invoke), \
-             contextlib.redirect_stdout(stream):
-            pack.rewrite(str(exefs), str(out))
-        log = stream.getvalue()
-        assert not scans, f'widen={value}: 安卓不许跑宽屏候选扫描：{scans}'
-        assert rewritten == [['rewriter', str(exefs / 'main'), str(out), 'main']], f'widen={value}: 改写器参数不对（不许收点表）：{rewritten}'
-        assert not list(out.glob('*.widen.tsv')), f'widen={value}: 产物里有宽屏点表'
-        yellow = '【黄】旧口径清单（widen=1），安卓只用社区宽屏补丁，按 0 出'
-        if value == '1':
-            assert log.count(yellow) == 1, f'widen=1 要打一行黄：{log!r}'
-        else:
-            assert yellow not in log, f'widen=0 不该打旧口径黄：{log!r}'
-    print('widen=' + value, 'PASS')
+             mock.patch.object(pack, 'validate_module'), mock.patch.object(pack.subprocess, 'run', side_effect=invoke):
+            try:
+                pack.rewrite(str(exefs), str(out))
+            except SystemExit as error:
+                assert kind in ('scan-error', 'missing-output', 'start-error'), str(error)
+                assert '红' in str(error), str(error)
+                assert not rewritten, 'rewriter ran after scanner failure'
+            else:
+                assert kind in ('empty', 'sites', 'disabled'), f'{kind}: scanner failure treated as success'
+                assert len(rewritten) == 1
+    print(kind, 'PASS')
 
 
-for case in ('0', '1'):
+for case in ('scan-error', 'missing-output', 'start-error', 'empty', 'sites', 'disabled'):
     run_case(case)
