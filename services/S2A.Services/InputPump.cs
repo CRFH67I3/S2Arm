@@ -878,12 +878,13 @@ namespace S2A.Services
         internal static ulong NextSample(ulong next, ulong now) => NextSample(next, now, HidSamplePeriodUs);
 
         // 静默降频与即时唤醒的下一采样格点计算（纯函数，单测复用）：
-        // 活跃或距上次活动不足 HidIdleThresholdUs 保持 200 Hz；静默满阈值对齐 nextHeartbeat 切入 60 Hz；新活动即时归零切回 200 Hz。
+        // 活跃、六轴/IMU 体感在用，或距上次活动不足 HidIdleThresholdUs 时保持 200 Hz（5000 µs）；
+        // 静默满阈值且体感未用时对齐 nextHeartbeat 切入 60 Hz；新活动即时归零切回 200 Hz。
         internal static ulong NextAdaptiveSample(
             ulong nextSample, ulong nextHeartbeat, ulong waitNow,
-            bool active, ref ulong lastActivityUs, ref bool wasIdleHid)
+            bool active, bool motionActive, ref ulong lastActivityUs, ref bool wasIdleHid)
         {
-            bool isActive = lastActivityUs == 0 || active;
+            bool isActive = lastActivityUs == 0 || active || motionActive;
             if (isActive) lastActivityUs = waitNow;
             bool idleHid = !isActive && waitNow >= lastActivityUs && (waitNow - lastActivityUs) >= HidIdleThresholdUs;
             if (idleHid != wasIdleHid)
@@ -1067,8 +1068,9 @@ namespace S2A.Services
                         || input.LStick.Dx != 0 || input.LStick.Dy != 0
                         || input.RStick.Dx != 0 || input.RStick.Dy != 0
                         || livePads > 0 || _externalController;
+                    bool motionActive = ControllerFeedback.IsMotionActive(device.Hid.Npads);
                     prevNotificationSeq = snapshot.NotificationSeq;
-                    nextSample = NextAdaptiveSample(nextSample, nextHeartbeat, waitNow, active, ref lastActivityUs, ref wasIdleHid);
+                    nextSample = NextAdaptiveSample(nextSample, nextHeartbeat, waitNow, active, motionActive, ref lastActivityUs, ref wasIdleHid);
                     ulong deadline = Math.Min(visibility.Deadline(snapshot.Buttons, waitNow, nextHeartbeat), nextSample);
                     // Stop/改配可能发生在本轮 read 后、wait 前，显式检查并由序号兜住此窗口。
                     if (!_stop && configuration == Volatile.Read(ref _configurationGeneration))
