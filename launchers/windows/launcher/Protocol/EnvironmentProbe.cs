@@ -62,8 +62,10 @@ public static class EnvironmentProbe
         var requestFile = Path.GetTempFileName();
         try
         {
+            // 不带 target：这是欢迎页 / 设置里「准备这台电脑」的通用检查，玩家还没选要出哪种包，客户端不替他假设 iPhone。
+            //   各项挡不挡由作业层按用途判（winenv.py：签名装机才用的、只有 iPhone / iPad 包才用的 Metal 都只提示）
             await File.WriteAllTextAsync(requestFile, JsonOut.Serialize(new Dictionary<string, object?>
-                { ["schema"] = 1, ["target"] = "ios", ["shell"] = Path.GetFullPath(paths.Shell), ["resources"] = Path.GetFullPath(AppContext.BaseDirectory) }), cancellationToken);
+                { ["schema"] = 1, ["shell"] = Path.GetFullPath(paths.Shell), ["resources"] = Path.GetFullPath(AppContext.BaseDirectory) }), cancellationToken);
             return await RunProcessAsync(StartInfo(paths, requestFile), cancellationToken);
         }
         finally { File.Delete(requestFile); }

@@ -397,6 +397,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var batchShown = false
     @Published var batchDraft: [BatchRow] = []
     @Published var batchLocation = ""
+    /// 这批安卓包出好推到哪台手机（adb 序列号，计划顶层 androidSerial）；启动器重开后为 nil（只出两个文件）
+    var batchAndroidSerial: String?
     @Published var batchState: [String: Any]? { didSet { pumpQueuedDeletes() } }   // 这批里排队删的款出完了：接着删
     @Published var batchRunning = false { didSet { pumpQueuedDeletes() } }
     /// 正在跑的那个批量出包编排作业（取消 = 取消它，剃刀 H13）
@@ -741,6 +743,16 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     enum EnvironmentState { case unknown, ready, readyMac, missing }
     /// ready = 准备、启动、打 iPhone 包都齐；readyMac = Mac 上准备/启动齐了、但打 iPhone 包还缺（如 iOS 平台组件只挡 ipa）。
+    /// 欢迎页第 1 步能不能往下走：Mac 上准备 / 启动都齐（ready / readyMac），或者还没过的「准备」项只有 Xcode / Metal——
+    ///   它们只在出 iPhone / iPad / Mac 包时用（作业层 build.py 出 Mac 版开头硬核 xcrun macosx sdk 与 metal，缺了报 xcode_unavailable / metal_unavailable；
+    ///   在这台 Mac 上玩要先出 Mac 版，所以也算「出 Mac 包」），出安卓包不用（安卓目标只要 python3），不挡只出安卓的玩家（不许堵门）
+    var welcomeEnvironmentReady: Bool {
+        if environmentState == .ready || environmentState == .readyMac { return true }
+        let missing = checks.filter { !$0.ok && $0.required(for: "prepare") }
+        return !missing.isEmpty && missing.allSatisfy { Self.appleBuildTools.contains($0.id) }
+    }
+    static let appleBuildTools: Set<String> = ["xcode", "metal"]
+
     var environmentState: EnvironmentState {
         if checks.isEmpty { return .unknown }
         guard provider.environment.ready(for: "prepare") else { return .missing }

@@ -551,6 +551,22 @@ public sealed partial class EnvironmentWindow
         AutomationId(start, "exportgame.start");
         Grid.SetColumn(start, 2); bar.Children.Add(start);
         body.Children.Add(Card(bar, 18));
+        if (androidEnabled) body.Children.Add(ExportStep("exportgame.android.title", AndroidExportForm(game), "exportgame.android"));
+    }
+
+    /// <summary>导出确认页的安卓（Beta）一组：签名、出法只管 iPhone，安卓用不到；推到哪台安卓手机（可选，不选只出两个文件）+「出安卓包」，
+    /// 起一单只出安卓（StartAndroidExport → export inline platforms=['android'] + androidSerial；作业层判两件套没变就只推不重出）</summary>
+    private Control AndroidExportForm(LibraryGame game)
+    {
+        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }
+        var box = new StackPanel { Spacing = 10 };
+        box.Children.Add(Muted(T("exportgame.android.note"), 13));
+        box.Children.Add(AndroidPhoneRow(game));
+        var go = Action("exportgame.android.start", () => StartAndroidExport(game, AndroidPhone),
+            !PhoneBlockedFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game));
+        AutomationId(go, "exportgame.android.start");
+        box.Children.Add(go);
+        return box;
     }
 
     private void RenderExportRun(StackPanel body, LibraryGame game, ExportRun run)

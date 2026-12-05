@@ -5700,10 +5700,6 @@
   "en": "Install"
  },
  {
-  "source": "即将上线，敬请期待",
-  "en": "Coming soon"
- },
- {
   "source": "iPhone / iPad",
   "en": "iPhone / iPad"
  },
@@ -7590,10 +7586,6 @@
  {
   "source": "Impactor（签名装机）",
   "en": "Impactor (signing and install)"
- },
- {
-  "source": "官方Windows Metal编译器",
-  "en": "Official Windows Metal compiler"
  },
  {
   "source": "Apple移动设备支持",
@@ -11318,5 +11310,21 @@
  {
   "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
   "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough), but its original file is no longer available. Go to this game's page in the library, click \"Update this game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
+ },
+ {
+  "source": "计划中",
+  "en": "Planned"
+ },
+ {
+  "source": "Metal 编译器（出 iPhone / iPad 包用）",
+  "en": "Metal compiler (for iPhone / iPad builds)"
+ },
+ {
+  "source": "已出好的安卓包",
+  "en": "Finished Android build"
+ },
+ {
+  "source": "游戏库 Android 文件夹里这款的两个文件：手机上已导入的不受影响；要再装到手机时重新出安卓包",
+  "en": "This game's two files in the library's Android folder: what's already imported on the phone isn't affected; build for Android again to install on a phone later"
  }
 ]

@@ -991,9 +991,15 @@ class AndroidDirect(unittest.TestCase):
         def prebuilt(name): raise Stop(name)
         oneclick_win.prebuilt = prebuilt
         run = oneclick_win.Run(self.t / 'o', None)
-        with contextlib.redirect_stdout(io.StringIO()):
+        ios, android = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(ios):
             self.assertIsNone(self.saved['direct'](run, self.cur, 'ios', 1, 'X'))     # 苹果目标没 Metal：不出库
+        with contextlib.redirect_stdout(android):
             with self.assertRaises(Stop): self.saved['direct'](run, self.cur, 'android', 1, 'X')   # 安卓：过了 Metal 闸，走到取 dsx
+        # 环境检查里 Metal 只提示、不挡（winenv IPA_ONLY）：出 iPhone 包那一步照样说清缺什么、后果、怎么补；安卓一句都不提
+        self.assertIn('【黄】没找到 Metal 开发工具', ios.getvalue())
+        self.assertIn('装好 Metal 开发工具后重新出包', ios.getvalue())
+        self.assertNotIn('Metal', android.getvalue())
     def test_direct_enabled_reads_target_json(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('pkg_t', R / 'pack/targets/android/package.py'); pkg = importlib.util.module_from_spec(spec); spec.loader.exec_module(pkg)

@@ -432,7 +432,7 @@ public sealed partial class EnvironmentWindow
     {
         ["running"] = batchRunning,
         ["summary"] = new Dictionary<string, object?> { ["total"] = s.Summary.Total, ["completed"] = s.Summary.Completed, ["failed"] = s.Summary.Failed,
-            ["cancelled"] = s.Summary.Cancelled, ["pending"] = s.Summary.Pending, ["done"] = s.Summary.Done },
+            ["cancelled"] = s.Summary.Cancelled, ["pending"] = s.Summary.Pending, ["done"] = s.Summary.Done, ["unsent"] = s.Summary.Unsent },
         ["next"] = s.Next is { } n ? new Dictionary<string, object?> { ["gameId"] = n.GameId, ["platform"] = n.Platform } : null,
         ["items"] = s.Items.Select(i => new Dictionary<string, object?>
         {

@@ -29,7 +29,7 @@ struct WelcomeView: View {
     private func w(_ id: String) -> String { BackendText.launcherText("welcome." + id, language: language) }
     private func check(_ id: String) -> ToolCheck? { model.checks.first { $0.id == id } }
 
-    private var macReady: Bool { model.environmentState == .ready || model.environmentState == .readyMac }
+    private var macReady: Bool { model.welcomeEnvironmentReady }   // 只差 Xcode / Metal 也往下走：它们只在出 iPhone / Mac 包时用（下面那两行写明）
     private var keysReady: Bool { model.keysReady == true && !model.keysRejected }
     private var chosenGame: GameSummary? { model.welcomeGame }
     private var gamesChosen: Bool { !model.pendingImport.isEmpty || chosenGame != nil }
@@ -237,6 +237,10 @@ struct WelcomeView: View {
                 Text(tool.name).font(.manrope(14.5, .bold))
                 if !tool.isOK {
                     Text(tool.what).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if S2ArmLauncherModel.appleBuildTools.contains(tool.id) {   // 不挡第 1 步：写明什么时候才要
+                        Text(w("tool.appleBuildOnly")).font(.manrope(12.5)).foregroundStyle(LauncherPalette.building).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("welcome.tool.appleBuildOnly." + tool.id)
+                    }
                     if !tool.meta.isEmpty {
                         Text(tool.meta).font(.manrope(12)).foregroundStyle(Color.white.opacity(0.58))
                             .fixedSize(horizontal: false, vertical: true)

@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 S2Arm contributors
+// 安卓入口（0.7.0 开放安卓 Beta）：全新窗口按真实按钮点，期望手写（中文界面）：
+//   ① 游戏库「导出…」：没做过 iPhone 版的款 → 出包页（build，平台卡有安卓）；做过 iPhone 版的款 → 导出确认页（exportgame，同 Mac homePrimary）
+//   ② 欢迎页「下一步」→ 出包页（build），不是只有 iPhone 设备的导出确认页
+//   ③ 批量出包清单：每款有「安卓（Beta）」勾选、表头有「全选 安卓（Beta）」；全选后批次条目每款带 android；勾了安卓有选手机行和
+//      「这批每一款都会推到这台手机 / 推送卡住时两个文件已出好」的说明；选了手机，编排计划顶层带 androidSerial
+//   ⑤ 设置 › 存放位置有「安卓包」一行：没出过写「还没出过」，出过列出 <库>/Android 文件夹
+//   ④ 批量出完：安卓结果行写「安卓（Beta）」（不再被写成 Mac）；安卓出好没推上（android_install_failed）写「已出好，没推到手机」、不画红叉，
+//      两种都给「在资源管理器中显示」
+// 负对照：OpenExportOrBuild 换回一律 OpenExport → ①「没做过」不通；StartOneClick 换回 OpenExport → ② 不通；BatchRow 不带 android → ③ 不通。
+//   调用方核退出码 0 和末行「✓」。
+using System.Reflection;
+using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using S2Arm.Launcher;
+using S2Arm.Launcher.Protocol;
+
+static class AndroidEntryProbe
+{
+    const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public;
+
+    static LibraryGame Game(string id, string name, bool iphoneReady) => new(id, name, "v1.0.0", "", false, [], iphoneReady, null, false,
+        [new("base", id, 917504, "v1.0.0", 1_000_000_000L, "")]);
+
+    public static int Run(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var fresh = Game("0100AAAA00000000", "Alpha Probe Game", false);
+        var ready = Game("0100BBBB00000000", "Beta Probe Game", true);
+        int fails = 0, total = 0;
+        void Case(string name, Action<EnvironmentWindow> body)
+        {
+            total++;
+            Exception? error = null;
+            DispatcherUnhandledExceptionEventHandler trap = (_, e) => { error ??= e.Exception; e.Handled = true; };
+            Dispatcher.UIThread.UnhandledException += trap;
+            var w = new EnvironmentWindow { Width = 1280, Height = 900 };
+            try
+            {
+                w.Show(); Dispatcher.UIThread.RunJobs();
+                Set(w, "language", "zh-Hans");
+                Set(w, "catalog", new LibraryCatalog([fresh, ready], true, "密钥已就绪"));
+                Set(w, "connectedFolder", Path.Combine(outDir, "library")); Set(w, "libraryId", "probe-library");
+                Set(w, "androidProbed", true);   // 不起 androidDevices 作业：手机列表由用例摆
+                Set(w, "androidEnabled", true);
+                body(w);
+            }
+            catch (Exception e) { error ??= e is TargetInvocationException { InnerException: { } inner } ? inner : e; }
+            finally { Dispatcher.UIThread.UnhandledException -= trap; try { w.Close(); Dispatcher.UIThread.RunJobs(); } catch (Exception) { } }
+            if (error is null) Console.WriteLine("通 " + name);
+            else { fails++; Console.WriteLine($"不通 {name}：{error.GetType().Name}: {error.Message}"); }
+        }
+
+        foreach (var (game, want) in new[] { (fresh, "build"), (ready, "exportgame") })
+            Case($"游戏库「导出…」·{(game.IphoneReady ? "做过" : "没做过")} iPhone 版 → {want}", w =>
+            {
+                Set(w, "selectedGame", game.Id); Set(w, "page", "library"); Render(w);
+                Click(w, "library.hero.export");
+                var page = (string)Get(w, "page")!;
+                if (page != want) throw new InvalidOperationException($"进了 {page}，应进 {want}");
+                if (want == "build" && !Ids(w).Contains("export.platform.android")) throw new InvalidOperationException("出包页没有安卓卡");
+            });
+
+        Case("欢迎页「下一步」→ 出包页", w =>
+        {
+            Set(w, "report", EnvironmentReport.Parse("{\"schema\":1,\"ready\":true,\"checks\":[{\"id\":\"host\",\"name\":\"Windows 64位\",\"status\":\"ok\",\"ok\":true,\"message\":\"就绪\",\"code\":null,\"action\":null}]}", 0));
+            Set(w, "welcomeGameId", fresh.Id); Set(w, "page", "library"); Render(w);
+            var next = T(w, "welcome.export");
+            (Buttons(w).FirstOrDefault(b => Text(b) == next) ?? throw new InvalidOperationException("找不到「" + next + "」")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var page = (string)Get(w, "page")!;
+            if (page != "build" || (string?)Get(w, "selectedGame") != fresh.Id) throw new InvalidOperationException($"进了 {page}（{Get(w, "selectedGame")}），应进这款的出包页 build");
+            Shot(w, "android_entry_welcome_next_build");
+        });
+
+        Case("批量出包·安卓（Beta）一栏、全选、选手机、计划带 androidSerial", w =>
+        {
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            w.GetType().GetMethod("OpenBatch", F)!.Invoke(w, [new List<string> { fresh.Id, ready.Id }, new List<ImportOutcome.Unrecognized>()]);
+            Render(w);
+            var problems = new List<string>();
+            foreach (var g in new[] { fresh, ready })
+                if (!Ids(w).Contains("batch.android." + g.Id)) problems.Add("没有 " + g.Name + " 的安卓勾选");
+            if (!Ids(w).Contains("batch.all.android")) problems.Add("表头没有「全选 安卓（Beta）」");
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+            Click(w, "batch.all.android");
+            var entries = (System.Collections.IEnumerable)w.GetType().GetMethod("BatchDraftEntries", F)!.Invoke(w, [])!;
+            var platforms = entries.Cast<BatchClient.Entry>().Select(e => string.Join("+", e.Platforms)).ToList();
+            if (platforms.Count != 2 || platforms.Any(p => !p.Split('+').Contains("android"))) throw new InvalidOperationException("全选安卓后批次条目：" + string.Join(" / ", platforms));
+            if (!Ids(w).Contains("batch.android.serial") || !Texts(w).Contains(T(w, "batch.android.serial"))) throw new InvalidOperationException("勾了安卓却没写「每一款都推到这台手机 / 卡住时文件已出好」");
+            if (!Ids(w).Contains("export.android")) throw new InvalidOperationException("勾了安卓却没有选手机那一行");
+            Shot(w, "android_entry_batch_draft");
+            Set(w, "batchAndroidSerial", "R5CT00PROBE");
+            var plan = (Dictionary<string, object?>)w.GetType().GetMethod("BatchExportPlan", F)!.Invoke(w, [])!;
+            if (plan.GetValueOrDefault("source") as string != "batch" || plan.GetValueOrDefault("androidSerial") as string != "R5CT00PROBE")
+                throw new InvalidOperationException("编排计划：" + JsonSerializer.Serialize(plan));
+        });
+
+        Case("批量出完·安卓结果行与「已出好，没推到手机」", w =>
+        {
+            var outcome = BatchClient.Read(JsonDocument.Parse("""
+{"batch":{"schema":1,"location":null,"paused":null,"items":[
+ {"gameId":"0100AAAA00000000","name":"Alpha Probe Game","platforms":["iphone","android"],"results":{"iphone":{"state":"completed","output":"/tmp/a.ipa"},"android":{"state":"completed","output":"/tmp/lib/Android/0100AAAA00000000"}}},
+ {"gameId":"0100BBBB00000000","name":"Beta Probe Game","platforms":["android"],"results":{"android":{"state":"failed","message":"安卓包已出好，装到手机没成功。","code":"android_install_failed"}}}]},
+ "next":null,"summary":{"total":2,"completed":2,"failed":0,"cancelled":0,"pending":0,"unsent":1,"done":true}}
+""").RootElement.Clone());
+            Set(w, "batchState", outcome.State ?? throw new InvalidOperationException("批次夹具读不出：" + outcome.Error));
+            w.GetType().GetMethod("Navigate", F, [typeof(string)])!.Invoke(w, ["batch"]); Dispatcher.UIThread.RunJobs();
+            var texts = Texts(w);
+            var android = T(w, "batch.android");
+            var problems = new List<string>();
+            if (!texts.Any(t => t.StartsWith(android + " · " + T(w, "batch.state.completed")))) problems.Add("出好的安卓行没写「" + android + " · 完成」");
+            if (texts.Any(t => t.StartsWith("Mac · "))) problems.Add("有平台被写成 Mac");
+            if (!texts.Any(t => t.StartsWith(android + " · " + T(w, "batch.android.unsent")))) problems.Add("推送没成的行没写「已出好，没推到手机」");
+            if (texts.Contains("✕")) problems.Add("推送没成画了红叉");
+            if (!Ids(w).Contains("batch.summary.unsent")) problems.Add("汇总没单列「没推到手机」");
+            if (!texts.Any(t => t.StartsWith(T(w, "batch.summary").Replace("{0}", "2").Replace("{1}", "2").Replace("{2}", "0")))) problems.Add("汇总没按「2 款出好、0 款失败」写");
+            foreach (var g in new[] { fresh, ready })
+                if (!Ids(w).Contains("batch.android.reveal." + g.Id)) problems.Add(g.Name + " 没有「在资源管理器中显示」");
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+            Shot(w, "android_entry_batch_done");
+        });
+
+        Case("设置 › 存放位置·安卓包一行", w =>
+        {
+            var lib = Path.Combine(outDir, "library");
+            Directory.CreateDirectory(lib);
+            if (Directory.Exists(Path.Combine(lib, "Android"))) Directory.Delete(Path.Combine(lib, "Android"), true);
+            void Open() { w.GetType().GetMethod("Navigate", F, [typeof(string)])!.Invoke(w, ["settings"]); Dispatcher.UIThread.RunJobs(); }
+            Open();
+            if (!Texts(w).Contains(T(w, "settings.locations.android")) || !Texts(w).Contains(T(w, "settings.locations.android_none")))
+                throw new InvalidOperationException("没出过安卓包：没有「安卓包」一行或没写「还没出过」");
+            Directory.CreateDirectory(Path.Combine(lib, "Android", fresh.Id));
+            Render(w);
+            if (Texts(w).Contains(T(w, "settings.locations.android_none")) || !Texts(w).Any(t => t.Contains(Path.Combine(lib, "Android"))))
+                throw new InvalidOperationException("出过安卓包：还写「还没出过」或没列出 Android 文件夹");
+            Shot(w, "android_entry_settings_locations");
+        });
+
+        Case("导出确认页·安卓（Beta）一组：出安卓包只出安卓、带选的手机", w =>
+        {
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            w.GetType().GetMethod("OpenExport", F)!.Invoke(w, [ready, null, null]); Dispatcher.UIThread.RunJobs(); Render(w);
+            if ((string)Get(w, "page")! != "exportgame") throw new InvalidOperationException("没进导出确认页");
+            if (!Ids(w).Contains("exportgame.android") || !Texts(w).Contains(T(w, "exportgame.android.note"))) throw new InvalidOperationException("导出确认页没有安卓一组 / 说明");
+            Shot(w, "exportgame_android");
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            only[ready.Id] = "R5CT00PROBE";
+            var plan = (Dictionary<string, object?>)w.GetType().GetMethod("PackPlan", F)!.Invoke(w, [ready, false])!;
+            var items = JsonSerializer.Serialize(plan);
+            if (!items.Contains("\"platforms\":[\"android\"]") || plan.GetValueOrDefault("androidSerial") as string != "R5CT00PROBE" || only.Contains(ready.Id))
+                throw new InvalidOperationException("只出安卓的计划：" + items);
+            Click(w, "exportgame.android.start");
+            if ((string)Get(w, "page")! != "progress" || ((LibraryGame?)Get(w, "packGame"))?.Id != ready.Id) throw new InvalidOperationException($"点「出安卓包」后进了 {Get(w, "page")}，出的是 {((LibraryGame?)Get(w, "packGame"))?.Id}");
+        });
+
+        Case("总控台·安卓（Beta）手机一区：所选逐款排队、留在原页", w =>
+        {
+            var overview = PhoneOverview.Parse(JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["phones"] = new[] { new Dictionary<string, object?> { ["device"] = "FIXTURE-ANDROID-CONSOLE-PROBE-XXXXXXAB12", ["name"] = "Probe iPhone", ["installed"] = true, ["shellCurrent"] = true,
+                    ["online"] = "usb", ["signMode"] = "appleId", ["games"] = Array.Empty<object>() } }
+            })).RootElement)!;
+            Set(w, "phoneOverview", overview); Set(w, "selectedGame", "s2arm.console"); Set(w, "page", "library");
+            Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
+            var sel = (HashSet<string>)Get(w, "consoleSelection")!; sel.Clear(); sel.Add(fresh.Id); sel.Add(ready.Id);
+            Render(w);
+            if (!Ids(w).Contains("console.android.push")) throw new InvalidOperationException("总控台没有安卓一区");
+            Shot(w, "console_android");
+            // 不排空调度队列就读：第一款的出包作业（夹具没有引擎，很快失败）收尾前看排队
+            (Buttons(w).First(b => Id(b) == "console.android.push")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var queued = ((System.Collections.IEnumerable)Get(w, "exportQueue")!).Cast<object>().Select(q => ((LibraryGame)q.GetType().GetField("Item1")!.GetValue(q)!).Id).ToList();
+            var only = (System.Collections.IDictionary)Get(w, "androidOnly")!;
+            var started = ((LibraryGame?)Get(w, "packGame"))?.Id;
+            if ((string)Get(w, "page")! != "library") throw new InvalidOperationException("推安卓后跳走了：" + Get(w, "page"));
+            if (started != fresh.Id || !queued.Contains(ready.Id) || only[ready.Id] as string != "R5CT00PROBE")
+                throw new InvalidOperationException($"排队不对：在出 {started}，队里 {string.Join(",", queued)}");
+        });
+
+        Case("设置 › 空间·已出好的安卓包一项", w =>
+        {
+            // spaceSurvey 的形状（pack/jobs/library.py space_survey；android 部件 test_free_space 证）
+            Set(w, "survey", (JsonElement?)JsonDocument.Parse("""
+{"games":[{"gameId":"0100AAAA00000000","name":"Alpha Probe Game","parts":[
+ {"id":"shaders","title":"着色器与出包缓存","rebuild":"","bytes":3145728},{"id":"ipa","title":"已出好的 iPhone 包","rebuild":"","bytes":1048576},
+ {"id":"android","title":"已出好的安卓包","rebuild":"","bytes":2097152}],"combos":{},"sharedBytes":0,"kept":[{"id":"saves","bytes":1024},{"id":"logs","bytes":2048}]}]}
+""").RootElement.Clone());
+            Set(w, "overview", StorageOverview.Parse(JsonDocument.Parse("""{"locations":[],"shared":[],"games":[]}""").RootElement));   // 存储总览不是本例要看的：空的，只让页面往下画到释放空间卡
+            w.GetType().GetMethod("Navigate", F, [typeof(string)])!.Invoke(w, ["storage"]); Dispatcher.UIThread.RunJobs();
+            if (!Ids(w).Contains("space.0100AAAA00000000.android") || !Texts(w).Any(t => t.StartsWith(T(w, "space.part.android") + " · ")))
+                throw new InvalidOperationException("空间页没有「已出好的安卓包」一项 DEBUG " + Get(w, "page") + " " + string.Join("|", Texts(w).Take(30)));
+            Shot(w, "space_android");
+        });
+
+        foreach (var lang in new[] { "zh-Hans", "en", "es", "fr", "ja", "zh-Hant" })
+        {
+            Case($"欢迎页大标题不拆词·{lang}", w =>
+            {
+                Set(w, "language", lang);
+                Set(w, "report", EnvironmentReport.Parse("{\"schema\":1,\"ready\":true,\"checks\":[{\"id\":\"host\",\"name\":\"Windows 64位\",\"status\":\"ok\",\"ok\":true,\"message\":\"就绪\",\"code\":null,\"action\":null}]}", 0));
+                Set(w, "catalog", null); Set(w, "page", "library"); Render(w);
+                var title = T(w, "welcome.win.title");
+                var block = w.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(b => b.Text == title) ?? throw new InvalidOperationException("找不到大标题");
+                var breaks = block.TextLayout.TextLines.Skip(1).Select(l => l.FirstTextSourceIndex).ToList();
+                foreach (var word in new[] { "安卓手机", "安卓手機", "安卓", "Android", "iPhone", "iPad" })
+                    for (var at = title.IndexOf(word, StringComparison.Ordinal); at >= 0; at = title.IndexOf(word, at + 1, StringComparison.Ordinal))
+                        if (breaks.Any(b => b > at && b < at + word.Length)) throw new InvalidOperationException($"「{word}」被断行拆开：{string.Join(" | ", block.TextLayout.TextLines.Select(l => title.Substring(l.FirstTextSourceIndex, Math.Min(l.Length, title.Length - l.FirstTextSourceIndex))))}");
+                Shot(w, "title_" + lang);
+            });
+            Case($"批量出包页不混中文·{lang}", w =>
+            {
+                Set(w, "language", lang);
+                var missing = fresh with { Missing = ["本体"] };
+                Set(w, "catalog", new LibraryCatalog([missing, ready], true, "密钥已就绪"));
+                w.GetType().GetMethod("OpenBatch", F)!.Invoke(w, [new List<string> { fresh.Id, ready.Id },
+                    new List<ImportOutcome.Unrecognized> { new("readme.txt", "请选择 NSP、XCI 文件、解包好的游戏文件夹或包含它们的文件夹。", "input_type_unsupported") }]);
+                Render(w);
+                var han = new System.Text.RegularExpressions.Regex(@"\p{IsCJKUnifiedIdeographs}");
+                var leaks = lang is "en" or "es" or "fr" ? Texts(w).Where(t => han.IsMatch(t)).ToList() : [];
+                Shot(w, "batch_draft_" + lang);
+                if (leaks.Count > 0) throw new InvalidOperationException("界面混中文：" + string.Join(" | ", leaks));
+            });
+        }
+
+        Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");
+        return fails == 0 ? 0 : 1;
+
+        void Shot(EnvironmentWindow w, string name)
+        {
+            var bmp = w.CaptureRenderedFrame();
+            if (bmp is not null) { using var s = File.OpenWrite(Path.Combine(outDir, name + ".png")); bmp.Save(s); }
+        }
+    }
+
+    static void Render(EnvironmentWindow w) { w.GetType().GetMethod("Render", F, Type.EmptyTypes)!.Invoke(w, []); Dispatcher.UIThread.RunJobs(); }
+    static string T(EnvironmentWindow w, string key) => (string)w.GetType().GetMethod("T", F, [typeof(string)])!.Invoke(w, [key])!;
+    static IEnumerable<Button> Buttons(Window w) => w.GetVisualDescendants().OfType<Button>();
+    static string? Id(Control c) => Avalonia.Automation.AutomationProperties.GetAutomationId(c);
+    static List<string> Ids(Window w) => w.GetVisualDescendants().OfType<Control>().Select(Id).OfType<string>().ToList();
+    static List<string> Texts(Window w) => w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToList();
+    static string Text(Button b) => b.Content is TextBlock tb ? tb.Text ?? "" : b.Content?.ToString() ?? "";
+    static void Click(EnvironmentWindow w, string id)
+    {
+        (Buttons(w).FirstOrDefault(b => Id(b) == id) ?? throw new InvalidOperationException("找不到按钮 " + id)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    static void Set(object obj, string field, object? value)
+    {
+        var fi = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (fi is not null) { fi.SetValue(obj, value); return; }
+        (obj.GetType().GetProperty(field, F) ?? throw new MissingMemberException(field)).SetValue(obj, value);
+    }
+
+    static object? Get(object obj, string field)
+    {
+        var fi = obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (fi is not null) return fi.GetValue(obj);
+        return (obj.GetType().GetProperty(field, F) ?? throw new MissingMemberException(field)).GetValue(obj);
+    }
+}
