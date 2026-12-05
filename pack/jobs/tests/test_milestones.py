@@ -149,6 +149,14 @@ class Reuse(unittest.TestCase):
     def test_reuse_without_plan_is_noop(self):
         ms.reuse(types.SimpleNamespace(emit=lambda *a, **k: self.fail("不该发计划")), "unpack")
 
+    def test_enter_without_plan(self):
+        # 安卓出包调共用解包（build.ensure_extract → ms.enter）时没发过计划：不该因缺计时表崩，按全表计步（解包 = 第 1 步 / 共 7 步，MILESTONES 手数）
+        begun = []
+        c = types.SimpleNamespace(guard=threading.RLock(), r={}, begin=lambda *a: begun.append(a))
+        ms.enter(c, "unpack")
+        self.assertEqual(begun, [("解包", 1, 7)])
+        self.assertEqual(c.milestone, "unpack")
+
 
 class WatcherLifecycle(unittest.TestCase):
     def context(self):

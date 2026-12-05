@@ -286,15 +286,25 @@ class TwoPieceTests(unittest.TestCase):
                                   fonts_dir=lambda: self.base, env=lambda: {"PATH": os.defpath}, run=run, runs=runs, events=events)
         return c
 
-    def build(self, c):
+    def build(self, c, module=None):
         import library
         import core
         with mock.patch.object(library, "require_game"), mock.patch.object(library, "selected_packages", return_value=[]), \
-                mock.patch.object(self.adapter, "selected_sources", return_value=["src"]), \
+                self.shared_extract(), \
                 mock.patch("host_update.engine_compat", return_value=dict(hostAbi=3, dmshChain="c1")), \
                 mock.patch.object(core, "packed_by", return_value={"packed_by_version": "v0.7.0", "packed_by_build": "abcdef012"}), \
                 mock.patch("ipa.dotnet_sdk", return_value=(self.base, self.base / "dotnet")):
-            return self.adapter.build(c)
+            return (module or self.adapter).build(c)
+
+    @contextlib.contextmanager
+    def shared_extract(self):
+        """共用解包（build.ensure_extract）与查补丁（patches.prepare）换成替身：解包目录 = <临时>/extract；prepare 记下调用、照真实现的样子往 env 写补丁索引目录"""
+        self.prepared = []
+        def prepare(c, game, extraction, env, target="mac"):
+            self.prepared.append((game["id"], str(extraction), target))
+            env["S2A_CPATCH_DIRS"] = "/idx/widescreen"
+        with mock.patch("build.ensure_extract", return_value=self.base / "extract"), mock.patch("patches.prepare", side_effect=prepare):
+            yield
 
     def test_two_piece_shape_pairing_and_result_fields(self):
         result = self.build(self.context())
@@ -305,6 +315,32 @@ class TwoPieceTests(unittest.TestCase):
                          (str(folder / (NAME + ".s2arm")), str(folder / (NAME + ".img")), str(folder)))
         self.assertEqual(result["outputBytes"], (folder / (NAME + ".s2arm")).stat().st_size + (folder / (NAME + ".img")).stat().st_size)
         self.assertEqual(two_piece_problems(folder), [])
+
+    def test_patches_prepared_like_ios_and_reach_oneclick(self):
+        """同 iPhone 出包：解包后调 patches.prepare（target = android，按 S 级优化勾选），它写进 env 的补丁索引原样交给一键出包；一键出包从共用解包目录往下（--from-extract）。
+        期望手写：prepare 调一次、参数 (程序号, 解包目录, android)；oneclick 的 env 带 S2A_CPATCH_DIRS=/idx/widescreen、命令带 --from-extract <解包目录>"""
+        c = self.context()
+        self.build(c)
+        extract = str(self.base / "extract")
+        self.assertEqual(self.prepared, [(GID, extract, "android")])
+        self.assertEqual(len(c.runs), 1)
+        cmd = c.runs[0]["cmd"]
+        self.assertEqual(cmd[cmd.index("--from-extract") + 1], extract)
+        self.assertEqual(c.runs[0]["env"].get("S2A_CPATCH_DIRS"), "/idx/widescreen")
+        # 负对照：撤掉 prepare 那一行（修前的安卓出包）→ 补丁索引到不了一键出包
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = Path(self.adapter.__file__).read_text(encoding="utf-8")
+        line = "            patches.prepare(c, game, extraction, env, target='android')\n"
+        self.assertEqual(src.count(line), 1)
+        old = types.ModuleType("adapter_without_prepare")
+        old.__file__ = self.adapter.__file__
+        exec(compile(src.replace(line, ""), self.adapter.__file__, "exec"), old.__dict__)
+        c2 = self.context()
+        with mock.patch.object(old, "deliver", return_value=(Path(os.devnull), Path(os.devnull))):
+            self.build(c2, old)
+        self.assertEqual(self.prepared, [])
+        self.assertIsNone(c2.runs[0]["env"].get("S2A_CPATCH_DIRS"))
 
     def test_negative_controls_make_the_shape_check_red(self):
         print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
@@ -329,7 +365,7 @@ class TwoPieceTests(unittest.TestCase):
         def attempt(module, c):
             import library
             with mock.patch.object(library, "require_game"), mock.patch.object(library, "selected_packages", return_value=[]), \
-                    mock.patch.object(module, "selected_sources", return_value=["src"]), mock.patch("ipa.dotnet_sdk", return_value=(None, None)), \
+                    self.shared_extract(), mock.patch("ipa.dotnet_sdk", return_value=(None, None)), \
                     mock.patch("toolchain.reader", return_value=Path("/App/Binaries/Reader/nx_unpack")), \
                     mock.patch.object(module, "deliver", return_value=(Path(os.devnull), Path(os.devnull))):
                 try:
@@ -579,6 +615,58 @@ class ReuseTests(unittest.TestCase):
         r, _ = self.job()
         self.assertEqual((self.builds, r.get("reused")), (n + 1, None))
 
+
+
+class CatalogStatusTests(unittest.TestCase):
+    """游戏库目录的安卓状态（catalog_status，12-05）：没出过 → None；出过 → 两件套路径 + 出包版本 + update 原因码。
+    期望按约定手写：原因码只有 game / launcher / engine 三种；两件套被动过 / 删掉 / 记录没了 → None（当没出过）"""
+    SHARED = dict(packedBy=dict(packed_by_version="1.0", packed_by_build="abc"), engine="")
+    GID = ReuseTests.GID
+    setUp, tearDown, fake_build, job = ReuseTests.setUp, ReuseTests.tearDown, ReuseTests.fake_build, ReuseTests.job   # 借出包替身，不重跑 ReuseTests 的用例
+
+    def status(self, shared=SHARED):
+        c = types.SimpleNamespace(library=self.lib)
+        return android_export.catalog_status(c, self.game, shared)
+
+    def test_never_packed(self):
+        self.assertIsNone(self.status())
+
+    def test_packed_fields(self):
+        self.job(serial=None)
+        out = self.lib / "Android" / self.GID
+        got = self.status()
+        self.assertEqual({k: got[k] for k in ("s2arm", "img", "folder", "packedBy", "update")},
+                         dict(s2arm=str(out / "N.s2arm"), img=str(out / "N.img"), folder=str(out),
+                              packedBy=dict(packed_by_version="1.0", packed_by_build="abc"), update=[]))
+        self.assertEqual(got["at"], os.stat(out / "N.s2arm").st_mtime_ns // 1_000_000_000)
+
+    def test_update_reasons(self):
+        """每变一项只多出对应的原因码；回到一致后为空"""
+        self.job(serial=None)
+        out = self.lib / "Android" / self.GID
+        cases = [("不变", self.status(), [])]
+        cases.append(("出包版本变了", self.status(dict(self.SHARED, packedBy=dict(packed_by_version="1.1", packed_by_build="def"))), ["launcher"]))
+        cases.append(("预编引擎变了", self.status(dict(self.SHARED, engine="e" * 64)), ["engine"]))
+        cases.append(("共用身份取不到：不判 launcher / engine", self.status(None), []))
+        self.game["packages"][1]["version"] = 131072
+        cases.append(("更新版本变了", self.status(), ["game"]))
+        cases.append(("三项都变", self.status(dict(packedBy={}, engine="e")), ["game", "launcher", "engine"]))
+        self.game["packages"][1]["version"] = 65536
+        cases.append(("改回来", self.status(), []))
+        self.assertEqual([(n, got["update"]) for n, got, want in cases if got is None or got["update"] != want], [])
+        self.assertTrue((out / android_export.RECEIPT).is_file())
+
+    def test_gone_or_touched_is_none(self):
+        out = self.lib / "Android" / self.GID
+        cases = []
+        for name, act in (("动过 .img", lambda: os.utime(out / "N.img", ns=(1, 1))),
+                          ("删了 .s2arm", lambda: (out / "N.s2arm").unlink()),
+                          ("记录没了", lambda: (out / android_export.RECEIPT).unlink())):
+            self.job(serial=None)
+            ok_before = self.status() is not None
+            act()
+            cases.append((name, ok_before and self.status() is None))
+        self.assertEqual([n for n, ok in cases if not ok], [])
 
 if __name__ == "__main__":
     unittest.main()

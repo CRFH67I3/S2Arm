@@ -247,20 +247,29 @@ def export_inputs(c, extra):
     """这款这次出包的输入身份（纯数据，能比）：选中的原件（类型 / 程序号 / 版本 / 身份 / 大小）、出包版本（界面版本字 + 提交号）、
     预编引擎 identity.json、S 级优化开关、商店横图（大小 + 修改时间）。哪样取不到 → None（不复用，照常出）"""
     try:
-        import hashlib
-        import core
-        from space_rule import selected_packages
         gid = (c.r.get("gameId") or "").upper()
         game = next(g for g in c.catalog()["games"] if g["id"].upper() == gid)
-        packages = [[p.get("type"), p.get("titleId"), p.get("version"), p.get("sha256"), p.get("size")] for p in selected_packages(game)]
-        engine = engine_dir(c)
-        ident = hashlib.sha256((engine / "identity.json").read_bytes()).hexdigest() if engine else ""
         banner = extra.get("S2A_ANDROID_BANNER")
         st = os.stat(banner) if banner else None
-        return dict(v=1, gameId=gid, packages=packages, packedBy=core.packed_by(c.engine), engine=ident,
+        return dict(v=1, gameId=gid, packages=_packages(game), **shared_inputs(c),
                     sgrade=c.r.get("sgrade") is not False, banner=[st.st_size, st.st_mtime_ns] if st else None)
     except Exception:
         return None
+
+
+def _packages(game):
+    """选中的原件（类型 / 程序号 / 版本 / 身份 / 大小）：出包记录与游戏库「要不要重出」同用这一份口径"""
+    from space_rule import selected_packages
+    return [[p.get("type"), p.get("titleId"), p.get("version"), p.get("sha256"), p.get("size")] for p in selected_packages(game)]
+
+
+def shared_inputs(c):
+    """各款共用的输入身份：出包版本（界面版本字 + 提交号）、预编引擎 identity.json 的 sha256（没带引擎 → 空串）"""
+    import hashlib
+    import core
+    engine = engine_dir(c)
+    ident = hashlib.sha256((engine / "identity.json").read_bytes()).hexdigest() if engine else ""
+    return dict(packedBy=core.packed_by(c.engine), engine=ident)
 
 
 def _stamp(path):
@@ -300,6 +309,33 @@ def reusable(c, inputs):
                     outputBytes=s2arm.stat().st_size + img.stat().st_size)
     except Exception:
         return None
+
+
+def catalog_status(c, game, shared):
+    """游戏库目录里这款的安卓状态（12-05，0.7.2 两端库卡「已出安卓包」标记与「更新这款」用；作业层算一处，两端只读）：
+    没出过、记录不在或两件套被删 / 动过 → None；否则 {s2arm, img, folder, packedBy, at, update}。
+    update = 和上次出包比变了的输入：game（选中的原件 / 更新版本）、launcher（出包版本）、engine（预编引擎）；空 = 不用重出。
+    shared 是 shared_inputs(c)（读库时各款共用，只算一次）；取不到 → 不判 launcher / engine。
+    S 级优化开关、商店横图不进 update：前者是玩家每次出包时选的，后者不影响能不能玩（「推到手机」复用仍按 export_inputs 全量比）"""
+    try:
+        import json
+        folder = Path(c.library) / "Android" / game["id"].upper()
+        rec = json.loads((folder / RECEIPT).read_text(encoding="utf-8"))
+        s2arm, img = Path(rec["s2arm"][0]), Path(rec["img"][0])
+        if s2arm.parent != folder or img.parent != folder or _stamp(s2arm) != rec["s2arm"] or _stamp(img) != rec["img"]:
+            return None
+        inputs = rec.get("inputs") or {}
+    except Exception:
+        return None
+    update = []
+    if inputs.get("packages") != _packages(game):
+        update.append("game")
+    if shared and inputs.get("packedBy") != shared["packedBy"]:
+        update.append("launcher")
+    if shared and inputs.get("engine") != shared["engine"]:
+        update.append("engine")
+    return dict(s2arm=str(s2arm), img=str(img), folder=str(folder), packedBy=inputs.get("packedBy") or {},
+                at=rec["s2arm"][2] // 1_000_000_000, update=update)
 
 
 def _push(c, serial, result):

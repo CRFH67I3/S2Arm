@@ -2143,6 +2143,11 @@ def catalog(c):
     import install
     import sgrade
     sq = sgrade.queue_status(c)   # S 级升级队列（排队只在作业层一套）：每款 sgradeState / sgradeProgress，顶层 sgradeBatch
+    import android_export
+    try:
+        android_shared = android_export.shared_inputs(c)   # 安卓状态各款共用的出包版本 / 引擎身份：读一次
+    except Exception:
+        android_shared = None
     for game in cat["games"]:
         game["missing"] = requirements(c, game)
         game["requirementDiagnostics"] = [c.describe_failure(error) for error in requirement_errors(c, game)]
@@ -2159,6 +2164,8 @@ def catalog(c):
         game["needsPreparation"] = not game["ready"] or manifest.get("inputIdentity") != input_identity(game)
         game["iphoneReady"] = iphone_ready(c, game["id"])
         game["iphoneExportable"] = game["iphoneReady"] and iphone_img(c, game["id"])   # 「导出自签包」能直接导出（单一 IMG 资源包）；旧格式要先重出
+        game["android"] = android_export.catalog_status(c, game, android_shared)   # 出过的安卓两件套（<库>/Android/<程序号>/）与要不要重出（update 原因码）
+        game["androidReady"] = game["android"] is not None
         import sgrade
         st = sgrade.upgrade_state(c, game["id"])   # S 级优化单款升级（11-17 起玩家手动点）：在跑 → 界面画进度、禁开始；标记在但作业不在 → 「升级未完成，点 S 级优化继续」
         game["sgradeUpgrading"], game["sgradeIncomplete"] = st == "upgrading", st == "incomplete"

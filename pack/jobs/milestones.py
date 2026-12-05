@@ -124,6 +124,8 @@ def enter(c, mid):
     label = label_of(c, mid)[0]
     with c.guard:
         now = time.monotonic()
+        if getattr(c, "milestone_t", None) is None:   # 没发过计划（安卓出包调共用解包 build.ensure_extract）：同下面 ids 的退路，按全表计步
+            c.milestone_t = {}
         for m, t in list(c.milestone_t.items()):
             if isinstance(t, float):
                 c.milestone_t[m] = (t, now)
