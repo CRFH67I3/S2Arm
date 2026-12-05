@@ -6488,6 +6488,14 @@
   "en": "Packs the converted game program and resources into two files (.s2arm and .img) that S2Arm on your phone can import and play."
  },
  {
+  "source": "整理 DLC 和宽屏界面布局，同时在后台把游戏代码改写成安卓手机能直接运行的形式。",
+  "en": "Sorts out DLC and the widescreen UI layout, while converting the game code in the background so it runs directly on Android phones."
+ },
+ {
+  "source": "把着色器预先编成安卓手机显卡能用的格式，进游戏时不用现编，减少卡顿。",
+  "en": "Precompiles the shaders into a format Android phone GPUs can use, so the game doesn't compile them while you play and stutters less."
+ },
+ {
   "source": "推到手机",
   "en": "Send to phone"
  },

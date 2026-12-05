@@ -297,3 +297,14 @@ class ExportModeLabelTests(unittest.TestCase):
         self.assertEqual(m.label_of(c, "unpack")[0], "解包")                          # 别的步不变
         c.r = {"mode": "device"}
         self.assertEqual(m.label_of(c, "ipa")[0], "编 App 与签名")
+
+    def test_android_labels_say_android(self):
+        """出安卓包时「准备资源」「编译着色器库」的作用说明不说苹果设备 / 苹果显卡（负对照：label_of 不看计划种类 → 红）"""
+        import milestones as m
+        c = types.SimpleNamespace(r={}, milestone_kind="android_push")
+        for mid in ("refresh", "direct"):
+            self.assertNotIn("苹果", m.label_of(c, mid)[1], mid)
+            self.assertIn("安卓", m.label_of(c, mid)[1], mid)
+        self.assertEqual(m.label_of(c, "unpack")[0], "解包")
+        c.milestone_kind = "ipa_dual"
+        self.assertIn("苹果", m.label_of(c, "direct")[1], "打 iPhone 包照旧")

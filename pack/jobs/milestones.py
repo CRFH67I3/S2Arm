@@ -40,9 +40,16 @@ MILESTONES = [
 EXPORT_LABELS = {"ipa": ("整理 iPhone 版程序与资源包", "编出 iPhone / iPad 版程序、打好资源包；出完接着导出成未签名的 S2Arm.ipa 和这款的 .img，你用自签工具安装。")}
 
 
+# 出安卓包时这两步的作用说明（原句写的是苹果设备 / 苹果显卡）
+ANDROID_LABELS = {"refresh": ("准备资源", "整理 DLC 和宽屏界面布局，同时在后台把游戏代码改写成安卓手机能直接运行的形式。"),
+                  "direct": ("编译着色器库", "把着色器预先编成安卓手机显卡能用的格式，进游戏时不用现编，减少卡顿。")}
+
+
 def label_of(c, mid):
-    """这一步给玩家看的（名称, 作用）：这次出包是为了导出自签包时换成自签路实际在做的"""
+    """这一步给玩家看的（名称, 作用）：这次出包是为了导出自签包时换成自签路实际在做的；出安卓包时换成安卓的说法"""
     row = next((l, p) for m, l, p, _ in MILESTONES if m == mid)
+    if str(getattr(c, "milestone_kind", "")).startswith("android"):
+        return ANDROID_LABELS.get(mid, row)
     return EXPORT_LABELS.get(mid, row) if getattr(c, "r", {}).get("mode") == "export" else row
 
 

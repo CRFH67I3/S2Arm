@@ -3188,6 +3188,8 @@
   "编出 iPhone / iPad 版程序、签名，并打好要拷进手机的资源包。": "Compila y firma la app de iPhone e iPad y empaqueta los recursos para copiar.",
   "打安卓包": "Crear paquete de Android",
   "把改写好的游戏程序和资源打成两个文件（.s2arm 和 .img），手机上的 S2Arm 导入就能玩。": "Empaqueta el programa del juego convertido y sus recursos en dos archivos (.s2arm y .img); impórtalos en S2Arm en tu teléfono para jugar.",
+  "整理 DLC 和宽屏界面布局，同时在后台把游戏代码改写成安卓手机能直接运行的形式。": "Organiza los DLC y el diseño de interfaz panorámico, mientras convierte en segundo plano el código del juego para que funcione directamente en teléfonos Android.",
+  "把着色器预先编成安卓手机显卡能用的格式，进游戏时不用现编，减少卡顿。": "Precompila los shaders en un formato que pueden usar las GPU de los teléfonos Android, para no compilarlos durante el juego y reducir los tirones.",
   "推到手机": "Enviar al teléfono",
   "把这两个文件传进连着的安卓手机，并打开 S2Arm 导入。": "Copia los dos archivos al teléfono Android conectado y abre S2Arm para importarlos.",
   "已登录 Apple ID": "Sesión iniciada con un Apple ID",
