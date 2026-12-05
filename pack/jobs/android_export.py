@@ -118,9 +118,10 @@ def fetch_adb(c=None):
     return own
 
 
-def list_devices(adb):
-    """adb devices -l → [{serial, state, model}]；state 原样（device / unauthorized / offline），未授权的也列出来让玩家看到。"""
-    kw = dict(capture_output=True, text=True, timeout=30)
+def list_devices(adb, timeout=30):
+    """adb devices -l → [{serial, state, model}]；state 原样（device / unauthorized / offline），未授权的也列出来让玩家看到。
+    timeout：诊断包（library.phone_apps）给 5 秒，不让读手机拖住上传"""
+    kw = dict(capture_output=True, text=True, timeout=timeout)
     if os.name == "nt":
         kw["creationflags"] = 0x08000000   # CREATE_NO_WINDOW
     out = subprocess.run([str(adb), "devices", "-l"], **kw)
@@ -194,6 +195,16 @@ def library_packs(c):
     return out
 
 
+def app_version(adb, serial, timeout=60):
+    """这台手机上通用 App 的 (versionName, versionCode)：dumpsys package 原值，读不到的项为 None（没装 / adb 出错一样）。
+    手机总控台与诊断包（library.phone_apps）共用"""
+    rc, text = _adb(adb, serial, "shell", "dumpsys", "package", APP_PACKAGE, timeout=timeout)
+    if rc != 0:
+        return None, None
+    name, code = re.search(r"versionName=(\S+)", text), re.search(r"versionCode=(\d+)", text)
+    return (name.group(1) if name else None), (int(code.group(1)) if code else None)
+
+
 def phone_games(adb, serial, library):
     """手机总控台（12-05）：这台手机上通用 App 装没装、版本、导入过哪些游戏。
     游戏：App 导入时把 game.img 放在 媒体目录/games/<程序号>/game.img（TwoFileImport.install，adb 不用权限就能读）；
@@ -201,11 +212,7 @@ def phone_games(adb, serial, library):
     库里没出过安卓包 → None。读不到的一律当没有，不让作业失败"""
     rc, text = _adb(adb, serial, "shell", "pm", "path", APP_PACKAGE, timeout=60)
     installed = rc == 0 and "package:" in text
-    version = None
-    if installed:
-        rc, text = _adb(adb, serial, "shell", "dumpsys", "package", APP_PACKAGE, timeout=60)
-        m = re.search(r"versionName=(\S+)", text) if rc == 0 else None
-        version = m.group(1) if m else None
+    version = app_version(adb, serial)[0] if installed else None
     games = []
     root = f"/sdcard/Android/media/{APP_PACKAGE}/games"
     rc, text = _adb(adb, serial, "shell",
