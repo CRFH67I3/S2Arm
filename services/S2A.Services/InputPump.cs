@@ -864,12 +864,36 @@ namespace S2A.Services
         //   D-2T9N：原先输入不变时只按 16 ms 心跳写，条目稀疏，实况力量棒球按采样号判十字键连发，菜单十字键慢半拍；
         //   玩家实测 4 / 8 ms 消失、12 ms 轻微。反馈心跳（_feedback.Update）仍走 16 ms，不随这个周期变。
         internal const ulong HidSamplePeriodUs = 5_000;
+        // 静默无输入满 500 ms 时平滑降频至 60 Hz（16 ms，与 16 ms 反馈心跳同相防拍频）；
+        // 任意按键/摇杆/通知事件经既有唤醒路径 0 ms 切回 200 Hz（5 ms）。
+        internal const ulong HidIdleSamplePeriodUs = 16_000;
+        internal const ulong HidIdleThresholdUs = 500_000;
 
         // 下一个采样格点（纯函数，单测）：固定时间轴上严格晚于 now 的第一个格点；next = 0（首轮）从 now 起算。处理耗时不让时间轴漂移
-        internal static ulong NextSample(ulong next, ulong now) =>
-            next == 0 ? now + HidSamplePeriodUs
+        internal static ulong NextSample(ulong next, ulong now, ulong periodUs) =>
+            next == 0 ? now + periodUs
             : next > now ? next
-            : next + ((now - next) / HidSamplePeriodUs + 1) * HidSamplePeriodUs;
+            : next + ((now - next) / periodUs + 1) * periodUs;
+
+        internal static ulong NextSample(ulong next, ulong now) => NextSample(next, now, HidSamplePeriodUs);
+
+        // 静默降频与即时唤醒的下一采样格点计算（纯函数，单测复用）：
+        // 活跃或距上次活动不足 HidIdleThresholdUs 保持 200 Hz；静默满阈值对齐 nextHeartbeat 切入 60 Hz；新活动即时归零切回 200 Hz。
+        internal static ulong NextAdaptiveSample(
+            ulong nextSample, ulong nextHeartbeat, ulong waitNow,
+            bool active, ref ulong lastActivityUs, ref bool wasIdleHid)
+        {
+            bool isActive = lastActivityUs == 0 || active;
+            if (isActive) lastActivityUs = waitNow;
+            bool idleHid = !isActive && waitNow >= lastActivityUs && (waitNow - lastActivityUs) >= HidIdleThresholdUs;
+            if (idleHid != wasIdleHid)
+            {
+                wasIdleHid = idleHid;
+                nextSample = idleHid ? nextHeartbeat : 0;
+            }
+            ulong samplePeriod = idleHid ? HidIdleSamplePeriodUs : HidSamplePeriodUs;
+            return NextSample(nextSample, waitNow, samplePeriod);
+        }
 
         // 实际配给游戏的槽（纯函数，单测）：前 pads 格里，去掉「本局占过（everLive）、现在不在（live）」的；live &lt; 0（宿主没导出位图）→ -1 走原来的连续配法
         internal static int ConfiguredMask(int pads, int live, int everLive)
@@ -893,7 +917,9 @@ namespace S2A.Services
             // 每键在第一次 HID 提交后保持 20 ms，让正常 60 Hz 轮询能看到短按。
             // 同键快速连点仍可能合并；不承诺卡帧或低频采样游戏一定读到。
             ButtonVisibility visibility = new();
-            ulong nextHeartbeat = 0, nextSample = 0;
+            ulong nextHeartbeat = 0, nextSample = 0, lastActivityUs = 0;
+            ulong prevNotificationSeq = 0;
+            bool wasIdleHid = false;
             PadSnapshot uncommitted = default;
             int configuration = Volatile.Read(ref _configurationGeneration);
             int* st = stackalloc int[4];
@@ -1036,7 +1062,13 @@ namespace S2A.Services
                 if (eventInput)
                 {
                     ulong waitNow = _padNow();
-                    nextSample = NextSample(nextSample, waitNow);
+                    bool active = snapshot.NotificationSeq != prevNotificationSeq
+                        || hostButtons != 0 || input.Buttons != 0
+                        || input.LStick.Dx != 0 || input.LStick.Dy != 0
+                        || input.RStick.Dx != 0 || input.RStick.Dy != 0
+                        || livePads > 0 || _externalController;
+                    prevNotificationSeq = snapshot.NotificationSeq;
+                    nextSample = NextAdaptiveSample(nextSample, nextHeartbeat, waitNow, active, ref lastActivityUs, ref wasIdleHid);
                     ulong deadline = Math.Min(visibility.Deadline(snapshot.Buttons, waitNow, nextHeartbeat), nextSample);
                     // Stop/改配可能发生在本轮 read 后、wait 前，显式检查并由序号兜住此窗口。
                     if (!_stop && configuration == Volatile.Read(ref _configurationGeneration))
