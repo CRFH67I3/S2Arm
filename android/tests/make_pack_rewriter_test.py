@@ -69,8 +69,8 @@ class MakePackRewriterTest(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp(prefix=self._testMethodName + '-', dir=self.base))
         self.root = Path(pack.synthetic_root(str(self.directory)))
         # A legitimate non-overlapping fixture: data begins on a 16KiB boundary.
-        # The separate shared-page test retains the original layout and must pass
-        # only when the shared C/Python Android producer contract is actually fixed.
+        # The separate shared-page test retains the original layout: data shares the
+        # last text page, so the Android output carries LOAD_BIAS like Apple's.
         self.original_nso = (self.root / 'exefs/main').read_bytes()
         source = bytearray(self.original_nso)
         struct.pack_into('<I', source, 0x34, 0x4000)
@@ -124,7 +124,7 @@ class MakePackRewriterTest(unittest.TestCase):
                         "s=p.read_text()\n" +
                         "if fault=='target': p.write_text(s.replace('# TARGET\\tandroid', '# TARGET\\tapple'))\n" +
                         "if fault=='abi': p.write_text(s.replace('android-sp-safe-v1','android-below-sp-v1'))\n" +
-                        "if fault=='bias': p.write_text(s+'# LOAD_BIAS\\t0x1000\\n')\n" +
+                        "if fault=='bias': p.write_text(s+'# LOAD_BIAS\\t0x800\\n')\n" +
                         "if fault=='build': p.write_text(re.sub(r'(?m)^# BUILD_ID\\t.*$', '# BUILD_ID\\tinvalid', s))\n" +
                         "if fault=='duplicate': p.write_text(s+'# TARGET\\tandroid\\n')\n" +
                         "if fault=='missing': pathlib.Path(str(prefix)+'.gates.tsv').unlink()\n" +
@@ -484,7 +484,12 @@ class MakePackRewriterTest(unittest.TestCase):
         (self.root/'exefs/sdk').unlink()
         out,_=self.make(backend)
         header=pack.fixups_header(str(out/'modules/main.fixups.tsv'))
-        self.assertEqual(int(header.get('LOAD_BIAS','0'),16),0)
+        # 原始夹具的数据段落在代码段末页里（共页）：安卓同苹果给装载偏置，「基址 + DATA_OFF」落在 16 KB 宿主页边界（D-7WE4；android/native/module.c 认）
+        text_end,data_off=int(header['TEXT_END'],16),int(header['DATA_OFF'],16)
+        self.assertLess(data_off,(text_end+0x3fff)&~0x3fff)
+        bias=int(header.get('LOAD_BIAS','0'),16)
+        self.assertEqual(bias,(0x4000-(data_off&0x3fff))&0x3fff)
+        self.assertTrue(bias and bias%0x1000==0 and (data_off+bias)%0x4000==0 and (int(header['KEY_PAGE_OFF'],16)+bias)%0x4000==0)
 
     def test_shared_page_android_contract_c(self):
         self.check_shared_page_contract('c')
