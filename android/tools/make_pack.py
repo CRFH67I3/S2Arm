@@ -31,6 +31,9 @@ from game_resource_rows import GameResourceRows   # noqa: E402
 import direct_library   # noqa: E402  F5.2：图形描述的文件清单与离线库校验只有这一份实现
 sys.path.insert(0, os.path.join(REPO, 'tools'))
 from module_order import load_order   # noqa: E402  Horizon 装载序（main → subsdk0..N → sdk）：排序规则只有这一份
+from progress import Ticker   # noqa: E402  出包进度协议（S2A_PROGRESS）的写端
+
+COPY_STAGE = '打包游戏资源'   # 拷资源 + 算摘要的字节计数；package.py 开头按同名先报 0（整单进度按本步各计数平均，后出现的计数要先占位）
 MODULES = ['main', 'sdk'] + [f'subsdk{i}' for i in range(10)]
 REWRITE_ABI = 'android-sp-safe-v1'   # nothing stashed below sp (fixups "# REWRITE_ABI"); BootContract requires it
 RUNTIME_VERSION = '0.1.0'
@@ -732,6 +735,7 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
     os.makedirs(out)
     rows = []
     total = 0
+    tk = Ticker(COPY_STAGE, sum(os.path.getsize(src) for _, src in files))
     for rel, src in files:
         dst = os.path.join(out, rel)
         # copy_file gives a private copy (APFS/FICLONE where available). On a hit
@@ -753,6 +757,7 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
                 layer.rows[rel] = [size, digest]
         total += size
         rows.append((rel, size, digest))
+        tk.step(size)
     if layer is not None:
         layer.finish()
         print(f'游戏资源索引缓存：{"命中" if layer.hit else "已封存"} {len(layer.rows)} 行')

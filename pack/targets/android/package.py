@@ -213,6 +213,8 @@ BUILD_ENV_ALLOWED = frozenset({
     'S2A_CPATCH_DIRS', 'S2A_CPATCH', 'S2A_CHEATS_DIRS', 'S2A_COMMUNITY_SELECT',
     # Windows 启动器随发版预编的工具（改写器等，pack/rewriter.py prebuilt_path）；开发机现编改写器用的 C 编译器 / CMake 生成器
     'S2A_PREBUILT_TOOLS', 'CC', 'CMAKE_GENERATOR',
+    # 出包进度文件（tools/progress.py）：make_pack 拷资源的字节计数要写进同一份（启动器整单进度读它）
+    'S2A_PROGRESS',
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
     'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
@@ -333,6 +335,27 @@ DELIVERY = 'android-delivery'   # 本轮交付（<out>/android-delivery/）：pr
 #   安卓包另有能力表、帧率表、封面、改写附带的地址需求 / NRO 导出表 / Vulkan 直连名单、镜像形态的界面覆盖层。.img 只装游戏原始资源（RomFS、exefs、ctl、aoc、systemdata）
 DERIVED = ('s2a_caps.tsv', 'fps.tsv', 'icon.jpg', 'banner.jpg', 'nro_exports.tsv', 'direct-vulkan.txt', 'exefs/addr_need.tsv', 'ui_overlay/')
 IMAGE = 'game.img'
+
+
+STEP = '打安卓包'   # 本步自己的步序计数：名字与 milestones.py android 步标签相同（overall.py ④），总数不足 20 也认
+PHASES = 7          # make_pack、直连身份、describe、挂描述符、拆程序 + 预热种子、离线着色器、写 game.img
+COPY_STAGE = '打包游戏资源'   # 同 android/tools/make_pack.py COPY_STAGE
+IMG_STAGE = '写单一 IMG'      # 同 pack/img.py build
+
+
+def tree_bytes(root):
+    """产物根下全部文件的字节数（跟随链接：Windows 的 RomFS 是联接）：开头先报 0 行时的总数估值，真实总数由各计数自己报"""
+    return sum(os.path.getsize(os.path.join(d, n)) for d, _, ns in os.walk(root, followlinks=True) for n in ns)
+
+
+def announce(img, root):
+    """进本步就把这一步里会出现的计数各报一行 0：整单进度按本步各计数的平均算（pack/jobs/overall.py ③），
+    后出现的计数没先占位时，前一个跑满、后一个才出现，平均值先到顶再掉下去，整体停住（12-05 第一次出安卓包「打安卓包」开头 6–15 秒不动）。
+    → 步序计数（每做完一段 step）"""
+    est = max(tree_bytes(root), 1)
+    img.Ticker(COPY_STAGE, est)
+    img.Ticker(IMG_STAGE, est)
+    return img.Ticker(STEP, PHASES, every=0)
 
 
 def load_img():
@@ -480,6 +503,8 @@ def package(root, out, engine=None):
                 tool = build_source / 'android/tools'
             stage = Path(output_tmp)
             pack = stage / 'pack'
+            img = load_img()
+            steps = announce(img, root)
             # 一遍出包（12-05）：make_pack 只跑一遍（改写一遍、原始资源拷一遍、摘要算一遍），describe 从这份包算描述符
             #   （刚出好的包不再整读重算摘要），再由 make_pack --attach-graphics 挂上。描述符在 shaders/ 下、不进 gameContentRoot，
             #   与原先「带 --direct-graphics 再整包出一遍」逐字节相同（android/tests/direct_pack_test.py 一遍 / 两遍对拍）。
@@ -494,6 +519,7 @@ def package(root, out, engine=None):
                 print('🟡 不带 direct-vulkan.txt（' + why_not + '）：本包照旧走通用路径。')
             subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--root', str(root), *vulkan_flag, *packed_flags],
                            env=env, check=True)
+            steps.step()
             if engine:
                 identity = engine / 'identity.json'   # 与通用 App 里的编译器同源（engine_template.py 同一次构建写出）
             else:
@@ -502,14 +528,18 @@ def package(root, out, engine=None):
                 # 描述符的翻译闭包取本源码树编译器的构建身份（与同一提交构建的通用 App 同源同配置）。
                 subprocess.run(['bash', str(builder), '--direct-identity'], env=env, check=True)
                 identity = build_source / 'build/android-direct/identity.json'
+            steps.step()
             descriptor = stage / 'graphics.v1.json'
             subprocess.run([py, str(tool / 'direct_library.py'), 'describe', '--pack', str(pack), '--no-byte-check',
                             '--identity', str(identity), '--descriptor', str(descriptor)], env=env, check=True)
+            steps.step()
             subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--attach-graphics', str(descriptor), *packed_flags],
                            env=env, check=True)
             descriptor.unlink()
+            steps.step()
             modules = split_program(pack, stage / 'program')
             warm_seed(pack, root, tool)
+            steps.step()
             # 离线 Vulkan 着色器包（target.json「shaders」，#1574）：包 manifest 绑定安装 revision 的
             #   内容根（index 去 modules/ 与 shaders/ 行），要等 make_pack 写出 index 才存在，只能放在出包期；
             #   抽取 / 程序表 / S2A.ShBake / attach_shaders 全是共享流水线现成的。没有真机导出的
@@ -537,7 +567,9 @@ def package(root, out, engine=None):
                 print('🟡 未提供 S2A_VULKAN_PROFILE（真机导出的 Vulkan 翻译 profile）：'
                       '本包不含离线着色器，设备首遇按现行口径现编。')
             # 游戏原始资源进 game.img（IMG v1，与 iOS 同一实现、同一字节布局）；派生件照旧按文件留在 pack/，index.tsv 按手机版本目录重写
-            image_pack(load_img(), root, pack, modules)
+            steps.step()
+            image_pack(img, root, pack, modules)
+            steps.step()
             old = out / f'.{DELIVERY}.old'
             shutil.rmtree(old, ignore_errors=True)
             if delivery.exists():

@@ -664,6 +664,8 @@ s2a_gate_step "$PY" "$android_dir/contracts/validate.py"
 s2a_gate_step "$PY" "$android_dir/tests/contract_validation_test.py"
 # 出包版本 / 运行版本（12-03）出包侧：artifact 记 packed_by_*、导出树写运行版本（手机侧见 RunVersionTest / BootContractTest）
 s2a_gate_step "$PY" "$android_dir/tests/pack_run_version_test.py"
+# 「打安卓包」步内进度（12-05）：make_pack 拷资源字节计数、进本步先报 0、名字与里程碑标签一致
+s2a_gate_step "$PY" "$android_dir/tests/pack_progress_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/copy_3d_depth_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/guest_window_crop_test.py"
 s2a_gate_step "$PY" "$android_dir/core-runtime/metrics-tests/cli_test.py"
