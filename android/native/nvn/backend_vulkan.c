@@ -694,6 +694,7 @@ struct nvn_gpu_vk {
     VkPipelineLayout dirty_copy_layout;
     VkPipeline dirty_copy_pipe;
     int dirty_on, dirty_subgroup, dirty_copy_attempted;
+    uint32_t subgroup_stages;   // VkPhysicalDeviceSubgroupProperties.supportedStages（1.0 设备为 0）：不含的阶段，模块里的子组运算按单 lane 改写（nvn_vk_subgroup_stage.h）
     int land_readback;
     int vbuf_batch;                 // 会话内固定；debug.s2a.nvk_replay_cpu_cuts 缺省开启
     int xfer_general, clear_batch;
@@ -3099,12 +3100,21 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     vk_dq_init(g.d);
     g.phys = dev->physical;
     g.dirty_on = nvn_plat_flag("nvk_land_bitmap", 1) != 0;
-    if (g.dirty_on && dev->properties.apiVersion >= VK_API_VERSION_1_1) {
+    g.subgroup_stages = 0;
+    if (dev->properties.apiVersion >= VK_API_VERSION_1_1) {
         VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
         VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
         vkGetPhysicalDeviceProperties2(g.phys, &props);
+        g.subgroup_stages = sg.supportedStages;
+        // 定因用（只在调试包生效，玩家包恒 0）：从本机能力里再去掉这些阶段位，在本来支持的设备上也走一遍单 lane 改写、交真驱动编，
+        //   证改写出的模块驱动收、管线建得起来（例：16 = 片元）
+        g.subgroup_stages &= ~(uint32_t)nvn_plat_flag("nvk_subgroup_stage_strip", 0);
+        char line[120];
+        snprintf(line, sizeof line, "子组运算支持的阶段 0x%x（设备报 0x%x）", (unsigned)g.subgroup_stages, (unsigned)sg.supportedStages);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
         const VkSubgroupFeatureFlags ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT;
-        g.dirty_subgroup = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & ops) == ops;
+        if (g.dirty_on)
+            g.dirty_subgroup = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & ops) == ops;
     }
     g.queue = dev->queue;
     if (!g_cv_ready) {
@@ -4976,6 +4986,7 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 }
 
 #include "nvn_vk_array_query.h"
+#include "nvn_vk_subgroup_stage.h"
 // 数组采样层坐标改写（nvn_vk_array_query.h）的缺省值按设备定：规范要求驱动自己把层号夹到视图的层范围，合规驱动上这段改写结果不变、
 //   只是每次数组采样多一次尺寸查询和一次夹取，所以只对实测需要的驱动缺省开。目前只有华为 Maleoon 一族（vendorID 0x19E5、驱动名以 Maleoon 开头；
 //   实测 Maleoon 920，驱动名 "Maleoon 920"、driverID 9、驱动版本 3104880233）。nvk_array_query 显式设 0 / 1 仍能强制。
@@ -5110,6 +5121,32 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
                 if (__atomic_fetch_add(&array_logs, 1, __ATOMIC_RELAXED) < 16) {
                     char line[128]; snprintf(line, sizeof line, "array-query stage=%u samples=%u words=%u", (unsigned)s->stage, array_count, array_words);
                     nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                }
+            }
+        }
+        // 子组运算的阶段（nvn_vk_subgroup_stage.h）：设备 supportedStages 不含本模块的阶段（Adreno 7xx / 8xx 只有片元 + 计算、Maleoon 只有计算）时，
+        //   规范不许在这一阶段用子组运算；发射器与离线库各设备出同一份 SPIR-V（顶点模拟 lane id、SHFL / VOTE），这里按本机能力降成单 lane 语义。
+        //   改写不了的构造：原样交驱动，记红（每阶段首次）。nvk_subgroup_stage=0 可关（只作定因对照）。
+        if (nvn_plat_flag("nvk_subgroup_stage", 1) && ci.codeSize / 4 <= UINT32_MAX) {
+            uint32_t sg_words = 0, sg_count = 0;
+            int sg_status = NVK_SG_UNCHANGED;
+            uint32_t *sg_code = nvn_vk_subgroup_stage(ci.pCode, (uint32_t)(ci.codeSize / 4), g.subgroup_stages, &sg_words, &sg_count, &sg_status);
+            if (sg_code) {
+                free(array_code);   // 链式改写：数组采样改写的结果已复制进 sg_code
+                array_code = sg_code;
+                ci.pCode = sg_code; ci.codeSize = (size_t)sg_words * 4;
+                static unsigned sg_logs;
+                if (__atomic_fetch_add(&sg_logs, 1, __ATOMIC_RELAXED) < 16) {
+                    char line[160]; snprintf(line, sizeof line, "subgroup-stage stage=%u lowered=%u words=%u supported=0x%x",
+                                             (unsigned)s->stage, sg_count, sg_words, (unsigned)g.subgroup_stages);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                }
+            } else if (sg_status == NVK_SG_UNSUPPORTED) {
+                static unsigned sg_said;
+                if (!(__atomic_fetch_or(&sg_said, 1u << (s->stage & 15), __ATOMIC_RELAXED) & (1u << (s->stage & 15)))) {
+                    char line[200]; snprintf(line, sizeof line, "【红】阶段 %u 的模块用了本机不支持的子组运算、改写不了（supported=0x%x）：原样交驱动",
+                                             (unsigned)s->stage, (unsigned)g.subgroup_stages);
+                    nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
                 }
             }
         }
