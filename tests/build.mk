@@ -29,3 +29,8 @@ HOST_SRCS += tests/autoplay/autoplay.c
 HOST_LIBS += $(AP_LIBS)
 IOS_LIBS  += $(AP_LIBS)
 endif
+
+.PHONY: android-texture-fact-lookup-test
+android-texture-fact-lookup-test:
+	bash tests/android_texture_fact_lookup_test.sh
+TEST_TARGETS += android-texture-fact-lookup-test
