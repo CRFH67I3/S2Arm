@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Android real pack rewrite: disabled widening never instruments candidate instructions."""
+"""Android real pack rewrite: generic widening never instruments candidate instructions (Android uses community widescreen patches only, 维护者 12-05)."""
 import ast
 import contextlib
 import importlib.util
@@ -9,15 +9,12 @@ import re
 import struct
 import tempfile
 import unittest
-import zipfile
 from unittest import mock
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('android_make_pack', ROOT/'android/tools/make_pack.py')
 pack=importlib.util.module_from_spec(spec);spec.loader.exec_module(pack)
-apk_spec=importlib.util.spec_from_file_location('android_game_apk', ROOT/'android/tools/game_apk.py')
-game_apk=importlib.util.module_from_spec(apk_spec);apk_spec.loader.exec_module(game_apk)
 
 
 def synthetic_nso(path):
@@ -55,42 +52,41 @@ class AndroidWidenDisabled(unittest.TestCase):
         counters=ast.literal_eval(match.group(1))
         self.assertEqual(counters, {}, f'unexpected rewrite counters: {counters}')
         self.assertRegex(log, r'patch 0\b.*slot_refs 0\b')
-    def test_enabled_candidates_are_instrumented_and_carried(self):
-        self.rewrite('plat\tandroid\nwiden\t1\n')
-        table = self.out / 'main.widen.tsv'
-        self.assertTrue((self.out / 'main.patched.bin').is_file())
-        self.assertTrue(table.is_file(), 'enabled candidates must be emitted for the APK loader')
-        self.assertTrue(table.read_text().strip(), 'enabled candidate table must not be empty')
+    def test_old_enabled_manifest_still_not_instrumented(self):
+        # 安卓只用社区宽屏补丁（维护者 12-05）：旧口径清单 widen=1 也不扫描、不插桩，同 widen=0 的计数；打一行黄按 0 出、不拦
+        log=self.rewrite('plat\tandroid\nwiden\t1\n')
+        self.assertTrue((self.out/'main.patched.bin').is_file())
+        self.assertEqual(sorted(p.name for p in self.out.glob('*.widen.tsv')), [], 'widen=1 must not emit a candidate table on Android')
+        match=re.search(r'rewrite main: main (\{[^}]*\})',log)
+        self.assertIsNotNone(match, f'actual rewriter must expose module counters: {log!r}')
+        self.assertEqual(ast.literal_eval(match.group(1)), {}, 'widen=1 must not instrument candidate instructions')
+        self.assertRegex(log, r'patch 0\b.*slot_refs 0\b')
+        self.assertEqual(log.count('【黄】旧口径清单（widen=1），安卓只用社区宽屏补丁，按 0 出'), 1)
         nacp = self.root / 'control.nacp'
         data = bytearray(0x4000); data[:9] = b'Synthetic'; struct.pack_into('<Q', data, 0x3038, 0x0100000000001000); nacp.write_bytes(data)
         packaged = self.root / 'packed'
         pack.write_pack(str(packaged), [('modules', str(self.out)), ('ctl/control.nacp', str(nacp))])
-        index = (packaged / 'index.tsv').read_text()
-        self.assertIn('modules/main.widen.tsv\t', index)
+        self.assertNotIn('widen', (packaged / 'index.tsv').read_text())
         artifact = json.loads((packaged / 'game-build-artifact.json').read_text())
-        self.assertEqual(artifact['modules'][0]['widen'], 'modules/main.widen.tsv')
-        self.assertEqual((packaged / 'modules/main.widen.tsv').read_bytes(), table.read_bytes())
-        apk = self.root / 'fixture.apk'
-        def make_apk(include_widen):
-            with zipfile.ZipFile(apk, 'w') as archive:
-                archive.writestr('assets/game/game.properties', 'titleId=0100000000001000\nversionCode=1\n')
-                for item in (packaged / 'modules').iterdir():
-                    if item.name == 'main.widen.tsv' and not include_widen:
-                        continue
-                    archive.write(item, 'assets/game/modules/' + item.name)
-        with mock.patch.object(game_apk, 'apk_signer_sha256', return_value='a' * 64), \
-             mock.patch.object(game_apk, 'apk_identity', return_value=('org.s2arm.game.t0100000000001000', 1, False)):
-            make_apk(False)
-            with self.assertRaisesRegex(SystemExit, 'main.widen.tsv'):
-                game_apk.resources(str(packaged), str(apk), str(self.root / 'missing-resources'))
-            make_apk(True)
-            resources = self.root / 'resources'
-            game_apk.resources(str(packaged), str(apk), str(resources))
-            bound = json.loads((resources / 'game-build-artifact.json').read_text())
-            self.assertEqual(bound['modules'][0]['widen'], 'main.widen.tsv')
-            self.assertEqual(bound['modules'][0]['source'], 'apk-asset')
-            with zipfile.ZipFile(apk) as archive:
-                self.assertEqual(archive.read('assets/game/modules/main.widen.tsv'), table.read_bytes())
+        self.assertEqual([m['name'] for m in artifact['modules']], ['main'])
+        self.assertNotIn('widen', artifact['modules'][0])
+
+    def test_root_widen_tables_not_packaged(self):
+        # 产物根里的宽屏三张表（含安卓验证行的 widen_verified.tsv）不进安卓包（维护者 12-05）
+        root=self.root/'proot'; stage=self.root/'pstage'/'modules'
+        for d in ('exefs','romfs','ctl'): (root/d).mkdir(parents=True)
+        (root/'exefs/main.npdm').write_bytes(b'x'); (root/'ctl/control.nacp').write_bytes(b'x')
+        (root/'s2a_caps.tsv').write_text('plat\tandroid\nwiden\t0\t# x\n')
+        tables=('widen_enable.handheld.tsv','widen_full.docked.tsv','widen_verified.tsv')
+        (root/tables[0]).write_text('main\t0x10\tmovz\t1\n'); (root/tables[1]).write_text('1\n')
+        (root/tables[2]).write_text('0100000000000F00\t'+'a'*32+'\tmk7\tandroid\t2026-11-01\tx\n')
+        stage.mkdir(parents=True)
+        with mock.patch.object(pack,'rewrite',return_value=None), mock.patch.object(pack,'stage_address_requirements',return_value='n'), \
+             mock.patch.object(pack,'stage_system_data',return_value=None):
+            entries=pack.entries_from_root(str(root),str(stage))
+        self.assertEqual(sorted(p.name for p in stage.iterdir()), [], 'widen tables copied into Android modules/')
+        self.assertEqual([n for n,_ in entries if 'widen' in n], [])
+        self.assertIn(('modules',str(stage)), entries)
 
     def test_invalid_or_duplicate_capability_fails_closed(self):
         for caps in ('plat\tandroid\n','plat\tandroid\nwiden\t0\nwiden\t1\n','plat\tandroid\nwiden\tbad\n','plat\tapple\nwiden\t0\n'):

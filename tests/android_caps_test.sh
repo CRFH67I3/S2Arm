@@ -3,11 +3,11 @@ export S2A_CAPS_OWN=1   # 本测的是我方 60 帧 / 满屏旧口径（11-13 �
 # F7 #1574 单测（安卓能力清单与实现哈希按平台独立，#996 防重演；合成根 + 合成仓库 / 合成实现集，不出真机 / 游戏文件，约 10 秒）：bash tests/android_caps_test.sh
 # 期望：
 #   ① 安卓（S2A_PACK_PLAT=android）不需要 .stage_rewrite 也出能力清单；首行 plat<TAB>android，发布 / --all-caps 两份同头
-#   ② 发布口径：无安卓验证行 → widen 0「发布缺省关」、根里没有 widen_verified.tsv；--all-caps 口径 widen 1（有来源即开，区分两种口径）
-#   ③ 已验证名单只有 apple 行 → 安卓根不写标记、widen 仍缺省关；补安卓行 → 写标记（整行原样）、widen 1
+#   ② 安卓只用社区宽屏补丁（维护者 12-05）：旧口径（S2A_CAPS_OWN=1）下也 widen 0「安卓只用社区宽屏补丁」、根里没有 widen_verified.tsv；--all-caps 口径同样 0
+#   ③ 宽屏已验证名单补安卓行 → 安卓根照样不写标记、widen 仍 0（12-05 前会写标记开 1）
 #   ④ 平台盐 + 按平台的实现集：cap_hashes 同一份根，apple ≠ android；signal-files --target android 列出安卓实现集（含未落库的 F2 文件名）；
 #     只改出图适配文件 AndroidPresentFit.cs → 安卓哈希变、苹果哈希不变
-#   ⑤ make_pack 负控：plat apple 头 / 无 plat 行的苹果清单进安卓包 → 报红退出；widen_verified.tsv 只收安卓行
+#   ⑤ make_pack 负控：plat apple 头 / 无 plat 行的苹果清单进安卓包 → 报红退出；widen_verified.tsv 含安卓行也不进安卓包（维护者 12-05）
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); bad=0; trap 'rm -rf "$T"' EXIT
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 v() { awk -F'\t' -v k="$2" '$1 == k {print $2}' "$1"; }
@@ -35,13 +35,13 @@ printf '%s\t%s\tmk7\tapple\t2026-11-01\t合成 apple 验过\n' "$PROG" "$BID" > 
 r=$(run android a1); C=$T/roots/$(cat $T/roots/mk7@现行)
 ck "① 安卓无 .stage_rewrite 也出清单（rc=${r}；$(tail -1 $T/caps-a1.log)）" '[ $r = 0 ] && [ -f $C/s2a_caps.tsv ]'
 ck "① 安卓清单首行 plat<TAB>android；--all-caps 那份同头" '[ "$(head -1 $C/s2a_caps.tsv)" = "plat	android" ] && [ "$(head -1 $C/s2a_caps.all.tsv)" = "plat	android" ]'
-ck "② 发布缺省关：只有 apple 验过行 → widen 0「发布缺省关」、根里不写 widen_verified.tsv" \
-  '[ "$(v $C/s2a_caps.tsv widen)" = 0 ] && [[ "$(why $C/s2a_caps.tsv widen)" == *发布缺省关* ]] && [ ! -e $C/widen_verified.tsv ]'
-ck "② --all-caps 口径区分：同根 widen 1（有来源即开，不看缺省关）" '[ "$(v $C/s2a_caps.all.tsv widen)" = 1 ]'
+ck "② 安卓只用社区宽屏补丁：旧口径下 widen 0、原因写明、根里不写 widen_verified.tsv" \
+  '[ "$(v $C/s2a_caps.tsv widen)" = 0 ] && [ "$(why $C/s2a_caps.tsv widen)" = "16:9：安卓只用社区宽屏补丁，本款没有（我方通用满屏不在安卓上开，维护者 12-05）" ] && [ ! -e $C/widen_verified.tsv ]'
+ck "② --all-caps 口径在安卓上也是 widen 0（不留调试包入口）" '[ "$(v $C/s2a_caps.all.tsv widen)" = 0 ]'
 printf '%s\t%s\tmk7\tandroid\t2026-11-01\t合成安卓验过\n' "$PROG" "$BID" >> $T/widen_tables/verified.tsv
 r=$(run android a2); C=$(cd $T/roots && pwd -P)/$(cat $T/roots/mk7@现行)   # 第二次出了新版根，重取现行
-ck "③ 补安卓行 → 标记整行原样写进根、widen 1（rc=${r}）" \
-  '[ $r = 0 ] && [ "$(v $C/s2a_caps.tsv widen)" = 1 ] && [ "$(cat $C/widen_verified.tsv)" = "0100000000000F00	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	mk7	android	2026-11-01	合成安卓验过" ]'
+ck "③ 补安卓行 → 安卓根照样不写标记、widen 0（rc=${r}）" \
+  '[ $r = 0 ] && [ "$(v $C/s2a_caps.tsv widen)" = 0 ] && [ ! -e $C/widen_verified.tsv ]'
 # 验证账撤销后，克隆出的旧安卓标记不能参与本次判定，也不能留在新根。
 printf '# 程序号\t构建号\t款\t平台\t登记日期\t依据\n%s\t%s\tmk7\tapple\t2026-11-01\t合成 apple 验过\n' "$PROG" "$BID" > "$T/widen_tables/verified.tsv"
 r=$(run android a3); C=$(cd "$T/roots" && pwd -P)/$(cat "$T/roots/mk7@现行")
@@ -119,17 +119,47 @@ root, stage = fixture('plat\tandroid')
 with unittest.mock.patch.object(mp, 'rewrite', return_value=None), unittest.mock.patch.object(mp, 'stage_address_requirements', return_value='n'), \
      unittest.mock.patch.object(mp, 'stage_system_data', return_value=None):
     entries = mp.entries_from_root(root, stage)
-assert ('s2a_caps.tsv', root + '/s2a_caps.tsv') in entries, '安卓清单没进包'
+# 夹具清单是旧口径 widen=1：进包那份换成 stage 上一级的 0 副本（维护者 12-05 安卓只用社区宽屏补丁，按 0 出、不拦），其余行原样
+assert ('s2a_caps.tsv', t + '/s2a_caps.tsv') in entries, f'旧口径清单没换成 0 副本进包：{dict(entries).get("s2a_caps.tsv")}'
+assert open(t + '/s2a_caps.tsv').read() == ('plat\tandroid\nwiden\t0\t# 旧口径清单 widen=1，安卓只用社区宽屏补丁，按 0 出（我方通用满屏不在安卓上开，维护者 12-05）\n'
+                                          'fps60\t1\n'), '0 副本内容不对'
 assert not os.path.exists(stage + '/widen_verified.tsv'), '只含 apple 行的标记被拷进安卓包'
 open(root + '/widen_verified.tsv', 'w').write('0100000000000F00\t' + 'a' * 32 + '\tmk7\tandroid\t2026-11-01\tx\n')
 os.makedirs(t + '/pmods2')
 with unittest.mock.patch.object(mp, 'rewrite', return_value=None), unittest.mock.patch.object(mp, 'stage_address_requirements', return_value='n'), \
      unittest.mock.patch.object(mp, 'stage_system_data', return_value=None):
     mp.entries_from_root(root, t + '/pmods2')
-assert os.path.exists(t + '/pmods2/widen_verified.tsv'), '安卓行标记没进包'
+assert not os.path.exists(t + '/pmods2/widen_verified.tsv'), '安卓行标记进了安卓包（维护者 12-05：安卓只用社区宽屏补丁）'
 print('make_pack 断言全过')
 EOF
-ck "⑤ make_pack 负控：苹果头 / 无头清单被拒；verified 只收安卓行" '[ $? = 0 ]'
+ck "⑤ make_pack 负控：苹果头 / 无头清单被拒；verified 含安卓行也不进包" '[ $? = 0 ]'
+# ⑥ Python 编排的能力阶段（pack/orch/stages.py，与 stage_caps.sh 同口径）：宽屏已验证表有本款安卓行 → 改写键不拼 verified=、
+#   第二项 ''（标安卓）、_caps 清掉根里旧标记且不重建（维护者 12-05 安卓只用社区宽屏补丁）。期望手写
+python3 - "$T" "$H" "$PROG" "$BID" <<'EOF'
+import os, sys, types
+from pathlib import Path
+t, repo_root, pid, bid = sys.argv[1:5]
+sys.path.insert(0, repo_root)
+from pack.orch import stages
+cur = Path(t, 'orchroot'); (cur / 'exefs').mkdir(parents=True)
+(cur / 'exefs/main').write_bytes(b'NSO0' + bytes(0x3C) + bytes.fromhex(bid) + bytes(0x60))
+vt = Path(t, 'orch_tables'); vt.mkdir()
+(vt / 'verified.tsv').write_text(f'{pid}\t{bid}\tmk7\tandroid\t2026-11-01\tx\n')
+def python(rel, *args, **kw):
+    if rel == 'pack/rewriter.py': return (args[0] + '-fp\n', '')
+    return ('0\tf\t0\tw\t0\n0\tf\t0\tw\t0\n', '')
+deps = types.SimpleNamespace(env={'S2A_WIDEN_DIR': str(vt)}, python=python)
+rwk, verified = stages.Stages._caps_android_rewrite(cur, pid, deps)
+assert verified == '', f'安卓第二项应为空串：{verified!r}'
+assert rwk.startswith('target=android rewriter=source-fp:key-fp abi=') and 'verified=' not in rwk and rwk.endswith(' spin=0 sdkcut=1'), rwk
+(cur / 'widen_verified.tsv').write_text('old\n')
+stages.Stages._light_log = staticmethod(lambda p: None)
+stages.Stages._caps(cur, deps, '')
+assert not (cur / 'widen_verified.tsv').exists(), '旧安卓标记没清 / 被重建'
+assert (cur / 's2a_caps.tsv').read_text().startswith('plat\tandroid\n')
+print('编排能力阶段断言全过')
+EOF
+ck "⑥ 编排能力阶段：安卓不拼 verified=、不写标记、清旧标记" '[ $? = 0 ]'
 # ⑧ 静态核：安卓刷新跑 caps 阶段；stage_rewrite 只取 apple 行；widen_root 只认 apple 行
 #   安卓刷新阶段只在 pack/targets/android/target.json「refresh」定义一处（refresh.sh 安卓段按清单跑、不写阶段名），
 #   接线按共用模块矩阵同一个解析器判（tools/shared_matrix.py refresh_wiring：refresh.sh 安卓段 + 它读的清单）

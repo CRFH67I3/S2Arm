@@ -6,6 +6,9 @@
   ② 只有我方帧率表与宽屏表、没有社区补丁 → fps60 0、widen 0、fps60_display 0
   ③ 只有社区宽屏补丁 → fps60 0、widen 0（社区宽屏补丁走自己的开关，不看这一键）
   ④ 在宽屏已验证名单（产物根 widen_verified.tsv）、没有社区补丁 → widen 1（11-15 维护者「两者合成一套」：验过的款用我方通用满屏）
+  ⑥ 安卓只用社区宽屏补丁（维护者 12-05）：target='android' 时 widen 恒 0，不看 widen_verified / widen_enable / 强信号——
+     有社区宽屏补丁 → (0, 「安卓只用社区宽屏补丁：本款有……」)；没有 → (0, 「16:9：安卓只用社区宽屏补丁，本款没有……」)；
+     产物根有 widen_verified.tsv（安卓行）→ 同「没有」；S2A_CAPS_OWN=1 旧口径（发布 / --all-caps）→ 同样 0；apple 同样输入照旧（有 widen_verified 给 1）
   反证：S2A_CAPS_OWN=1 时 ② 的 fps60 回到 1（我方帧率表算来源）；去掉 patch_ab_green 的日期门槛 → ⑤b 红；改回「有补丁就开」→ ①、⑤b、⑤c 红；去掉红那一档原因 → ⑤c 红"""
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
@@ -63,6 +66,25 @@ with tempfile.TemporaryDirectory() as d:
     try:
         r4 = cp.decide(REPO, os.path.join(d, 'r2'), all_caps=True)
         ck(f'反证：S2A_CAPS_OWN=1 → ② 的 fps60 回到 1（{r4["fps60"]}）', r4['fps60'][0] == 1)
+    finally:
+        os.environ.pop('S2A_CAPS_OWN', None)
+    # ⑥ 安卓只用社区宽屏补丁（维护者 12-05），期望文案手写
+    HAS = (0, '安卓只用社区宽屏补丁：本款有，宿主按补丁画幅铺满；我方通用满屏不在安卓上开（维护者 12-05）')
+    NONE = (0, '16:9：安卓只用社区宽屏补丁，本款没有（我方通用满屏不在安卓上开，维护者 12-05）')
+    wsr = root(os.path.join(d, 'a_ws'), ws_patch=True)
+    nor = root(os.path.join(d, 'a_none'))
+    vr = root(os.path.join(d, 'a_ver'), own=True)
+    open(os.path.join(vr, 'widen_verified.tsv'), 'w').write('0100000000000000\t' + '0' * 32 + '\tx\tandroid\n')
+    g = cp.decide(REPO, wsr, target='android')['widen']; ck(f'⑥a 安卓 + 社区宽屏补丁 → {HAS}（{g}）', g == HAS)
+    g = cp.decide(REPO, nor, target='android')['widen']; ck(f'⑥b 安卓 + 没有补丁 → {NONE}（{g}）', g == NONE)
+    g = cp.decide(REPO, vr, target='android')['widen']; ck(f'⑥c 安卓 + widen_verified.tsv（安卓行）+ 我方宽屏表 → 仍 0（{g}）', g == NONE)
+    g = cp.decide(REPO, vr, target='apple')['widen']; ck(f'⑥c 对照：apple 同一根 → 1（已验证名单，{g}）', g[0] == 1 and '已验证名单' in g[1])
+    os.environ['S2A_CAPS_OWN'] = '1'
+    try:
+        for ac in (False, True):
+            g = cp.decide(REPO, vr, all_caps=ac, target='android')['widen']; ck(f'⑥d 安卓 + S2A_CAPS_OWN=1（all_caps={ac}）+ verified + 我方表 → 仍 0（{g}）', g == NONE)
+            g = cp.decide(REPO, wsr, all_caps=ac, target='android')['widen']; ck(f'⑥d 安卓 + S2A_CAPS_OWN=1（all_caps={ac}）+ 社区宽屏补丁 → 0、原因「本款有」（{g}）', g == HAS)
+            g = cp.decide(REPO, vr, all_caps=ac, target='apple')['widen']; ck(f'⑥d 对照：apple + S2A_CAPS_OWN=1（all_caps={ac}）同一根 → 1（{g}）', g[0] == 1)
     finally:
         os.environ.pop('S2A_CAPS_OWN', None)
 print(f'caps_patch_only：{n} 项，红 {bad}'); sys.exit(1 if bad else 0)
