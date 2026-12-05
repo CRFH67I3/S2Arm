@@ -302,6 +302,19 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreatePipelineCache(VkDevice device, con
     return r;
 }
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t *, void *);
+// Mesa 26.2.0–26.2.7 的 lavapipe（Ubuntu 26.04 的 26.2.4 即是，12-02 起 GitHub android-vk 用它）取数据时写满 32 字节文件头，
+//   却把 *pDataSize 回成 20（lvp_GetPipelineCacheData 写死 5 * sizeof(uint32_t)，26.2.8 改回头长度）：比文件头自己声明的头长度还短，
+//   违反规范（数据以 VkPipelineCacheHeaderVersionOne 开头）。这里按文件头第一个 u32 把回报的大小补回实写的长度，
+//   让用例看到的是符合规范的驱动；被测后端照旧拿到驱动原样的取数据结果（真机驱动不会这样）。
+static VkResult plc_real_get(VkDevice device, VkPipelineCache cache, size_t *size, void *data) {
+    size_t cap = data ? *size : 0;
+    VkResult r = __real_vkGetPipelineCacheData(device, cache, size, data);
+    if (data && r == VK_SUCCESS && *size >= 4) {
+        uint32_t hs; memcpy(&hs, data, sizeof hs);
+        if (hs >= 16 && hs > *size && hs <= cap) *size = hs;
+    }
+    return r;
+}
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, VkPipelineCache cache, size_t *size, void *data) {
     size_t extra = g_plc_extra;
     size_t per_pipe = g_plc_per_pipe;
@@ -309,7 +322,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, Vk
         extra += per_pipe * (size_t)(__atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED) + __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED) - g_plc_pipe_base);
     VkResult r;
     if (!extra) {
-        r = __real_vkGetPipelineCacheData(device, cache, size, data);
+        r = plc_real_get(device, cache, size, data);
         if (data && r == VK_SUCCESS) __atomic_store_n(&g_plc_rec.last_data, *size, __ATOMIC_RELAXED);   // C89：局中补写在建管线的线程里取数据，两个线程同时建管线时这里会并发
         return r;
     }
@@ -318,7 +331,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, Vk
     if (r != VK_SUCCESS) return r;
     if (!data) { *size = rs + extra; return VK_SUCCESS; }
     size_t cap = *size, w = cap < rs ? cap : rs;
-    r = __real_vkGetPipelineCacheData(device, cache, &w, data);
+    r = plc_real_get(device, cache, &w, data);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) return r;
     size_t fill = 0;
     if (w == rs) { fill = cap - w < extra ? cap - w : extra; memset((char *)data + rs, 0xA5, fill); }

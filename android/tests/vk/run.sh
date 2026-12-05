@@ -146,10 +146,15 @@ in_container=${S2A_VULKAN_IMAGE_ID:+1}
 # 同参同源只编一次（12-02）：26 个独立夹具各用一条 cc 把同一套后端从头编成可执行文件，默认档 90 次编 backend_vulkan.c、占整步七成。
 #   ccshim/cc 把这类调用拆成逐个源文件经 ccache -c 并行编（同次与跨次复用都由 ccache 按全部 include 内容判），链接按原顺序回放；没有 ccache 原样直编。
 #   最外层设一次，嵌套调起的 run.sh / 夹具沿用；S2A_VK_CC_REUSE=0 关掉（照旧逐条直编）
-if [ "${S2A_VK_CC_REUSE:-1}" = 1 ] && [ -z "${S2A_VK_REAL_CC:-}" ] && command -v cc > /dev/null 2>&1; then
+#   cc 已是 tools/cc_cache.sh 的编译缓存入口（tools/ccshim/shim，GitHub android-vk 用 S2A_CCACHE_LINUX=1 开）就不再叠这层：
+#   那层本身就把一步编链拆成逐源 ccache -c、按核并行。叠上后两层互认对方为「真 cc」——入口按 PATH 找除自己外第一个 cc
+#   （= 本垫片），本垫片 exec S2A_VK_REAL_CC（= 入口），每次编译都在两者间无限 exec（12-03 起 CI 8 片全在第一次编译处 60 秒超时）
+vk_cc=$(command -v cc 2> /dev/null || true)
+if [ "${S2A_VK_CC_REUSE:-1}" = 1 ] && [ -z "${S2A_VK_REAL_CC:-}" ] && [ -n "$vk_cc" ] \
+   && [ "$(readlink -f "$vk_cc")" != "$(readlink -f "$repo/tools/ccshim/shim")" ]; then
     if [ -n "$in_container" ]; then vk_obj_root=/tmp/s2a-vk-objreuse; else vk_obj_root="$repo/build/vk-objreuse"; fi
     rm -rf "$vk_obj_root"   # 只放每次调用的临时目标文件（链接完即删），这里清掉上次被打断留下的
-    S2A_VK_REAL_CC=$(command -v cc); S2A_VK_OBJDIR="$vk_obj_root/$$"
+    S2A_VK_REAL_CC=$vk_cc; S2A_VK_OBJDIR="$vk_obj_root/$$"
     export S2A_VK_REAL_CC S2A_VK_OBJDIR PATH="$repo/android/tests/vk/ccshim:$PATH"
 fi
 if [ -z "$mode" ] && [ ! -f "$repo/build/696-real-compiler/compiled/program.json" ]; then
