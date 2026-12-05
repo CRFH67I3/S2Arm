@@ -1263,7 +1263,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         var outcome = outcome
         outcome.seconds = Date().timeIntervalSince(run.platformStarted)
         run.outcomes[platform] = outcome
-        session.export = run; session.progress.finish()
+        session.export = run; session.progress.finish(succeeded: outcome.state == .completed)
         self.session = session
     }
 
@@ -2083,7 +2083,7 @@ public final class S2ArmLauncherModel: ObservableObject {
             if session.log.last != message { session.log.append(message) }
         }
         session.reveal = reveal
-        session.progress.finish()
+        session.progress.finish(succeeded: state == .completed)
         session.ended = Date()
         setJob(slot, session)
         if session.isPhoneJob { lastPhoneSession = session; dynamicFinished(state) }

@@ -465,13 +465,14 @@ public sealed partial class EnvironmentWindow
             ["needsPreparation"] = false, ["needsKeys"] = g.NeedsKeys, ["buildable"] = g.Missing.Count == 0, ["missing"] = g.Missing,
             ["baseBytes"] = (g.Packages ?? []).Where(p => p.Type == "base").Sum(g.OwnBytes), ["bytes"] = g.TotalBytes
         }).ToList();
+        // overall：整单进度 0–1（作业层事件里最新的 overall，pack/jobs/overall.py；没有为 null），同 Mac state() 的 session，给测试 / 验收读。导入页不记作业事件的 overall，为 null
         object? session = null;
-        if (packRunning) session = new Dictionary<string, object?> { ["kind"] = "ipa", ["gameId"] = packGame?.Id, ["name"] = packGame?.Name, ["phase"] = "running" };
+        if (packRunning) session = new Dictionary<string, object?> { ["kind"] = "ipa", ["gameId"] = packGame?.Id, ["name"] = packGame?.Name, ["phase"] = "running", ["overall"] = packTrack.Overall };
         else if (phoneUpdating) session = new Dictionary<string, object?> { ["kind"] = "installUpdate", ["gameId"] = null, ["name"] = "正在更新 iPhone 上的 S2Arm", ["phase"] = "running",
-            ["done"] = updateDone, ["total"] = updateTotal };
-        else if (importBusy) session = new Dictionary<string, object?> { ["kind"] = "import", ["gameId"] = null, ["name"] = importJobName, ["phase"] = "running" };
+            ["done"] = updateDone, ["total"] = updateTotal, ["overall"] = updateTrack.Overall };
+        else if (importBusy) session = new Dictionary<string, object?> { ["kind"] = "import", ["gameId"] = null, ["name"] = importJobName, ["phase"] = "running", ["overall"] = null };
         else if (installBusy) session = new Dictionary<string, object?> { ["kind"] = "install", ["gameId"] = installGameId, ["name"] = installGameName, ["phase"] = "running",   // 装的那款，不是当前选中的（#308）
-            ["done"] = installDone, ["total"] = installTotal, ["unit"] = installUnit };
+            ["done"] = installDone, ["total"] = installTotal, ["unit"] = installUnit, ["overall"] = installTrack.Overall };
         object? install = null;
         if (readiness is { } ready && readinessFor is { } readyFor)
             install = new Dictionary<string, object?>
