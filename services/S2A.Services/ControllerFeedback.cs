@@ -249,6 +249,9 @@ namespace S2A.Services
         }
 
         // Only the HID thread calls this; event wakes and heartbeats may share a native sample.
+        // 六轴（StartSixAxisSensor）或 Switch 2 Npad IMU（hid 320）任一在用
+        internal static bool IsMotionActive(NpadDevices npads) => npads != null && (npads.SixAxisActive || npads.Imu.Active);
+
         public void TickMotion(PlayerIndex player)
         {
             TickMouse(player);
@@ -270,7 +273,7 @@ namespace S2A.Services
                 }
             }
             // 六轴（StartSixAxisSensor）或 Switch 2 Npad IMU（hid 320）任一在用就读体感
-            bool enabled = _npads.SixAxisActive || _npads.Imu.Active;
+            bool enabled = IsMotionActive(_npads);
             if (enabled != _motionEnabled)
             {
                 _setMotionEnabled(enabled ? 1 : 0);
