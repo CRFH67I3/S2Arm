@@ -338,17 +338,58 @@ class PatchesTests(unittest.TestCase):
         got = sorted(p.name for p in (self.t / "pre/priv/community-cache/v2").rglob("*.gz"))
         self.assertEqual(got, sorted([f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"]))
 
+    def prefetch_rows(self, private, get=None):
+        """跑一次提前下载 → 进度文件里「下载社区补丁（字节）」各行 [已收, 总数]（整数）"""
+        if get:
+            real = patches._get; patches._get = get; self.addCleanup(setattr, patches, "_get", real)
+        c = self.prefetch_ctx(private); prog = self.t / (private + ".tsv"); prog.unlink(missing_ok=True)
+        patches.start_prefetch(c, dict(id=GID), self.t, {"S2A_PROGRESS": str(prog)}).thread.join(10)
+        lines = [l.split("\t") for l in prog.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(all(l[1] == "下载社区补丁（字节）" for l in lines))
+        return [[int(l[2]), int(l[3])] for l in lines], c
+
     def test_prefetch_reports_bytes(self):
-        # 进度协议：「下载社区补丁（字节） 已收 / 总数」。期望按下载站上的文件手算：先是清单 index.json 的字节数 m（0/m 起），
-        #   清单收完后总数加上要下的三个包的字节数 n、从 m 接着报（m/(m+n)），最后一行收满 (m+n)/(m+n)
+        # 进度协议「下载社区补丁（字节） 已收 / 总数」。期望按下载站上的文件手算：清单 index.json m 字节、要下的三个包 n 字节。
+        #   ① 起跑就报 0/估值（第一次出包没有记录 → 兜底常量 317624）；② 有 Content-Length（这里本地文件即全长）→ 换成 0/m（替换、不累加）；
+        #   ③ 清单收完 → m/(m+n)；④ 收满 (m+n)/(m+n)。实收 m 写回私有缓存，第二次出包起跑就报 0/m
         self.pso = b"R\t" + b"00" * 432 + b"\n"; self.publish()
         m = (self.base / "index.json").stat().st_size
         n = sum((self.base / f).stat().st_size for f in (f"g/{GID}.json.gz", f"g/{GID}.pso.tsv.gz", "b/FF1D1C05670DB602.json.gz"))
-        c = self.prefetch_ctx("pre"); prog = self.t / "progress.tsv"
-        patches.start_prefetch(c, dict(id=GID), self.t, {"S2A_PROGRESS": str(prog)}).thread.join(10)
-        rows = [l.split("\t")[2:] for l in prog.read_text(encoding="utf-8").splitlines()]
-        self.assertTrue(all(l.split("\t")[1] == "下载社区补丁（字节）" for l in prog.read_text(encoding="utf-8").splitlines()))
-        self.assertEqual((rows[0], rows[1], rows[-1]), (["0", str(m)], [str(m), str(m + n)], [str(m + n), str(m + n)]))
+        rows, c = self.prefetch_rows("pre")
+        self.assertEqual(rows, [[0, 317624], [0, m], [m, m + n], [m + n, m + n]])
+        self.assertEqual((Path(c.private) / "community-cache" / "manifest-bytes.txt").read_text().strip(), str(m))
+        shutil.rmtree(Path(c.private) / "community-cache" / "v2")   # 包要重下，清单估值留着
+        rows2, _ = self.prefetch_rows("pre")
+        self.assertEqual(rows2[0], [0, m], "第二次出包：起跑按上一次实收报")
+
+    def test_prefetch_bytes_without_content_length(self):
+        # 清单按压缩传、没有总长度（Content-Length）：估值不换，收完按实收抬。期望手写：估值比实收大 → 0/317624 起、清单收完 m/(m+n)；
+        #   估值比实收小（缓存记的 100 < m）→ 0/100 起，收的过程中不报满也不倒退（不出现 已收 ≥ 总数 的中间行），收完 m/(m+n)；已收全程只增不减
+        self.pso = b"R\t" + b"00" * 432 + b"\n"; self.publish()
+        m = (self.base / "index.json").stat().st_size
+        n = sum((self.base / f).stat().st_size for f in (f"g/{GID}.json.gz", f"g/{GID}.pso.tsv.gz", "b/FF1D1C05670DB602.json.gz"))
+        real = patches._get
+        def no_length(url, tick=None):
+            data = real(url)
+            if tick:
+                tick(len(data))   # 只报收到的字节，不报总长度
+            return data
+        for private, guess, first in (("big", None, 317624), ("small", 100, 100)):
+            if guess:
+                p = self.t / private / "priv" / "community-cache" / "manifest-bytes.txt"; p.parent.mkdir(parents=True); p.write_text(f"{guess}\n")
+            rows, _ = self.prefetch_rows(private, no_length)
+            self.assertEqual((rows[0], rows[-1]), ([0, first], [m + n, m + n]), private)
+            self.assertIn([m, m + n], rows, private)
+            self.assertEqual([d for d, _ in rows], sorted(d for d, _ in rows), private + "：已收只增不减")
+            self.assertFalse(any(d >= t for d, t in rows[:-1]), private + "：最后一行之前不报满")
+            self.assertTrue({t for _, t in rows} <= {first, m + n}, private + "：总数只在收完清单时变一次")
+
+    def test_prefetch_bytes_finish_when_nothing_downloaded(self):
+        # 下载站不通：清单取不到、也没包要下 → 起跑报的 0/317624 收尾时按这个总数报满（计数不悬在 0，整体进度不被它拖住）；估值缓存不写
+        shutil.rmtree(self.base)
+        rows, c = self.prefetch_rows("off")
+        self.assertEqual(rows, [[0, 317624], [317624, 317624]])
+        self.assertFalse((Path(c.private) / "community-cache" / "manifest-bytes.txt").exists())
 
     def test_prefetch_waits_for_main_build_then_stops_on_request(self):
         # exefs/main 还没解出来：先取清单，等 main 出现（读出构建号）再一起下三个包；叫停后一个包都不下

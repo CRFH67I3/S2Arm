@@ -522,8 +522,10 @@ def package(root, out, engine=None):
                 print('Vulkan 类游戏：包里带 direct-vulkan.txt（AUTO 据此判直连）。')
             elif why_not and not why_not.startswith('ValueError: direct Vulkan requires Vulkan main imports'):
                 print('🟡 不带 direct-vulkan.txt（' + why_not + '）：本包照旧走通用路径。')
+            # make_pack 输出不缓冲（同 python -u）：android.log 逐行实时到达，看得出改写各轮、拷贝、摘要的先后与时刻（原先块缓冲，改写到出包十几行在结束时一起到）。
+            #   用环境变量不加 -u：参数表不变（调用方与单测按参数位置认 make_pack 与包目录）
             subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--root', str(root), *vulkan_flag, *packed_flags],
-                           env=env, check=True)
+                           env=dict(env, PYTHONUNBUFFERED='1'), check=True)
             steps.step()
             if engine:
                 identity = engine / 'identity.json'   # 与通用 App 里的编译器同源（engine_template.py 同一次构建写出）
@@ -539,7 +541,7 @@ def package(root, out, engine=None):
                             '--identity', str(identity), '--descriptor', str(descriptor)], env=env, check=True)
             steps.step()
             subprocess.run([py, str(tool / 'make_pack.py'), str(pack), '--attach-graphics', str(descriptor), *packed_flags],
-                           env=env, check=True)
+                           env=dict(env, PYTHONUNBUFFERED='1'), check=True)
             descriptor.unlink()
             steps.step()
             modules = split_program(pack, stage / 'program')

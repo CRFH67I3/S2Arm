@@ -430,9 +430,11 @@ class Prefetch:
 
     def _run(self):
         try:
-            tick = _Bytes(self) if self.progress else None
+            tick = _Bytes(self) if self.progress else None   # 起跑就报（清单部分先按估值），见 _Bytes
             _MANIFEST[_base()] = cloud_manifest(tick)   # 这次出包现取一次云端清单（同 prepare 原来开头那样），后面 prepare 共用（manifest）
             cloud = _MANIFEST[_base()]
+            if tick:
+                tick.manifest_done(cloud is not None)
             snap, snap_get = _snapshot(self.c)
             bid = self._bid()
             keys = [f"g/{self.gid}", f"g/{self.gid}.pso"] + ([f"b/{bid}"] if bid else [])
@@ -444,6 +446,8 @@ class Prefetch:
             with ThreadPoolExecutor(max_workers=len(keys)) as pool:
                 for f in [pool.submit(bundle_bytes, self.c, k, cloud, snap, snap_get, tick and tick.got) for k in keys if not self.stopped()]:
                     f.result()
+            if tick:
+                tick.finish()
         except Exception as e:   # 提前下载只是省时间：出错 prepare 照原样再查
             print(f"补丁：解包时提前下载没做完（{type(e).__name__}: {e}），接着照常查库", file=sys.stderr)
 
@@ -467,23 +471,76 @@ class Prefetch:
             self.stop()
 
 
+MANIFEST_GUESS = 317624   # 清单估值的兜底：12-05 Windows 出包机 curl --compressed 实收 index.json 317624 字节（压缩后约 318 KB）；之后按上一次实收（MANIFEST_BYTES）
+
+
+def _manifest_bytes_file(c):
+    return Path(c.private) / "community-cache" / "manifest-bytes.txt"   # 上一次出包取清单的实收字节数（给下一次当估值）
+
+
 class _Bytes:
-    """Prefetch 的字节计数（出包进度协议，tools/progress.py Ticker 写）。先按清单的 Content-Length 报（size），收清单时不报满：
-    清单收完、总数还要加上包的字节数，中途报一次「收满」整体进度会先冲上去。包的字节数记进总数（size(n, last=True)）之后才照常报到满"""
+    """Prefetch 的字节计数（出包进度协议，tools/progress.py Ticker 写）。后台一起跑就报（解包计数满之前就得在：整体进度按本步各计数平均，
+    后出现的计数从 0 起，平均值掉下去要等它追上——12-05 Windows 实机清单 5–9 秒才收完，解包段整体停 9.6 秒）：
+      ① 起跑：清单部分先按估值报 0/估值（上一次出包的实收字节，没有记录用 MANIFEST_GUESS）；
+      ② 收到响应头有 Content-Length：清单部分换成它（替换，不累加）；
+      ③ 收清单时按实收往前走；实收到了 / 超过清单部分的总数先不报（不报满，后面还要加包），等清单收完再按实收抬；
+      ④ 清单收完（manifest_done）：清单部分 = 实收，再加上要下的各包字节（size(n, last=True)），之后照常报到满；实收写回缓存给下一次。
+    总数只在 ②④ 变，已完成只增不减。什么都没下到（清单取不到、也没包要下）：按起跑时报的总数报满，计数不悬着"""
     def __init__(self, pre):
         import importlib.util
         spec = importlib.util.spec_from_file_location("_s2a_progress", Path(pre.c.engine) / "tools" / "progress.py")
         self.mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.mod)
-        self.pre, self.total, self.done, self.last, self.ticker = pre, 0, 0, False, None
+        self.pre, self.done, self.last = pre, 0, False
         self.lock = threading.Lock()   # 几个包同时下，各线程都来记
+        try:
+            guess = int(_manifest_bytes_file(pre.c).read_text().strip())
+        except (OSError, ValueError):
+            guess = 0
+        self.manifest = guess if guess > 0 else MANIFEST_GUESS   # 清单部分的总数（估值 → Content-Length → 实收）
+        self.packs = 0
+        self.ticker = self._new()
+
+    def _new(self):
+        return self.mod.Ticker(PREFETCH, self.manifest + self.packs, done=self.done, path=self.pre.progress)
 
     def size(self, n, last=False):
-        self.last = self.last or last
-        if n > 0 or (last and self.ticker):
-            self.total += max(n, 0)
-            self.ticker = self.mod.Ticker(PREFETCH, self.total, done=min(self.done, self.total), path=self.pre.progress)
-            if self.last:
-                self.ticker.update(self.done)
+        """last=False：清单的 Content-Length（替换估值）；last=True：清单已收完，n = 要下的各包字节"""
+        with self.lock:
+            if not last:
+                if n > 0 and n != self.manifest:
+                    self.manifest = max(n, self.done)
+                    self.ticker = self._new()
+                return
+            self.last, self.packs = True, max(n, 0)
+            if self.manifest + self.packs <= 0:
+                return
+            self.ticker = self._new()
+            self.ticker.update(self.done)
+
+    def manifest_done(self, ok):
+        """清单收完：清单部分 = 实收；取到了就把实收写回缓存（下一次出包的估值）"""
+        with self.lock:
+            got = self.done
+        if ok and got > 0:
+            try:
+                p = _manifest_bytes_file(self.pre.c)
+                make_dirs(p.parent)
+                p.write_text(f"{got}\n", encoding="utf-8")
+            except OSError:
+                pass
+        with self.lock:
+            if got > 0:
+                self.manifest = got
+            elif not ok:   # 清单没取到、一个字节没收：清单部分算 0（不硬撑估值）
+                self.manifest = 0
+
+    def finish(self):
+        """后台跑完：计数没报满（什么都没下到）就按当时的总数报满，不悬在半路"""
+        with self.lock:
+            if self.manifest + self.packs <= 0:
+                self.manifest = max(self.ticker.total, 1)
+                self.done = self.manifest
+                self.ticker = self._new()
 
     def __call__(self, n):
         self.got(n)
@@ -493,7 +550,8 @@ class _Bytes:
             raise InterruptedError("出包已取消")  # 非玩家句
         with self.lock:
             self.done += n
-            if self.ticker and (self.last or self.done < self.total):
+            # 收清单时实收到了 / 超过清单部分的总数：先不报（报了就是「收满」，后面加上包的字节又得倒回去），清单收完再按实收抬总数（manifest_done）
+            if self.last or self.done < self.manifest:
                 self.ticker.update(self.done)
 
 
