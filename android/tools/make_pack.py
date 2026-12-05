@@ -34,6 +34,7 @@ from module_order import load_order   # noqa: E402  Horizon 装载序（main →
 from progress import Ticker   # noqa: E402  出包进度协议（S2A_PROGRESS）的写端
 
 COPY_STAGE = '打包游戏资源'   # 拷资源 + 算摘要的字节计数；package.py 开头按同名先报 0（整单进度按本步各计数平均，后出现的计数要先占位）
+REWRITE_STAGE = '改写游戏程序（字节）'   # 改写各模块的字节计数（（字节）结尾 = 界面按字节显示）；package.py 开头同样先报 0
 MODULES = ['main', 'sdk'] + [f'subsdk{i}' for i in range(10)]
 REWRITE_ABI = 'android-sp-safe-v1'   # nothing stashed below sp (fixups "# REWRITE_ABI"); BootContract requires it
 RUNTIME_VERSION = '0.1.0'
@@ -186,6 +187,24 @@ def community_patches(exefs):
     return ([str(d) for d in dirs], selection) if on else None
 
 
+class RewriteBytes:
+    """改写进度（出包进度协议）：每改完一个模块按它的字节数报。总数 = 模块字节 × 轮数，轮数先按「1 轮 + 有社区补丁再 1 轮」估；
+    社区补丁剔了重来多出的轮把总数加一轮（已完成只增不减），改写结束报满（社区补丁 plan 没出行、少跑一轮时同样报满）"""
+    def __init__(self, exefs, rounds):
+        self.per = sum(os.path.getsize(os.path.join(exefs, m)) for m in MODULES if os.path.isfile(os.path.join(exefs, m)))
+        self.rounds, self.calls = rounds, 0
+        self.tk = Ticker(REWRITE_STAGE, self.per * rounds)
+
+    def round(self):
+        self.calls += 1
+        if self.calls > self.rounds:
+            self.rounds = self.calls
+            self.tk = Ticker(REWRITE_STAGE, self.per * self.rounds, done=self.tk.done)
+
+    def finish(self):
+        self.tk.step(self.tk.total - self.tk.done)
+
+
 def rewrite(exefs, staging):
     """Rewrite with explicit Android semantics; never fall back after C failure.
     Returns the loader table of community patches (cpatch.tsv next to staging) or None."""
@@ -214,6 +233,7 @@ def rewrite(exefs, staging):
                S2A_SDK_ADDR_CUT=os.environ.get('S2A_SDK_ADDR_CUT', '1'))
     command = rewrite_command()
     community = community_patches(exefs)
+    progress = RewriteBytes(exefs, 2 if community else 1)
     with tempfile.TemporaryDirectory(prefix='s2a-android-rewrite-') as tmp:
         # 社区补丁工作目录（cpatch.py plan / prune 的「产物根」）：exefs、我方帧率表与每轮的改写点 / 缺口表；
         #   没有宽屏点表（安卓不扫，维护者 12-05），pack/cpatch.py 合成自适应满屏时按 0 个我方宽屏点照常合成
@@ -238,6 +258,7 @@ def rewrite(exefs, staging):
             剔不掉的再由 rewrite_community 降级。返回 (改写了的模块, 有缺口的模块)"""
             run_env = dict(env, S2A_CPATCH_TSV=rows) if rows else env
             done, gapped = [], []
+            progress.round()
             gaps.clear()
             for m in MODULES:
                 src = os.path.join(exefs, m)
@@ -270,6 +291,7 @@ def rewrite(exefs, staging):
                         shutil.copy2(path, os.path.join(work, f'{m}.{diag}'))
                     if os.path.lexists(path):
                         os.remove(path)
+                progress.tk.step(os.path.getsize(src))
             return done, gapped
 
         done, _ = rewrite_all()
@@ -283,6 +305,7 @@ def rewrite(exefs, staging):
         if line:
             print(line)
         rewrite_nros(os.path.join(os.path.dirname(os.path.abspath(exefs)), 'romfs'), os.path.join(staging, NRO_DIR), command, env, tmp)
+        progress.finish()
     shutil.copy2(os.path.join(exefs, 'main.npdm'), os.path.join(staging, 'main.npdm'))
     return table
 
@@ -735,15 +758,17 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
     os.makedirs(out)
     rows = []
     total = 0
-    tk = Ticker(COPY_STAGE, sum(os.path.getsize(src) for _, src in files))
-    for rel, src in files:
+    # 字节计数：拷贝和算摘要各读一遍，都按块报（4 GB 的 RomFS 镜像一份要几秒，整份做完才报一次整单进度就停在那）；缓存命中的不算摘要、不计
+    cached = [layer is not None and layer.tracked(rel, src) and layer.hit for rel, src in files]
+    tk = Ticker(COPY_STAGE, sum(os.path.getsize(src) * (1 if hit else 2) for (_, src), hit in zip(files, cached)))
+    for (rel, src), hit in zip(files, cached):
         dst = os.path.join(out, rel)
         # copy_file gives a private copy (APFS/FICLONE where available). On a hit
         # hash provenance is the unchanged, previously verified source identity.
-        copy_file(src, dst)
+        copy_file(src, dst, progress=tk.step)
         size = os.path.getsize(dst)
         tracked = layer is not None and layer.tracked(rel, src)
-        if tracked and layer.hit:
+        if hit:
             expected_size, digest = layer.rows[rel]
             if size != expected_size:
                 raise ValueError('游戏资源复制后长度与缓存不符')
@@ -752,12 +777,12 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
             with open(dst, 'rb') as a:
                 for chunk in iter(lambda: a.read(1 << 22), b''):
                     h.update(chunk)
+                    tk.step(len(chunk))
             digest = h.hexdigest()
             if tracked:
                 layer.rows[rel] = [size, digest]
         total += size
         rows.append((rel, size, digest))
-        tk.step(size)
     if layer is not None:
         layer.finish()
         print(f'游戏资源索引缓存：{"命中" if layer.hit else "已封存"} {len(layer.rows)} 行')

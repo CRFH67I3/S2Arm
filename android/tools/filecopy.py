@@ -28,21 +28,37 @@ if sys.platform == 'darwin':
         _clonefile.restype = ctypes.c_int
 
 
-def copy_file(src, dst):
-    """复制 src 到 dst；成功共享数据块返回 True，普通复制返回 False。"""
+CHUNK = 8 << 20
+
+
+def copy_file(src, dst, progress=None):
+    """复制 src 到 dst；成功共享数据块返回 True，普通复制返回 False。
+    progress：每复制完一段就以这段的字节数调一次（出包进度）；共享数据块瞬间完成，按整份字节数调一次"""
     os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
     if sys.platform == 'darwin':
         # clonefile 只能新建目标。目标已存在时，沿用 copy2 的覆盖语义。
         if _clonefile is not None and os.path.isfile(src) and _clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
             shutil.copystat(src, dst)
+            if progress:
+                progress(os.path.getsize(dst))
             return True
     elif fcntl is not None:
         try:
             with open(src, 'rb') as a, open(dst, 'wb') as b:
                 fcntl.ioctl(b.fileno(), _FICLONE, a.fileno())
             shutil.copystat(src, dst)
+            if progress:
+                progress(os.path.getsize(dst))
             return True
         except OSError:
             pass
-    shutil.copy2(src, dst)
+    if progress is None:
+        shutil.copy2(src, dst)
+        return False
+    # 按块复制（Windows 上 4 GB 的 RomFS 镜像一份要几秒：拷完才报一次，整单进度这几秒不动）；结果同 copy2（内容 + copystat）
+    with open(src, 'rb') as a, open(dst, 'wb') as b:
+        for chunk in iter(lambda: a.read(CHUNK), b''):
+            b.write(chunk)
+            progress(len(chunk))
+    shutil.copystat(src, dst)
     return False

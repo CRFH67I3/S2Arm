@@ -341,6 +341,7 @@ IMAGE = 'game.img'
 STEP = '打安卓包'   # 本步自己的步序计数：名字与 milestones.py android 步标签相同（overall.py ④），总数不足 20 也认
 PHASES = 7          # make_pack、直连身份、describe、挂描述符、拆程序 + 预热种子、离线着色器、写 game.img
 COPY_STAGE = '打包游戏资源'   # 同 android/tools/make_pack.py COPY_STAGE
+REWRITE_STAGE = '改写游戏程序（字节）'   # 同 android/tools/make_pack.py REWRITE_STAGE
 IMG_STAGE = '写单一 IMG'      # 同 pack/img.py build
 
 
@@ -356,6 +357,7 @@ def announce(img, root):
     t0 = time.monotonic()
     est = max(tree_bytes(root), 1)
     print(f'进度预报：产物根 {est} 字节，估算用时 {time.monotonic() - t0:.2f} 秒')
+    img.Ticker(REWRITE_STAGE, max(tree_bytes(Path(root) / 'exefs'), 1))
     img.Ticker(COPY_STAGE, est)
     img.Ticker(IMG_STAGE, est)
     return img.Ticker(STEP, PHASES, every=0)
