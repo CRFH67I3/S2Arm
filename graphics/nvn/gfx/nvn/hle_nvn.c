@@ -22,6 +22,7 @@
 #include "nvn_program_pins.h"
 #include "nvn2.h"
 #include "nvn_key.h"   // Switch 1 着色器键的控制段口径（第 2 代置零两段易变字段）
+#include "nvn_ctl.h"   // 控制段两种布局（NVN1 / NVN2）的代码长、控制段长、阶段：SetShaders / Bind 共用
 #include "nvn2_cmd.h"   // NVN2 推常量 / DLSS 的记录格式与对象布局
 #include "nvn_hmap.h"   // 虚拟池按池指针查（g_vph）
 #include "nvn_drvscan.h"   // nvn_drv_nvrm_recode：NvColorFormat 换成游戏自带驱动的编码
@@ -1335,10 +1336,7 @@ extern int s2a_source_pending_control_copy(uint64_t prog_serial, uint32_t stage,
 extern int s2a_source_has(const uint8_t key[8]) __attribute__((weak));
 extern void s2a_source_drop_pending_stage(uint64_t prog_serial, uint32_t stage) __attribute__((weak));   // 源已存好：释放该阶段的自持控制段
 
-// Control +0x20 是该控制段的自描述长度：>=0x880 用 0x880；SDK 10 的 0x850 段只用它自己的长度。
-static uint32_t prog_control_len(const void *control) { return nvn_key_ctl_len(control); }   // 与键同一口径（nvn_key.h）
-
-// keys_hash 的“给定字节”版本：同一 control‖code 顺序，供 Bind 时用自持的 control 补算 key。
+// keys_hash 的“给定字节”版本（只用于 Switch 1：NVN2 的键在 Bind 时走 keys_hash 的 nvn2_key 分支）：同一 control‖code 顺序，供 Bind 时用自持的 control 补算 key。
 static int keys_hash_parts(const void *control, uint32_t nctl, const void *code, uint32_t ncode, uint8_t out[8]) {
     if (!control || !code || !nctl || !ncode) return 0;
     if (nctl > NVN_KEY_CTL_MAX) return 0;
@@ -1351,21 +1349,6 @@ static int keys_hash_parts(const void *control, uint32_t nctl, const void *code,
     CC_SHA256_Final(md, &hc);
     memcpy(out, md, 8);
     return 1;
-}
-
-// NVN 阶段序号（0 vs / 1 fs / 2 gs / 3 tcs / 4 tes / 5 cs），从**调用方保证可读**的
-// control/code 字节读定；认不出返回 -1。SetShaders 时 control 有效、code 在已映射池时算；
-// Bind 时只用自持的 pending control + 当时已映射的 code，绝不重新解引用 guest control。
-static int prog_stage_index_parts(const void *control, uint32_t nctl, const void *code, uint32_t ncode) {
-    if (!control || !code || nctl < 0x708 || ncode < 4 || ncode >= (1u << 24)) return -1;
-    const uint8_t *cd = (const uint8_t *)code;
-    static const uint8_t gfx_magic[4] = { 0x78, 0x56, 0x34, 0x12 };
-    if (memcmp(cd, gfx_magic, 4)) return 5;   // 不是图形头 = compute
-    if (ncode < 0x34) return -1;               // 图形头还没到 stage 字段
-    uint32_t w; memcpy(&w, cd + 0x30, 4);
-    int t = (int)((w >> 10) & 0xf);
-    if (t == 0 && (w & 0x1f) == 1) t = 1;
-    switch (t) { case 1: return 0; case 5: return 1; case 4: return 2; case 2: return 3; case 3: return 4; default: return -1; }
 }
 #endif
 
@@ -1587,13 +1570,13 @@ uint64_t nvn_prog_set_ns(uint64_t serial) {
     uint64_t ns = atomic_load_explicit(&e[1], memory_order_relaxed);
     return atomic_load_explicit(&e[0], memory_order_acquire) == serial ? ns : 0;
 }
-#if !defined(__ANDROID__) && !defined(__OHOS__)
 // 控制段只在 SetShaders 这次调用里保证有效（游戏之后可以复用那块内存），键却有留到首用（prog_key）才算的：Switch 2 阶段一律首用才算（代码区到首次绘制前还会变），
 //   Switch 1 阶段在代码区还不在已登记内存池时也是。原先首用时读游戏的控制段指针，读到的可能已是别的数据：
 //   0.5.7 iPhone 奥日2（Switch 1）+0x700 成了一个地址、+0x704 成了 0x76，键对不上库、代码长度取成 118 字节，现编越界；
 //   一款 Switch 2 游戏 108 支现编失败里 98 支的「控制段」连 NVN2 魔数都没有，宿主按 Switch 1 硬读（#1520 当成「新版控制段没认出」）。
 //   这里按内容去重拷一份自持，首用算键、首遇现编、补齐 / 输出类型变体都读它。同一份只存一份、不释放：总量以不同着色器数为界，程序快照也可能还引用着它。
-//   （DM_NVN_SHDUMP 诊断档一直整份拷控制段，所以开转存复现不出来；安卓走自己的自持控制段 s2a_source_hold_pending）
+//   （DM_NVN_SHDUMP 诊断档一直整份拷控制段，所以开转存复现不出来）。两端共用：安卓 Bind 给 Switch 2 阶段首用算键（keys_hash）读的也是这一份；
+//   安卓另把控制段交给源快照（s2a_source_hold_pending），那份到程序 Finalize 就放
 // 弱链接[nvntest]：s2a_snap_conv_fread（runtime/src/snapshot.c 提供，经 snapfmt.h snap_fread 用：快照布局变了按字段转；图形单测不链宿主）
 // 弱链接[nvntest]：s2a_snap_handout_blob（runtime/src/snapshot.c 提供；图形单测不链宿主，链接行按这行放行未定义）
 void s2a_snap_handout_blob(const void *p, uint32_t n) __attribute__((weak));
@@ -1613,15 +1596,19 @@ static const void *ctl_intern(const void *ctl, uint32_t n) {
     if (fresh && s2a_snap_handout_blob) s2a_snap_handout_blob(e->bytes, (uint32_t)sizeof e->bytes);
     return e ? e->bytes : ctl;
 }
+// 这一阶段控制段的实际字节数（调用方已核控制段指针是地址）：NVN2 = 读得到的 0xe0 / 0xd8（有没有段尾；0 = 读不了），NVN1 = +0x20 自描述长度（0x760..0x880，nvn_key.h 与键同一口径）
+static uint32_t prog_ctl_bytes(const void *control, int v2) {
+    uint64_t a = (uint64_t)(uintptr_t)control;
+    if (v2) return shader_bytes_readable(a, NVN2_CTL_COPY) ? NVN2_CTL_COPY : shader_bytes_readable(a, NVN2_CTL_MIN) ? NVN2_CTL_MIN : 0;
+    return nvn_key_ctl_len(control);
+}
 // 要首用才算键的这一阶段，控制段该自持多少字节（0 = 不自持：已在 SetShaders 算出键、控制段指针不是地址或读不了）
 static uint32_t ctl_hold_len(const NVNshaderData *sd, int keyed) {
     if (!sd->control || (uint64_t)(uintptr_t)sd->control >= (1ull << 47)) return 0;
     uint64_t a = (uint64_t)(uintptr_t)sd->control;
-    if (nvn2_on() && shader_bytes_readable(a, 8) && nvn2_ctl(sd->control))
-        return shader_bytes_readable(a, NVN2_CTL_COPY) ? NVN2_CTL_COPY : shader_bytes_readable(a, 0xd8) ? 0xd8 : 0;
+    if (nvn2_on() && shader_bytes_readable(a, 8) && nvn2_ctl(sd->control)) return prog_ctl_bytes(sd->control, 1);
     return !keyed && shader_bytes_readable(a, 0x880) ? 0x880 : 0;
 }
-#endif
 NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData *sd) {
     prog_t *o = (prog_t *)p;
     if (n < 0 || n > 6) { LOG("【红】 ProgramSetShaders stage count %d", n); return 0; }
@@ -1644,40 +1631,40 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
     for (int i = 0; i < n; i++) {
         if (keys_hash(&sd[i], 1, k->key[i])) { k->ok |= (uint8_t)(1u << i); miss_once(k->key[i], sd[i].data, sd[i].control); nvn_be_shader_prefetch(k->key[i]); memcpy(pre_keys[i], k->key[i], 8); }   // S2Arm: a key missing from the map is translated on the device now (graphics/nvn/host_adapt.m)
         else { uint8_t early[8]; if (keys_hash_early(&sd[i], early)) { nvn_be_shader_prefetch(early); memcpy(pre_keys[i], early, 8); } }   // S2Arm #674: stages keyed at first use
-#if !defined(__ANDROID__) && !defined(__OHOS__)
         // 首用才算键的阶段（Switch 2 一律；Switch 1 代码区还不在已登记内存池时），控制段先自持一份（ctl_intern）
         { uint32_t hl = ctl_hold_len(&sd[i], k->ok >> i & 1); if (hl) o->sd[i].control = ctl_intern(sd[i].control, hl); }
-#endif
 #if defined(__ANDROID__) || defined(__OHOS__)   // Android 直连的阶段 / 源快照 / 按 serial 记 key；Apple 回放不读这些，保持 main 原行为
         // 阶段只在 control 仍有效、code 已映射的本次调用内读定；code 未映射时留给 Bind
         // 用自持 control + 当时的 code 补算，Bind 不碰 guest control。
+        // 代码长 / 控制段长 / 阶段按控制段布局读（nvn_ctl.h）：Switch 2 控制段只有 0xd8 / 0xe0 字节，按 Switch 1 读 +0x704 读出控制段之外（#2538）
+        int v2 = sd[i].control && (uintptr_t)sd[i].control < (1ull << 47) && nvn2_on() && nvn2_ctl(sd[i].control);
+        uint32_t nctl = sd[i].control && (uintptr_t)sd[i].control < (1ull << 47) ? prog_ctl_bytes(sd[i].control, v2) : 0;
         if (sd[i].control && (uintptr_t)sd[i].control < (1ull << 47)) {
-            uint32_t ncode = 0; memcpy(&ncode, (const uint8_t *)sd[i].control + 0x704, 4);
+            uint32_t ncode = nvn_ctl_code_len(sd[i].control, v2);
             void *mb; uint64_t mo;
             if (ncode && ncode < (1u << 24) && sd[i].data && (uintptr_t)sd[i].data < (1ull << 47) &&
                 nvn_be_addr(sd[i].data, ncode, &mb, &mo)) {
-                int st = prog_stage_index_parts(sd[i].control, prog_control_len(sd[i].control),
-                                                (const void *)(uintptr_t)sd[i].data, ncode);
+                int st = nvn_ctl_stage(sd[i].control, nctl, v2, (const void *)(uintptr_t)sd[i].data, ncode);
                 if (st >= 0) k->stage[i] = (uint8_t)st;
             }
         }
         {
             uint32_t ncode = 0;
             if (sd[i].control && (uintptr_t)sd[i].control < (1ull << 47))
-                memcpy(&ncode, (const uint8_t *)sd[i].control + 0x704, 4);
+                ncode = nvn_ctl_code_len(sd[i].control, v2);
             int st_res = (k->stage[i] == 0xff) ? -1 : k->stage[i];
             src_diag("setshaders", (int)i, st_res, k->key[i], (const void *)(uintptr_t)sd[i].data, ncode,
                      sd[i].control, (int)((k->ok >> i) & 1));
         }
         if (dm_shader_survey) dm_shader_survey(k->key[i], sd[i].data, sd[i].control);   // S2Arm: direct runtime bundle survey (Android)
         if (sd[i].control && (uintptr_t)sd[i].control < (1ull << 47)) {
-            uint32_t nctl = prog_control_len(sd[i].control);
-            // F4.2：control 只在本次调用内有效，先自持；key 已算出时立刻存完整源。
+            // F4.2：control 只在本次调用内有效，先自持（实际长度：NVN2 0xd8 / 0xe0，NVN1 自描述长度）；key 已算出时立刻存完整源。
             // 代码尚未映射（key 没算出来）时留给 Bind 用当时的 code + 这份 control 补算，不在这里存零键。
-            if (s2a_source_hold_pending)
+            // Switch 2 阶段在这里一律不算键（keys_hash：首用才算），源快照留给 Bind。
+            if (s2a_source_hold_pending && nctl)
                 (void)s2a_source_hold_pending(o->serial, (uint32_t)i, sd[i].control, nctl);
             if (s2a_source_keep && sd[i].data && ((k->ok >> i) & 1)) {
-                uint32_t ncode = 0; memcpy(&ncode, (const uint8_t *)sd[i].control + 0x704, 4);
+                uint32_t ncode = nvn_ctl_code_len(sd[i].control, v2);
                 if (ncode && ncode < (1u << 24)) {
                     if (s2a_source_keep(k->key[i], (uint32_t)i, (const void *)(uintptr_t)sd[i].data, ncode,
                                         sd[i].control, nctl) == 0 && k->stage[i] != 0xff && s2a_source_drop_pending_stage)
@@ -2554,33 +2541,39 @@ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p,
                 uint8_t pctl[0x880];   // 自描述 control 的最大长度
                 const uint8_t *ctl = NULL;
                 uint32_t nctl = 0;
+                int v2 = 0;
                 {
                     uint32_t pn = 0;
+                    // 自持长度按控制段布局核（nvn_ctl.h）：Switch 2 控制段 0xd8 / 0xe0 字节，按 Switch 1 的 0x760 下限会整支丢
                     if (s2a_source_pending_control_copy && s2a_source_pending_control_copy(snap.serial, i, pctl, sizeof pctl, &pn) &&
-                        pn >= 0x760 && pn <= sizeof pctl) {
-                        ctl = pctl; nctl = pn;
+                        pn >= 8 && pn <= sizeof pctl) {
+                        v2 = nvn2_on() && nvn2_ctl(pctl);
+                        if (pn >= nvn_ctl_min_len(v2)) { ctl = pctl; nctl = pn; }
                     }
                 }
-                if (!ctl || nctl < 0x708) continue;   // 只用 SetShaders 自持的 control；guest control 已可能失效
-                uint32_t ncode = 0; memcpy(&ncode, ctl + 0x704, 4);
+                if (!ctl) continue;   // 只用 SetShaders 自持的 control；guest control 已可能失效
+                uint32_t ncode = nvn_ctl_code_len(ctl, v2);
                 if (!ncode || ncode >= (1u << 24)) continue;
                 void *mb; uint64_t mo;
                 int mapped = nvn_be_addr(sd->data, ncode, &mb, &mo);
                 if (stage[i] == 0xff && mapped) {
-                    int st = prog_stage_index_parts(ctl, nctl, (const void *)(uintptr_t)sd->data, ncode);
+                    int st = nvn_ctl_stage(ctl, nctl, v2, (const void *)(uintptr_t)sd->data, ncode);
                     if (st >= 0) { stage[i] = (uint8_t)st; completed = 1; }
                 }
                 if (((kok >> i) & 1) == 0) {
                     // key 在 SetShaders 没算出来：用当时的 code + 自持 control 补算（与 keys_hash 同一字节顺序）。
+                    //   Switch 2：SetShaders 一律不算键（代码区到首用前还会变），这里就是首用，走与苹果首用同一条 keys_hash（nvn2_key 规则）；
+                    //   Switch 1：keys_hash_parts（第 2 代键）
                     if (!mapped) continue;   // 代码仍不在已映射池：保持缺失
                     uint8_t key[8];
-                    if (!keys_hash_parts(ctl, nctl, (const void *)(uintptr_t)sd->data, ncode, key)) continue;
+                    if (v2) { NVNshaderData hs = *sd; hs.control = ctl; if (!keys_hash(&hs, 0, key)) continue; }
+                    else if (!keys_hash_parts(ctl, nctl, (const void *)(uintptr_t)sd->data, ncode, key)) continue;
                     memcpy(keys[i], key, 8);
                     kok |= (uint8_t)(1u << i);
                     completed = 1;
                     static _Atomic int noted;
                     if (atomic_fetch_add(&noted, 1) < 8)
-                        LOG("[nvn] bind: stage %u key completed from the control held at SetShaders (code was unmapped then)", i);
+                        LOG("[nvn] bind: stage %u key completed from the control held at SetShaders (%s)", i, v2 ? "Switch 2: keyed at first use" : "code was unmapped then");
                 } else if (s2a_source_has && s2a_source_has(keys[i])) {
                     prog_source_pin(snap.serial, p, keys[i]);
                     if (stage[i] != 0xff && s2a_source_drop_pending_stage) s2a_source_drop_pending_stage(snap.serial, i);   // 源已在、阶段已知：自持控制段冗余（阶段没认出时 Bind 还要靠它补）
