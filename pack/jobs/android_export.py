@@ -20,6 +20,7 @@ adb：Android SDK 里有就用它，没有就从 Google 官方地址下载 platf
 from __future__ import annotations
 from core import make_dirs
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -144,15 +145,88 @@ def adb_error(error):
 
 def devices_job(c):
     """开关只决定 enabled；adb 只管「推到哪台手机」那一行：拿不到 adb、adb devices 报错都照回 enabled=True，devices=[]，
-    原因放 adbError = {code, message}（code 为 adb_download_failed / adb_failed），界面在手机那一行提示、给重试。adb 正常时没有 adbError 键"""
+    原因放 adbError = {code, message}（code 为 adb_download_failed / adb_failed），界面在手机那一行提示、给重试。adb 正常时没有 adbError 键。
+    请求带 games=true（手机总控台，12-05）：每台已连好（state=device）的手机再带 appInstalled / appVersion / games（phone_games）"""
     if not enabled():
         return dict(enabled=False, adb=None, devices=[])
     adb = None
     try:
         adb = fetch_adb(c)
-        return dict(enabled=True, adb=str(adb), devices=list_devices(adb))
+        devices = list_devices(adb)
+        if (getattr(c, "r", None) or {}).get("games"):
+            library = library_packs(c)
+            for d in devices:
+                if d["state"] == "device":
+                    d.update(phone_games(adb, d["serial"], library))
+        return dict(enabled=True, adb=str(adb), devices=devices)
     except Exception as error:   # 什么原因都不许让作业失败：失败了前端就把安卓卡锁成「即将推出」，玩家连两个文件都出不了
         return dict(enabled=True, adb=str(adb) if adb else None, devices=[], adbError=adb_error(error))
+
+
+IMG_HEADER = 136   # pack/img.py HDR（<8sII16s64s5Q）：magic 8 + 格式 4 + 保留 4 + 程序号 16 + 资源包号 64 + 5×8
+
+
+def img_pack_id(head):
+    """IMG 头（前 136 字节）→ 资源包号；不是 IMG → None"""
+    if len(head) < IMG_HEADER or head[:8] != b"S2AIMG01":
+        return None
+    return head[32:96].rstrip(b"\0").decode("ascii", "replace") or None
+
+
+def library_packs(c):
+    """游戏库里出过安卓两件套的款 → {程序号: {name, packId, packedBy}}（catalog_status 认可的那一对；读 .img 头取资源包号）"""
+    out = {}
+    try:
+        games = c.catalog()["games"]
+    except Exception:
+        return out
+    for game in games:
+        gid = game["id"].upper()
+        entry = dict(name=game.get("name") or "", packId=None, packedBy=None)
+        status = catalog_status(c, game, None)
+        if status:
+            try:
+                with open(status["img"], "rb") as f:
+                    entry.update(packId=img_pack_id(f.read(IMG_HEADER)), packedBy=status["packedBy"])
+            except OSError:
+                pass
+        out[gid] = entry
+    return out
+
+
+def phone_games(adb, serial, library):
+    """手机总控台（12-05）：这台手机上通用 App 装没装、版本、导入过哪些游戏。
+    游戏：App 导入时把 game.img 放在 媒体目录/games/<程序号>/game.img（TwoFileImport.install，adb 不用权限就能读）；
+    读每份的 IMG 头取资源包号，与游戏库这一款的两件套（library_packs）比：相同 = matchesLibrary 真（手机上就是库里这一版），
+    库里没出过安卓包 → None。读不到的一律当没有，不让作业失败"""
+    rc, text = _adb(adb, serial, "shell", "pm", "path", APP_PACKAGE, timeout=60)
+    installed = rc == 0 and "package:" in text
+    version = None
+    if installed:
+        rc, text = _adb(adb, serial, "shell", "dumpsys", "package", APP_PACKAGE, timeout=60)
+        m = re.search(r"versionName=(\S+)", text) if rc == 0 else None
+        version = m.group(1) if m else None
+    games = []
+    root = f"/sdcard/Android/media/{APP_PACKAGE}/games"
+    rc, text = _adb(adb, serial, "shell",
+                    f'for d in {root}/*/; do echo "== $d"; od -An -tx1 -N{IMG_HEADER} "${{d}}game.img" 2>/dev/null; done', timeout=120)
+    if installed and rc == 0:
+        for block in text.split("== ")[1:]:
+            head, _, body = block.partition("\n")
+            gid = head.strip().rstrip("/").rsplit("/", 1)[-1].upper()
+            if not re.fullmatch(r"[0-9A-F]{16}", gid):
+                continue
+            try:
+                pid = img_pack_id(bytes.fromhex("".join(body.split())))
+            except ValueError:
+                pid = None
+            if pid is None:
+                continue
+            lib = library.get(gid) or {}
+            matches = None if not lib.get("packId") else lib["packId"] == pid
+            games.append(dict(gameId=gid, name=lib.get("name") or "", packId=pid, matchesLibrary=matches,
+                              packedBy=lib.get("packedBy") if matches else None))
+    return dict(appInstalled=installed, appVersion=version, games=sorted(games, key=lambda g: g["gameId"]))
 
 
 APP_PACKAGE = "org.s2arm.android"   # 通用 S2Arm 安卓 App 的包名
