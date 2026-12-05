@@ -1610,15 +1610,20 @@ const char *nvk_shader_cs_lib_note(const uint8_t key[8]) {
 enum { LP_ST_UNSEEN, LP_ST_OPEN, LP_ST_MISSING, LP_ST_BAD };
 static _Atomic int g_lp_state;
 static const char *const k_lp_state[] = {"没查过", "已打开", "不在", "坏"};
+static void lp_memo_clear_locked(void);
 static struct s2a_libpack *libpack_for_locked(const char *root) {
     static struct s2a_libpack *lp; static char lp_root[1024], said_root[1024]; static int lp_red;
     if (!lp || strcmp(lp_root, root)) {
         char dir[1200]; snprintf(dir, sizeof dir, "%s/shaders/direct/b-%s-vk", root, DMSH_CHAIN);
-        struct s2a_libpack *np = NULL; int orc = s2a_libpack_open(&np, dir);
-        if (orc == 1) { s2a_libpack_close(lp); lp = np; snprintf(lp_root, sizeof lp_root, "%s", root); atomic_store(&g_lp_state, LP_ST_OPEN);
+        // 新库句柄可复用旧库的堆地址。释放旧代之前，先让同阶段键的合成结果失效。
+        if (lp) lp_memo_clear_locked();
+        s2a_libpack_close(lp);
+        lp = NULL;
+        int orc = s2a_libpack_open(&lp, dir);
+        if (orc == 1) { snprintf(lp_root, sizeof lp_root, "%s", root); atomic_store(&g_lp_state, LP_ST_OPEN);
             char b[1300]; snprintf(b, sizeof b, "出包预编库已打开：%s", dir); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }
         else {
-            lp = NULL; lp_root[0] = 0; atomic_store(&g_lp_state, orc < 0 ? LP_ST_BAD : LP_ST_MISSING);
+            lp_root[0] = 0; atomic_store(&g_lp_state, orc < 0 ? LP_ST_BAD : LP_ST_MISSING);
             if (orc < 0) { if (!lp_red++) red1("libpack_container_rejected", dir); }
             else if (strcmp(said_root, root)) {   // 不在：每个资源根只说一次（之后每次取程序都还会再试开，不重复打）
                 snprintf(said_root, sizeof said_root, "%s", root);
@@ -1637,9 +1642,13 @@ static struct s2a_libpack *libpack_for_locked(const char *root) {
 //   满了不再新记（照走原路，结果不变）。只记命中：没有 / 坏照旧每次如实取。几何程序（0x7）按输入图元挑变体，不进备忘。
 enum { LP_MEMO_KLEN = 69, LP_MEMO_CAP = 64u << 20 };
 struct lp_memo { uint8_t *json; size_t n; uint32_t abi; char *profile_hash, *closure; };
-static nvn_hmap g_lp_memo; static int g_lp_memo_init; static const struct s2a_libpack *g_lp_memo_lp; static size_t g_lp_memo_bytes;
+static nvn_hmap g_lp_memo; static int g_lp_memo_init; static size_t g_lp_memo_bytes;
 static _Atomic uint64_t g_n_lp_memo_hit, g_n_lp_memo_full;
 static void lp_memo_free(void *v) { struct lp_memo *m = v; free(m->json); free(m->profile_hash); free(m->closure); free(m); }
+static void lp_memo_clear_locked(void) {
+    if (g_lp_memo_init) nvn_hm_clear(&g_lp_memo, lp_memo_free);
+    g_lp_memo_bytes = 0;
+}
 static int lp_streq(const char *a, const char *b) { return !strcmp(a ? a : "", b ? b : ""); }
 static void lp_memo_key(uint8_t k[LP_MEMO_KLEN], const uint8_t keys[6][8], uint32_t stages,
                         uint32_t state, const struct s2a_libpack_gfx *gfx) {
@@ -1658,9 +1667,8 @@ static void lp_memo_key(uint8_t k[LP_MEMO_KLEN], const uint8_t keys[6][8], uint3
     memcpy(k + 64, &types, 4);
     k[68] = (uint8_t)gfx->static_c0_reads;
 }
-static struct lp_memo *lp_memo_get_locked(const struct s2a_libpack *lp, const uint8_t k[LP_MEMO_KLEN], const struct s2a_direct_compile_context *pc) {
+static struct lp_memo *lp_memo_get_locked(const uint8_t k[LP_MEMO_KLEN], const struct s2a_direct_compile_context *pc) {
     if (!g_lp_memo_init) { nvn_hm_init(&g_lp_memo, LP_MEMO_KLEN); g_lp_memo_init = 1; }
-    if (g_lp_memo_lp != lp) { nvn_hm_clear(&g_lp_memo, lp_memo_free); g_lp_memo_bytes = 0; g_lp_memo_lp = lp; }
     struct lp_memo *m = nvn_hm_get(&g_lp_memo, k);
     if (m && (m->abi != (uint32_t)pc->direct_abi || !lp_streq(m->profile_hash, pc->profile_hash) || !lp_streq(m->closure, pc->translator_closure))) return NULL;
     return m;
@@ -1760,7 +1768,7 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
             const int memo_ok = stages != 0x7u;   // 几何程序按输入图元挑变体，不进备忘
             uint8_t mk[LP_MEMO_KLEN];
             lp_memo_key(mk, (const uint8_t (*)[8])keys, stages, state_ok, &g);
-            const struct lp_memo *m = memo_ok ? lp_memo_get_locked(lp, mk, pc) : NULL;
+            const struct lp_memo *m = memo_ok ? lp_memo_get_locked(mk, pc) : NULL;
             if (m && (*bytes = malloc(m->n ? m->n : 1))) {
                 memcpy(*bytes, m->json, m->n); *len = m->n; lrc = S2A_LIBPACK_HIT;
                 atomic_fetch_add_explicit(&g_n_lp_memo_hit, 1, memory_order_relaxed);

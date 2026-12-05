@@ -432,6 +432,7 @@ s2a_gate_step "$PY" "$android_dir/tests/tbuf_compiler_chain_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/libpack_tbuf_withdraw_test.py"
 # 计算取库的原因码（s2a_libpack_why）：正例 + 改坏 libpack_vk.c 的原因码各一处必红（诊断按码分类，不读报错文本）
 s2a_gate_step "$PY" "$android_dir/tests/libpack_reason_code_test.py"
+s2a_gate_step "$PY" "$android_dir/tests/libpack_shard_map_test.py"
 # 图形阶段「用到哪几个存储缓冲槽」（s2a_libpack_stage_sbuf_slots，引擎判断非对齐绑定是否影响程序的依据）：正例 + 改坏判据各一处必红（说不准一律不猜：少报会把按对齐翻的库件交给非对齐的绑定）
 s2a_gate_step "$PY" "$android_dir/tests/libpack_sbuf_slots_test.py"
 # Pool-backed TBUF replay: both stages, synchronization and three mutations.

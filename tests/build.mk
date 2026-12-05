@@ -39,3 +39,8 @@ TEST_TARGETS += android-texture-fact-lookup-test
 android-fill-facts-test:
 	python3 android/tests/nvk_shader_pool_test.py --fill-facts
 TEST_TARGETS += android-fill-facts-test
+
+.PHONY: android-libpack-shard-map-test
+android-libpack-shard-map-test:
+	python3 android/tests/libpack_shard_map_test.py
+TEST_TARGETS += android-libpack-shard-map-test
