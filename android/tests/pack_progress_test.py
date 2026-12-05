@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """「打安卓包」这一步的进度（12-05）：第一次出安卓包时这一步开头 6–15 秒整单进度不动。
   make_pack.py 拷资源 + 算摘要报字节计数「打包游戏资源」：拷贝、算摘要各读一遍，总数 = 包里 index.tsv 各行字节数之和 × 2（没有缓存时），
-  大文件按块报（filecopy.copy_file progress）；改写各模块报「改写游戏程序（字节）」，总数 = 模块字节 × 轮数，多出的轮加总数、已完成不退；
+  拷贝拷完报一次（filecopy.copy_file progress，普通复制照旧系统整份复制）、算摘要按块报；改写各模块报「改写游戏程序（字节）」，总数 = 模块字节 × 轮数，多出的轮加总数、已完成不退；
   package.announce 进本步就把本步会出现的计数各报一行 0（改写游戏程序、打包游戏资源、写单一 IMG、步序计数「打安卓包」k/7）；
   三个名字与写端 / 里程碑标签逐字相同，整单进度（pack/jobs/overall.py）按本步各计数平均：拷完资源后本步 1/3，不会一下到顶再停住。
 """
@@ -75,15 +75,15 @@ class PackProgressTest(unittest.TestCase):
         steps = (ROOT / 'pack/targets/android/package.py').read_text(encoding='utf-8').count('steps.step()')
         self.assertEqual(steps, package.PHASES)
 
-    def test_plain_copy_reports_chunks(self):
+    def test_plain_copy_reports_whole_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, dst = Path(tmp) / 'a', Path(tmp) / 'b'
-            data = os.urandom(filecopy.CHUNK * 2 + 5)
+            data = os.urandom(3 << 20)
             src.write_bytes(data)
             got = []
             with unittest.mock.patch.object(filecopy, '_clonefile', None), unittest.mock.patch.object(filecopy, 'fcntl', None):
                 self.assertFalse(filecopy.copy_file(str(src), str(dst), progress=got.append))
-            self.assertEqual(got, [filecopy.CHUNK, filecopy.CHUNK, 5])
+            self.assertEqual(got, [len(data)])
             self.assertEqual(dst.read_bytes(), data)
             self.assertEqual(os.stat(dst).st_mtime, os.stat(src).st_mtime)   # 同 copy2：带上时间戳
 
@@ -103,6 +103,7 @@ class PackProgressTest(unittest.TestCase):
                     rb.tk.step(30); rb.tk.step(70)
                 rb.finish()
             rows = [r[1:] for r in lines(progress)]
+            self.assertEqual(len(rows), 1 + 2 + 1 + 4 + 1)   # 不限频：开头 0 行、每个模块各一行、第 3 轮加总数一行、报满
             self.assertEqual(rows[0], ['0', '200'])
             self.assertIn(['200', '300'], rows)   # 第 3 轮开始：总数加一轮、已完成不退
             self.assertEqual(rows[-1], ['300', '300'])

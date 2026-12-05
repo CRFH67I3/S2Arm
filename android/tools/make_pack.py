@@ -193,13 +193,13 @@ class RewriteBytes:
     def __init__(self, exefs, rounds):
         self.per = sum(os.path.getsize(os.path.join(exefs, m)) for m in MODULES if os.path.isfile(os.path.join(exefs, m)))
         self.rounds, self.calls = rounds, 0
-        self.tk = Ticker(REWRITE_STAGE, self.per * rounds)
+        self.tk = Ticker(REWRITE_STAGE, self.per * rounds, every=0)   # 每改完一个模块都写一行：一轮只有几个模块，限频会把它们并进同一秒
 
     def round(self):
         self.calls += 1
         if self.calls > self.rounds:
             self.rounds = self.calls
-            self.tk = Ticker(REWRITE_STAGE, self.per * self.rounds, done=self.tk.done)
+            self.tk = Ticker(REWRITE_STAGE, self.per * self.rounds, every=0, done=self.tk.done)
 
     def finish(self):
         self.tk.step(self.tk.total - self.tk.done)
@@ -758,7 +758,7 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
     os.makedirs(out)
     rows = []
     total = 0
-    # 字节计数：拷贝和算摘要各读一遍，都按块报（4 GB 的 RomFS 镜像一份要几秒，整份做完才报一次整单进度就停在那）；缓存命中的不算摘要、不计
+    # 字节计数：拷贝和算摘要各计一遍（拷贝拷完报一次；算摘要按 4 MB 一块报：4 GB 的 RomFS 镜像算摘要要几秒）；缓存命中的不算摘要、不计
     cached = [layer is not None and layer.tracked(rel, src) and layer.hit for rel, src in files]
     tk = Ticker(COPY_STAGE, sum(os.path.getsize(src) * (1 if hit else 2) for (_, src), hit in zip(files, cached)))
     for (rel, src), hit in zip(files, cached):
