@@ -31,8 +31,8 @@ import TestPixels
 
     static let a = "0100AAAA00000000", b = "0100BBBB00000000"
 
-    private func launch(_ games: [[String: Any]]) async throws -> S2ArmLauncherModel {
-        let runner = AndroidShotRunner(); runner.games = games
+    private func launch(_ games: [[String: Any]], checks: [[String: Any]] = []) async throws -> S2ArmLauncherModel {
+        let runner = AndroidShotRunner(); runner.games = games; runner.checks = checks
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-shot"), runner: runner))
         model.runAlert = { _ in .alertFirstButtonReturn }
@@ -74,6 +74,28 @@ import TestPixels
         try shot(model, "mac_home_welcome")
     }
 
+    /// 新 Mac 只差 Xcode / Metal（只在出 iPhone / Mac 包时用）：欢迎页第 1 步照常打勾往下走，两项留作提示
+    func testHomeWelcomeAppleToolsMissing() async throws {
+        let model = try await launch([], checks: Self.appleToolsMissing)
+        model.checkEnvironment()
+        for _ in 0..<300 where model.checks.isEmpty || model.checking { try? await Task.sleep(for: .milliseconds(10)) }
+        try shot(model, "mac_home_welcome_xcode_metal_missing")
+    }
+
+    /// 六语欢迎页大标题断行
+    func testHomeWelcomeTitleSixLanguages() async throws {
+        for lang in ["zh", "en", "es", "fr", "ja", "zh-Hant"] {
+            do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = lang; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
+            let model = try await launch([])
+            try shot(model, "mac_home_welcome_title_" + lang)
+        }
+    }
+
+    static let appleToolsMissing: [[String: Any]] = [
+        ["id": "python", "name": "Python", "ok": true, "requiredFor": ["prepare", "launch"]],
+        ["id": "xcode", "name": "Xcode", "ok": false, "action": "appStoreXcode", "requiredFor": ["prepare", "launch"]],
+        ["id": "metal", "name": "Metal 编译组件", "ok": false, "requiredFor": ["prepare", "launch"]]]
+
     func testExportPage() async throws {
         let model = try await launch([Self.game(Self.a, "Alpha Probe Game")])
         model.exportFor = Self.a
@@ -91,7 +113,7 @@ import TestPixels
         {"batch":{"schema":1,"location":null,"paused":null,"items":[
          {"gameId":"0100AAAA00000000","name":"Alpha Probe Game","platforms":["iphone","android"],"results":{"iphone":{"state":"completed","output":"/tmp/a.ipa"},"android":{"state":"completed","output":"/tmp/lib/Android/0100AAAA00000000"}}},
          {"gameId":"0100BBBB00000000","name":"Beta Probe Game","platforms":["android"],"results":{"android":{"state":"failed","message":"安卓包已出好，装到手机没成功。","code":"android_install_failed"}}}]},
-         "next":null,"summary":{"total":2,"completed":1,"failed":1,"cancelled":0,"pending":0,"done":true}}
+         "next":null,"summary":{"total":2,"completed":2,"failed":0,"cancelled":0,"pending":0,"unsent":1,"done":true}}
         """
         model.batchState = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(done.utf8)) as? [String: Any])
         model.batchDraft = []
@@ -103,6 +125,8 @@ import TestPixels
 final class AndroidShotRunner: JobProcessRunner {
     final class Handle: JobProcessHandle { func terminate() {} }
     var games: [[String: Any]] = []
+    var checks: [[String: Any]] = []   // preflight（环境检查）回的检查项
+    var plans: [[String: Any]] = []    // 起过的出包编排作业（export）的计划，按起的顺序
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void,
                onExit: @escaping (Int32) -> Void) throws -> JobProcessHandle {
@@ -113,6 +137,8 @@ final class AndroidShotRunner: JobProcessRunner {
         var result: [String: Any] = [:]
         switch request["operation"] as? String {
         case "catalog": result = ["games": games, "keys": [:]]
+        case "preflight": result = ["checks": checks]
+        case "export": if let plan = request["plan"] as? [String: Any] { plans.append(plan) }
         case "androidDevices": result = ["enabled": true, "devices": [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe"]]]
         default: break
         }

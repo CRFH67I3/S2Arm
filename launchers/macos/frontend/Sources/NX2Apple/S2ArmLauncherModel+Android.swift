@@ -21,6 +21,18 @@ extension S2ArmLauncherModel {
         if let pick = androidPhoneChoice, !rows.contains(where: { ($0["serial"] as? String) == pick }) { androidPhoneChoice = nil }
     }
 
+    /// 只出这几款的安卓包（导出确认页「出安卓包」、总控台「推到这台安卓手机」）：不看出包页勾的平台，一款一单按出包队列排；
+    ///   serial = 出好推到哪台（nil = 只出两个文件；作业层判两件套没变就只推不重出）。返回每款挡住的原因（没挡的不列）
+    @discardableResult
+    func exportAndroidOnly(_ ids: [String], serial: String?) -> [String: ExportBlocker] {
+        var blocked: [String: ExportBlocker] = [:]
+        for id in ids {
+            guard let game = games.first(where: { $0.id.uppercased() == id.uppercased() }) else { continue }
+            if let b = export(game, platforms: [.android], androidSerial: serial ?? "") { blocked[game.id] = b }
+        }
+        return blocked
+    }
+
     /// 出好装到哪台：玩家选的 > 只连着一台可用的就是它 > nil（只出 APK，不装）。"" = 玩家选了「不装」
     var androidPhone: String? {
         if let pick = androidPhoneChoice { return pick.isEmpty ? nil : pick }

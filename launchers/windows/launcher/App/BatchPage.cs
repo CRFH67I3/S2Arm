@@ -44,7 +44,7 @@ public sealed partial class EnvironmentWindow
         batchDraft = ids.Select(id => catalog?.Games.FirstOrDefault(g => string.Equals(g.Id, id, StringComparison.OrdinalIgnoreCase) && !g.Hidden))
             .OfType<LibraryGame>().Select(g =>
             {
-                var problem = g.Missing.Count > 0 ? T("library.requirements") + " · " + string.Join(" / ", g.Missing)
+                var problem = g.Missing.Count > 0 ? T("library.requirements") + " · " + string.Join(" / ", g.Missing.Select(B))   // 缺的部分是作业层原词（本体 / 更新…）：按界面语言翻
                     : g.NeedsKeys && catalog?.KeysReady != true ? T("batch.keys") : null;
                 return new BatchRow(g.Id, g.Name, exportIos, exportAndroid && androidEnabled, problem);   // 缺东西的款也照勾（只写原因，v0.3.1 不预先挡）：作业层核实，真缺就这一款失败、不挡后面
             }).ToList();
@@ -73,6 +73,8 @@ public sealed partial class EnvironmentWindow
         {
             content.Children.Add(Label(T("batch.summary").Replace("{0}", state.Summary.Total.ToString())
                 .Replace("{1}", state.Summary.Completed.ToString()).Replace("{2}", state.Summary.Failed.ToString()), 16));
+            if (state.Summary.Unsent > 0)   // 出好了、只是没推上手机的款：单列一行、画黄，不算进失败
+            { var unsent = Muted(T("batch.summary.unsent").Replace("{0}", state.Summary.Unsent.ToString()), 14); unsent.Foreground = Brush.Parse("#FFC857"); AutomationId(unsent, "batch.summary.unsent"); content.Children.Add(unsent); }
             if (state.Paused == "disk_full") { var paused = Muted(T("batch.paused"), 14); paused.Foreground = Brush.Parse("#FFC857"); content.Children.Add(paused); }
             // 上次没出完（启动器退出 / 取消）：说停在第几款，底栏「继续」只出还没出的（剃刀 H13）
             else if (!batchRunning && state.Summary.Pending + state.Summary.Cancelled > 0 && state.StoppedAt > 0)
@@ -274,7 +276,7 @@ public sealed partial class EnvironmentWindow
         else
         {
             // 暂停着（磁盘满）只给「重试」：它解除暂停、重出失败的那个平台；「继续」不解除暂停（审计 P1-164，同 Mac）
-            if (batchState.Summary.Failed > 0 || batchState.Paused is not null) Put(Action("batch.retry_failed", () => _ = BatchCommandAsync("retry"), !PackBusy), 0);
+            if (batchState.Summary.Failed + batchState.Summary.Unsent > 0 || batchState.Paused is not null) Put(Action("batch.retry_failed", () => _ = BatchCommandAsync("retry"), !PackBusy), 0);
             if (batchState.Paused is null && (batchState.Summary.Cancelled > 0 || batchState.Summary.Pending > 0))
             {
                 var resume = Action("batch.resume", () => _ = BatchCommandAsync("resume"), !PackBusy);

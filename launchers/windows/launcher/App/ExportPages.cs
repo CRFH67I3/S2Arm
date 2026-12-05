@@ -763,7 +763,7 @@ public sealed partial class EnvironmentWindow
         {
             var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "androidDevices", null, CancellationToken.None);
             // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示没连手机、可点刷新重试）；只有明说 enabled = false 才关
-            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); if (page is "build" or "batch") Render(); return; }
+            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); if (page is "build" or "batch" or "exportgame" or "library") Render(); return; }
             var res = job.Report.Result;
             androidEnabled = !(res.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False);
             var phones = new List<(string, string, string)>();
@@ -776,7 +776,7 @@ public sealed partial class EnvironmentWindow
         }
         catch (Exception error) when (error is LibraryProtocolException or IOException or UnauthorizedAccessException or ArgumentException or
             InvalidOperationException or System.ComponentModel.Win32Exception or KeyNotFoundException) { androidPhones = new(); }
-        if (page is "build" or "batch") Render();
+        if (page is "build" or "batch" or "exportgame" or "library") Render();
     }
 
     /// <summary>出好推到哪台（可选）：玩家选的 &gt; 只连着一台可用的就是它 &gt; null（只出两个文件）</summary>
@@ -784,7 +784,7 @@ public sealed partial class EnvironmentWindow
         androidPhoneChoice is { } pick ? (pick.Length == 0 ? null : pick)
         : androidPhones.Where(p => p.State == "device").ToList() is { Count: 1 } one ? one[0].Serial : null;
 
-    private Control AndroidPhoneRow(LibraryGame game)
+    private Control AndroidPhoneRow(LibraryGame? game)
     {
         // 标题 | 提示或下拉（占剩下的宽、长句折行，横排 StackPanel 不给宽度会把整句顶出窗口）| 刷新
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
@@ -797,7 +797,7 @@ public sealed partial class EnvironmentWindow
         }
         else
         {
-            var box = new ComboBox { MinWidth = 300, IsEnabled = !BusyFor(game), VerticalAlignment = VerticalAlignment.Center };
+            var box = new ComboBox { MinWidth = 300, IsEnabled = game is null || !BusyFor(game), VerticalAlignment = VerticalAlignment.Center };
             foreach (var (serial, state, model) in androidPhones)
             {
                 var name = model.Length > 0 ? model : serial;
@@ -871,7 +871,7 @@ public sealed partial class EnvironmentWindow
 
     private string? ExportBlockerKind(LibraryGame game)
     {
-        if (!exportIos && !exportTv && !(exportAndroid && androidEnabled) && !ExportRunPacking(game.Id)) return "platform";   // 导出时先做 iPhone 版：只出 iPhone，不看出包页勾的平台
+        if (!exportIos && !exportTv && !(exportAndroid && androidEnabled) && !ExportRunPacking(game.Id) && !androidOnly.ContainsKey(game.Id)) return "platform";   // 导出时先做 iPhone 版：只出 iPhone，不看出包页勾的平台
         if (game.Missing.Count > 0) return "files";
         if (game.NeedsKeys && catalog?.KeysReady != true) return "keys";
         if (exportQueue.Any(q => q.Game.Id == game.Id)) return "queued";
@@ -972,7 +972,17 @@ public sealed partial class EnvironmentWindow
         return panel;
     }
 
-    private void StartPack(LibraryGame game, bool spaceOverride = false)
+    /// <summary>只出这一款的安卓包（导出确认页「出安卓包」、总控台「推到这台安卓手机」）：不看出包页勾的平台，serial = 出好推到哪台（null = 只出两个文件）。
+    /// 记在 androidOnly，起单时（RunPackAsync）取走；watch = 跳到进度页（总控台一次排几款时留在原页）</summary>
+    private readonly Dictionary<string, string?> androidOnly = new(StringComparer.OrdinalIgnoreCase);
+    private void StartAndroidExport(LibraryGame game, string? serial, bool watch = true)
+    {
+        androidOnly[game.Id] = serial;
+        if (!watch) sessionHidden = true;
+        StartPack(game, watch: watch);
+    }
+
+    private void StartPack(LibraryGame game, bool spaceOverride = false, bool watch = true)
     {
         if (ExportStops(game)) return;
         // 「仍然出包」重试沿用这一款上次选的位置；出包页没读到这款时不传，后端按这款现在的位置
@@ -985,7 +995,7 @@ public sealed partial class EnvironmentWindow
         }
         packLocation = location;
         ResetPack(game);
-        Navigate("progress");
+        if (watch) Navigate("progress"); else sessionHidden = true;
         packOperation = RunPackAsync(game, spaceOverride);
     }
 
@@ -998,7 +1008,7 @@ public sealed partial class EnvironmentWindow
         {
             var (queued, spaceOverride, location) = exportQueue[0];
             var game = catalog?.Games.FirstOrDefault(g => g.Id == queued.Id && !g.Hidden);
-            var wanted = game is not null && (exportIos || exportTv || ExportRunPacking(game.Id));
+            var wanted = game is not null && (exportIos || exportTv || ExportRunPacking(game.Id) || androidOnly.ContainsKey(game.Id));
             if (game is not null && wanted && LockedNow(game)) return;   // 暂时锁着：留在排头，等作业收尾再来
             exportQueue.RemoveAt(0);
             if (game is null || !wanted) continue;   // 已不在游戏库 / 平台都没勾：拿掉，接着下一款
@@ -1032,15 +1042,24 @@ public sealed partial class EnvironmentWindow
     /// <summary>出包页单款：同批量出包走出包编排作业（剃刀 H13），计划只有这一款勾了的平台（iPhone / Apple TV）、不写批次文件</summary>
     private Task RunPackAsync(LibraryGame game, bool spaceOverride)
     {
+        var forExport = ExportRunPacking(game.Id) && !androidOnly.ContainsKey(game.Id) ? exportRuns[game.Id] : null;
+        return RunExportAsync(PackPlan(game, spaceOverride), batch: false, mode: forExport is { Devices.Count: 0 } ? "export" : null);   // 出完导出到文件夹：步骤名照自签路写
+    }
+
+    /// <summary>单款出包的编排计划（只有这一款）：「只出安卓」（androidOnly，取走）→ 只 android + 那台手机；导出确认页起的 → 只 iPhone；
+    /// 否则按出包页勾的平台</summary>
+    private Dictionary<string, object?> PackPlan(LibraryGame game, bool spaceOverride)
+    {
         var platforms = new List<string>();
-        var forExport = ExportRunPacking(game.Id) ? exportRuns[game.Id] : null;   // 导出确认页起的：只出 iPhone（出包页勾的平台不带进来）
-        if (exportIos || forExport is not null) platforms.Add("iphone");
-        if (exportTv && forExport is null) platforms.Add("appletv");
-        if (exportAndroid && androidEnabled && forExport is null) platforms.Add("android");
+        var only = androidOnly.Remove(game.Id, out var onlySerial);   // 导出确认页 / 总控台起的「只出安卓」
+        var forExport = !only && ExportRunPacking(game.Id) ? exportRuns[game.Id] : null;   // 导出确认页起的：只出 iPhone（出包页勾的平台不带进来）
+        if (!only && (exportIos || forExport is not null)) platforms.Add("iphone");
+        if (!only && exportTv && forExport is null) platforms.Add("appletv");
+        if (only || (exportAndroid && androidEnabled && forExport is null)) platforms.Add("android");
         var plan = ExportStream.InlinePlan(game.Id, game.Name, platforms, packLocation, spaceOverride);
-        if (platforms.Contains("android") && AndroidPhone is { } serial) plan["androidSerial"] = serial;   // 出好接着装到这台安卓手机（export_plan → installSerial）
+        if (platforms.Contains("android") && (only ? onlySerial : AndroidPhone) is { Length: > 0 } serial) plan["androidSerial"] = serial;   // 出好接着装到这台安卓手机（export_plan → installSerial）
         if (SGradeOff().Contains(game.Id)) plan["sgrade"] = false;   // 出包页取消「S 级优化（Beta）」：这次不带社区补丁与金手指（pack/jobs/patches.py prepare）
-        return RunExportAsync(plan, batch: false, mode: forExport is { Devices.Count: 0 } ? "export" : null);   // 出完导出到文件夹：步骤名照自签路写
+        return plan;
     }
 
     // 这一步收到 stepEnded 没有（没收到 = 编排作业在第一步前就结束了：被拒、已有一个在出、取消）；子作业的终态（失败页的原因 / 建议从这里读）

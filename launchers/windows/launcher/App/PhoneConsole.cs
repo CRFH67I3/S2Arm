@@ -334,6 +334,27 @@ public sealed partial class EnvironmentWindow
     }
 
     /// <summary>选中首位时大图区的整页</summary>
+    /// <summary>总控台的安卓（Beta）手机一区：上面勾的游戏逐款出安卓包、出好推到选的这台（StartAndroidExport，一款一单排队；
+    /// 作业层判两件套没变就只推不重出）。手机来自 androidDevices（adb），和上面的 iPhone 互不影响</summary>
+    private Control ConsoleAndroid()
+    {
+        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }
+        var box = new StackPanel { Spacing = 8 };
+        box.Children.Add(Muted(T("console.android.note"), 12.5));
+        box.Children.Add(AndroidPhoneRow(null));
+        var picked = (catalog?.Games ?? []).Where(g => !g.Hidden && consoleSelection.Contains(g.Id)).ToList();
+        var push = Action("console.android.push", () =>
+        {
+            var serial = AndroidPhone;
+            foreach (var g in picked) StartAndroidExport(g, serial, watch: false);
+            Render();
+        }, picked.Count > 0 && AndroidPhone is not null && picked.All(g => !PhoneBlockedFor(g)));
+        push.Content = T("console.android.push").Replace("{0}", picked.Count.ToString());
+        AutomationId(push, "console.android.push");
+        box.Children.Add(push);
+        return box;
+    }
+
     private Control ConsolePanel()
     {
         var phone = ConsolePhone;
@@ -511,6 +532,7 @@ public sealed partial class EnvironmentWindow
             sync.Children.Add(fail);
         }
         page.Children.Add(ConsoleSection("console.section.sync", sync));
+        if (androidEnabled) page.Children.Add(ConsoleSection("console.section.android", ConsoleAndroid()));
 
         // ⑥ 帮助：重看第一次的引导、故障报修（同顶栏那颗）
         var help = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };

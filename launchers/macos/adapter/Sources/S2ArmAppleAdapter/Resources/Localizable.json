@@ -10468,6 +10468,14 @@
   "en": "Known before launch: {0}"
  },
  {
+  "source": "已出好的安卓包",
+  "en": "Finished Android build"
+ },
+ {
+  "source": "游戏库 Android 文件夹里这款的两个文件：手机上已导入的不受影响；要再装到手机时重新出安卓包",
+  "en": "This game's two files in the library's Android folder: what's already imported on the phone isn't affected; build for Android again to install on a phone later"
+ },
+ {
   "source": "自签导出的游戏文件",
   "en": "Self-sign export game file"
  },

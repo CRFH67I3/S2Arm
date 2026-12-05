@@ -92,6 +92,7 @@ extension LauncherView {
                     consolePhoneSection(phone, status: status)
                     if !phone.apps.isEmpty { consoleAppsSection(phone) }
                     consoleSyncSection(phone)
+                    if model.androidEnabled { consoleAndroidSection }
                     consoleHelpSection
                 }.frame(maxWidth: 860, alignment: .leading)
             }
@@ -362,6 +363,19 @@ extension LauncherView {
         case .notPushed, .unknown: return .white.opacity(0.6)
         case .needsData: return .yellow
         }
+    }
+
+    /// 安卓（Beta）手机：上面勾的游戏逐款出安卓包、出好推到选的这台（exportAndroidOnly，一款一单排队；没变的只推不重出），和上面的 iPhone 互不影响
+    private var consoleAndroidSection: some View {
+        consoleSection(sx("console.section.android")) {
+            Text(sx("console.android.note")).font(.manrope(12.5)).foregroundStyle(.white.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
+            AndroidPhoneRow(model: model, language: loc.lang.sharedCode, id: "console.android.phone")
+            let ids = model.games.filter { model.consoleSelection.contains($0.id.uppercased()) }.map(\.id)
+            Button(sx("console.android.push").replacingOccurrences(of: "{0}", with: "\(ids.count)")) { model.exportAndroidOnly(ids, serial: model.androidPhone) }
+                .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(ids.isEmpty || model.androidPhone == nil)
+                .accessibilityIdentifier("console.android.push")
+        }
+        .onAppear { model.loadAndroidPhones() }
     }
 
     /// ⑥ 帮助：重看第一次的引导（欢迎页）、故障报修（同顶栏那颗：全局「上传给开发者」）

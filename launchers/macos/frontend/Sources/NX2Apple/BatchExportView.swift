@@ -97,25 +97,8 @@ struct BatchExportView: View {
 
     /// 勾了安卓：推到哪台手机（同单款出包页那一行）+ 说清计划顶层的手机对这批每一款都生效、推送卡住时两个文件已出好
     private var androidRow: some View {
-        let x = { (id: String) in BackendText.launcherText("export." + id, language: uiLanguage) }
-        let phones = model.androidPhones.compactMap { d -> (value: String, label: String)? in
-            guard let serial = d["serial"] as? String else { return nil }
-            let name = (d["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? serial
-            return (serial, d["state"] as? String == "device" ? name : x("android.unauthorized").replacingOccurrences(of: "{0}", with: name))
-        }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                LauncherRowIcon("iphone")
-                Text(x("android.device")).font(.manrope(13)).foregroundStyle(.secondary)
-                Spacer(minLength: 12)
-                if phones.isEmpty {
-                    Text(x("android.none")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else {
-                    LauncherDropdown(options: phones + [("", x("android.skip"))], selection: model.androidPhone ?? "", label: x("android.device")) { model.androidPhoneChoice = $0 }
-                        .controllerID("batch.android.phone")
-                }
-                Button(x("android.refresh")) { model.loadAndroidPhones() }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            AndroidPhoneRow(model: model, language: uiLanguage, id: "batch.android.phone")
             Text(t("android.serial")).font(.manrope(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("batch.android.serial")
         }
@@ -170,6 +153,10 @@ struct BatchExportView: View {
             .replacingOccurrences(of: "{1}", with: "\(s["completed"] as? Int ?? 0)").replacingOccurrences(of: "{2}", with: "\(s["failed"] as? Int ?? 0)")
         return VStack(alignment: .leading, spacing: 6) {
             Text(text).font(.manrope(15, .semibold))
+            if let unsent = s["unsent"] as? Int, unsent > 0 {   // 出好了、只是没推上手机的款：单列一行、画黄，不算进失败（batch.py summary）
+                Text(t("summary.unsent").replacingOccurrences(of: "{0}", with: "\(unsent)")).font(.manrope(13)).foregroundStyle(LauncherPalette.building)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("batch.summary.unsent")
+            }
             if model.batchPaused == "disk_full" {
                 Text(t("paused")).font(.manrope(13)).foregroundStyle(LauncherPalette.building).fixedSize(horizontal: false, vertical: true)
             } else if !model.batchRunning, model.batchStoppedAt > 0 {   // 上次没出完（启动器退出 / 取消）：停在第几款，「继续」只出还没出的（剃刀 H13）
@@ -274,7 +261,7 @@ struct BatchExportView: View {
                     Button(t("cancel")) { model.stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("batch.cancel")
                 } else {
                     // 暂停着（磁盘满）只给「重试」：它解除暂停、重出失败的那个平台；「继续」不解除暂停（审计 P1-164）
-                    if (s["failed"] as? Int ?? 0) > 0 || model.batchPaused != nil {
+                    if (s["failed"] as? Int ?? 0) + (s["unsent"] as? Int ?? 0) > 0 || model.batchPaused != nil {
                         let held = model.mainBusy || model.batchHoldsPlay()
                         Button(t("retry_failed")) { model.retryBatch() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(held).busyHint(model, disabled: held).controllerShortcut(.rightTrigger, focused: true)
                     }
@@ -290,5 +277,34 @@ struct BatchExportView: View {
         }
         .padding(.horizontal, 40).padding(.vertical, 16)
         .frame(maxWidth: 960).frame(maxWidth: .infinity)
+    }
+}
+
+/// 推到哪台安卓手机（可选）：adb 列出的手机成下拉（androidDevices 作业），加一项「不推，只出两个文件」；没连时说不连也行。
+///   批量出包、导出确认页、总控台共用（单款出包页 ExportView.androidRow 同样子）
+struct AndroidPhoneRow: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    let language: String
+    let id: String
+    private func x(_ key: String) -> String { BackendText.launcherText("export." + key, language: language) }
+
+    var body: some View {
+        let phones = model.androidPhones.compactMap { d -> (value: String, label: String)? in
+            guard let serial = d["serial"] as? String else { return nil }
+            let name = (d["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? serial
+            return (serial, d["state"] as? String == "device" ? name : x("android.unauthorized").replacingOccurrences(of: "{0}", with: name))
+        }
+        return HStack(spacing: 12) {
+            LauncherRowIcon("iphone")
+            Text(x("android.device")).font(.manrope(13)).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            if phones.isEmpty {
+                Text(x("android.none")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                LauncherDropdown(options: phones + [("", x("android.skip"))], selection: model.androidPhone ?? "", label: x("android.device")) { model.androidPhoneChoice = $0 }
+                    .controllerID(id)
+            }
+            Button(x("android.refresh")) { model.loadAndroidPhones() }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
+        }
     }
 }
