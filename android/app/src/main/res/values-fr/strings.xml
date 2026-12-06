@@ -140,6 +140,11 @@
     <string name="console_mode_switched">Mode console changé.</string>
     <string name="console_mode_saved">Mode console enregistré. Il s\'appliquera au prochain démarrage du jeu.</string>
     <string name="touch_menu_title">Commandes tactiles</string>
+    <string name="warm_progress">"Préparation des shaders %1$s/%2$s"</string>
+    <string name="warm_title">"Préparation des shaders"</string>
+    <string name="warm_eta_seconds">", environ %d s"</string>
+    <string name="warm_eta_minutes">", environ %d min"</string>
+    <string name="warm_first">" + %d à la première utilisation"</string>
     <string name="touch_menu_edit_positions">Modifier la position des boutons</string>
     <string name="touch_menu_restore_default">Rétablir la disposition par défaut</string>
     <string name="touch_menu_show_pad">Afficher les boutons à l\'écran</string>
