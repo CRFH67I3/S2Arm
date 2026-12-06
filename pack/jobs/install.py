@@ -28,7 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from core import Failure, atomic, contained, read, make_dirs
+from core import Failure, atomic, contained, read, make_dirs, replace_retrying
 from errors import device_of, on_device, recovery
 import devcert
 import layout
@@ -1646,7 +1646,9 @@ def _write_shell_ipa(c, before_write=None):
         tmp = folder / f".S2Arm.ipa.{os.getpid()}.partial"
         if not (c.r.get("widget") is False and ipa_strip_widget(ipa, tmp)):
             shutil.move(str(ipa), str(tmp))   # 临时目录和文件夹都在游戏库所在盘上：通常是改名
-        os.replace(tmp, out)
+        # 换掉上一份 S2Arm.ipa（#2648）：os.replace 在 Windows 上是不带 POSIX 语义的 MoveFileEx，旧 S2Arm.ipa 只要有程序开着（资源管理器预览、
+        #   杀软、索引、自签工具，哪怕带共享删除）就报 WinError 5、次次都败。走 core.replace_retrying：POSIX 语义替换 + 有界退避，仍不行照抛原错
+        replace_retrying(tmp, out)
         (folder / SHELL_IPA_MARK).write_text(str(sid) + "\n", encoding="utf-8")
     finally:
         shutil.rmtree(work, ignore_errors=True)
