@@ -363,7 +363,7 @@ static class Unity
                     if (blk[i] != null) Store.Put(IdxKey(kind, t, ident(t), members[i].Id), new() { ["b"] = B(name), ["m"] = B(mk), ["n"] = B(members.Count.ToString(CultureInfo.InvariantCulture)), ["x"] = B(blk[i]), ["s"] = B(size) });
         }
         /// <summary>→ 批名 → 拿来的一批（Keys = 现在归它的代表键，按 reps 的次序）。kind u：批名即库名，同名只留键多的一组；kind v：库按键各放一份，名字只作分组</summary>
-        public static Dictionary<string, Hit> Pick(IReadOnlyList<string> reps, List<string> targets, Func<string, string> ident, Func<string, string> id, Func<string, string> text, string kind, Func<string, string> ns = null)
+        public static Dictionary<string, Hit> Pick(IReadOnlyList<string> reps, List<string> targets, Func<string, string> ident, Func<string, string> id, Func<string, string> text, string kind, Func<string, string> ns = null, Action tick = null)
         {
             ns ??= id;
             var res = new Dictionary<string, Hit>(StringComparer.Ordinal);
@@ -371,6 +371,7 @@ static class Unity
             var got = new (string G, string Name, Dictionary<string, string> M, int N, long Sz)?[reps.Count];
             System.Threading.Tasks.Parallel.For(0, reps.Count, i =>
             {
+              try {
                 var k = reps[i]; string name = null, blk = null; int n = 0; long sz = -1; var ms = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var t in targets)
                 {
@@ -382,6 +383,7 @@ static class Unity
                 }
                 if (Blk(ns(k), text(k)) != blk) return;
                 got[i] = (name + "\0" + string.Join("\0", targets.Select(t => ms[t])), name, ms, n, sz);
+              } finally { tick?.Invoke(); }   // 每个代表键查完计一格（编批库准备·查缓存）
             });
             var groups = new Dictionary<string, Hit>(StringComparer.Ordinal);
             for (int i = 0; i < reps.Count; i++)
