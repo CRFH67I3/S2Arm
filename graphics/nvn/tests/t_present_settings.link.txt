@@ -186,6 +186,7 @@ hdr runtime/src/snapfile.h
 hdr runtime/src/snapfmt.h
 hdr runtime/src/span_seed.inc
 hdr runtime/src/thread_wait_diag.inc
+hdr runtime/src/xs_frame.h
 lib graphics/dsx/gal_colorround.c
 lib graphics/dsx/gal_colorround.h
 lib graphics/dsx/gal_spill.c
