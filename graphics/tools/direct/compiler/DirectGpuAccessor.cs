@@ -561,6 +561,14 @@ namespace S2A.DirectCompiler
                 Queries.Add(new DirectQuery("Log", "", message, "translator: single viewport, viewport index fixed at 0"));
                 return;
             }
+            // 顶点 / 曲面 / 几何阶段写 a[0x5C]：Switch 2 的编译器给大量顶点着色器加了这个输出，含义未知，
+            //   下一阶段不读、Maxwell 属性表也没有它。翻译器照 Ryujinx 原语义丢掉写入，苹果端 ShaderBake 同样照常出管线；
+            //   不当致命诊断拒掉整条管线（12-06 安卓 vivo 一局 445 条顶点着色器被拒，上屏那笔被跳过、整屏黑）。片元阶段不放。
+            if (message == "Attribute offset 0x5C is not valid." && _stage.Stage is "vs" or "tcs" or "tes" or "gs")
+            {
+                Queries.Add(new DirectQuery("Log", "", message, "translator: a[0x5C] has no host meaning, write dropped"));
+                return;
+            }
             Diagnostics.Add(message);
             Queries.Add(new DirectQuery("Log", "", message, "translator"));
         }
