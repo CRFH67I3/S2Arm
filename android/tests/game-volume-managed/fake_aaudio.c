@@ -22,7 +22,7 @@ SETTER(Direction) SETTER(SampleRate) SETTER(ChannelCount) SETTER(PerformanceMode
 void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder *b, aaudio_data_callback_result_t (*fn)(AAudioStream *, void *, void *, int32_t), void *u) { (void)b; callback = fn; callback_user = u; }
 void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder *b, void (*fn)(AAudioStream *, void *, aaudio_result_t), void *u) { (void)b; (void)fn; (void)u; }
 int AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStream **s) { (void)b; *s = &stream; return 0; }
-void AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { (void)b; }
+aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { (void)b; return AAUDIO_OK; }
 int AAudioStream_getFormat(AAudioStream *s) { (void)s; return format; }
 #define GETTER(name, value) int AAudioStream_get##name(AAudioStream *s) { (void)s; return value; }
 GETTER(SampleRate, 48000) GETTER(ChannelCount, 2) GETTER(FramesPerBurst, 128) GETTER(XRunCount, 0) GETTER(BufferSizeInFrames, 256) GETTER(SharingMode, 0)

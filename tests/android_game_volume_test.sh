@@ -9,6 +9,12 @@
 # 负对照（各自要让 ② 红）：会话送数那一处去掉游戏音量系数；单库不链 game_volume.c（会话取不到导出按 100）。
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+# 替身头 android/tests/aaudio_stubs/aaudio/AAudio.h 经 #include_next 引 NDK 真头（同 tests/android_audio_focus_test.sh）
+. "$root/android/tools/ndk_toolchain.sh"
+ndk=$(s2a_ndk_resolve)
+tag=$(s2a_ndk_prebuilt_tag "$ndk")
+inc="$ndk/toolchains/llvm/prebuilt/$tag/sysroot/usr/include"
+test -f "$inc/aaudio/AAudio.h"
 out=$(mktemp -d "${S2A_CONTRIB_TMP:-${S2A_HOST_OUT_ROOT:-${TMPDIR:-/tmp}}}/s2a-game-volume.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 shared=(-shared); suffix=so
@@ -17,7 +23,7 @@ lib() {   # $1 = 输出目录，其余 = 额外源文件
     local dir=$1; shift
     mkdir -p "$dir"
     "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -fPIC "${shared[@]}" \
-        -I "$root/android/tests/aaudio_stubs" -I "$root/android/native" -I "$root/runtime/src" -I "$root/runtime/include" \
+        -idirafter "$inc" -I "$root/android/tests/aaudio_stubs" -I "$root/android/native" -I "$root/runtime/src" -I "$root/runtime/include" \
         "$root/android/tests/game-volume-managed/fake_aaudio.c" \
         "$root/android/native/aaudio_sink.c" "$root/android/native/pcm_ring.c" "$@" \
         -o "$dir/libs2arm_android.$suffix" -lm -pthread
