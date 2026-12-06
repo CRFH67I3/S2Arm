@@ -38,6 +38,7 @@ __attribute__((weak)) void s2a_logcon_flush(void) {}
 #include <unistd.h>
 // 日志落盘的唯一出口（11-07 Switch2 线 84，维护者令）：s2a_log_line（LOG）与直连层 MLOG 都经它写。logcap.c 给强定义：同一条红行只记前 8 条、之后每秒一行汇总计数，
 //   host.log 到 64 MB 滚动（留开头 8 MB + 最新 16 MB）；这里的弱定义是只链部分源码的单测用的直写
+void s2a_log_text(const char *line);   // logcap.c：给不引本头的原生代码写一行宿主日志（同 LOG 格式）
 #ifdef S2A_LOGCAP_IMPL
 void s2a_log_out(int fd, const char *p, size_t n);
 #else

@@ -59,7 +59,12 @@ static uint64_t now_ns(void) {
     struct timespec t;
     return clock_gettime(CLOCK_MONOTONIC, &t) ? 0 : (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
-static void turbo_log(const char *text) { __android_log_print(ANDROID_LOG_INFO, "S2Arm", "[s2a-gpu-turbo] %s", text); }
+void s2a_log_text(const char *line) __attribute__((weak));   // runtime/src/logcap.c（宿主日志；单测不链运行时就没有）
+// logcat 照旧；同一行也进宿主日志（12-05：logcat 时有时无收不到游戏进程，帧率读数整局丢；宿主日志有直取工具）
+static void turbo_log(const char *text) {
+    __android_log_print(ANDROID_LOG_INFO, "S2Arm", "[s2a-gpu-turbo] %s", text);
+    if (s2a_log_text) { char b[600]; snprintf(b, sizeof b, "[s2a-gpu-turbo] %s", text); s2a_log_text(b); }
+}
 #endif
 
 // debug.s2a.gputurbo 只在调试入口打开时读取。
