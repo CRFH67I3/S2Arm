@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Assemble the builder app's payload (app/src/main/assets/payload.pkg + payload-stamp + manifest.json).
+# 组装设备端出包环境包（build/android-builder/payload.pkg + payload-stamp + manifest.json），随每一版作为发版附件发；
+# 安卓 App 首次出包时下载、按 payload-stamp 的 sha256 校验后解包。原作者 zFitness（S2Arm-Builder）。
 #
-#   bash packaging/build_payload.sh
+#   bash android/builder/build_payload.sh
 #
 # Inputs (env overrides):
-#   NX2A_CACHE   nx2android's payload cache (the nixport rootfs + the .NET runtime tarballs)
-#   S2ARM_REPO   the S2Arm checkout the packaging tools come from (git archive of the pinned S2ARM_REF)
-#   S2A_ENGINE   the prebuilt engine dir (engine_template.py output: engine.apk + identity.json + engine.json)
+#   S2A_BUILDER_CACHE  输入缓存（nixport 的 rootfs 压缩包 + .NET SDK 压缩包）
+#   S2ARM_REF          载荷里的 S2Arm 源码取哪个提交（缺省 HEAD = 本仓当前提交）
+#   S2A_ENGINE   通用 App 的直连编译器身份目录（engine_template.py 产出的 identity.json；只取它）
 #   S2A_FONTS    the shared fonts dir (*.bfttf)
 #   PAYLOAD_BIN  prebuilt guest binaries: s2a-rewrite, nx_unpack/ (publish dir), zstd, xxd
 #
@@ -15,33 +16,41 @@
 #   tool/toolchain/dotnet/  the .NET runtime (nx_unpack runs on it; SDK 只留版本闸占位 sdk/<version>/dotnet.dll)
 #   tool/pylibs/            the pinned Python packages (capstone, lz4, numpy, Pillow, zstandard)
 #   tool/s2a/               the S2Arm source tree (pack/, runtime/, android/tools, ...; no compat/tree)
-#   tool/s2a/Binaries/Android/engine/    the prebuilt universal app (debug-signed universal-unsigned.apk, identity.json)
+#   tool/s2a/Binaries/Android/engine/    identity.json（通用 App 的直连编译器身份）+ engine.json
 #   tool/s2a/Binaries/Prepare/rewriter/  the C rewriter (linux-arm64, prebuilt) + the .source sidecar
 #   tool/s2a/Binaries/Prepare/dsh_vklib/ the Vulkan lib tool (framework-dependent AppHost + dll) +
 #                                        libdsx.so (glibc) + .src_digest/.vkfpv (on-device-offline-shaders P1)
 #   tool/s2a/Binaries/Prepare/host/      the extraction tool host (glibc linux-arm64, prebuilt;
-#                                        packaging/prebuilt_host.sh) + .src_digest
+#                                        android/builder/prebuilt_host.sh) + .src_digest
 #   tool/nx_unpack/         nx_unpack publish dir (linux-arm64, framework-dependent)
 #   tool/bin/               zstd, xxd (the rootfs has neither; both run on the rootfs's libraries)
 #   tool/tools/             patch_interp.py, fix_globalization.py
 #   s2a-fonts/              the shared fonts (*.bfttf)
 set -euo pipefail
-cd -- "$(dirname -- "$0")/.."
+cd -- "$(dirname -- "$0")/../.."
 ROOT=$PWD
 
-NX2A_CACHE=${NX2A_CACHE:-${HOME}/mygitworks/nx2android/packaging/android-apk/.cache}
-S2ARM_REPO=${S2ARM_REPO:-${HOME}/mygitworks/S2Arm}
-# 载荷源钉在 b28ade173a3ed0f9193ed7e2f091ae445d8de520（S2ARM_REF 可显式覆盖）。语义保留：载荷是
-# 「某一份上游快照 + 本仓补丁」的确定产物，不得随 S2Arm 工作区 HEAD 漂移——工作区停在哪个提交
-# 不该改变出包内容。b28ade17 起交付契约 = 通用 App + 两件套（android-delivery/<程序号>/，上游
-# 4b0f4c42），app 侧按 change swap-delivery-to-two-piece 迁移。后续同步上游：改这里 + 重走
-# on-device-offline-shaders 偏差 1 的锚点清单（roots.sh 三补丁 / BUILD_ENV_ALLOWED marker /
-# 裁剪保留面 / REQ_SDK / engine.json 阶段键）。
-S2ARM_REF=${S2ARM_REF:-61b2c85df78c531f0dd92ae62286f5286cde93ec}   # = v0.7.1（2026-12-05 发版轮：9 文件 +70/−13，可编程混合黑块热修 #2253。锚点清单已走查：BUILD_ENV_ALLOWED marker/roots.sh 三补丁锚/stage_extract.sh shm 锚/patch_dsh_digest.py 闭包假设/make_pack entries_from_root LibPack 规则/REQ_SDK 10.0.403/engine 侧 BootContract 全部原样，补丁锚零漂移）
+# 出包环境的输入缓存：nixport 的 rootfs（payload-arm64.tar.gz）+ .NET SDK 压缩包
+BUILDER_CACHE=${S2A_BUILDER_CACHE:-${HOME}/.s2arm/android/builder-cache}
+# rootfs 钉版：NixPort/nixport-rootfs（zFitness）发布页 payload-latest 的这一份——Debian 13 trixie（libc6 2.41-12+deb13u4）
+#   + 该仓 patches/ 的补丁，构建提交 5efb22099a5b（GPL / LGPL 部件的对应源码即该仓与 Debian 源）。发布名会变，按 sha256 钉。
+ROOTFS_SHA256=0650013a14bf47aef8d3da75ac0d863cca07fec6eab55dbfef463bf10d1d6650
+mkdir -p "$BUILDER_CACHE"
+if [[ ! -s $BUILDER_CACHE/payload-arm64.tar.gz ]]; then
+    echo ">> 下载 rootfs（NixPort/nixport-rootfs payload-latest）"
+    gh release download payload-latest -R NixPort/nixport-rootfs -p payload-arm64.tar.gz -D "$BUILDER_CACHE" \
+        || { echo "rootfs 下载失败（gh release download payload-latest -R NixPort/nixport-rootfs）" >&2; exit 1; }
+fi
+got=$(shasum -a 256 "$BUILDER_CACHE/payload-arm64.tar.gz" | awk '{print $1}')
+[[ $got = "$ROOTFS_SHA256" ]] || { echo "rootfs sha256 不符：要 $ROOTFS_SHA256，缓存里是 $got（发布页换了版本就核对后改钉值）" >&2; exit 1; }
+S2ARM_REPO=$ROOT
+# 载荷里的 S2Arm 源码 = 本仓当前提交（S2ARM_REF 缺省 HEAD）：环境包跟每一版一起出，出包脚本与 App 同一版本，
+#   不再另钉版本、不再给副本打补丁。工作区有未提交改动不影响（只读提交里的东西）。
+S2ARM_REF=${S2ARM_REF:-HEAD}
 S2A_ENGINE=${S2A_ENGINE:-/tmp/s2a-engine}
 S2A_FONTS=${S2A_FONTS:-/tmp/s2a-fonts}
 PAYLOAD_BIN=${PAYLOAD_BIN:-/tmp/s2a-payload-bin}
-# on-device-offline-shaders P1 的预编内置件目录（packaging/prebuilt_vklib.sh 的产物）
+# on-device-offline-shaders P1 的预编内置件目录（android/builder/prebuilt_vklib.sh 的产物）
 PREBUILT_VKLIB=${S2A_PREBUILT_VKLIB:-/tmp/s2a-vklib-prebuilt/dsh_vklib}
 # /dev/shm 重定向 shim（同脚本第 ⑤ 节）：安卓 /dev/shm root:root 0000，glibc POSIX 具名信号量与
 # Python multiprocessing 共享内存堆都要它——抽取阶段 shader_split / nxsh_extract 开工即死，
@@ -49,32 +58,30 @@ PREBUILT_VKLIB=${S2A_PREBUILT_VKLIB:-/tmp/s2a-vklib-prebuilt/dsh_vklib}
 # NativeAOT/dotnet 进程预载会段错误，不要扩到其它阶段）。LD_PRELOAD 载入后按 S2A_SHM_DIR
 # 改写 /dev/shm 路径；未设时全部转发真 glibc 函数，零干预。
 PREBUILT_SHM=${S2A_PREBUILT_SHM:-/tmp/s2a-vklib-prebuilt/shmredirect}
-# 出包抽取段的工具宿主预编件（packaging/prebuilt_host.sh 的产物）：Oodle 款的抽取要宿主
+# 出包抽取段的工具宿主预编件（android/builder/prebuilt_host.sh 的产物）：Oodle 款的抽取要宿主
 # 工具模式（DM_OODLE_SERVE，runtime/src/oodle_tool.c），而 guest rootfs 没有编译器，
 # `make host` 在手机上必炸（make: command not found）。预编件就位后 host_build.sh（载荷副本
 # 补丁）跳过 make；LZ5 / GLSLC 款（S2A_CS=1）载荷编不出也起不了，由补丁退 3、抽取段按
 # 直连缺口打黄（运行时现编兜底）。
 PREBUILT_HOST=${S2A_PREBUILT_HOST:-/tmp/s2a-vklib-prebuilt/host}
-ASSETS=$ROOT/app/src/main/assets
+# 产物：环境包 payload.pkg + payload-stamp（sha256）+ manifest.json，作为发版附件；不进 APK
+ASSETS=${S2A_BUILDER_OUT:-$ROOT/build/android-builder}
 
 # 出包硬门只要 capstone/lz4/numpy/PIL（oneclick.sh:128）+ zstandard（.nup 源）；
 # fonttools/skia-pathops 只是 host 侧生成开源字体的依赖（pack/fonts/make_open_fonts.py），
 # 载荷已带预编 s2a-fonts/*.bfttf（--fonts 显式给出时 sysdata.sh 完全跳过现做），不进载荷。
 PY_DEPS="capstone==5.0.7 lz4==4.4.5 numpy==2.4.2 Pillow==12.3.0 zstandard==0.25.0"
 
-for f in "$NX2A_CACHE/payload-arm64.tar.gz" "$NX2A_CACHE/dotnet-sdk-10.0.403-linux-arm64.tar.gz" \
-         "$S2A_ENGINE/universal-unsigned.apk" "$S2A_ENGINE/identity.json" \
+for f in "$BUILDER_CACHE/payload-arm64.tar.gz" "$BUILDER_CACHE/dotnet-sdk-10.0.403-linux-arm64.tar.gz" \
+         "$S2A_ENGINE/identity.json" \
          "$PAYLOAD_BIN/s2a-rewrite" "$PAYLOAD_BIN/nx_unpack/nx_unpack" "$PAYLOAD_BIN/zstd" "$PAYLOAD_BIN/xxd" "$PAYLOAD_BIN/xz" \
          "$PREBUILT_VKLIB/dsh_vklib" "$PREBUILT_VKLIB/dsh_vklib.dll" \
          "$PREBUILT_VKLIB/dsh_vklib.runtimeconfig.json" "$PREBUILT_VKLIB/dsh_vklib.deps.json" \
          "$PREBUILT_VKLIB/.src_digest" "$PREBUILT_VKLIB/.vkfpv" "$PREBUILT_VKLIB/libdsx.so" \
          "$PREBUILT_SHM/libshmredirect.so" "$PREBUILT_SHM/.src_digest" \
-         "$PREBUILT_HOST/s2arm-host" "$PREBUILT_HOST/.src_digest" \
-         "$ROOT/design/logo-universal.png"; do
+         "$PREBUILT_HOST/s2arm-host" "$PREBUILT_HOST/.src_digest"; do
     [[ -e $f ]] || { echo "missing input: $f" >&2; exit 1; }
 done
-# 通用 App 的签名钥：apk_sign.py 机器钥（~/.s2arm/android/signing-key.json，sign 时自生成），
-# 不进仓、不进 payload.pkg；钥丢失重新生成 = 签名变 = 用户卸载重装一次（与固定 keystore 同语义）
 
 work=$(mktemp -d /tmp/s2a-payload-build.XXXXXX)
 SIM=
@@ -91,7 +98,7 @@ git -C "$REFREPO" checkout -q --detach "$S2ARM_REF" \
 echo ">> S2Arm 源 ref: ${S2ARM_REF}（钉版，见 S2ARM_REF 注释）"
 
 echo ">> rootfs"
-tar xzf "$NX2A_CACHE/payload-arm64.tar.gz" -C "$work" rootfs-arm64.tar
+tar xzf "$BUILDER_CACHE/payload-arm64.tar.gz" -C "$work" rootfs-arm64.tar
 tar xf "$work/rootfs-arm64.tar" -C "$work/rootfs"
 rm "$work/rootfs-arm64.tar"
 
@@ -479,7 +486,7 @@ done
 du -sm "$R" | awk '{print "   裁后 rootfs: "$1" MB"}'
 
 echo ">> dotnet SDK (the packaging checks dotnet_sdk(): a runtime alone is not enough)"
-tar xzf "$NX2A_CACHE/dotnet-sdk-10.0.403-linux-arm64.tar.gz" -C "$work/tool/toolchain/dotnet"
+tar xzf "$BUILDER_CACHE/dotnet-sdk-10.0.403-linux-arm64.tar.gz" -C "$work/tool/toolchain/dotnet"
 
 # dotnet runtime 化（A2）：载荷只跑 framework-dependent 的 nx_unpack（Microsoft.NETCore.App），
 # 不编 C#——sdk 内容 / packs / templates / sdk-manifests / AspNetCore 共享框架全删。
@@ -545,169 +552,8 @@ for f in "$S2A_SRC/pack/oneclick/oneclick.sh" "$S2A_SRC/pack/targets/android/pac
 done
 du -sm "$S2A_SRC" | awk '{print "   裁后 s2a 源: "$1" MB"}'
 
-# the guest needs these to survive package.py's env sanitizing (BUILD_ENV_ALLOWED): the rootfs python
-# cannot even start without LD_LIBRARY_PATH, make_pack finds the rewriter through S2A_PREBUILT_TOOLS
-# (upstream's own entry, already allowed) and the pylibs through PYTHONPATH, shasum needs PERL5LIB.
-# Patch only the payload's copy, not the checkout.
-python3 - "$work/tool/s2a/pack/targets/android/package.py" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-marker = "    'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',\n"
-add = ("    # the builder app's guest (no chroot): the rootfs python needs these to start at all\n"
-       "    'LD_LIBRARY_PATH', 'PERL5LIB', 'PYTHONPATH', 'S2A_PY', 'S2A_PYTHON',\n"
-       "    'S2A_NX_UNPACK', 'S2A_ANDROID_ENGINE', 'S2A_MEM_TOTAL_GB', 'S2A_MEM_AVAIL_MB',\n"
-       "    'S2A_ANDROID_DEBUG_BUILD',\n"
-       "    # the direct-shader translation library (on-device-offline-shaders P1): stage_direct.sh /\n"
-       "    # direct_lib.py take DSX_LIB over building graphics/dsx in the guest\n"
-       "    'DSX_LIB',\n")
-assert marker in s, 'BUILD_ENV_ALLOWED marker not found'
-assert add not in s
-open(p, 'w', encoding='utf-8').write(s.replace(marker, add + marker, 1))
-print('patched BUILD_ENV_ALLOWED for the guest')
-PY
-
-# prune 加强（builder 端手机取舍，打在 shell 根管理上——安卓 guest 的刷新链走 pack/refresh.sh +
-# pack/roots.sh 的 shell 根管理；pack/orch/roots.py 是 Mac/ipa 的 python 编排，本路径不执行）：
-# ① 本机文件系统无块克隆（FICLONE 不可用 → filecopy 静默全拷），每个阶段根是整份实拷，上游
-#    「只留现行 + 上一版」在手机上就是 24+ GB 死重 → 只留现行；
-# ② _root_trash 的删除是 detached 后台子进程，会被 Android 幻影进程回收杀掉，.trash 只进不出
-#    （实测 roots 里 8 根 + .trash 积到 99.6 GB）→ 改前台删（12 GB 约 6-12 秒，换取空间立时回收）；
-# ③ 逐根打印保留/删除/钉 状态到 stderr（落 refresh.log），行为可审计；
-# ④ 钉的新鲜度约束：长命父进程（oneclick/refresh）给每个历史现行留钉且从不清理，无块克隆时被钉的
-#    旧根是实拷死重——钉只在「pid 活着 且 2 分钟内写过」时有效，陈旧钉拆掉放行修剪（真在途的克隆
-#    读 12 GB 不超过 1 分钟，不受影响）。
-# 补丁只打载荷副本，assert 幂等。
-python3 - "$work/tool/s2a/pack/roots.sh" <<'PY'
-import subprocess, sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-old_prune_tail = "| tail -n +2 | while read -r d; do _root_pinned \"$d\" || _root_trash \"$d\"; done; }"
-new_prune_tail = ("| while read -r d; do if _root_pinned \"$d\"; then echo \"prune: 跳过（钉住）$d\" >&2; "
-                  "else echo \"prune: 删 $d\" >&2; _root_rm \"$d\" || _root_trash \"$d\"; fi; done; }")
-old_trash = "( ( _root_rm \"$t\" ) > /dev/null 2>&1 & )   # 两层子 shell：删的进程不是调用方的子进程，调用方的 wait 不等它"
-new_trash = "_root_rm \"$t\"   # builder 端（手机）：后台删的 detached 子进程会被 Android 幻影进程回收杀掉，.trash 只进不出——改前台删"
-old_pin = ("    read -r p l < \"$f\"; [ \"$p\" = \"$$\" ] && continue   # 自己的钉不算：自己 commit 之后不会再读自己取过的旧根（并行的别的阶段才会）\n"
-           "    [ -n \"$p\" ] && [ \"$(_root_lstart \"$p\")\" = \"$l\" ] && return 0; rm -f \"$f\"; done; return 1; }")
-new_pin = ("    read -r p l < \"$f\"; [ \"$p\" = \"$$\" ] && continue   # 自己的钉不算（原文）\n"
-           "    # builder 端（手机）：长命父进程（oneclick/refresh）会给每个历史现行留钉且从不清理——无块克隆时\n"
-           "    # 被钉的旧根是 12+ GB 实拷死重。钉只在「pid 活着 且 钉文件 2 分钟内写过」时有效（真在途的克隆\n"
-           "    # 读 12 GB 不超过 1 分钟）；陈旧钉一律拆掉放行修剪。\n"
-           "    [ -n \"$p\" ] && [ \"$(_root_lstart \"$p\")\" = \"$l\" ] && [ -z \"$(find \"$f\" -mmin +2 2>/dev/null)\" ] && return 0\n"
-           "    rm -f \"$f\"; done; return 1; }")
-for old, new, tag in ((old_pin, new_pin, 'pin freshness'), (old_prune_tail, new_prune_tail, 'prune tail'), (old_trash, new_trash, 'trash foreground')):
-    assert old in s, f'{tag} marker not found'
-    assert new not in s, f'{tag} already patched'
-    s = s.replace(old, new, 1)
-open(p, 'w', encoding='utf-8').write(s)
-r = subprocess.run(['bash', '-n', p], capture_output=True, text=True)
-assert r.returncode == 0, f'patched roots.sh syntax: {r.stderr}'
-print('patched roots.sh prune (keep-current-only, foreground rm) for the guest')
-PY
-
-# /dev/shm 重定向（on-device-offline-shaders 抽取段）：安卓 guest 的 /dev/shm 是 root:root 0000，
-# glibc POSIX 具名信号量（sem_open）与 Python multiprocessing 的共享内存堆都落它下面——真机实测
-# 抽取阶段 shader_split.py 建进程池一步 FileNotFoundError 退 3、nxsh_extract.py 开工即
-# PermissionError，整条直连链永远「离线 0 支、运行时首遇现编」。桌面上 /dev/shm 可写，引擎代码
-# 本身没错，所以补环境不补引擎：只在本阶段进程树里 LD_PRELOAD libshmredirect.so（见
-# packaging/shmredirect/libshmredirect.c 头注），把 /dev/shm 路径改写到 S2A_SHM_DIR（可写目录）。
-# 只罩抽取链（全是 Python，真机实测进程池正常）：nx_unpack / dsh_batch 是 dotnet，对 libc 插桩
-# 敏感（真机实测全局预载段错误），stage_direct / package 的进程树一律不带。桌面上 tool/lib 没有
-# 这个 .so，补丁整段空转，可原样提上游。补丁只打载荷副本，assert 幂等。
-python3 - "$work/tool/s2a/pack/stage_extract.sh" <<'PY'
-import subprocess, sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-old = 'CUR=$(root_cur "$G"); [ -n "$CUR" ] && { [ -d "$CUR/romfs" ] || [ -f "$CUR/romfs.std" ]; }'
-new = ('# 安卓 guest 的 /dev/shm 是 root:root 0000（glibc POSIX 具名信号量 + Python multiprocessing '
-       '共享内存堆）：\n# 只在本阶段进程树里经 libshmredirect.so（LD_PRELOAD）把 /dev/shm 改写到可写目录。'
-       '抽取链全是\n# Python；dotnet（nx_unpack / dsh_batch）对 libc 插桩敏感，别的阶段一律不罩。'
-       '桌面上没有这个\n# .so，整段空转。\n'
-       'SHM_LIB=$(dirname "$R")/lib/libshmredirect.so\n'
-       'if [ -f "$SHM_LIB" ]; then\n'
-       '  S2A_SHM_DIR=${S2A_SHM_DIR:-${TMPDIR:-/tmp}/s2a-shm}; export S2A_SHM_DIR\n'
-       '  mkdir -p "$S2A_SHM_DIR" 2> /dev/null || :\n'
-       '  LD_PRELOAD="$SHM_LIB${LD_PRELOAD:+:$LD_PRELOAD}"; export LD_PRELOAD\n'
-       'fi\n' + old)
-assert old in s, 'stage_extract.sh shm marker not found'
-assert 'SHM_LIB=$(dirname "$R")' not in s, 'stage_extract.sh shm already patched'
-open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
-r = subprocess.run(['bash', '-n', p], capture_output=True, text=True)
-assert r.returncode == 0, f'patched stage_extract.sh syntax: {r.stderr}'
-print('patched stage_extract.sh shm redirect (LD_PRELOAD, python tree only) for the guest')
-PY
-
-# 出包抽取段的宿主工具补丁（载荷副本，Oodle 款直连抽取在手机上的根修）：
-#   tools/host_build.sh ——载荷带预编宿主（Binaries/Prepare/host/s2arm-host，prebuilt_host.sh
-#   按同一 REF 交叉编译）时：S2A_CS=0 的款（纯 Oodle，如宝可梦 Z-A）把它就位到树的
-#   build/s2arm-host 并跳过 make——guest rootfs 没有编译器，原先 make 必炸（make: command
-#   not found，任何设备同炸）；S2A_CS=1 的款（LZ5 / GLSLC，宿主要 C# 服务层）guest 编不出
-#   也起不了，退 3 交抽取段按直连缺口降级（原先报红作废整款出包）。锁语义保留：就位与
-#   并行抽取段互斥，同一把 build/.make_host.lock。桌面树没有预编件，补丁空转、原样 make。
-#   patch 只打载荷副本，assert 幂等。
-python3 - "$work/tool/s2a/tools/host_build.sh" <<'PY'
-import subprocess, sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-old = ("CS=${S2A_CS-1}; grep -q 'S2A_CS=1 ' \"$T/build/.host_cfg\" 2> /dev/null && CS=1\n"
-       "# 锁用仓库统一的 tools/plock.sh")
-new = ("CS=${S2A_CS-1}; grep -q 'S2A_CS=1 ' \"$T/build/.host_cfg\" 2> /dev/null && CS=1\n"
-       "# builder guest（载荷）预编宿主：Binaries/Prepare/host/s2arm-host（载荷组装期已核 ELF 与依赖）。\n"
-       "#   S2A_CS=0 的款（纯 Oodle）直接就位跳过 make——guest rootfs 没有编译器，原先 make 在这里必炸\n"
-       "#   （make: command not found，任何设备同炸）；S2A_CS=1 的款（LZ5 / GLSLC，宿主要 C# 服务层）\n"
-       "#   guest 编不出也起不了，退 3 给抽取段按直连缺口降级（运行时现编兜底）。桌面树没有这个预编件，\n"
-       "#   下面原样走 make。\n"
-       "PB=\"$T/Binaries/Prepare/host/s2arm-host\"\n"
-       "if [ -x \"$PB\" ]; then\n"
-       "  if [ \"$CS\" != 0 ]; then echo \"【黄】host_build：这款的宿主要 C# 服务层（S2A_CS=1，LZ5 / GLSLC 款），guest 载荷没有编译器与 C# 服务层，编不出——直连抽取按缺口降级，运行时现编兜底\" >&2; exit 3; fi\n"
-       "  . \"$(dirname \"$0\")/plock.sh\" || exit 1\n"
-       "  plock_take \"$T/build/.make_host.lock\" \"${S2A_HOST_LOCK_S:-600}\"; rc=$?\n"
-       "  [ $rc = 0 ] || { echo \"【红】host_build：等编宿主锁 ${S2A_HOST_LOCK_S:-600} 秒没拿到（$T/build/.make_host.lock，持锁者 $(plock_holder \"$T/build/.make_host.lock\")）\" >&2; [ $rc = 1 ] && exit 75; exit 1; }\n"
-       "  lk=$PLOCK_PID\n"
-       "  cp -f \"$PB\" \"$T/build/.s2arm-host.tmp.$$\" && mv -f \"$T/build/.s2arm-host.tmp.$$\" \"$T/build/s2arm-host\" && chmod 755 \"$T/build/s2arm-host\" || { plock_release \"$lk\"; echo \"【红】host_build：预编宿主就位失败（$PB）\" >&2; exit 1; }\n"
-       "  plock_release \"$lk\"\n"
-       "  echo \"[s2a] 宿主用预编件（guest 无编译器）：Binaries/Prepare/host/s2arm-host\"\n"
-       "  exit 0\n"
-       "fi\n"
-       "# 锁用仓库统一的 tools/plock.sh")
-assert old in s, 'host_build.sh CS marker not found'
-assert 'Binaries/Prepare/host/s2arm-host' not in s, 'host_build.sh already patched'
-open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
-r = subprocess.run(['bash', '-n', p], capture_output=True, text=True)
-assert r.returncode == 0, f'patched host_build.sh syntax: {r.stderr}'
-print('patched host_build.sh prebuilt placement (CS=0 stage + CS=1 gap exit 3) for the guest')
-PY
-
-#   pack/stage_extract.sh —— host_build 退 3（上面补丁的 CS=1 缺口头）不再作废整款：把原因写进
-#   extract.log 走与「试跑 S2A_DIRECT_RUNTIME_ONLY」「extract.py 退 3」同一条直连缺口路
-#   （direct_gap.txt → 离线 0 支打黄 → 运行时首遇现编）。其它非 0 照旧红。
-python3 - "$work/tool/s2a/pack/stage_extract.sh" <<'PY'
-import subprocess, sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-old = ('      S2A_CS=$HCS bash "$R/tools/host_build.sh" --tree "$RN" ROOT="$RN" ) > "$W/host_build.log" 2>&1 '
-       '|| { echo "【红】$G 编译 Mac 宿主失败（$(tail -2 "$W/host_build.log" | tr \'\\n\' \' \' | cut -c1-200)）"; root_abort "$G" "$TAG"; exit 1; }')
-new = ('      S2A_CS=$HCS bash "$R/tools/host_build.sh" --tree "$RN" ROOT="$RN" ) > "$W/host_build.log" 2>&1; HBRC=$?\n'
-       '      if [ $HBRC != 0 ] && [ $HBRC != 3 ]; then echo "【红】$G 编译 Mac 宿主失败（$(tail -2 "$W/host_build.log" | tr \'\\n\' \' \' | cut -c1-200)）"; root_abort "$G" "$TAG"; exit 1; fi')
-assert old in s, 'stage_extract.sh host_build marker not found'
-assert 'HBRC' not in s, 'stage_extract.sh already patched'
-s = s.replace(old, new, 1)
-old2 = ('if [ -n "$RTO" ]; then   # 试跑：不调抽取器，按抽取缺口走（extract.py 退 3 同一条路：下面写 direct_gap.txt，直连库阶段出运行时现编空库）\n'
-        '  echo "直连库失败：试跑 S2A_DIRECT_RUNTIME_ONLY=1，不抽不预编，运行时首遇现编" > "$W/extract.log"; xrc=3\n'
-        'else')
-new2 = ('HBGAP=; [ "${HBRC:-0}" = 3 ] && HBGAP=$(grep -a \'【黄】host_build：\' "$W/host_build.log" 2> /dev/null | tail -1 | sed \'s/^.*【黄】host_build：//\')\n'
-        'if [ -n "$HBGAP" ]; then   # builder guest：宿主要 C# 服务层（LZ5 / GLSLC 款），载荷编不出——按直连缺口走（同退 3：direct_gap.txt，直连库阶段出运行时现编空库）\n'
-        '  echo "直连库失败：${HBGAP}" > "$W/extract.log"; xrc=3\n'
-        'elif [ -n "$RTO" ]; then   # 试跑：不调抽取器，按抽取缺口走（extract.py 退 3 同一条路：下面写 direct_gap.txt，直连库阶段出运行时现编空库）\n'
-        '  echo "直连库失败：试跑 S2A_DIRECT_RUNTIME_ONLY=1，不抽不预编，运行时首遇现编" > "$W/extract.log"; xrc=3\n'
-        'else')
-assert old2 in s, 'stage_extract.sh RTO marker not found'
-assert 'HBGAP' not in s
-open(p, 'w', encoding='utf-8').write(s.replace(old2, new2, 1))
-r = subprocess.run(['bash', '-n', p], capture_output=True, text=True)
-assert r.returncode == 0, f'patched stage_extract.sh syntax: {r.stderr}'
-print('patched stage_extract.sh host_build gap path (exit 3 -> direct-gap yellow) for the guest')
-PY
+# 设备端要的上游改动（BUILD_ENV_ALLOWED、精简根管理 S2A_ROOTS_LEAN、预编宿主就位、抽取段 /dev/shm 预载、
+#   缺口退 3）都已在上游代码里，载荷照原样打包本仓源码，不再改副本。
 
 echo ">> guest binaries + engine + fonts"
 # the rewriter lives in the prebuilt-tools tree (upstream rewriter.py prebuilt_path():
@@ -721,8 +567,8 @@ chmod 755 "$work/tool/bin/"* "$work/tool/s2a/Binaries/Prepare/rewriter/s2a-rewri
 mkdir -p "$work/tool/perl5/Digest" "$work/tool/perl5/auto/Digest/SHA"
 cp "$PAYLOAD_BIN/perl5/Digest/SHA.pm" "$work/tool/perl5/Digest/"
 cp "$PAYLOAD_BIN/perl5/auto/Digest/SHA/SHA.so" "$work/tool/perl5/auto/Digest/SHA/"
-cp packaging/payload-tools/patch_interp.py packaging/payload-tools/fix_globalization.py \
-   packaging/payload-tools/guest_fix.py packaging/payload-tools/two_piece.py "$work/tool/tools/"
+cp android/builder/payload-tools/patch_interp.py android/builder/payload-tools/fix_globalization.py \
+   android/builder/payload-tools/guest_fix.py android/builder/payload-tools/two_piece.py "$work/tool/tools/"
 # the launcher's prebuilt tools + engine snapshot (no git / dotnet build / make in the guest):
 #   Binaries/Prepare/Tzdata  make_tzdata.sh's BUNDLED path (no zic compile)
 #   Binaries/Prepare/romfs   romfs_index.sh's S2A_PREBUILT_TOOLS path (NativeAOT, no dotnet build)
@@ -750,14 +596,7 @@ assert got is not None, "rewriter bundled() 未命中（.source 指纹或位置�
 assert got == want, f"rewriter bundled() 指错: {got} != {want}"
 print("   rewriter bundled() 自验通过:", got)
 PY
-# dsh_batch.src_digest 的载荷副本补丁：S2A.DshVkLib 的 ProjectReference 闭包伸进 compat/，而载荷
-# 不带 compat（裁剪）——不补则 guest 里 prebuilt() 摘要现算必炸（FileNotFoundError → OSError →
-# None → need_prebuilt() 红），预编件永远命中不了。守卫跳过缺失工程；.src_digest 旁注由
-# prebuilt_vklib.sh 按同一 archive 清单 + 同一补丁算出，两边同一函数同一文件集才相等。
-python3 "$ROOT/packaging/payload-tools/patch_dsh_digest.py" \
-    "$work/tool/s2a/translator/dsh_batch.py" || { echo "dsh_batch 摘要守卫补丁失败" >&2; exit 1; }
-
-# on-device-offline-shaders P1（Binaries/Prepare/dsh_vklib）：直连库工具内置件，packaging/prebuilt_vklib.sh
+# on-device-offline-shaders P1（Binaries/Prepare/dsh_vklib）：直连库工具内置件，android/builder/prebuilt_vklib.sh
 # 按 S2ARM_REF 同一份源码预编：framework-dependent AppHost + dsh_vklib.dll（含依赖 dll）+ libdsx.so
 # （glibc，载荷 runtime dlopen 它）+ .src_digest + .vkfpv。v0.7.0 的 dsh_vklib.py 查找口径原样生效
 # （prebuilt() 认目录下名为 dsh_vklib 的文件 + .src_digest 相同；fp() 读 .vkfpv），AppHost 走 nx_unpack
@@ -770,7 +609,7 @@ chmod 755 "$VK_DIR/dsh_vklib" "$VK_DIR/libdsx.so"
 VK_DIGEST=$(python3 -I "$work/tool/s2a/graphics/tools/direct/vklib/dsh_vklib.py" --src-digest) \
     || { echo "暂存树算不出 dsh_vklib 源摘要" >&2; exit 1; }
 [[ $VK_DIGEST == $(cat "$VK_DIR/.src_digest") ]] \
-    || { echo "dsh_vklib 内置件与载荷源树不符（树 $VK_DIGEST vs 预编 $(cat "$VK_DIR/.src_digest")）：重跑 packaging/prebuilt_vklib.sh" >&2; exit 1; }
+    || { echo "dsh_vklib 内置件与载荷源树不符（树 $VK_DIGEST vs 预编 $(cat "$VK_DIR/.src_digest")）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 VKFPV=$(cat "$VK_DIR/.vkfpv")
 [[ $VKFPV =~ ^[0-9a-f]{16}$ ]] || { echo "dsh_vklib .vkfpv 不是 16 hex: '$VKFPV'" >&2; exit 1; }
 S2A_PREBUILT_TOOLS=$work/tool/s2a/Binaries/Prepare python3 -I - "$work/tool/s2a" "$VKFPV" <<'PY'
@@ -800,12 +639,12 @@ rm -rf "$HK"
 [[ $VK_FP =~ ^[0-9a-f]{16}$ ]] || { echo "宿主 dotnet 跑不动内置 dsh_vklib.dll --fp: '$VK_FP'" >&2; exit 1; }
 
 # /dev/shm 重定向 shim（LD_PRELOAD，只由 stage_extract.sh 的补丁在抽取链进程树里挂载；见
-# packaging/shmredirect/libshmredirect.c 头注）：拷进 tool/lib，组装期核 ELF 类别 + 仅依赖 libc +
+# android/builder/shmredirect/libshmredirect.c 头注）：拷进 tool/lib，组装期核 ELF 类别 + 仅依赖 libc +
 # 关键导出在（导出与依赖的完整核在 prebuilt_vklib.sh 第 ⑤/⑥ 节）。
 mkdir -p "$work/tool/lib"
 cp "$PREBUILT_SHM/libshmredirect.so" "$work/tool/lib/libshmredirect.so"
 chmod 755 "$work/tool/lib/libshmredirect.so"
-[[ -s "$work/tool/lib/libshmredirect.so" ]] || { echo "libshmredirect.so 没拷到位（重跑 packaging/prebuilt_vklib.sh）" >&2; exit 1; }
+[[ -s "$work/tool/lib/libshmredirect.so" ]] || { echo "libshmredirect.so 没拷到位（重跑 android/builder/prebuilt_vklib.sh）" >&2; exit 1; }
 file "$work/tool/lib/libshmredirect.so" | grep -q "ELF 64-bit LSB shared object, ARM aarch64" \
     || { echo "libshmredirect.so 不是 aarch64 ELF shared object: $(file "$work/tool/lib/libshmredirect.so")" >&2; exit 1; }
 python3 - "$work/tool/lib/libshmredirect.so" <<'PY'
@@ -817,15 +656,15 @@ print('   libshmredirect.so 就位（aarch64 ELF shared object）')
 PY
 # 源码↔二进制一致性闸（对拍 vklib .src_digest 模式）：.src_digest = 预编时的 shim 源 sha256
 # （prebuilt_vklib.sh ⑤ 产出），与仓库现值不一致 = 源码改了没重编 → 红在组装，不上手机。
-SHM_SRC_DIGEST=$(shasum -a 256 "$ROOT/packaging/shmredirect/libshmredirect.c" | awk '{print $1}')
+SHM_SRC_DIGEST=$(shasum -a 256 "$ROOT/android/builder/shmredirect/libshmredirect.c" | awk '{print $1}')
 [[ $SHM_SRC_DIGEST == "$(cat "$PREBUILT_SHM/.src_digest")" ]] \
-    || { echo "libshmredirect.so 预编件与源码不符（预编 $(cat "$PREBUILT_SHM/.src_digest") vs 现算 $SHM_SRC_DIGEST）：重跑 packaging/prebuilt_vklib.sh" >&2; exit 1; }
+    || { echo "libshmredirect.so 预编件与源码不符（预编 $(cat "$PREBUILT_SHM/.src_digest") vs 现算 $SHM_SRC_DIGEST）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 echo "   libshmredirect .src_digest 对拍一致: ${SHM_SRC_DIGEST:0:16}…"
 echo "   内置 dsh_vklib.dll 宿主 dotnet --fp -> $VK_FP"
 
 # 出包抽取段的工具宿主预编件（Binaries/Prepare/host，prebuilt_host.sh 按同一 REF 交叉编译）：
 #   组装期核 ELF 类别 / EM_AARCH64 / PT_INTERP（设备端 patch_interp 认它）+ .src_digest 对拍
-#   （digest = packaging/hostguest 的 guest 侧 C 源；源改了没重编，红在组装不上手机）。动态
+#   （digest = android/builder/hostguest 的 guest 侧 C 源；源改了没重编，红在组装不上手机）。动态
 #   依赖全量核在 prebuilt_host.sh（llvm-readelf NEEDED ⊆ libc+libm，都在载荷保留面 assert 里）；
 #   二进制真跑在 guest（真机读数见 on-device-offline-shaders change）。
 HOST_DIR=$work/tool/s2a/Binaries/Prepare/host
@@ -841,9 +680,9 @@ assert b[:4] == b'\x7fELF' and b[4] == 2 and b[5] == 1, 'ELF 头不对（要 64 
 assert struct.unpack_from('<H', b, 18)[0] == 183, 'EM_AARCH64 才对'
 print('   s2arm-host 就位（aarch64 ELF executable，PT_INTERP 待设备端 patch_interp 改写）')
 PY
-HG_DIGEST=$(cat "$ROOT/packaging/hostguest/plat_linux.c" "$ROOT/packaging/hostguest/tool_main.c" "$ROOT/packaging/hostguest/stubs_linux.c" | shasum -a 256 | awk '{print $1}')
+HG_DIGEST=$(cat "$ROOT/android/builder/hostguest/plat_linux.c" "$ROOT/android/builder/hostguest/tool_main.c" "$ROOT/android/builder/hostguest/stubs_linux.c" | shasum -a 256 | awk '{print $1}')
 [[ $HG_DIGEST == "$(cat "$HOST_DIR/.src_digest")" ]] \
-    || { echo "s2arm-host 预编件与 hostguest 源码不符（预编 $(cat "$HOST_DIR/.src_digest") vs 现算 $HG_DIGEST）：重跑 packaging/prebuilt_host.sh" >&2; exit 1; }
+    || { echo "s2arm-host 预编件与 hostguest 源码不符（预编 $(cat "$HOST_DIR/.src_digest") vs 现算 $HG_DIGEST）：重跑 android/builder/prebuilt_host.sh" >&2; exit 1; }
 echo "   s2arm-host .src_digest 对拍一致: ${HG_DIGEST:0:16}…"
 # ...and it must STILL hit after the device's guest_fix pass: guest_fix rewrites shebangs in the tool
 # tree (skipping runtime/rewriter by contract) — simulate that pass on a copy of the staged tree and
@@ -853,7 +692,7 @@ cp -a "$work/tool" "$SIM/tool"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$work/rootfs" "$SIM/tool" <<'PY'
 import sys
 from pathlib import Path
-sys.path.insert(0, "packaging/payload-tools")
+sys.path.insert(0, "android/builder/payload-tools")
 import guest_fix
 root, tool = Path(sys.argv[1]), Path(sys.argv[2])
 n = guest_fix.fix_shebangs(root, [tool / "s2a"], skip=(tool / "s2a" / "runtime" / "rewriter",
@@ -917,42 +756,9 @@ print(json.dumps({
 }, indent=2))
 PY
 mkdir -p "$work/tool/s2a/Binaries/Android/engine"
-# 通用 App（上游 engine_template.py 产出 universal-unsigned.apk + identity.json）：identity.json 随
-# 出包绑直连编译器身份（package.py --engine 只取它）；universal APK 在这里按上游发版口径签 v2
-# （apk_sign.py 机器钥；对齐/校验闸见下面签名段）。文件名沿用上游产物名，签名事实见签名段注释。
-cp "$S2A_ENGINE/universal-unsigned.apk" "$S2A_ENGINE/identity.json" \
-   "$work/tool/s2a/Binaries/Android/engine/"
-# 品牌补丁（rebrand-s2arm-builder）：通用 App 图标随本仓品牌——arsc 里 drawable/ic_launcher +
-# ic_s2arm 的文件条目就地改指 PNG 并塞入品牌图（rebrand_universal.py，结构断言全过才动笔，
-# 回读自验不过 = 组载荷红）。label 与包名维持上游不动（上游地盘，长期方案是提给上游）。
-# 补丁动了条目布局，之后照旧 zipalign → 签名 → 双闸（下面，顺序不能倒）。
-python3 "$ROOT/packaging/payload-tools/rebrand_universal.py" \
-    "$work/tool/s2a/Binaries/Android/engine/universal-unsigned.apk" \
-    --icon "$ROOT/design/logo-universal.png" \
-    || { echo "通用 App 图标品牌补丁失败（rebrand_universal.py，需 Pillow 的 python3）" >&2; exit 1; }
-BT=$(ls "${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools" 2> /dev/null | sort -V | tail -1)
-ZIPALIGN="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/$BT/zipalign"
-ENG_APK=$work/tool/s2a/Binaries/Android/engine/universal-unsigned.apk
-[[ -x $ZIPALIGN ]] || { echo "找不到 zipalign（ANDROID_HOME/build-tools/<版>/zipalign）：装 Android build-tools 再组载荷" >&2; exit 1; }
-# 对齐 → 签名 → 校验闸（顺序不能倒：zipalign 移条目，必须发生在签名前；.so 是未压缩条目，
-# 设备按 16KB 页 mmap 提取，偏了就是 INSTALL_FAILED_INVALID_APK——Y700 实装踩过）
-"$ZIPALIGN" -f -P 16 4096 "$ENG_APK" "$ENG_APK.aligned" \
-    || { echo "zipalign 失败（16KB 页对齐 .so + 4 字节全对齐）" >&2; exit 1; }
-mv -f "$ENG_APK.aligned" "$ENG_APK"
-# 签名用上游发版同款 android/tools/apk_sign.py（纯标准库，往 ZIP 末尾注入 v2 签名块，条目字节
-# 零改动——对齐得以保留）。不用 apksigner：36.0.0 实测签名时把每个 .so 条目挪偏 +8 字节
-# （未签 7/7 对齐 → 签后 0/7，Mac 复现两次），装上设备就是 INSTALL_FAILED_INVALID_APK。
-# 签名钥 = ~/.s2arm/android/signing-key.json（apk_sign 自管，机器一份；换钥机上已装的覆盖
-# 不了——覆盖装签名稳定的语义不变）。文件名沿用上游产物名，签名事实见这段注释。
-python3 "$work/tool/s2a/android/tools/apk_sign.py" sign "$ENG_APK" \
-    || { echo "通用 App 签名失败（apk_sign.py sign）" >&2; exit 1; }
-# 校验闸：4 字节全对齐 + .so 16KB 页对齐 + v2 签名可验。任一不过 = 组载荷红（不带病上手机）
-"$ZIPALIGN" -c -P 16 4096 "$ENG_APK" \
-    || { echo "16KB 对齐校验不过（签名步骤不该动条目）" >&2; exit 1; }
-BT_APKSIGNER="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/$BT/apksigner"
-[[ -x $BT_APKSIGNER ]] && "$BT_APKSIGNER" verify "$ENG_APK" \
-    || { echo "签名核验失败（apksigner verify）" >&2; exit 1; }
-echo "   通用 App 已按上游发版口径签 v2（apk_sign.py 机器钥），16KB 对齐校验过"
+# 出包只取通用 App 的直连编译器身份（package.py --engine 读 identity.json）；通用 App 本体由正式发版签名出，
+#   载荷不带、不改、不重签（两个签名的 org.s2arm.android 会打架，卸载丢存档）。
+cp "$S2A_ENGINE/identity.json" "$work/tool/s2a/Binaries/Android/engine/"
 # 引擎目录的 engine.json：adapter.deliver 的出包版本（packed_by）读它（core.engine_commit）。
 # 只写 commit——本仓库没有发版 tag（release_version 空串，displayVersion 写了也是空，launcher 同此）。
 printf '{\n  "commit": "%s"\n}\n' "$(git -C "$REFREPO" rev-parse HEAD)" \

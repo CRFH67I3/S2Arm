@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prebuild the on-device-offline-shaders P1 payload tools on the Mac (tasks 2.1/2.2):
 #
-#   bash packaging/prebuilt_vklib.sh
+#   bash android/builder/prebuilt_vklib.sh
 #
 # Outputs (staged, payload-ready; build_payload.sh copies the whole dsh_vklib/ dir into
 # $work/tool/s2a/Binaries/Prepare/):
@@ -20,7 +20,7 @@
 # named `dsh_vklib` and prebuilt()/fp() hit unchanged (v0.7.0 needs no lookup patch).
 #
 # Why glibc libdsx (not the design's original NDK bionic target): the process that dlopens it
-# is the payload's glibc runtime. Sysroot is nx2android's tools/arm64-sysroot — the NX2A_CACHE
+# is the payload's glibc runtime. Sysroot is an arm64 Debian 13 sysroot (S2A_DSX_SYSROOT) — the same
 # payload rootfs tar has /usr/include but NOT the Debian C++ headers (usr/include/c++/N was
 # pruned); arm64-sysroot is the same Debian 13 set the payload rootfs came from (glibc
 # 2.41-12+deb13u4 / libstdc++.so.6.0.33 in both, checked), plus the GCC-14 install dir clang
@@ -31,13 +31,12 @@
 # on the device (P2).
 set -euo pipefail
 
-REF=${S2ARM_REF:-61b2c85df78c531f0dd92ae62286f5286cde93ec}   # = v0.7.1, same pin as build_payload.sh
+REF=${S2ARM_REF:-HEAD}   # 与 build_payload.sh 同一口径：本仓当前提交
 SRC=${S2A_SRC:-/tmp/s2a-070-src}                             # read-only working copy (shared clone)
-REPO=${S2ARM_REPO:-${HOME}/mygitworks/S2Arm}
-SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/mygitworks/nx2android/tools/arm64-sysroot}
+REPO=${S2ARM_REPO:-$(cd "$(dirname "$0")/../.." && pwd -P)}
+SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
 CLANG=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}           # full LLVM (Apple clang has no linux target)
 OUT=${S2A_PREBUILT_VKLIB_OUT:-/tmp/s2a-vklib-prebuilt}
-PAYLOAD_TOOLS=$(cd "$(dirname "$0")/payload-tools" && pwd -P)
 
 # ---- source snapshot -----------------------------------------------------------------------
 if [[ ! -d $SRC/.git ]] || [[ $(git -C "$SRC" rev-parse HEAD 2>/dev/null) != "$REF" ]]; then
@@ -82,8 +81,6 @@ PRUNE_DIRS="android/tests launchers/macos launchers/windows graphics/nvn/tests g
 rm -rf "$OUT/dstree" && mkdir -p "$OUT/dstree"
 git -C "$SRC" archive "$REF" $S2A_PAYLOAD_ARCHIVE | tar -x -C "$OUT/dstree"
 for d in $PRUNE_DIRS; do rm -rf "$OUT/dstree/$d"; done
-python3 "$PAYLOAD_TOOLS/patch_dsh_digest.py" "$OUT/dstree/translator/dsh_batch.py" \
-    || { echo "dstree 摘要守卫补丁失败" >&2; exit 1; }
 V=$(PYTHONDONTWRITEBYTECODE=1 python3 -I "$OUT/dstree/graphics/tools/direct/vklib/dsh_vklib.py" --src-digest)
 D=$(PYTHONDONTWRITEBYTECODE=1 python3 -I "$SRC/graphics/tools/direct/vklib/dsh_vklib.py" fp)
 [[ $V =~ ^[0-9a-f]{64}$ ]] || { echo "src_digest 不像 sha256: '$V'" >&2; exit 1; }

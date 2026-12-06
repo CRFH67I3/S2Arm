@@ -2,13 +2,13 @@
 # Prebuild the extraction tool host for the builder guest (glibc linux-arm64), same
 # source pin as build_payload.sh / prebuilt_vklib.sh:
 #
-#   bash packaging/prebuilt_host.sh
+#   bash android/builder/prebuilt_host.sh
 #
 # Output (staged, payload-ready; build_payload.sh copies it into
 # tool/s2a/Binaries/Prepare/host/):
 #   /tmp/s2a-vklib-prebuilt/host/
 #     s2arm-host     the extraction tool host (DM_OODLE_SERVE / DM_OODLE_JOB; glibc)
-#     .src_digest    sha256 over packaging/hostguest/*.c (the guest-side sources)
+#     .src_digest    sha256 over android/builder/hostguest/*.c (the guest-side sources)
 #
 # Why a guest-only prebuilt (not the Mac `make host` artifact): the Mac host is a
 # macOS binary (plat_apple.c, mach/vm_allocate, vaguard, Foundation) — the builder
@@ -18,7 +18,7 @@
 # it loads the on-device rewritten modules (android-ABI fixups) and serves the game's
 # own Oodle decoder exactly like the Mac tool mode (runtime/src/host_main.c tool path).
 #
-# Platform leg (packaging/hostguest/):
+# Platform leg (android/builder/hostguest/):
 #   plat_linux.c   plat.h contract on glibc: mmap window reserve, sigaction faults,
 #                  TSD slot-table offset probed at runtime (same technique as
 #                  ohos/native/tsd_ohos.c — glibc's struct pthread offset is not
@@ -50,11 +50,11 @@
 # real guest; they are exercised when build_payload.sh assembles and on the device.
 set -euo pipefail
 
-REF=${S2ARM_REF:-61b2c85df78c531f0dd92ae62286f5286cde93ec}   # = v0.7.1, same pin as build_payload.sh
-REPO=${S2ARM_REPO:-${HOME}/mygitworks/S2Arm}
+REF=${S2ARM_REF:-HEAD}   # 与 build_payload.sh 同一口径：本仓当前提交
+REPO=${S2ARM_REPO:-$(cd "$(dirname "$0")/../.." && pwd -P)}
 STAGE=${S2A_HOST_SRC:-/tmp/s2a-host-prebuilt-src}             # patched staging (throwaway)
 CLANGDIR=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}   # full LLVM dir (Apple clang has no linux target)
-SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/mygitworks/nx2android/tools/arm64-sysroot}
+SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
 OUT=${S2A_PREBUILT_VKLIB_OUT:-/tmp/s2a-vklib-prebuilt}
 HG=$(cd "$(dirname "$0")/hostguest" && pwd -P)
 MACRO=S2A_TOOL_HOST_LINUX

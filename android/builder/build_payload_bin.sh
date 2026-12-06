@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 复原载荷预编 guest 工具（build_payload.sh 的 PAYLOAD_BIN 输入），CI（ubuntu-latest）与本机都可跑：
 #
-#   bash packaging/build_payload_bin.sh
+#   bash android/builder/build_payload_bin.sh
 #
 # 产物（S2A_PAYLOAD_BIN_OUT，缺省 /tmp/s2a-payload-bin-ci）：
 #   s2a-rewrite            C 改写器：S2Arm runtime/rewriter（cmake，钉版 capstone 5.0.7 + lz4 4.4.5），linux-arm64 glibc，仅依赖 libc
@@ -23,21 +23,21 @@
 #     的 linux-arm64 publish 同机制，真机已验证）。AppHost 尺寸差 ~3%（apphost 包随 SDK 版本）。
 #
 # 环境变量：
-#   S2ARM_REPO            S2Arm checkout（nx_unpack publish 要全树，含 compat/packages 本地源；缺省 ~/mygitworks/S2Arm）
-#   S2ARM_REF             载荷钉 ref（缺省读本仓 packaging/build_payload.sh 的钉版，单一事实来源）
+#   S2ARM_REPO            S2Arm checkout（nx_unpack publish 要全树，含 compat/packages 本地源；缺省本仓）
+#   S2ARM_REF             载荷钉 ref（缺省读本仓 android/builder/build_payload.sh 的钉版，单一事实来源）
 #   S2A_PAYLOAD_BIN_OUT   产物目录（缺省 /tmp/s2a-payload-bin-ci）
 #   S2A_DOTNET            dotnet 可执行（nx_unpack publish 用；宿主架构不限，缺省 PATH 上找）
 #   S2A_REWRITE_CC        s2a-rewrite 交叉编译器（缺省自动：有 aarch64-linux-gnu-gcc 用它（CI 口径），
-#                         否则 macOS 走 brew llvm clang + nx2android arm64-sysroot（S2A_DSX_SYSROOT / S2A_DSX_CLANG 可覆盖）
+#                         否则 macOS 走 brew llvm clang + arm64 sysroot（Debian 13 glibc）（S2A_DSX_SYSROOT / S2A_DSX_CLANG 可覆盖）
 #   S2A_DEB_CACHE         deb 缓存目录（缺省 <out>.deb-cache，sha256 命中就不再下载）
 set -euo pipefail
-cd -- "$(dirname -- "$0")/.."
+cd -- "$(dirname -- "$0")/../.."
 ROOT=$PWD
 
 OUT=${S2A_PAYLOAD_BIN_OUT:-/tmp/s2a-payload-bin-ci}
-S2ARM_REPO=${S2ARM_REPO:-${HOME}/mygitworks/S2Arm}
+S2ARM_REPO=${S2ARM_REPO:-$ROOT}
 # 载荷钉版单一来源：build_payload.sh 的 S2ARM_REF 行（本脚本不重复写死一份）
-S2ARM_REF=${S2ARM_REF:-$(sed -n 's/^S2ARM_REF=\${S2ARM_REF:-\([0-9a-f]\{40\}\)}.*/\1/p' "$ROOT/packaging/build_payload.sh" | head -1)}
+S2ARM_REF=${S2ARM_REF:-HEAD}   # 与 build_payload.sh 同一口径：本仓当前提交
 [[ $S2ARM_REF =~ ^[0-9a-f]{40}$ ]] || { echo "S2ARM_REF 没解析出来：$S2ARM_REF" >&2; exit 1; }
 DEBCACHE=${S2A_DEB_CACHE:-$OUT.deb-cache}
 
@@ -161,10 +161,10 @@ set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_C_COMPILER $CC_BIN)
 EOF
 elif [[ -x ${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}/clang ]]; then
-    # macOS 本机口径：brew llvm clang + nx2android arm64-sysroot（Debian 13 glibc/gcc-14），与
-    # packaging/prebuilt_vklib.sh 编 libdsx.so / libshmredirect.so 同一套参数
+    # macOS 本机口径：brew llvm clang + arm64 sysroot（Debian 13 glibc）（Debian 13 glibc/gcc-14），与
+    # android/builder/prebuilt_vklib.sh 编 libdsx.so / libshmredirect.so 同一套参数
     CLANGBIN=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}
-    SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/mygitworks/nx2android/tools/arm64-sysroot}
+    SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
     [[ -d $SYSROOT/usr/include/c++/14 && -e $SYSROOT/usr/lib/gcc/aarch64-linux-gnu/14/crtbeginS.o ]] \
         || { echo "sysroot 缺 Debian C++ 头 / GCC-14 安装：${SYSROOT}（S2A_DSX_SYSROOT 可覆盖）" >&2; exit 1; }
     echo "   交叉编译器：$CLANGBIN/clang + sysroot $SYSROOT"
@@ -181,7 +181,7 @@ set(CMAKE_SHARED_LINKER_FLAGS_INIT "$TFLAGS -fuse-ld=lld -L$SYSROOT/usr/lib/aarc
 EOF
     export PATH="$CLANGBIN:$PATH"   # 链接阶段 clang 按名字找 lld
 else
-    echo "找不到交叉编译器：装 gcc-aarch64-linux-gnu（CI），或 brew install llvm + nx2android arm64-sysroot（S2A_REWRITE_CC 可显式指定）" >&2
+    echo "找不到交叉编译器：装 gcc-aarch64-linux-gnu（CI），或 brew install llvm + arm64 sysroot（Debian 13 glibc）（S2A_REWRITE_CC 可显式指定）" >&2
     exit 1
 fi
 cmake -S "$SRC/runtime/rewriter" -B "$work/rewrite-build" \
