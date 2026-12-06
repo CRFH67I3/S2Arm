@@ -10,6 +10,7 @@
 #   S2A_ENGINE   通用 App 的直连编译器身份目录（engine_template.py 产出的 identity.json；只取它）
 #   S2A_FONTS    the shared fonts dir (*.bfttf)
 #   PAYLOAD_BIN  prebuilt guest binaries: s2a-rewrite, nx_unpack/ (publish dir), zstd, xxd
+#   S2A_PREBUILT_PREPARE  Tzdata/ + romfs/（android/builder/prebuilt_tools.sh 的产物，缺省 /tmp/s2a-prebuilt）
 #
 # The payload layout (unpacked into the app's files dir by Env.rebuild):
 #   rootfs/                 the nixport payload (patched glibc, Python 3.13, coreutils; 桌面/GPU/编解码/FEX 已裁)
@@ -63,6 +64,8 @@ PREBUILT_EXECLD=${S2A_PREBUILT_EXECLD:-/tmp/s2a-vklib-prebuilt/execld}
 # 补丁）跳过 make；LZ5 / GLSLC 款（S2A_CS=1）载荷编不出也起不了，由补丁退 3、抽取段按
 # 直连缺口打黄（运行时现编兜底）。
 PREBUILT_HOST=${S2A_PREBUILT_HOST:-/tmp/s2a-vklib-prebuilt/host}
+# 时区数据与 romfs 索引器的预编件（android/builder/prebuilt_tools.sh 的产物：Tzdata/、romfs/）
+PREBUILT_PREPARE=${S2A_PREBUILT_PREPARE:-/tmp/s2a-prebuilt}
 # 产物：环境包 payload.pkg + payload-stamp（sha256）+ manifest.json，作为发版附件；不进 APK
 ASSETS=${S2A_BUILDER_OUT:-$ROOT/build/android-builder}
 
@@ -79,7 +82,8 @@ for f in "$BUILDER_CACHE/payload-arm64.tar.gz" "$BUILDER_CACHE/dotnet-sdk-10.0.4
          "$PREBUILT_VKLIB/.src_digest" "$PREBUILT_VKLIB/.vkfpv" "$PREBUILT_VKLIB/libdsx.so" \
          "$PREBUILT_SHM/libshmredirect.so" "$PREBUILT_SHM/.src_digest" \
          "$PREBUILT_EXECLD/libs2a_execld.so" "$PREBUILT_EXECLD/.src_digest" \
-         "$PREBUILT_HOST/s2arm-host" "$PREBUILT_HOST/.src_digest"; do
+         "$PREBUILT_HOST/s2arm-host" "$PREBUILT_HOST/.src_digest" \
+         "$PREBUILT_PREPARE/Tzdata/output/binaryList.txt" "$PREBUILT_PREPARE/romfs/romfs_index"; do
     [[ -e $f ]] || { echo "missing input: $f" >&2; exit 1; }
 done
 
@@ -575,7 +579,7 @@ cp android/builder/payload-tools/patch_interp.py android/builder/payload-tools/f
 #   engine.json              engine_snap() reads the git-object keys from it (no .git in the payload)
 mkdir -p "$work/tool/s2a/Binaries/Prepare"
 rm -rf "$work/tool/s2a/Binaries/Prepare/Tzdata" "$work/tool/s2a/Binaries/Prepare/romfs"
-cp -R /tmp/s2a-prebuilt/Tzdata /tmp/s2a-prebuilt/romfs "$work/tool/s2a/Binaries/Prepare/"
+cp -R "$PREBUILT_PREPARE/Tzdata" "$PREBUILT_PREPARE/romfs" "$work/tool/s2a/Binaries/Prepare/"
 # the rewriter's .source sidecar must equal source_digest() over the STAGED runtime/rewriter sources
 # (rewriter.py bundled() refuses a stale binary). The digest is computed by the staged rewriter.py
 # itself — the single source of truth for the algorithm — then proven by bundled() actually hitting;
