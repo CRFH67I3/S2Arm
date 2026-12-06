@@ -519,6 +519,39 @@ static void test_eager_land(void) {
     g_eager_off = 0;
 }
 
+static void test_eager_land_no_stale_cooldown(void) {
+    // ⑫ 静止贴图不再空查也不白烧 30 帧冷却：第 2001 帧首次落回 0x5A；隔 30 帧未再写（2031 帧）不应重复调 gpu_land；
+    //   紧接着第 2032 帧重新清成 0xA5，第 2033 帧起头应立即落回全部 16384 个 0xA5（改前 2031 帧空查重启 30 帧冷却，2033 帧拿不到 0xA5）
+    const int W = 64, H = 64;
+    const size_t off = 12 << 20;
+    g_eager_off = 0;
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+    API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&b, W, H);
+    API(nvnTextureBuilderSetLevels)(&b, 1);
+    API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8);
+    API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)off);
+    size_t sz = API(nvnTextureBuilderGetStorageSize)(&b); REQUIRE(sz == 16384);
+    memset(memory + off, 0, sz);
+    NVNtexture ta = {0}; REQUIRE(API(nvnTextureInitialize)(&ta, &b));
+    NVNcopyRegion whole = {0, 0, 0, W, H, 1};
+    const float c5a[4] = {90 / 255.0f, 90 / 255.0f, 90 / 255.0f, 90 / 255.0f};
+    const float ca5[4] = {165 / 255.0f, 165 / 255.0f, 165 / 255.0f, 165 / 255.0f};
+    nvn_be_set_frame(2000); begin_cmd(); API(nvnCommandBufferClearTexture)(&commands, &ta, NULL, &whole, c5a, 15); submit_cmd();
+    nvn_be_set_frame(2001); begin_cmd(); submit_cmd();
+    size_t n5a = 0; for (size_t i = 0; i < sz; i++) n5a += memory[off + i] == 0x5A;
+    uint64_t tex_before = g_eager_tex;
+    nvn_be_set_frame(2031); begin_cmd(); submit_cmd();
+    uint64_t tex_after = g_eager_tex;
+    nvn_be_set_frame(2032); begin_cmd(); API(nvnCommandBufferClearTexture)(&commands, &ta, NULL, &whole, ca5, 15); submit_cmd();
+    nvn_be_set_frame(2033); begin_cmd(); submit_cmd();
+    size_t na5 = 0; for (size_t i = 0; i < sz; i++) na5 += memory[off + i] == 0xA5;
+    CHECK(n5a == sz && tex_after == tex_before && na5 == sz,
+          "⑫ 静止不重查、不误锁冷却：首落 0x5A=%zu/%zu、隔30帧无新写查次增量=%llu（期望 0）、再写后下帧即落 0xA5=%zu/%zu",
+          n5a, sz, (unsigned long long)(tex_after - tex_before), na5, sz);
+    API(nvnTextureFinalize)(&ta);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -546,6 +579,7 @@ int main(void) { @autoreleasepool {
     test_tbuf_atomic_and_ghost_view_reuse();
     test_overlap_gpu_content();
     test_eager_land();
+    test_eager_land_no_stale_cooldown();
 
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory);
