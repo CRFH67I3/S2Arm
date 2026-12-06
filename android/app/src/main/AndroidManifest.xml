@@ -10,6 +10,7 @@
     <!-- 在手机上出包（Beta，PackService）：出包十几到几十分钟，前台服务（dataSync 类）+ 部分唤醒锁让它在后台跑完；都是普通权限，安装即授予 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 原地使用游戏文件（游戏库「原地使用游戏文件夹…」、deploy_game.py 的原地模式）：直接读共享存储上的资源目录，
          不再拷一份进私有目录。要「所有文件访问」（安卓 11+，minSdk 34 恒走这条）。 -->

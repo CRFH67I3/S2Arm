@@ -20,7 +20,7 @@ import java.io.File;
  * TwoFileImport 接手装库并转到这款。出包本身在 {@link PackService}（前台服务），离开本页照常跑，回来接着看。
  */
 public final class PackActivity extends Activity {
-    private static final int SAVE_DIAGNOSTICS = 41;
+    private static final int SAVE_DIAGNOSTICS = 41, ASK_NOTIFICATIONS = 42;
     private TextView stepText, lineText, resultText;
     private ProgressBar bar;
     private Button start, cancel, export, back;
@@ -52,7 +52,12 @@ public final class PackActivity extends Activity {
         col.addView(how);
         start = new Button(this);
         start.setText(R.string.odpack_start);
-        start.setOnClickListener(v -> PackService.start(this));
+        start.setOnClickListener(v -> {
+            // 通知栏看进度要运行时授权：问一次，答不答都照常开始（出包页本身就显示进度）
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
+            PackService.start(this);
+        });
         col.addView(start);
         stepText = new TextView(this);
         stepText.setTextColor(0xFFFFFFFF);
