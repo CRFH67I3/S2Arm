@@ -331,7 +331,7 @@ def guide_html(ipa=None, st=None, lang='zh-Hans'):
         rows.append(f'<section><h2>{i}. {esc(s["title"][lang])}</h2><ol>{items}</ol>{note}</section>')
     errs = ''.join(f'<tr><td><code>{esc(e["match"])}</code></td><td>{esc(e["means"][lang])}</td><td>{esc(recovery(e["code"], packaged=True))}</td></tr>' for e in g['errors'])
     ipa_line = f'<p>本次出好的包：<code>{esc(os.path.abspath(ipa))}</code>（已在资源管理器里选中）</p>' if ipa else ''  # 非玩家句
-    return f'''<!doctype html><html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">  # 非玩家句
+    return f'''<!doctype html><html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(g["title"][lang])}</title>
 <style>:root{{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--card:#f5f5f7;--acc:#0a66d6;--warn:#b25000}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#111;--fg:#f2f2f2;--mut:#a1a1a6;--card:#1c1c1e;--acc:#4ea1ff;--warn:#ffb15c}}}}
@@ -342,7 +342,7 @@ a{{color:var(--acc)}} code{{word-break:break-all}} table{{border-collapse:collap
 <h1>{esc(g["title"][lang])}</h1>
 <p class="st">{esc(head)} 官方下载：<a href="{RELEASE_PAGE}">{RELEASE_PAGE}</a></p>{ipa_line}
 {''.join(rows)}
-<section><h2>{esc(g["errors_title"][lang])}</h2><table>{errs}</table></section></html>'''
+<section><h2>{esc(g["errors_title"][lang])}</h2><table>{errs}</table></section></html>'''  # 非玩家句
 
 
 def main(a):
