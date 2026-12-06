@@ -296,6 +296,12 @@ static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(
     struct job waiter;pthread_t wait=start(&waiter,2);usleep(10000);check(!s2a_android_guest_writers_begin(),"condition wait safe");atomic_store(&waiter.release,1);glock();pthread_cond_signal(&waiter.thread->cv);pthread_mutex_unlock(&G);usleep(5000);check(atomic_load(&waiter.phase)==1,"woken waiter cannot escape");s2a_android_guest_writers_end();until(&waiter.phase,3);stop(&waiter,wait);
     // 宿主侧长工作（图形回放一次提交）不回客体也能被停世界越过：安全点停驻 → 事务期间不前进 → 结束后继续
     struct job hostloop;pthread_t host=start(&hostloop,6);usleep(2000);check(!s2a_android_guest_writers_begin(),"host safepoint quiesces");before=atomic_load(&hostloop.count);usleep(5000);check(before==atomic_load(&hostloop.count),"host loop parked in epoch");s2a_android_guest_writers_end();usleep(5000);check(atomic_load(&hostloop.count)>before,"host loop resumes after epoch");atomic_store(&hostloop.release,1);until(&hostloop.phase,3);stop(&hostloop,host);
+    // 只串行事务（0x02 / 0x2C 空页增页 / 0x2D 无引用解除）发起方不等任何线程确认：宿主安全点直接过、不白等这笔事务；
+    //   升级成全体停稳（writers_quiesce）后照常停驻，点名在预算内等齐，事务结束后继续。
+    {struct job sl;pthread_t slt=start(&sl,6);usleep(2000);check(!s2a_android_guest_writers_begin_serial(),"serial-only epoch begins");usleep(5000);before=atomic_load(&sl.count);usleep(5000);check(atomic_load(&sl.count)>before,"host loop keeps running in serial-only epoch");   // 先等 5 ms 再取基准：发布时恰好刚过安全点的那一圈还会再加一次计数，不能算「没停」
+     begin=plat_now_ns();int up=s2a_android_guest_writers_quiesce();check(!up,"serial-only epoch upgrades to full quiesce");check(plat_now_ns()-begin<500000000ull,"upgrade census completes within 0.5 s");
+     if(!up){before=atomic_load(&sl.count);usleep(5000);check(before==atomic_load(&sl.count),"host loop parked after upgrade");s2a_android_guest_writers_end();usleep(5000);check(atomic_load(&sl.count)>before,"host loop resumes after upgraded epoch");}
+     atomic_store(&sl.release,1);until(&sl.phase,3);stop(&sl,slt);}
     // 持锁者停在安全点、另一客体线程等同一把宿主锁：等锁者登记安全等待 → 停世界完成、放锁后照常拿到；直接阻塞在锁上 → 停世界按预算超时（#2495 现场形状）
     {atomic_store(&g_tm_got,0);struct job holder,lw;pthread_t ht=start(&holder,9);WAITC(atomic_load(&g_tm_held),"lock holder holds");
      pthread_t lt=start(&lw,10);usleep(5000);check(!atomic_load(&g_tm_got),"lock waiter blocked");
