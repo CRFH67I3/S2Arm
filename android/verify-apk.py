@@ -61,9 +61,11 @@ def verify(path):
         # (openssl/build.sh) are optional. The capprobe
         # helper (an executable packaged as lib*.so through a jniLibs source directory —
         # AGP only packages shared libraries) is required: without it the device probe
-        # cannot spawn and every fingerprint silently reports unsupported.
+        # cannot spawn and every fingerprint silently reports unsupported. The on-device packer's
+        # bionic trampoline (libs2a_gldboot.so, same jniLibs route; the gldbootJniLibs task fails the
+        # build when it is not produced) is declared here.
         if {'lib/arm64-v8a/libs2arm_android.so', 'lib/arm64-v8a/libs2a_capprobe.so'} - names or names - {
-                'lib/arm64-v8a/' + n for n in ('libs2arm_android.so', 'libs2a_capprobe.so',
+                'lib/arm64-v8a/' + n for n in ('libs2arm_android.so', 'libs2a_capprobe.so', 'libs2a_gldboot.so',
                                                'libs2a_cs_probe.so', 'libs2a_cs.so',
                                                'libssl.so', 'libcrypto.so',
                                                # 外挂 Vulkan 驱动：libadrenotools 与两个 hook 库（只在选择驱动时加载）

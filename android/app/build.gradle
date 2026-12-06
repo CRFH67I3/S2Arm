@@ -57,6 +57,29 @@ abstract class CapProbeJniLibsTask extends DefaultTask {
     }
 }
 
+// 设备端出包的 bionic 跳板（android/builder/execld/s2a_gldboot.c）：与 capprobe 助手同一路线按 lib*.so 进 jniLibs，
+// STORED+16 KB 对齐留在包内；pack/GlibcProcess 以 "/system/bin/linker64 <sourceDir>!/lib/arm64-v8a/libs2a_gldboot.so
+// <files 里的 glibc ld.so> …" 起 glibc 进程（files/ 里的文件不能 execve，只能被装载器映射）。
+abstract class GldBootJniLibsTask extends DefaultTask {
+    @Inject abstract ExecOperations getExecOps()
+    @InputFile abstract RegularFileProperty getPackageScript()
+    @InputFile abstract RegularFileProperty getBootSource()
+    @InputFile abstract RegularFileProperty getNdkToolchain()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction void generate() {
+        execOps.exec {
+            executable 'bash'
+            args packageScript.get().asFile.absolutePath
+            environment 'OUT', outputDirectory.get().asFile.absolutePath
+            workingDir packageScript.get().asFile.parentFile
+        }
+        File boot = new File(outputDirectory.get().asFile, 'arm64-v8a/libs2a_gldboot.so')
+        if (!boot.isFile() || boot.length() == 0)
+            throw new GradleException("gldboot packaging produced no libs2a_gldboot.so under ${outputDirectory.get().asFile}")
+    }
+}
+
 // 第三方许可文本只在打包时进 APK：仓库里只留 third_party 下的原件（assets/ 是资源目录，
 // 公开仓扫描不读其正文）。输出目录交给 AGP 作为 assets 生成源接线，打包与 lint 都会自动依赖它。
 abstract class ThirdPartyLicenseAssetsTask extends DefaultTask {
@@ -244,10 +267,17 @@ android {
         ndkToolchain.set(layout.file(provider { file("${rootDir}/tools/ndk_toolchain.sh") }))
         outputDirectory.set(layout.buildDirectory.dir('generated/capprobe-jnilibs'))
     }
+    def gldbootJniTask = tasks.register('gldbootJniLibs', GldBootJniLibsTask) {
+        packageScript.set(layout.file(provider { file("${rootDir}/builder/execld/package.sh") }))
+        bootSource.set(layout.file(provider { file("${rootDir}/builder/execld/s2a_gldboot.c") }))
+        ndkToolchain.set(layout.file(provider { file("${rootDir}/tools/ndk_toolchain.sh") }))
+        outputDirectory.set(layout.buildDirectory.dir('generated/gldboot-jnilibs'))
+    }
     androidComponents {
         onVariants(selector().all()) { variant ->
             variant.sources.assets.addGeneratedSourceDirectory(capprobeAssetTask) { task -> task.outputDirectory }
             variant.sources.jniLibs.addGeneratedSourceDirectory(capprobeJniTask) { task -> task.outputDirectory }
+            variant.sources.jniLibs.addGeneratedSourceDirectory(gldbootJniTask) { task -> task.outputDirectory }
             variant.sources.assets.addGeneratedSourceDirectory(thirdPartyLicenseAssets) { task -> task.outputDirectory }
         }
     }

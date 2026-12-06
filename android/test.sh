@@ -191,6 +191,16 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/tests/CapProbeStoreTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeVerdictTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeStoreTest
+# 设备端出包的 glibc 执行层（宿主 JDK，无设备）：PackEnv 路径 / 变量 / 缺文件报全；GlibcProcess 的跳板 argv、继承 LD_* 清理、
+#   假 linker 脚本真起进程（逐行回调、退出码），假 /proc 认顶层并按「先停整棵树再全杀」取消。AndroidSignals 用 android.system，不在这里编
+s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/pack/PackEnv.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/pack/ProcTree.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/pack/GlibcProcess.java" \
+    "$android_dir/tests/pack/PackEnvTest.java" \
+    "$android_dir/tests/pack/GlibcProcessTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackEnvTest
+s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.GlibcProcessTest
 # #1456 capprobe 进程模型（宿主，无设备）：父进程另一线程持锁跑探测，posix_spawn
 # 经系统 linker 起的助手仍在限时内出合同行；同场景下 fork 出的子进程拿不到锁
 # 必卡死（负对照，对应门检反馈）。fake linker 断言 exec 目标=linker、argv[1]
