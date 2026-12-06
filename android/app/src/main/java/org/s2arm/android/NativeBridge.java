@@ -248,6 +248,13 @@ final class NativeBridge {
     /** 直连安全网：onTrimMemory/onLowMemory 前台内存告警，记一次失败证据（未武装时空转）。 */
     static native void memoryWarning();
     static native long guestBackingBytes();
+    /**
+     * 后台着色器预热进度（native/nvn/nvn_warm.c s2a_warm_progress，与 iOS 同口径）。任意线程，O(1)。
+     * 返回 long[7]：[0] phase（0 无清单 / 1 首帧在等 / 2 后台继续 / 3 全部完成）、[1] why（转后台原因）、[2] total 清单行数、
+     * [3] done 已完成行数、[4] rate×1000（最近 2 秒每秒完成行数的千分之一，只在 phase 1/2 时有值）、[5] elapsed 毫秒、
+     * [6] pending_first 首遇在编（已排队 + 正在建的首遇管线条数）。剩余秒数 = (total − done) × 1000 / rate（rate 为 0 时不给数字）。
+     */
+    static native long[] warmProgress();
     /** #48 P8：热状态（PowerManager.THERMAL_STATUS_*，读不到 -1）与省电模式，进共用 dm_thermal_now / dm_low_power_now。 */
     static native void setPowerState(int thermalStatus, boolean powerSave);
     /** 直连安全网：宿主版本号（BuildConfig.VERSION_NAME），起局前传一次，dguard 用它区分「另一个包」。 */
