@@ -3057,7 +3057,9 @@ def space_parts(c, gid):
     """{部件 id: [路径…]}，外加不给删的 saves / logs。路径都在游戏库或私有目录之内；不存在的不列"""
     out = layout.ios_work(c, gid, create=False)
     shared = {c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"}   # 各款共用的编库缓存：不归任何一款
-    layout.ios_kit(c, gid)   # 旧库程序件还在 image/ios/kit 的，先搬进专用文件夹（不随 iPhone 包一起删）
+    import programs
+    programs.adopt(c, gid)   # 旧库程序件还在 image/ios/kit 的，先搬进专用文件夹（不随 iPhone 包一起删）。只搬、不现建：原先调 layout.ios_kit，
+    #   程序缓存被清过的款会按配方现编改写器，统计空间这一步跟着失败（D-FZJN：Windows 0.7.2「空间」页三款全部失败、整页出不来）
     ipa = [layout.ios_pack(c, gid)]   # 只删资源包：程序件在专用文件夹（layout.program_store），删了 iPhone 包也照样能更新 S2Arm、带上这款
     gdir = layout.find_game(c, gid)
     parts = {

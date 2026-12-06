@@ -20,7 +20,10 @@ public static class LibraryJobClient
         {
             ["schema"] = 1, ["jobId"] = jobId, ["operation"] = operation,
             ["privateRoot"] = privateRoot, ["library"] = Path.GetFullPath(library),
-            ["engineDir"] = Path.GetFullPath(paths.Engine), ["libraryId"] = libraryId
+            ["engineDir"] = Path.GetFullPath(paths.Engine), ["libraryId"] = libraryId,
+            // 随包资源（启动器目录）：所有作业一律带，同 PackJobClient / Mac JobClient。作业环境（pack/jobs/core.py env）按它找随包 Runtime，
+            //   配上预编改写器等（S2A_PREBUILT_TOOLS）；原先只有 patchMatch 带，空间统计等要用改写器的作业在 Windows 上找不到它（D-FZJN）
+            ["resources"] = Path.GetFullPath(AppContext.BaseDirectory)
         };
         if (selectedPaths is not null) payload["paths"] = selectedPaths;
         // diagnosticsUpload（pack/jobs/diag_upload.py）：gameId / operations / summary / extra 原样进请求
@@ -48,7 +51,7 @@ public static class LibraryJobClient
         if (operation == "patchMatch")
         {
             if (string.IsNullOrEmpty(gameId)) throw new ArgumentException("patchMatch needs a game.");
-            payload["gameId"] = gameId; payload["resources"] = Path.GetFullPath(AppContext.BaseDirectory);
+            payload["gameId"] = gameId;
         }
         if (operation is "keys" or "diagnostics")
         {

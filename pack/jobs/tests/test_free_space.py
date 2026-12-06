@@ -280,6 +280,17 @@ class FreeSpace(JobCase):
     def assert_mib(self, got, mib):
         self.assertGreaterEqual(got, mib * MIB); self.assertLess(got, mib * MIB + SLACK)
 
+    def test_survey_never_rebuilds_program_kit(self):
+        # D-FZJN：程序缓存被清过、只剩常驻配方的款，统计空间只搬旧件、不按配方现建（Windows 上现建要的改写器没配上，整页统计失败）。期望手写：现建一次都不调、统计照常出这款
+        import programs
+        store = layout.program_store(self.c, GID, create=True)
+        (store / programs.RECIPE).write_bytes(b"recipe")
+        self.assertFalse((programs.cache(self.c, GID) / "kit" / "main.npdm").is_file())
+        with patch.object(programs, "rebuild", side_effect=Failure("改写器跑不起来")) as rebuild:
+            out = library.space_survey(self.context("spaceSurvey", gameId=GID))
+        rebuild.assert_not_called()
+        self.assertEqual([g["gameId"] for g in out["games"]], [GID])
+
     def test_survey_lists_each_part(self):
         out = library.space_survey(self.context("spaceSurvey", gameId=GID))
         self.assertEqual(len(out["games"]), 1)
