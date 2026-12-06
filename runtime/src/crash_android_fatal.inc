@@ -342,33 +342,11 @@ void s2a_fatal_note(const char *text) {
     if (n >= S2A_FATAL_NOTE_LEN) n = S2A_FATAL_NOTE_LEN - 1;
     memcpy(t, text, n); t[n] = 0;
 }
-// 最近绑定的管线环（Mali 甲族：GPU 取指令页错后驱动在自己的线程里处理错误时崩，致命行不在建管线线程上，doing= 带不出管线）：
-//   命令录制线程每次真换管线记一笔（图形 vs / fs 程序键；计算 cs 程序键），全局 16 格；任何线程的致命行尾都带 recent=最近 8 条（新在前）。
-//   写端只做原子与定长存储；信号处理里只读，按序号核对整格写完才打（写到一半的格跳过）
-#define S2A_FATAL_PIPE_RING 16
-#define S2A_FATAL_PIPE_SHOW 8
-static struct { _Atomic uint64_t seq; uint64_t a, b; uint8_t compute; } g_fatal_pipe[S2A_FATAL_PIPE_RING];
-static _Atomic uint64_t g_fatal_pipe_n;
-void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) {
-    const uint64_t n = atomic_fetch_add_explicit(&g_fatal_pipe_n, 1, memory_order_relaxed) + 1;
-    const unsigned i = (unsigned)(n % S2A_FATAL_PIPE_RING);
-    atomic_store_explicit(&g_fatal_pipe[i].seq, 0, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
-    g_fatal_pipe[i].a = a; g_fatal_pipe[i].b = b; g_fatal_pipe[i].compute = (uint8_t)(compute != 0);
-    atomic_store_explicit(&g_fatal_pipe[i].seq, n, memory_order_release);
-}
+// 最近绑定的管线环：环本体与格式化在 fatal_pipe_ring.inc（安卓 / 鸿蒙 / 苹果共用一份），这里只把它接到致命行尾
+#include "fatal_pipe_ring.inc"
 static void s2a_fatal_pipe_write(s2a_w_t *w) {
-    const uint64_t n = atomic_load_explicit(&g_fatal_pipe_n, memory_order_acquire);
-    int shown = 0;
-    for (uint64_t k = 0; k < S2A_FATAL_PIPE_SHOW && k < n; ++k) {
-        const uint64_t s = n - k; const unsigned i = (unsigned)(s % S2A_FATAL_PIPE_RING);
-        if (atomic_load_explicit(&g_fatal_pipe[i].seq, memory_order_acquire) != s) continue;
-        const uint64_t a = g_fatal_pipe[i].a, b = g_fatal_pipe[i].b; const int c = g_fatal_pipe[i].compute;
-        if (atomic_load_explicit(&g_fatal_pipe[i].seq, memory_order_acquire) != s) continue;   // 读的时候被覆盖：跳过
-        s2a_w_raw(w, shown++ ? "," : " recent=");
-        if (c) { s2a_w_raw(w, "cs"); s2a_w_hex(w, a); }
-        else { s2a_w_hex(w, a); s2a_w_ch(w, ':'); s2a_w_hex(w, b); }
-    }
+    char r[S2A_FATAL_PIPE_TEXT];
+    s2a_w_mem(w, r, s2a_fatal_pipe_recent(r, sizeof r));
 }
 static const char *s2a_fatal_note_mine(void) {
     const uintptr_t me = s2a_fatal_note_self();

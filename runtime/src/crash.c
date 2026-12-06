@@ -145,6 +145,7 @@ void s2a_thread_dump(void);
 #include "../../graphics/track/s2a_track.h"
 // 切栈桩拷栈参数读到不可读页（xstack.c / entry.S xs_argcopy_ld，D-PNN6）：弱引用——只链 crash.c 的单测没有 xstack.c
 extern int sw_xstack_argcopy_cut(uint64_t *pc) __attribute__((weak));
+#include "fatal_pipe_ring.inc"   // 最近绑定的管线环（三端共用一份）：苹果接在崩溃原始现场第一行尾，安卓 / 鸿蒙接在致命行尾（crash_android_fatal.inc）
 #if (defined(__ANDROID__) || defined(__OHOS__))
 // The existing dispatcher remains the only owner. Managed/ART handlers may
 // subsequently chain to it, so readiness is proved by fault_probe after managed
@@ -331,7 +332,10 @@ static void crash_raw(int sig, siginfo_t *si, ucontext_t *uc, int other) {
     raw_line l = {.n = 0};
     raw_put(&l, other ? "[s2a] 【红】崩溃原始现场（另一条线程同时崩：只记这一段，等先崩的线程写完）" : "[s2a] 【红】崩溃原始现场");
     raw_hex(&l, " 信号", (uint64_t)sig); raw_hex(&l, " 地址", (uint64_t)(uintptr_t)si->si_addr);
-    raw_hex(&l, " pc", uc->uc_mcontext->__ss.__pc); raw_hex(&l, " lr", uc->uc_mcontext->__ss.__lr); raw_hex(&l, " sp", uc->uc_mcontext->__ss.__sp); raw_hex(&l, " fp", uc->uc_mcontext->__ss.__fp); raw_end(&l);
+    raw_hex(&l, " pc", uc->uc_mcontext->__ss.__pc); raw_hex(&l, " lr", uc->uc_mcontext->__ss.__lr); raw_hex(&l, " sp", uc->uc_mcontext->__ss.__sp); raw_hex(&l, " fp", uc->uc_mcontext->__ss.__fp);
+    // 最近绑定的管线（fatal_pipe_ring.inc）：崩在 Metal 驱动 / 编译等别的线程上时，行里仍有最近换过的游戏管线（新在前）；只先崩的那条打，另一条同环不重复
+    if (!other) { char r[S2A_FATAL_PIPE_TEXT]; if (s2a_fatal_pipe_recent(r, sizeof r)) raw_put(&l, r); }
+    raw_end(&l);
     for (int i = 0; i < 29; i += 4) { raw_put(&l, "[s2a]   x"); for (int j = i; j < i + 4 && j < 29; j++) raw_hex(&l, "", uc->uc_mcontext->__ss.__x[j]); raw_end(&l); }
     uint64_t lr[32]; int k = s2a_frames(uc->uc_mcontext->__ss.__fp, lr, 32);
     raw_put(&l, "[s2a]   帧链"); for (int i = 0; i < k; i++) raw_hex(&l, "", lr[i]); raw_end(&l);

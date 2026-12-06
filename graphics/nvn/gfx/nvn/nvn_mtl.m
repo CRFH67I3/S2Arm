@@ -4354,6 +4354,7 @@ int s2a_snap_saving(void) __attribute__((weak));   // runtime/src/snapshot.c：�
 // 弱链接[nvntest]：s2a_snap_arena_get（runtime/src/vawin.c 提供，nvn_snap.inc 用；同上）
 // 弱链接[nvntest]：s2a_snap_arena_set（同上）
 // 弱链接[nvntest]：s2a_snap_progress（runtime/src/snapshot.c 存档看门狗，nvn_snap.inc 用；同上）
+// 弱链接[nvntest]：s2a_fatal_pipe_note（runtime/src/fatal_pipe_ring.inc 经 crash.c 提供，最近绑定管线环 ring_note 用；同上）
 // 弱链接[nvntest]：s2a_snap_conv_fread（runtime/src/snapshot.c 提供，nvn_snap.inc 经 snapfmt.h snap_fread 用：快照布局变了按字段转；同上）
 static int snap_on(void) { if (g_snap_on < 0) g_snap_on = s2a_snap_saving ? s2a_snap_saving() : 0; return g_snap_on; }
 void nvn_be_tex_init(const tex_t *t) { if (!t->serial) return; atomic_fetch_add(&g_tex_init_n, 1); pthread_mutex_lock(&g_smu); nvn_hm_put(&g_tex_live, &t->serial, (void *)1);
@@ -9416,12 +9417,22 @@ static void qf_put(__unsafe_unretained NvShader *sa, __unsafe_unretained NvShade
         uint32_t e = g_qf_slot[i]; if (g_qf_ptr[e][0] == a && g_qf_ptr[e][1] == pb) return;
     }
 }
+// Recent-bindings ring for crash lines (runtime/src/fatal_pipe_ring.inc, shared with Android / HarmonyOS): a crash on another thread (Metal driver / compiler) still names the
+//   last programs the submit thread switched to. Its own "last" survives commits (g_qf_last is reset at every commit), so a commit boundary does not repeat an entry.
+//   Weak: unit tests that link this file without the runtime have no ring
+extern void s2a_fatal_pipe_note(uint64_t a, uint64_t b, int compute) __attribute__((weak));
+static const void *g_ring_last;
+static inline void ring_note(const void *id, NvShader *a, NvShader *b, int compute) {
+    if (id == g_ring_last || !s2a_fatal_pipe_note) return;
+    g_ring_last = id; s2a_fatal_pipe_note(qf_hex(a), qf_hex(b), compute);
+}
 static inline void qf_note(NvProg *pr) {   // draw(): the draw's program
+    ring_note((__bridge const void *)pr, pr->sh[0], pr->sh[1], 0);
     if ((__bridge const void *)pr == g_qf_last) return;
     g_qf_last = (__bridge const void *)pr; qf_put(pr->sh[0], pr->sh[1], 0);
     for (int st = 2; st < 5; st++) if (pr->sh[st]) qf_put(pr->sh[st], NULL, (uint8_t)st);
 }
-static inline void qf_note_cs(NvShader *cs) { if ((__bridge const void *)cs == g_qf_last) return; g_qf_last = (__bridge const void *)cs; qf_put(cs, NULL, 5); }
+static inline void qf_note_cs(NvShader *cs) { ring_note((__bridge const void *)cs, cs, NULL, 1); if ((__bridge const void *)cs == g_qf_last) return; g_qf_last = (__bridge const void *)cs; qf_put(cs, NULL, 5); }
 static qf_set *qf_take(void) {   // at commit: this commit's set (NULL = none); the next commit starts empty
     qf_set *q = g_qf_n ? malloc(sizeof *q + g_qf_n * sizeof q->e[0]) : NULL;
     if (q) { q->n = g_qf_n; memcpy(q->e, g_qf_ent, g_qf_n * sizeof q->e[0]); }

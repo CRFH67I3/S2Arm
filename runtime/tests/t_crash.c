@@ -36,6 +36,9 @@ static _Atomic int g_gate;
 static void gate_wait(void) { atomic_fetch_add(&g_gate, 1); while (atomic_load(&g_gate) < 2) {} }
 static void *crash_0x10(void *u) { (void)u; gate_wait(); volatile int *z = (int *)0x10; (void)*z; return NULL; }
 static void *crash_0x20(void *u) { (void)u; gate_wait(); volatile int *z = (int *)0x20; (void)*z; return NULL; }
+static void *ring_writer(void *u) {   // ⑪：别的线程记的管线也要出现在崩溃线程的行里
+    (void)u; s2a_fatal_pipe_note(0x1111111111111111ull, 0x2222222222222222ull, 0); s2a_fatal_pipe_note(0x0102030405060708ull, 0, 1);
+    s2a_fatal_pipe_note(0x3333333333333333ull, 0x4444444444444444ull, 0); return NULL; }
 static int bad, n;
 static void eq(const char *what, long long want, long long got) { n++; if (want != got) { printf("✗ %s：期望 %lld → 真结果 %lld\n", what, want, got); bad++; } }
 // 跑一次回溯、日志落临时文件，数「  #」开头的行
@@ -107,6 +110,7 @@ int main(void) {
       eq("④ 寄存器行、帧链行都在", 1, strstr(out, "[s2a]   x 0") != NULL && strstr(out, "[s2a]   帧链") != NULL);
       char *raw = strstr(out, "崩溃原始现场"), *rich = strstr(out, "CRASH 信号");
       eq("④ 第一段在第二段之前", 1, raw && rich && raw < rich);
+      eq("④ 还没记过管线：原始现场行不带 recent=", 0, strstr(out, " recent=") != NULL);
       // 11-21 宿主代执行记录：完整报告里有这一段；装崩溃处理时这条线程已分配记录区、读空指针不走任何代执行 → 「本线程 0 次」
       eq("④ 完整报告带宿主代执行记录（本线程 0 次）", 1, strstr(out, "宿主代执行记录：本线程 0 次") != NULL); }
     // ⑤ 两条线程同时崩（1-2-Switch 10-29：第二条崩的线程直接 _exit 整个进程，第一条的现场写到一半，host.log 断在行中间、rc=138）：
@@ -229,7 +233,18 @@ int main(void) {
       int ws = 0; waitpid(c, &ws, 0); close(fd); unlink(path);
       eq("⑩ 页已被放开、钩子没认领：重执行后写成功（子进程退 0）", 1, WIFEXITED(ws) && WEXITSTATUS(ws) == 0);
       munmap((void *)ro, 0x4000); }
+    // ⑪ 最近绑定的管线环（runtime/src/fatal_pipe_ring.inc，苹果接在崩溃原始现场第一行尾）：子进程里另一条线程记 3 笔（图形、计算、图形）后主线程读空指针。
+    //   期望按记法手算写死：新在前，图形「vs:fs」、计算「cs<键>」，16 位十六进制；行尾就是它（之后紧跟换行）
+    { char path[] = "/tmp/t_crash_ring_XXXXXX"; int fd = mkstemp(path);
+      pid_t c = fork();
+      if (c == 0) { g_s2a_logfd = fd; s2a_crash_install(); pthread_t t; pthread_create(&t, NULL, ring_writer, NULL); pthread_join(t, NULL);
+                    volatile int *z = NULL; (void)*z; _exit(0); }
+      int ws = 0; waitpid(c, &ws, 0);
+      char out[8192]; lseek(fd, 0, SEEK_SET); ssize_t k = read(fd, out, sizeof out - 1); out[k > 0 ? k : 0] = 0; close(fd); unlink(path);
+      const char *raw = strstr(out, "崩溃原始现场 信号"), *eol = raw ? strchr(raw, '\n') : NULL;
+      static const char want[] = " recent=3333333333333333:4444444444444444,cs0102030405060708,1111111111111111:2222222222222222\n";
+      eq("⑪ 原始现场第一行尾 = 最近 3 笔管线（新在前）", 1, raw && eol && eol + 1 - raw >= (long)sizeof want - 1 && !memcmp(eol + 1 - (sizeof want - 1), want, sizeof want - 1)); }
     if (bad) { printf("✗ t_crash：%d/%d 项不符\n", bad, n); return 1; }
-    printf("✓ t_crash：%d 项崩溃现场全符（回溯好链、坏指针不二次缺页、未映射起点、两段式第一段先落盘、两线程同时崩两份现场都在、调用点反查导入名）\n", n);
+    printf("✓ t_crash：%d 项崩溃现场全符（回溯好链、坏指针不二次缺页、未映射起点、两段式第一段先落盘、两线程同时崩两份现场都在、调用点反查导入名、崩溃行带最近绑定管线）\n", n);
     return 0;
 }
