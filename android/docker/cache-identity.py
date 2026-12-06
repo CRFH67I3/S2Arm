@@ -26,6 +26,7 @@ SHARED = (
     'services/opus/build.sh', 'services/opus/s2a_opus.c',
     'services/vpx/build.sh', 'services/vpx/s2a_vp8.c', 'services/vpx/s2a_vp9.c',
     'services/vpx/patches/0001-s2a-vp9-nvdec-hook.patch',
+    'services/dav1d/build.sh', 'services/dav1d/s2a_av1.c',
 )
 REQUIRED = {
     'docker': (

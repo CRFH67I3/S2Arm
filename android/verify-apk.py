@@ -28,6 +28,7 @@ LICENSE_MARKERS = [
     (b'libopus ', ['assets/licenses/opus-COPYING.txt']),                                      # BSD-3-Clause
     (b'WebM Project VP8 Decoder', ['assets/licenses/libvpx-LICENSE.txt',
                                    'assets/licenses/libvpx-PATENTS.txt']),                    # BSD-3-Clause + patent grant
+    (b'dav1d-worker', ['assets/licenses/dav1d-COPYING.txt']),                                 # BSD-2-Clause（dav1d 工作线程名，src/thread_task.c）
     (b'adrenotools-libvulkan', ['assets/licenses/libadrenotools-LICENSE.txt',
                                 'assets/licenses/liblinkernsbypass-LICENSE.txt']),           # BSD-2-Clause
     (b'S2ARM_EASU_ffx_fsr1_mit', ['assets/licenses/easu-fsr1-LICENSE.txt']),                 # AMD FidelityFX FSR1 EASU (MIT)

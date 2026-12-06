@@ -114,19 +114,19 @@ if(ANDROID)
     add_dependencies(s2arm_android s2a_jni_abi)
     target_include_directories(s2arm_android PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     if(S2A_ANDROID_NATIVE_MODE STREQUAL "game")
-        # 编解码静态库（libs2a_avc.a / libs2a_opus.a / libs2a_vpx.a）由
+        # 编解码静态库（libs2a_avc.a / libs2a_opus.a / libs2a_vpx.a / libs2a_dav1d.a）由
         # android/codecs/build.sh 产出；此前 Android 侧没有任何地方链接它们，
         # game 模式恒定缺 18 个编解码符号。传参：
-        # -DS2A_ANDROID_CODEC_LIBS="libs2a_avc.a;libs2a_opus.a;libs2a_vpx.a"
+        # -DS2A_ANDROID_CODEC_LIBS="libs2a_avc.a;libs2a_opus.a;libs2a_vpx.a;libs2a_dav1d.a"
         # 未显式给出时先按 android/codecs/build.sh 的缓存约定自动找；仍找不到只告警——
         # 链接期会以缺符号暴露（现状），不能让只做链接门禁的配置（ctest_link 的 game 档）
         # 在 configure 阶段就红。
+        include(core-link/CodecArchives.cmake)
         if(NOT S2A_ANDROID_CODEC_LIBS)
             set(_codec_cache "$ENV{S2A_BUILD_CACHE}")
             if(NOT _codec_cache)
                 set(_codec_cache "$ENV{HOME}/.cache/s2arm-build")
             endif()
-            include(core-link/CodecArchives.cmake)
             s2a_android_codec_archives(S2A_ANDROID_CODEC_LIBS "${_codec_cache}")
         endif()
         foreach(codec_lib IN LISTS S2A_ANDROID_CODEC_LIBS)
@@ -180,6 +180,7 @@ if(ANDROID)
     target_link_libraries(s2arm_android PRIVATE s2arm_android_memory android log vulkan aaudio mediandk)
     if(S2A_ANDROID_NATIVE_MODE STREQUAL "game")
         target_link_libraries(s2arm_android PRIVATE ${S2A_ANDROID_CODEC_LIBS})
+        s2a_android_codec_force_shims(s2arm_android "${S2A_ANDROID_CODEC_LIBS}")
         # 窄 shim：选驱动时把实例创建入口路由到 adrenotools 的私有 loader；其余 Vulkan 命令不变。
         target_compile_definitions(s2arm_android PRIVATE S2A_ANDROID_VK_LOADER_SHIM=1)
         target_link_options(s2arm_android PRIVATE
@@ -262,6 +263,8 @@ if(ANDROID)
             target_link_options(s2arm_android PRIVATE
                 -Wl,--wrap=SystemNative_LowLevelMonitor_Wait
                 -Wl,--wrap=SystemNative_LowLevelMonitor_TimedWait)
+            # link.txt 里 codecs/build.sh 追加的 libs2a_dav1d.a：直连视频解码按弱符号用它，强制取入（core-link/CodecArchives.cmake）
+            s2a_android_codec_force_shims(s2arm_android "${cs_link_inputs}")
         endif()
         # NativeAOT 的模块注册段用 __start_/__stop___modules 这种封装符号。较新的 lld（NDK r29）
         # 默认按 start-stop-gc 语义把这类符号连同段一起丢掉，链接就报 undefined symbol __stop___modules；
