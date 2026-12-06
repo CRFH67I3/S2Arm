@@ -28,6 +28,9 @@ static uint32_t cap_bit(GLenum cap) {
                    case 0x8DB9 /* GL_FRAMEBUFFER_SRGB */: return GLE_FB_SRGB;
                    case 0x92E0 /* GL_DEBUG_OUTPUT */: return GLE_DEBUG; case 0x8242 /* GL_DEBUG_OUTPUT_SYNCHRONOUS */: return GLE_DEBUG_SYNC; }   // 只记开关：本层不发调试消息
                    //   （glDebugMessageCallback 是安全空实现）；小丑牌 / LÖVE 起局 glDisable(GL_DEBUG_OUTPUT)，原先置 0x500、LÖVE 查到 GL 错误抛异常   // 只记开关（LÖVE 11 起局先 glIsEnabled 再 glDisable，原先两处都置 0x500）
+    // GL_CLIP_DISTANCE0..7（0x3000–0x3007，#2575 D-P4VB：游戏起局 glEnable(0x3000)，原先报「没实现」并置 0x500）：只记开关。
+    //   着色器写了 gl_ClipDistance[i] 时翻出的 MSL 带 [[clip_distance]]，Metal 恒按它裁 = GL 打开时的行为；关着时 GL 应忽略那一路，这里仍会裁（没写的不受影响）
+    if (cap >= 0x3000 && cap <= 0x3007) return (uint32_t)GLE_CLIP0 << (cap - 0x3000);
     return 0;
 }
 // 对 Metal 无作用的开关：GL_TEXTURE_2D（固定管线纹理，程序取代）、抖动、多重采样（单采样附件上无效）、程序点大小（着色器总写点大小）、立方体无缝（Metal 恒无缝）

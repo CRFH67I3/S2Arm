@@ -945,6 +945,12 @@ static void t_core_stub(void) {
     for (int k = 0; k < 2; k++) { GLenum cap = k ? 0x8242 : 0x92E0;   // GL_DEBUG_OUTPUT / _SYNCHRONOUS：只记开关、不报错（小丑牌 glDisable(GL_DEBUG_OUTPUT)）
         dis(cap); GLboolean x = isen(cap); GLenum f0 = glGetError(); en(cap); GLboolean y = isen(cap); GLenum f1 = glGetError(); dis(cap); GLenum f2 = glGetError();
         CHECK(!x && y && !f0 && !f1 && !f2, "%s：关后查得关 / 开后查得开，全程无错（%d %d，错 %#x %#x %#x）", k ? "GL_DEBUG_OUTPUT_SYNCHRONOUS" : "GL_DEBUG_OUTPUT", x, y, f0, f1, f2); }
+    // GL_CLIP_DISTANCE0 / 7（#2575）：缺省关、开后查得开且不连带别的平面、关后查得关，全程无错；0x3008 不是开关仍置 0x500
+    for (int k = 0; k < 2; k++) { GLenum cap = k ? 0x3007 : 0x3000, other = k ? 0x3000 : 0x3007;
+        GLboolean x = isen(cap); GLenum f0 = glGetError(); en(cap); GLboolean y = isen(cap), z = isen(other); GLenum f1 = glGetError(); dis(cap); GLboolean w = isen(cap); GLenum f2 = glGetError();
+        CHECK(!x && y && !z && !w && !f0 && !f1 && !f2, "GL_CLIP_DISTANCE%d：缺省关 / 开后查得开、另一平面仍关 / 关后查得关，全程无错（%d %d %d %d，错 %#x %#x %#x）", k ? 7 : 0, x, y, z, w, f0, f1, f2); }
+    en(0x3008); GLenum f3 = glGetError();
+    CHECK(f3 == 0x500, "0x3008 不是开关：glEnable 置 GL_INVALID_ENUM（错 %#x）", f3);
 }
 // LÖVE 11 起局 createDefaultTexture：3D 与 2D 数组各建 1×1 不可变存储、子图写一个白像素（小丑牌 v0.2.7 崩在这里：glTexStorage3D 以前回空）
 static void t_tex_storage3d(void) {
