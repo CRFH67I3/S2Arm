@@ -29,6 +29,7 @@ static class Fn
                     "ubo_sampler" => DshCompiler.UboSampler(S(0)) is { } us ? new List<object> { us.Reg, us.Off, us.Sid } : null,
                     "user_locs" => DshCompiler.UserLocs(S(0), S(1)),
                     "c2_array" => DshCompiler.C2Array(S(0), S(1)),
+                    "samp_table_tex" => DshCompiler.SampTableTex(S(0)),
                     "reflect" => DshCompiler.Reflect(S(0), S(1), a[2].AsObject()),
                     "drv_reads" => DshCompiler.DrvReads(S(0)),
                     "unfillable" => DshCompiler.Unfillable((PyDict)Py.FromJson(a[0]), a.Count > 1 ? S(1) : null),

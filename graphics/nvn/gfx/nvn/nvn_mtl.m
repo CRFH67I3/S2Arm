@@ -11636,6 +11636,7 @@ static struct {
 static uint64_t c2_handle(int stage, unsigned b) {
     if (b >= C2_TEX && b < C2_SEPTEX && !((b - C2_TEX) & 7)) return tex_slot_h(S.tex[stage], S.img[stage], (b - C2_TEX) / 8);
     if (b >= C2_SEPTEX && b < C2_SAMP && !((b - C2_SEPTEX) & 7)) return S.tex[stage][NVN_SEPTEX_SLOT0 + (b - C2_SEPTEX) / 8];
+    if (b >= C2_SAMP && b < C2_SAMP + 8 * 128 && !((b - C2_SAMP) & 7)) return S.samp[stage][(b - C2_SAMP) / 8];   // a separate sampler (D-8B28: a bound texture instruction reads it as a combined handle)
     return 0;
 }
 // A deferred inline update changes what the draws after it read through the uniform bindings it overlaps (they get a shadow): the argument blocks of those stages are encoded again.
