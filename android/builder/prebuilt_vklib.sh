@@ -11,6 +11,8 @@
 #     .src_digest                    = staged tree's dsh_batch.src_digest(S2A.DshVkLib.csproj)
 #     .vkfpv                         = VkFp.V (16 hex), msbuild -t:VkFpPrint on the same source
 #     libdsx.so                      graphics/dsx Makefile linux target, cross-built glibc
+#   /tmp/s2a-vklib-prebuilt/shmredirect/  libshmredirect.so + .src_digest（⑤）
+#   /tmp/s2a-vklib-prebuilt/execld/       libs2a_execld.so + .src_digest（⑤b，execve 垫片 → rootfs/usr/lib/s2a/）
 #
 # Why framework-dependent (design 预留回退，over the bionic NativeAOT main path): the bionic Exe
 # publish cannot link (ILCompiler has no Android crt) and patch_interp would break a bionic
@@ -151,6 +153,30 @@ done
 # build_payload.sh 组装期对拍仓库现值——源码改了没重编，红在组装不上手机。
 shasum -a 256 "$SHMSRC" | awk '{print $1}' > "$OUT/shmredirect/.src_digest"
 chmod 755 "$OUT/shmredirect/libshmredirect.so"
+
+# ---- ⑤b libs2a_execld.so: execve 垫片（LD_PRELOAD，glibc 侧） ------------------------------------
+# 安卓 targetSdk ≥ 29 不许 execve App 数据目录里的文件；垫片把 guest 的 execve / posix_spawn 改写成「经跳板起 ld.so +
+# 目标」（android/builder/execld/libs2a_execld.c 头注）。build_payload.sh 放进 rootfs/usr/lib/s2a/（App 的 PackEnv 按这个
+# 路径找、GlibcProcess 以 S2A_GLD_PRELOAD 交给顶层进程）。只依赖 libc（glibc 2.34 起 dlsym 在 libc 里）。
+EXECLDSRC=$(cd "$(dirname "$0")/execld" && pwd -P)/libs2a_execld.c
+[[ -f $EXECLDSRC ]] || { echo "缺垫片源码: $EXECLDSRC" >&2; exit 1; }
+rm -rf "$OUT/execld" && mkdir -p "$OUT/execld"
+"$CLANG/clang" --target=aarch64-linux-gnu --sysroot=$SYSROOT \
+    --gcc-install-dir=$SYSROOT/usr/lib/gcc/aarch64-linux-gnu/14 -fuse-ld=lld \
+    -O2 -fPIC -shared -Wall -Wextra -Werror -o "$OUT/execld/libs2a_execld.so" "$EXECLDSRC" \
+    || { echo "libs2a_execld.so 交叉编译失败" >&2; exit 1; }
+"$CLANG/llvm-strip" --strip-debug "$OUT/execld/libs2a_execld.so"
+file "$OUT/execld/libs2a_execld.so" | grep -q "ELF 64-bit LSB shared object, ARM aarch64" \
+    || { echo "libs2a_execld.so 不是 aarch64 ELF shared object" >&2; exit 1; }
+NEED=$("$CLANG/llvm-readelf" -d "$OUT/execld/libs2a_execld.so" | grep -c "NEEDED")
+NEED_C=$("$CLANG/llvm-readelf" -d "$OUT/execld/libs2a_execld.so" | grep -c "NEEDED.*libc\.so\.6")
+[[ $NEED == 1 && $NEED_C == 1 ]] || { echo "libs2a_execld.so 动态依赖不对（只许 libc）" >&2; exit 1; }
+for sym in execve execv execvp execvpe execl execlp execle posix_spawn posix_spawnp readlink readlinkat realpath; do
+    "$CLANG/llvm-nm" -D --defined-only "$OUT/execld/libs2a_execld.so" | grep -q " $sym\$" \
+        || { echo "libs2a_execld.so 缺导出: $sym" >&2; exit 1; }
+done
+shasum -a 256 "$EXECLDSRC" | awk '{print $1}' > "$OUT/execld/.src_digest"
+chmod 755 "$OUT/execld/libs2a_execld.so"
 
 # ---- ⑥ verify (all red here = stop, nothing ships) ------------------------------------------
 echo ">> verify"

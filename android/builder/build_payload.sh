@@ -13,6 +13,7 @@
 #
 # The payload layout (unpacked into the app's files dir by Env.rebuild):
 #   rootfs/                 the nixport payload (patched glibc, Python 3.13, coreutils; 桌面/GPU/编解码/FEX 已裁)
+#   rootfs/usr/lib/s2a/     libs2a_execld.so（execve 垫片，prebuilt_vklib.sh ⑤b；sha256 记进 manifest.json）
 #   tool/toolchain/dotnet/  the .NET runtime (nx_unpack runs on it; SDK 只留版本闸占位 sdk/<version>/dotnet.dll)
 #   tool/pylibs/            the pinned Python packages (capstone, lz4, numpy, Pillow, zstandard)
 #   tool/s2a/               the S2Arm source tree (pack/, runtime/, android/tools, ...; no compat/tree)
@@ -58,6 +59,9 @@ PREBUILT_VKLIB=${S2A_PREBUILT_VKLIB:-/tmp/s2a-vklib-prebuilt/dsh_vklib}
 # NativeAOT/dotnet 进程预载会段错误，不要扩到其它阶段）。LD_PRELOAD 载入后按 S2A_SHM_DIR
 # 改写 /dev/shm 路径；未设时全部转发真 glibc 函数，零干预。
 PREBUILT_SHM=${S2A_PREBUILT_SHM:-/tmp/s2a-vklib-prebuilt/shmredirect}
+# execve 垫片（prebuilt_vklib.sh ⑤b）：安卓不许 execve 数据目录里的文件，guest 起子进程全靠它改写成「跳板 + ld.so + 目标」。
+#   放 rootfs/usr/lib/s2a/libs2a_execld.so（App 的 PackEnv 按这个路径找），sha256 记进 manifest.json。
+PREBUILT_EXECLD=${S2A_PREBUILT_EXECLD:-/tmp/s2a-vklib-prebuilt/execld}
 # 出包抽取段的工具宿主预编件（android/builder/prebuilt_host.sh 的产物）：Oodle 款的抽取要宿主
 # 工具模式（DM_OODLE_SERVE，runtime/src/oodle_tool.c），而 guest rootfs 没有编译器，
 # `make host` 在手机上必炸（make: command not found）。预编件就位后 host_build.sh（载荷副本
@@ -79,6 +83,7 @@ for f in "$BUILDER_CACHE/payload-arm64.tar.gz" "$BUILDER_CACHE/dotnet-sdk-10.0.4
          "$PREBUILT_VKLIB/dsh_vklib.runtimeconfig.json" "$PREBUILT_VKLIB/dsh_vklib.deps.json" \
          "$PREBUILT_VKLIB/.src_digest" "$PREBUILT_VKLIB/.vkfpv" "$PREBUILT_VKLIB/libdsx.so" \
          "$PREBUILT_SHM/libshmredirect.so" "$PREBUILT_SHM/.src_digest" \
+         "$PREBUILT_EXECLD/libs2a_execld.so" "$PREBUILT_EXECLD/.src_digest" \
          "$PREBUILT_HOST/s2arm-host" "$PREBUILT_HOST/.src_digest"; do
     [[ -e $f ]] || { echo "missing input: $f" >&2; exit 1; }
 done
@@ -660,6 +665,18 @@ SHM_SRC_DIGEST=$(shasum -a 256 "$ROOT/android/builder/shmredirect/libshmredirect
 [[ $SHM_SRC_DIGEST == "$(cat "$PREBUILT_SHM/.src_digest")" ]] \
     || { echo "libshmredirect.so 预编件与源码不符（预编 $(cat "$PREBUILT_SHM/.src_digest") vs 现算 $SHM_SRC_DIGEST）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 echo "   libshmredirect .src_digest 对拍一致: ${SHM_SRC_DIGEST:0:16}…"
+# execve 垫片进 rootfs/usr/lib/s2a/：同样核 aarch64 ELF shared object + .src_digest 对拍仓库源码（源码改了没重编 → 红在组装）
+EXECLD=$work/rootfs/usr/lib/s2a/libs2a_execld.so
+mkdir -p "$(dirname "$EXECLD")"
+cp "$PREBUILT_EXECLD/libs2a_execld.so" "$EXECLD"
+chmod 755 "$EXECLD"
+file "$EXECLD" | grep -q "ELF 64-bit LSB shared object, ARM aarch64" \
+    || { echo "libs2a_execld.so 不是 aarch64 ELF shared object: $(file "$EXECLD")" >&2; exit 1; }
+EXECLD_SRC_DIGEST=$(shasum -a 256 "$ROOT/android/builder/execld/libs2a_execld.c" | awk '{print $1}')
+[[ $EXECLD_SRC_DIGEST == "$(cat "$PREBUILT_EXECLD/.src_digest")" ]] \
+    || { echo "libs2a_execld.so 预编件与源码不符（预编 $(cat "$PREBUILT_EXECLD/.src_digest") vs 现算 $EXECLD_SRC_DIGEST）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
+EXECLD_SHA256=$(shasum -a 256 "$EXECLD" | awk '{print $1}')
+echo "   libs2a_execld.so 就位 rootfs/usr/lib/s2a/（源 ${EXECLD_SRC_DIGEST:0:16}…，二进制 ${EXECLD_SHA256:0:16}…）"
 echo "   内置 dsh_vklib.dll 宿主 dotnet --fp -> $VK_FP"
 
 # 出包抽取段的工具宿主预编件（Binaries/Prepare/host，prebuilt_host.sh 按同一 REF 交叉编译）：
@@ -771,5 +788,6 @@ rm -f "$ASSETS/payload.pkg"
 COPYFILE_DISABLE=1 tar czf "$ASSETS/payload.pkg" -C "$work" rootfs tool s2a-fonts
 shasum -a 256 "$ASSETS/payload.pkg" | awk '{print $1}' > "$ASSETS/payload-stamp"
 bytes=$(du -sk "$work" | awk '{print $1 * 1024}')
-printf '{"payload_bytes": %s}\n' "$bytes" > "$ASSETS/manifest.json"
+# sha256：载荷里 App 直接依赖路径的文件（execve 垫片），解包后可逐个核
+printf '{"payload_bytes": %s, "sha256": {"rootfs/usr/lib/s2a/libs2a_execld.so": "%s"}}\n' "$bytes" "$EXECLD_SHA256" > "$ASSETS/manifest.json"
 echo "payload: $(du -m "$ASSETS/payload.pkg" | cut -f1) MB, unpacked $((bytes / 1048576)) MB, stamp $(cat "$ASSETS/payload-stamp")"
