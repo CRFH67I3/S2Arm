@@ -21712,7 +21712,7 @@ static int t2t_cls(MTLPixelFormat f) {
 }
 // 这对格式画法拷贝用哪个片元函数（-1 = 画不了）：同类直接读写（浮点采样、整数按纹素读、深度写深度）；深度 → 浮点颜色写进 .r（D32F → R32F，2D 引擎按位宽换算，同
 //   Ryujinx 深度 / 颜色互拷取第一通道）；浮点颜色 → 深度取 .r；整数与浮点互拷没有定义好的数值换算，不画（报「没实现」，带上类别）
-enum { T2T_F, T2T_U, T2T_I, T2T_D, T2T_DC, T2T_CD };
+enum { T2T_F, T2T_U, T2T_I, T2T_D, T2T_DC, T2T_CD, T2T_FMS };   // T2T_FMS: float class from a multisample source (each destination texel = the mean of its source texel's samples)
 static int t2t_kind(MTLPixelFormat sf, MTLPixelFormat df) {
     int a = t2t_cls(sf), b = t2t_cls(df);
     if (a < 0 || b < 0) return -1;
@@ -21722,10 +21722,16 @@ static int t2t_kind(MTLPixelFormat sf, MTLPixelFormat df) {
     return -1;
 }
 static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsigned ss, unsigned dl, unsigned ds, const NVNcopyRegion *sr, const NVNcopyRegion *dr, int linear, int mirror) {
-    static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pso; static id<MTLFunction> vf, ff, fd, fds, fdc, fcd, fu, fi; static id<MTLSamplerState> samp[2]; static id at; static id<MTLDepthStencilState> dss, dss_s; static int failed;
+    static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pso; static id<MTLFunction> vf, ff, fd, fds, fdc, fcd, fu, fi, fms; static id<MTLSamplerState> samp[2]; static id at; static id<MTLDepthStencilState> dss, dss_s; static int failed;
     g_t2t_draw_why = NULL;   // D-HT4P 取证：画不了时记哪一条（copy_t2t_ 的「没实现」红行带上）
     if (failed || sr->width <= 0 || sr->height <= 0 || dr->width <= 0 || dr->height <= 0) { g_t2t_draw_why = failed ? "管线没建起来" : "区域为空"; return 0; }
     int kind = t2t_kind(s.pixelFormat, d.pixelFormat);
+    // 多重采样源（D-85BV：Mac 上一款游戏每帧把 2 倍多重采样的 R11G11B10F 场景按左上 1280x720 拷进单采样 RGBA8_SRGB 渲染目标再上屏；
+    //   原先「源贴图类型建不了 2D 视图」整笔丢掉 → 全程黑屏有声）：浮点 / 归一化类按目标纹素对应的源纹素读出全部采样取平均（= 多重采样解析），
+    //   换格式 / 取角 / 缩放同单采样（最近纹素，不再双线性：多重采样贴图不能采样）。整数 / 深度的多重采样源没有定义好的合法平均，照旧不画
+    int ms = s.textureType == MTLTextureType2DMultisample || s.textureType == MTLTextureType2DMultisampleArray;
+    if (ms && kind != T2T_F) { g_t2t_draw_why = "多重采样源只支持浮点 / 归一化格式"; return 0; }
+    if (ms) kind = T2T_FMS;
     if (kind < 0) { g_t2t_draw_why = t2t_cls(s.pixelFormat) < 0 || t2t_cls(d.pixelFormat) < 0 ? "只有模板的格式" : "整数与浮点 / 深度互拷（没有定义好的数值换算）"; return 0; }
     int depth = kind == T2T_D || kind == T2T_CD;   // 写深度附件
     int stencil = depth && d.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;   // 合并格式的附件两面都要挂；源没有模板（或拿不到只读模板的视图）时目标模板清 0
@@ -21734,14 +21740,15 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
     // 源的级别 / 层要在源贴图里：下面按层建 2D 视图，层或级别超出时 newTextureView 在 Metal 校验上整进程 abort（D-4T8M：iPhone 上一款游戏的拷贝区域 z 偏移落在只有 1 层的源外，
     //   「newSliceRange.location + length (2) must be <= (1)」）。这类拷贝读不到源的任何纹素，这笔不画，同建视图那一处（tex_view_mtl：Metal 建不了的视图当空槽）
     {   NSUInteger nl = s.textureType == MTLTextureType2D ? 1 : s.textureType == MTLTextureType2DArray ? s.arrayLength : s.textureType == MTLTextureTypeCube ? 6
-                      : s.textureType == MTLTextureTypeCubeArray ? s.arrayLength * 6 : 0;
+                      : s.textureType == MTLTextureTypeCubeArray ? s.arrayLength * 6 : s.textureType == MTLTextureType2DMultisample ? 1
+                      : s.textureType == MTLTextureType2DMultisampleArray ? s.arrayLength : 0;
         long z0 = (long)ss + sr->zoffset, nz = sr->depth ? sr->depth : 1;
         if (!nl) { g_t2t_draw_why = "源贴图类型建不了 2D 视图"; return 0; }
         if (sl >= s.mipmapLevelCount || z0 < 0 || (unsigned long)(z0 + nz) > nl) {
             RED_ONCE(214, "format-converting / scaling texture copy: source level %u / layers %ld+%ld outside the source (%lu levels, %lu layers): not drawn (Metal cannot view them)",
                      sl, z0, nz, (unsigned long)s.mipmapLevelCount, (unsigned long)nl);
             g_t2t_draw_why = "源级别 / 层超出源贴图"; return 0; } }
-    if (mtl_fmt_block(d.pixelFormat) || !(d.usage & MTLTextureUsageRenderTarget) || s.sampleCount > 1 || d.sampleCount > 1) {
+    if (mtl_fmt_block(d.pixelFormat) || !(d.usage & MTLTextureUsageRenderTarget) || (s.sampleCount > 1 && !ms) || d.sampleCount > 1) {
         g_t2t_draw_why = mtl_fmt_block(d.pixelFormat) ? "目标是压缩格式" : !(d.usage & MTLTextureUsageRenderTarget) ? "目标没有渲染目标用途" : "多重采样"; return 0; }
     if (!pso) {
         static const char *src =
@@ -21765,17 +21772,21 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
             "fragment uint4 fsu(V in [[stage_in]], texture2d<uint> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
             "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.read(uint2(st)); }\n"
             "fragment int4 fsi(V in [[stage_in]], texture2d<int> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.read(uint2(st)); }\n";
+            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.read(uint2(st)); }\n"
+            // 多重采样源（T2T_FMS）：这个源纹素的全部采样取平均
+            "fragment float4 fsms(V in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
+            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; uint2 c = uint2(st); uint n = t.get_num_samples(); float4 a = 0;\n"
+            "  for (uint i = 0; i < n; i++) a += t.read(c, i); return a / float(n); }\n";
         NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:@(src) options:nil error:&e];
         vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"]; fd = [lib newFunctionWithName:@"fsd"]; fds = [lib newFunctionWithName:@"fsds"];
-        fdc = [lib newFunctionWithName:@"fsdc"]; fcd = [lib newFunctionWithName:@"fscd"]; fu = [lib newFunctionWithName:@"fsu"]; fi = [lib newFunctionWithName:@"fsi"];
+        fdc = [lib newFunctionWithName:@"fsdc"]; fcd = [lib newFunctionWithName:@"fscd"]; fu = [lib newFunctionWithName:@"fsu"]; fi = [lib newFunctionWithName:@"fsi"]; fms = [lib newFunctionWithName:@"fsms"];
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new]; dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = YES; dss = [g_dev newDepthStencilStateWithDescriptor:dd];
         MTLStencilDescriptor *sd_ = [MTLStencilDescriptor new]; sd_.stencilCompareFunction = MTLCompareFunctionAlways; sd_.depthStencilPassOperation = MTLStencilOperationReplace;   // Replace writes the [[stencil]] output
         dd.frontFaceStencil = dd.backFaceStencil = sd_; dss_s = [g_dev newDepthStencilStateWithDescriptor:dd];
         at = rec_table(tab_new(1, 2, 1, &e));
         for (int i = 0; i < 2; i++) { MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = i ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
             sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge; sd.supportArgumentBuffers = YES; samp[i] = [g_dev newSamplerStateWithDescriptor:sd]; }
-        if (!vf || !ff || !fd || !fds || !fdc || !fcd || !fu || !fi || !dss || !dss_s || !at || !samp[0] || !samp[1]) { failed = 1; MLOG("【红】 cannot create the pipelines for format-converting / scaling texture copies: %s", e.localizedDescription.UTF8String); return 0; }
+        if (!vf || !ff || !fd || !fds || !fdc || !fcd || !fu || !fi || !fms || !dss || !dss_s || !at || !samp[0] || !samp[1]) { failed = 1; MLOG("【红】 cannot create the pipelines for format-converting / scaling texture copies: %s", e.localizedDescription.UTF8String); return 0; }
         pso = [NSMutableDictionary dictionary];
     }
     // Stencil: read through a stencil-only view of the source (one per layer below); without one it is cleared to 0
@@ -21785,7 +21796,7 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
     id<MTLRenderPipelineState> ps = pso[pk];
     if (!ps) {
         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = vf;
-        pd.fragmentFunction = kind == T2T_D ? (scopy ? fds : fd) : kind == T2T_CD ? fcd : kind == T2T_DC ? fdc : kind == T2T_U ? fu : kind == T2T_I ? fi : ff;
+        pd.fragmentFunction = kind == T2T_D ? (scopy ? fds : fd) : kind == T2T_CD ? fcd : kind == T2T_DC ? fdc : kind == T2T_U ? fu : kind == T2T_I ? fi : kind == T2T_FMS ? fms : ff;
         if (depth) { pd.depthAttachmentPixelFormat = d.pixelFormat; if (stencil) pd.stencilAttachmentPixelFormat = d.pixelFormat; } else pd.colorAttachments[0].pixelFormat = d.pixelFormat;
         NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:pd error:&e];
         if (!ps) { RED_ONCE(83, "format-converting / scaling texture copy: cannot create the pipeline for destination format %lu: %s", (unsigned long)d.pixelFormat, e.localizedDescription.UTF8String); return 0; }
@@ -21801,7 +21812,7 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
     if (d3 && (unsigned)(dr->zoffset + nz) > ddepth) { g_t2t_draw_why = "3D 目标的深度片超出范围"; return 0; }
     rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     for (int z = 0; z < nz; z++) {
-        id<MTLTexture> sv = mtl_view(s, s.pixelFormat, MTLTextureType2D, NSMakeRange(sl, 1), NSMakeRange(ss + sr->zoffset + z, 1));
+        id<MTLTexture> sv = mtl_view(s, s.pixelFormat, ms ? MTLTextureType2DMultisample : MTLTextureType2D, NSMakeRange(sl, 1), NSMakeRange(ss + sr->zoffset + z, 1));
         id<MTLBuffer> pb; size_t po = arena_alloc(32, &pb);   // parameters in the frame arena (resident already): a fresh 32-byte buffer per copy was a residency add, a commit and a release (Link's Awakening, about 11 a frame)
         if (!sv || !pb) { RED_ONCE(84, "format-converting / scaling texture copy: cannot create the source view / argument block"); return z > 0; }
         float *p = (float *)((uint8_t *)pb.contents + po); p[0] = sr->xoffset; p[1] = sr->yoffset; p[2] = (float)sr->width / dr->width; p[3] = (float)sr->height / dr->height;
