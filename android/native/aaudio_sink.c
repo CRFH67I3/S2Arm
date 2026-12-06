@@ -11,9 +11,6 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
-#if defined(__ANDROID__)
-#include <sys/system_properties.h>
-#endif
 
 struct s2a_aaudio {
     struct s2a_pcm_ring ring;
@@ -79,22 +76,6 @@ static void on_error(AAudioStream *stream, void *user, aaudio_result_t error) {
     wake(user);
 }
 
-static int aaudio_power_save_on(void) {
-#if defined(__ANDROID__)
-    char buf[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("debug.s2a.aaudio_power_save", buf) > 0 && buf[0]) {
-        return !(buf[0] == '0' && buf[1] == '\0');
-    }
-#endif
-    const char *env = getenv("S2A_AAUDIO_POWER_SAVE");
-    if (env && env[0]) return !(env[0] == '0' && env[1] == '\0');
-#if defined(__ANDROID__)
-    return 1;   // 默认启用省电模式，经 deep_buffer 管线绕开 2 ms FastMixer 节拍
-#else
-    return 0;
-#endif
-}
-
 static aaudio_result_t open_candidate(struct s2a_aaudio *a, int requested_format, int power_save, AAudioStream **out) {
     *out = NULL;
     AAudioStreamBuilder *b = NULL;
@@ -108,8 +89,8 @@ static aaudio_result_t open_candidate(struct s2a_aaudio *a, int requested_format
         b, power_save ? AAUDIO_PERFORMANCE_MODE_POWER_SAVING : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(
         b, power_save ? AAUDIO_SHARING_MODE_SHARED : AAUDIO_SHARING_MODE_EXCLUSIVE);   // AAudio falls back to shared
-    AAudioStreamBuilder_setUsage(b, power_save ? AAUDIO_USAGE_MEDIA : AAUDIO_USAGE_GAME);
-    AAudioStreamBuilder_setContentType(b, power_save ? AAUDIO_CONTENT_TYPE_MUSIC : AAUDIO_CONTENT_TYPE_SONIFICATION);
+    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
+    AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_SONIFICATION);
     AAudioStreamBuilder_setDataCallback(b, on_data, a);
     AAudioStreamBuilder_setErrorCallback(b, on_error, a);
     r = AAudioStreamBuilder_openStream(b, out);
@@ -132,14 +113,31 @@ static int32_t aaudio_target_buffer_frames(int32_t burst, int32_t cap, int power
 static int open_stream_impl(void *arg) {
     struct s2a_aaudio *a = arg;
     const int requested_format = a->format == S2A_PCM_I16 ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT;
-    int power_save = aaudio_power_save_on();
+    // 固定先按省电模式打开（走 deep_buffer 管线）；设备拒绝时回退低延迟路径。
+    int power_save = 1;
     aaudio_result_t r = open_candidate(a, requested_format, power_save, &a->stream);
-    if (r != AAUDIO_OK && power_save) {
-        // 设备拒绝 POWER_SAVING 时自动回退低延迟路径
+    if (r != AAUDIO_OK) {
         power_save = 0;
         r = open_candidate(a, requested_format, 0, &a->stream);
     }
     if (r != AAUDIO_OK) { a->stream = NULL; return r; }
+    // Two bursts of device buffering; in power-save mode floor at >= 960 frames (~20 ms at 48 kHz) clamped to capacity.
+    const int32_t burst = AAudioStream_getFramesPerBurst(a->stream);
+    const int32_t cap = AAudioStream_getBufferCapacityInFrames(a->stream);
+    const int32_t target_buf = aaudio_target_buffer_frames(burst, cap, power_save);
+    if (target_buf > 0) AAudioStream_setBufferSizeInFrames(a->stream, target_buf);
+    // 真机量延迟用：实际拿到的性能 / 共享模式、burst、缓冲与容量，以及是否回退；格式不符也先留这一行再关流。
+    __android_log_print(ANDROID_LOG_INFO, "S2Arm",
+        "AAudio open fallback=%d req_perf=%d act_perf=%d req_sharing=%d act_sharing=%d burst=%d buf=%d cap=%d "
+        "requested_format=%d actual_format=%d requested_rate=%d actual_rate=%d requested_channels=%d actual_channels=%d",
+        !power_save,
+        power_save ? AAUDIO_PERFORMANCE_MODE_POWER_SAVING : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY,
+        (int)AAudioStream_getPerformanceMode(a->stream),
+        power_save ? AAUDIO_SHARING_MODE_SHARED : AAUDIO_SHARING_MODE_EXCLUSIVE,
+        (int)AAudioStream_getSharingMode(a->stream),
+        burst, AAudioStream_getBufferSizeInFrames(a->stream), cap,
+        requested_format, AAudioStream_getFormat(a->stream), a->sample_rate, AAudioStream_getSampleRate(a->stream),
+        a->channels, AAudioStream_getChannelCount(a->stream));
     // Rate / format / channels are what we asked for or the open fails; AAudio resamples.
     if (AAudioStream_getFormat(a->stream) != requested_format ||
         AAudioStream_getSampleRate(a->stream) != a->sample_rate || AAudioStream_getChannelCount(a->stream) != a->channels) {
@@ -147,25 +145,6 @@ static int open_stream_impl(void *arg) {
         a->stream = NULL;
         return AAUDIO_ERROR_INVALID_FORMAT;
     }
-    // Two bursts of device buffering; in power-save mode floor at >= 960 frames (~20 ms at 48 kHz) clamped to capacity.
-    const int32_t burst = AAudioStream_getFramesPerBurst(a->stream);
-    const int32_t cap = AAudioStream_getBufferCapacityInFrames(a->stream);
-    const int32_t target_buf = aaudio_target_buffer_frames(burst, cap, power_save);
-    if (target_buf > 0) AAudioStream_setBufferSizeInFrames(a->stream, target_buf);
-#if defined(__ANDROID__)
-    __android_log_print(ANDROID_LOG_INFO, "S2Arm",
-        "AAudio open power_save=%d req_fmt=%d act_fmt=%d rate=%d ch=%d perf=%d sharing=%d burst=%d buf=%d/%d",
-        power_save, requested_format, AAudioStream_getFormat(a->stream),
-        AAudioStream_getSampleRate(a->stream), AAudioStream_getChannelCount(a->stream),
-        (int)AAudioStream_getPerformanceMode(a->stream), (int)AAudioStream_getSharingMode(a->stream),
-        burst, AAudioStream_getBufferSizeInFrames(a->stream), cap);
-#else
-    __android_log_print(ANDROID_LOG_INFO, "S2Arm",
-        "AAudio open power_save=%d requested_format=%d actual_format=%d requested_rate=%d actual_rate=%d requested_channels=%d actual_channels=%d",
-        power_save, requested_format,
-        AAudioStream_getFormat(a->stream), a->sample_rate, AAudioStream_getSampleRate(a->stream),
-        a->channels, AAudioStream_getChannelCount(a->stream));
-#endif
     return AAUDIO_OK;
 }
 
