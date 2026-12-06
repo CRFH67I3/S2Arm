@@ -37,10 +37,21 @@
 #include <time.h>
 #include <unistd.h>
 #include <arm_neon.h>
+#if defined(__APPLE__)
 #include <VideoToolbox/VideoToolbox.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <TargetConditionals.h>
+#define CV_VT 1
+#define cv_thread_name(n) pthread_setname_np(n)
+#else
+// 安卓（android/CMakeLists.txt game 模式 + VK 引擎）：没有 VideoToolbox。VP9 / VP8 照走 libvpx（安卓 libs2a_vpx.a 同一份垫片）；
+//   H.264 没有解码后端；AV1 链了 dav1d 才软解，没链同 H.264：每包照出一帧不写像素的图（cv_skip），片子按时间走完、不崩。H.264 编码器不接
+#define CV_VT 0
+#define TARGET_OS_OSX 0
+#define TARGET_OS_IPHONE 0
+#define cv_thread_name(n) pthread_setname_np(pthread_self(), n)
+#endif
 
 // services/vpx 的垫片（libs2a_vpx.a：宿主与 iOS App 链直连层时一起链）。NVN 单测链 libnvn.a 不链服务层编解码库：弱引用，按登记放行
 // 弱链接[nvntest]：s2a_vp9_open（services/vpx 提供；宿主 / iOS 照常链上，NVN 单测不链，runtime/build.mk 按这行放行未定义）
@@ -99,7 +110,7 @@ void s2a_av1_reset(void *h) __attribute__((weak));   // 换代（游戏 Flush）
 static void *gsym(const char *n) { void *p = guest_sym(n); if (!p) die("Switch 2 视频解码接管：游戏 SDK 缺符号 %s", n); return p; }
 static size_t al(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
-// 宿主触发的 SystemEvent（nvn2_sev_attach）与 nn::vi::GetDisplayVsyncEvent 的宿主实现在 nvn2_vi.c（苹果与安卓共用；这里是 Apple 视频解码，安卓不链）
+// 宿主触发的 SystemEvent（nvn2_sev_attach）与 nn::vi::GetDisplayVsyncEvent 的宿主实现在 nvn2_vi.c（苹果与安卓共用；本文件也是两端共用，安卓没有 VideoToolbox 的部分见文件头 CV_VT）
 // 弱链接[nvntest]：s2a_session_generation（会话代号，runtime/src/session.c；NVN 单测不链原生层，链接行按这行放行未定义，runtime/build.mk 自动收）
 unsigned s2a_session_generation(void) __attribute__((weak));
 uint64_t nvn2_chat_video_size(int w, int h, int count); uint32_t nvn2_chat_video_init(void *type, int w, int h, int count, void *buf, uint64_t size);
@@ -149,10 +160,12 @@ static uint32_t sp_alloc(void) {
 static void sp_free(uint32_t id) { pthread_mutex_lock(&g_sp_mu); if (id < SP_COUNTERS) g_ctr[id].used = 0; pthread_mutex_unlock(&g_sp_mu); }
 static uint64_t sp_value(uint32_t id) { pthread_mutex_lock(&g_sp_mu); uint64_t v = id < SP_COUNTERS ? g_ctr[id].value : 0; pthread_mutex_unlock(&g_sp_mu); return v; }
 static int sp_reached(const cv_sync *h) { pthread_mutex_lock(&g_sp_mu); int r = sp_reached_locked(h); pthread_mutex_unlock(&g_sp_mu); return r; }
+#if CV_VT   // 只有 H.264 编码器（VideoToolbox）用
 static int sp_known(const cv_sync *h) {
     if (!h->id_inv && !h->mode && !h->value) return 1;
     pthread_mutex_lock(&g_sp_mu); uint32_t id = ~h->id_inv; int known = id < SP_COUNTERS && g_ctr[id].used; pthread_mutex_unlock(&g_sp_mu); return known;
 }
+#endif
 // 槽事件的触发 / 清除一律在 g_sp_mu 里做（锁序 g_sp_mu → 原生层全局锁；原生层持它时从不回调这里）。
 //   原先在锁外触发：解码线程刚把计数器加到 h1、还没触发时，另一条线程（movie 库 Flush，subsdk0+0x36e0）已能看到 h1 达到、弹出环头、
 //   Cancel + Request 下一帧 h2（清事件、武装 h2）；迟到的 h1 触发落在 h2 的请求上，事件管理器醒来取环头 h2 未达到 → AbortImpl（11-06 时之笛读档自中止）
@@ -474,6 +487,7 @@ static void pic_to_img(const cv_pic *s, const cv_img *im) {
         }
     }
 }
+#if CV_VT
 // BGRA 行（VideoToolbox 的输出）→ RGBA 图像：交换 R、B
 static void bgra_to_img(const uint8_t *src, size_t spitch, uint32_t w, uint32_t h, const cv_img *im) {
     uint32_t cw = w < im->w ? w : im->w, ch = h < im->h ? h : im->h;
@@ -483,6 +497,7 @@ static void bgra_to_img(const uint8_t *src, size_t spitch, uint32_t w, uint32_t 
         for (; x < cw; x++) { o[4 * x] = s[4 * x + 2]; o[4 * x + 1] = s[4 * x + 1]; o[4 * x + 2] = s[4 * x]; o[4 * x + 3] = s[4 * x + 3]; }
     }
 }
+#endif
 
 // ---------- AV1 序列头 → av1C（VideoToolbox 的格式描述要它；游戏的 AV1 初始化不带配置记录）----------
 typedef struct { const uint8_t *p; size_t n, bit; int bad; } br_t;
@@ -546,6 +561,7 @@ size_t nvn2_av1c_from_tu(const uint8_t *tu, size_t n, uint8_t *out, size_t cap) 
     return 0;
 }
 
+#if TARGET_OS_OSX
 // ---------- VP9 关键帧 → vpcC（VideoToolbox 的 VP9 格式描述要它，和 AV1 要 av1C 同构）----------
 // 返回 1 = 关键帧且 profile 0 / 8-bit 4:2:0（*full = color_range）；0 = 这包还不是关键帧；-1 = 不支持 / 坏包
 static int nvn2_vp9_kf(const uint8_t *p, size_t n, int *full) {
@@ -566,7 +582,6 @@ static int nvn2_vp9_kf(const uint8_t *p, size_t n, int *full) {
     return b.bad ? -1 : 1;
 }
 
-#if TARGET_OS_OSX
 // vpcC：FullBox version=1 flags=0 + VPCodecConfigurationRecord（profile 0 / level 41 / 8-bit 4:2:0）
 //   色彩字段写「未指定 2/2/2」：实测不影响解码像素，VT 输出的附件仍按码流；range 必须真实（会改变像素值）。
 static OSStatus vp9_vt_fmt(int full, uint32_t w, uint32_t h, CMVideoFormatDescriptionRef *fmt) {
@@ -619,12 +634,18 @@ typedef struct cvdec {
     // 「可提交」事件（游戏对象 +8）的原生事件号
     uint64_t ready_ev;
     // 以下只归解码线程
-    int dgen; void *vpx; VTDecompressionSessionRef vt; CMVideoFormatDescriptionRef vtfmt; int vt_nv12;
+    int dgen; void *vpx;
+#if CV_VT
+    VTDecompressionSessionRef vt; CMVideoFormatDescriptionRef vtfmt;
+#endif
+    int vt_nv12;
     // VP9 系统后端（S2A_VP9_SYSTEM=1，仅 macOS）：vpcC 的范围 / VT 输出解交织缓冲（420v/420f → I420）
     int vp9_system, vp9_no_vt, vp9_full, vp9_vt_used; uint8_t *vt_u, *vt_v; size_t vt_uv_cap;
     // dav1d 软件解码（AV1 在 VideoToolbox 不支持 / 强制软解时）
     void *av1; int av1_soft;
+#if CV_VT
     struct { CVPixelBufferRef pb; } vtout[4]; int nvtout;
+#endif
     // H.264：码流里最近的 SPS / PPS（建格式描述用；变了就重建会话）、上一帧时间戳（判 B 帧重排）
     uint8_t sps[256], pps[256]; size_t nsps, npps; int64_t h264_pts; int h264_any;
     // 解码耗时（每包：送进解码器到拿到图，不含写进图像）
@@ -685,6 +706,7 @@ static int cv_emit_now(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, 
     return 1;
 }
 static void wr_pic(const cv_img *im, void *a) { pic_to_img(a, im); }
+#if CV_VT
 static void wr_pb(const cv_img *im, void *a) {
     CVPixelBufferRef pb = a;
     CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
@@ -701,6 +723,7 @@ static void wr_pb(const cv_img *im, void *a) {
     } else bgra_to_img(CVPixelBufferGetBaseAddress(pb), CVPixelBufferGetBytesPerRow(pb), w, h, im);
     CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
+#endif
 static void wr_ahead(const cv_img *im, void *a) { const struct cv_ahead *x = a; memcpy(im->host, x->p, x->size < im->size ? x->size : im->size); }
 // 已登记缓冲的图像布局（同一个池，布局一样）；0 = 还没有登记的
 static int cv_tpl_locked(cvdec *d, cv_img *out) { for (int i = 0; i < CV_BUFS; i++) if (d->buf[i].reg && cv_img_get(d->buf[i].img, out)) return 1; return 0; }
@@ -751,7 +774,7 @@ static int cv_emit(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint
 // 出帧线程：先解队列 → 游戏的空缓冲（拷贝 + 读栅栏 + 同步点，同原先解码线程做的）
 static void *cv_emitter(void *arg) {
     cvdec *d = arg;
-    pthread_setname_np("s2a video emit");
+    cv_thread_name("s2a video emit");
     pthread_mutex_lock(&d->mu);
     for (;;) {
         if (!d->ah_n && !d->quit) d->ah_low++;
@@ -789,26 +812,34 @@ static void *cv_emitter(void *arg) {
     pthread_mutex_unlock(&d->mu);
     return NULL;
 }
+#if CV_VT
 static void cv_vt_drop(cvdec *d) {
     if (d->vt) { VTDecompressionSessionInvalidate(d->vt); CFRelease(d->vt); d->vt = NULL; }
     if (d->vtfmt) { CFRelease(d->vtfmt); d->vtfmt = NULL; }
     for (int i = 0; i < d->nvtout; i++) CVPixelBufferRelease(d->vtout[i].pb);
     d->nvtout = 0;
 }
+#endif
 static void cv_reset_codec(cvdec *d) {
     if (d->vpx) { if (d->codec == CV_VP9) s2a_vp9_close(d->vpx); else s2a_vp8_close(d->vpx); d->vpx = NULL; }
     if (d->av1) { s2a_av1_close(d->av1); d->av1 = NULL; }
+#if CV_VT
     cv_vt_drop(d);
+#endif
 }
+#if CV_VT
 static void vt_out(void *ref, void *src, OSStatus st, VTDecodeInfoFlags fl, CVImageBufferRef ib, CMTime pts, CMTime dur) {
     (void)src; (void)fl; (void)pts; (void)dur;
     cvdec *d = ref;
     if (st) { CV_RED(vtst, "Switch 2 视频：VideoToolbox %s 解码出错 %d（只报一次）", cv_name[d->codec], (int)st); return; }
     if (ib && d->nvtout < 4) d->vtout[d->nvtout++].pb = CVPixelBufferRetain(ib);
 }
+#endif
 static int cv_threads(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n >= 8 ? 4 : 2; }
 // S2A_AV1_SOFT=1：AV1 强制走 dav1d（有硬件的机器上验收软解用；缺省关）
+#if CV_VT
 static int av1_soft_forced(void) { const char *e = getenv("S2A_AV1_SOFT"); return e && !strcmp(e, "1"); }
+#endif
 // S2A_VP9_SYSTEM=1：nn::codec 的整帧 VP9 走 macOS VideoToolbox（仅 macOS）；=0 强制 libvpx。没设时：宿主链的是空垫片（S2A_VPX
 //   探测到本机可走系统 VP9、不链真 libvpx，tools/vp9hw.sh；s2a_vpx_linked() = 0）→ 默认走系统；链了真身的机器默认 libvpx，失败自动回退
 #if TARGET_OS_OSX
@@ -832,6 +863,7 @@ static void cv_soft_open(cvdec *d, const char *why) {
                             d->av1_mt ? (fd ? "帧并行、最大帧延迟按 S2A_AV1_FRAME_DELAY" : "帧并行、最大帧延迟按线程数") : "一帧接一帧（S2A_AV1_FRAME_DELAY=1）");
 }
 static void dec_time(cvdec *d, uint64_t t0) { uint64_t t = now_ns() - t0; d->dec_n++; d->dec_ns += t; if (t > d->dec_max) d->dec_max = t; }
+#if CV_VT
 // 按 d->vtfmt 建 VideoToolbox 解码会话（AV1 / H.264 共用）：输出 BGRA（RGBA 图像）或 NV12（看图像池）；0 = 建好
 static OSStatus cv_vt_session(cvdec *d) {
     int32_t pf = d->vt_nv12 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
@@ -867,6 +899,7 @@ static int cv_vt_emit(cvdec *d, int64_t pts, int gen) {
     d->nvtout = 0;
     return 1;
 }
+#endif
 // H.264 一包 → NAL 单元（起止偏移）：开头是起始码（00 00 01 / 00 00 00 01）按 Annex B 切，否则按 4 字节大端长度前缀（AVCC）切；
 //   长度前缀越界 / 0 长度当坏包（回 -1）。回 NAL 个数（最多 cap）
 int nvn2_h264_nals(const uint8_t *p, size_t n, size_t (*nal)[2], int cap) {
@@ -893,6 +926,7 @@ int nvn2_h264_nals(const uint8_t *p, size_t n, size_t (*nal)[2], int cap) {
     }
     return k;
 }
+#if CV_VT
 // H.264 一包：记 SPS / PPS（变了就重建会话），其余 NAL 按 AVCC（4 字节长度）拼成样本送 VideoToolbox；访问单元分隔符不送
 static void cv_h264_decode(cvdec *d, const cv_in *in, int64_t pts, int gen) {
     size_t nal[64][2]; int nn = nvn2_h264_nals(in->p, in->n, nal, 64);
@@ -943,6 +977,7 @@ static int cv_vt_open(cvdec *d, const uint8_t *p, size_t n) {
     LOG("Switch 2 视频：AV1 %dx%d 走 VideoToolbox 硬件解码（av1C %zu 字节，输出 %s）", d->w, d->h, an, d->vt_nv12 ? "NV12" : "BGRA→RGBA");
     return 1;
 }
+#endif
 #if TARGET_OS_OSX
 // 返回 1 = 会话建好；0 = 这包还不是关键帧（先不出画面）；-1 = 不支持 / 建不出（调用方回 libvpx）
 static int cv_vt_open_vp9(cvdec *d, const uint8_t *p, size_t n) {
@@ -1043,6 +1078,14 @@ static int av1_out(void *ctx, uint8_t **pl, int32_t *st, int32_t *info, int64_t 
                    info[3] == 1 || info[3] == 2, info[3] == 1, info[3] == 0 };
     return cv_emit(d, wr_pic, &pic, (uint16_t)info[0], (uint16_t)info[1], ts, 0, c->gen);
 }
+#if !CV_VT
+// 这个平台没有解码后端的编码（安卓：H.264，以及没链 dav1d 时的 AV1）：每个有数据的包照出一帧、不写像素（图像保持原样 / 重复上一帧），
+//   时间戳照片源走——游戏的播放照常推进、声音照放，片子按时间放完；不出画面，但不卡在等帧，也不回 sdk 去要 gsv 会话
+static void cv_skip(cvdec *d, int64_t pts, int gen) {
+    CV_RED(skip, "Switch 2 视频：这个平台没有 %s 解码后端（%dx%d），画面跳过：每包照出一帧不写像素的图，片子按时间放完", cv_name[d->codec], d->w, d->h);
+    cv_emit(d, NULL, NULL, (uint16_t)d->w, (uint16_t)d->h, pts, 0, gen);
+}
+#endif
 static void cv_decode(cvdec *d, const cv_in *in, int gen) {
     // SDK 按微秒发（sdk+0x336260），按 微秒 × 1000 报
     int64_t pts = in->pts_ns / 1000 * 1000;
@@ -1062,8 +1105,13 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
             cv_emit(d, wr_pic, &pic, (uint16_t)info[0], (uint16_t)info[1], pts, 0, gen);
         } else if (r < 0) CV_RED(vpxerr, "Switch 2 视频：%s 解码失败（%s，首个 %zu 字节）：这一包没有画面", cv_name[d->codec], r == -2 ? "不是 8 位 4:2:0" : "libvpx 报错", in->n);
     } else if (!vt_handled && in->n && d->codec == CV_H264) {
+#if CV_VT
         cv_h264_decode(d, in, pts, gen);
+#else
+        cv_skip(d, pts, gen);
+#endif
     } else if (!vt_handled && in->n && d->codec == CV_AV1) {
+#if CV_VT
         if (!d->vt && !d->av1) {
             if (av1_soft_forced()) cv_soft_open(d, "S2A_AV1_SOFT=1 强制");
             else if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) cv_soft_open(d, "这台机器 VideoToolbox 不支持 AV1");
@@ -1096,6 +1144,10 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
             } else if (st) CV_RED(vtdec, "Switch 2 视频：AV1 VideoToolbox 解码失败（%d，首个 %zu 字节）：这一包没有画面", (int)st, in->n);
             if (!cv_vt_emit(d, pts, gen)) return;
         }
+#else
+        if (!d->av1 && s2a_av1_open) cv_soft_open(d, "这个平台没有系统 AV1 解码");
+        if (!d->av1) cv_skip(d, pts, gen);
+#endif
         if (d->av1 && d->av1_mt) {
             // 帧并行：出来的帧可能是前几包的，时间戳跟着帧走；流结束时把还在解的帧取完再出带结束标记的那一帧。
             //   换代（游戏 Flush / 跳转）后先清掉 dav1d 里上一代还在解的帧，不然头几次送包会把旧片段的帧当这一代交出去
@@ -1126,7 +1178,7 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
 }
 static void *cv_worker(void *arg) {
     cvdec *d = arg;
-    pthread_setname_np("s2a video decoder");
+    cv_thread_name("s2a video decoder");
     pthread_mutex_lock(&d->mu);
     for (;;) {
         while (!d->quit && !(d->started && d->qn)) pthread_cond_wait(&d->cv, &d->mu);
@@ -1611,7 +1663,10 @@ typedef struct { uint8_t *data; size_t size; uint64_t flags; int64_t pts_ns; } c
 typedef struct cvenc {
     void *guest; int w, h, rate, bitrate, keyint, minqp, maxqp, slices, refs, started, quit;
     pthread_mutex_t mu; pthread_mutex_t call; pthread_cond_t cv;
-    uint32_t ctr; uint64_t issued; uint64_t ready_ev; VTCompressionSessionRef vt;
+    uint32_t ctr; uint64_t issued; uint64_t ready_ev;
+#if CV_VT
+    VTCompressionSessionRef vt;
+#endif
     cvenc_buf buf[CV_ENC_BUFS]; uint32_t q[CV_ENC_BUFS]; int qh, qn; cv_sync sync[CV_ENC_BUFS];
     cvenc_out out[CV_ENC_BUFS]; int oh, on;
     uint8_t sps[256], pps[256]; size_t nsps, npps;
@@ -1622,6 +1677,7 @@ static cvenc *g_enc[CV_ENC_SESSIONS];
 static pthread_mutex_t g_enc_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static cvenc_pool_rec g_enc_pool[CV_ENC_POOLS];
 
+#if CV_VT
 static void enc_guest_buf(void *guest, uint32_t i, const cvenc_buf *b) {
     uint8_t *p = (uint8_t *)guest + 0x38 + (size_t)i * 12;
     p[0] = (uint8_t)b->reg; memcpy(p + 4, &b->img, 4); memcpy(p + 8, &b->image_index, 4);
@@ -1648,6 +1704,7 @@ static void enc_append_locked(cvenc *e, uint32_t i) {
     if (e->qn == CV_ENC_BUFS) die("Switch 2 视频：H.264 编码器输入环满");
     e->q[(e->qh + e->qn++) % CV_ENC_BUFS] = i; enc_guest_queue(e); pthread_cond_broadcast(&e->cv);
 }
+#endif
 static cvenc_pool_rec *enc_pool_of(const void *guest) {
     pthread_mutex_lock(&g_enc_pool_mu); cvenc_pool_rec *r = NULL;
     for (int i = 0; i < CV_ENC_POOLS; i++) if (g_enc_pool[i].used && g_enc_pool[i].guest == guest) { r = &g_enc_pool[i]; break; }
@@ -1700,6 +1757,7 @@ static Result cvenc_write_nv12(const void *guest, uint32_t index, const void *lu
     return RES_OK;
 }
 
+#if CV_VT
 static OSStatus enc_set_bool(VTCompressionSessionRef vt, CFStringRef key, Boolean value) {
     return VTSessionSetProperty(vt, key, value ? kCFBooleanTrue : kCFBooleanFalse);
 }
@@ -1994,6 +2052,10 @@ static void *cv_enc_entry(const char *name) {
     if (strstr(name, "GetH264EncoderOutputBufferE")) return strstr(name, "PNS_8TimeSpanE") ? (void *)h_enc_out_ts : (void *)h_enc_out;
     return NULL;
 }
+#else
+// 没有 VideoToolbox：H.264 编码器不接，名字照下面的族判定走（红行 + 原路径），同接管前
+static void *cv_enc_entry(const char *name) { (void)name; return NULL; }
+#endif
 static int cvenc_active(void) {
     pthread_mutex_lock(&g_enc_mu); int active = 0; for (int i = 0; i < CV_ENC_SESSIONS; i++) active += g_enc[i] != NULL; pthread_mutex_unlock(&g_enc_mu);
     pthread_mutex_lock(&g_enc_pool_mu); for (int i = 0; i < CV_ENC_POOLS; i++) active += g_enc_pool[i].used; pthread_mutex_unlock(&g_enc_pool_mu); return active;
