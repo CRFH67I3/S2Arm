@@ -101,15 +101,14 @@ extension LauncherView {
             }
             HStack(spacing: 14) {
                 Button { homePrimary(game) } label: { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
-                    .controllerButtonStyle(ConsolePlayButtonStyle()).disabled(model.cloudSyncing || model.sgradeUpgrading(game.id))
+                    .controllerButtonStyle(ConsolePlayButtonStyle()).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
+                    .disabled(model.cloudSyncing || model.sgradeUpgrading(game.id))
                     .overlay(alignment: .bottom) { if model.sgradeUpgrading(game.id) { SGradeUpgradeBar(progress: model.sgradeProgress(game.id)).padding(.horizontal, 14).padding(.bottom, 5) } }
                     .keyboardShortcut(.return, modifiers: [])
                     .launcherTooltip(homePrimaryTitle(game), placement: .above).accessibilityLabel(homePrimaryTitle(game))
                     .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger)
                 // 0.6.4 维护者：iPhone 这一侧只有「更新」「导出」两件事。更新只在电脑上做（没做过 iPhone 版不出这颗）；导出 = 导出确认页（签名 → 出法 → 设备多选）
                 HeroUpdateButton(model: model, game: game)
-                // 0.7.3：还没出过安卓包的款，「出安卓包」和 iPhone「更新这款」并排（出过以后换成下面一行的安卓「更新这款」三态）
-                HeroAndroidFirstPackButton(model: model, game: game)
                 if Self.homePrimaryID(game) != "hero.exportSheet" {   // 主按钮已经是「导出…」/「续签」的款不重复出
                     Button { model.openExportSheet(game.id) } label: {
                         fitLabel(txt("exportsheet.open"), "square.and.arrow.up")
@@ -138,8 +137,8 @@ extension LauncherView {
             }.padding(.top, compact ? 4 : 10)
             deviceSigningStatus(game)
             HeroUpdateLines(model: model, game: game)
-            // 0.7.2：出过安卓包的款，安卓这一份的「更新这款」（重出安卓包）+ 原因：单独一行，不和 iPhone 那排挤（法语两颗「更新这款」并排会叠在一起）
-            HeroAndroidUpdateButton(model: model, game: game)
+            // 安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」同一个位置，单独一行、不和 iPhone 那排挤（法语两颗「更新这款」并排会叠在一起）+ 原因
+            HeroAndroidButton(model: model, game: game)
             HeroAndroidUpdateLines(model: model, game: game)
         }
         .frame(maxWidth: min(920, size.width * 0.78), alignment: .leading)

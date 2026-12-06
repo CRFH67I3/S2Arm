@@ -612,6 +612,8 @@
   "entry.blocked.import": "正在匯入遊戲，完成後可用",
   "entry.blocked.space": "正在釋放空間，完成後可用",
   "entry.blocked.busy": "正在處理別的任務，完成後可用",
+  "entry.blocked.noFolder": "這款還沒有自己的遊戲資料夾，沒有東西可移動",
+  "entry.blocked.packingOther": "正在出別的遊戲的包（出包要用共用的快取），出完後可用",
   "update.hint.failed": "更新沒完成：{0}",
   "exportsheet.open": "匯出…",
   "exportsheet.title": "匯出 {0}",

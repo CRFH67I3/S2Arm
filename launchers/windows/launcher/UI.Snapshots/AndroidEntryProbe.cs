@@ -556,13 +556,16 @@ static class AndroidEntryProbe
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
         });
 
-        // 0.7.3 游戏页「出安卓包」（同 Mac AndroidFirstPackEntryTests）：没出过安卓包、安卓出包开着 → 和 iPhone「更新这款」同一排（HeroActions）多一颗「出安卓包」、可点；
-        //   出过 → 没有这颗，安卓「更新这款」三态接手；安卓出包关着 → 都没有。点了只出安卓、带唯一一台安卓手机。
+        // 0.7.3 游戏页安卓那一格（同 Mac AndroidFirstPackEntryTests）：没出过安卓包、安卓出包开着 → iPhone 那排下面单独一行（android.update）出「出安卓包」、可点；
+        //   出过 → 同一格换安卓「更新这款」/「无需更新」，位置不动（同一款只差安卓状态，按钮左上角坐标相同）；安卓出包关着 → 都没有。点了只出安卓、带唯一一台安卓手机。
         //   置灰原因（entry.blocked.*）：更新这款在跑 → 「出安卓包」、右键「出包」/ 金手指灰且悬停写「正在更新这款，完成后可用」，「导出…」原判据不看更新、照常可点不挂提示；
-        //   存放位置没连上 → 「出安卓包」「导出…」、右键「出包」灰且写「存放位置没连上，连上后可用」。
-        //   最挤一排（建议更新 + 出安卓包 + 导出…）六语各一张，按钮字一行不截断、整排在窗口内（1280 与最小宽 760）。
-        // 负对照：AndroidFirstPack 恒 false → 「没出过」不通；BlockHint 不挂 → 置灰原因两例不通
+        //   存放位置没连上 → 「出安卓包」「导出…」、右键「出包」灰且写「存放位置没连上，连上后可用」；
+        //   右键「移动」在没有游戏文件夹（none）时写「这款还没有自己的游戏文件夹…」；出别的款时右键「清除缓存」写「正在出别的游戏的包…」，出的就是这款写「正在出这款的包…」。
+        //   最挤一排（建议更新 + 导出…）+ 安卓那一格（出安卓包 / 更新这款 · 安卓）六语 × 1280 / 760：按钮字一行不截断、都在窗口内。
+        // 负对照：AndroidFirstPack 恒 false → 「没出过」不通；BlockHint 不挂 → 置灰原因几例不通；「出安卓包」放回 HeroActions → 「位置不动」不通
         Control? FirstPack(EnvironmentWindow w) => Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.androidFirstPack");
+        Button? AndroidSlot(EnvironmentWindow w) => Buttons(w).FirstOrDefault(b => Id(b) is "library.hero.androidFirstPack" or "library.hero.androidUpdate");
+        Avalonia.Point? At(EnvironmentWindow w, Control c) => Avalonia.VisualExtensions.TranslatePoint(c, new Avalonia.Point(0, 0), w);
         Case("游戏页「出安卓包」·没出过 / 出过 / 安卓出包关着", w =>
         {
             Set(w, "catalog", new LibraryCatalog([ready, packed, fresh], true, "密钥已就绪"));
@@ -573,8 +576,7 @@ static class AndroidEntryProbe
             else
             {
                 if (!button.IsEnabled || Text(button) != T(w, "exportgame.android.start")) problems.Add($"「出安卓包」：{Text(button)}（可点 {button.IsEnabled}）");
-                var export = Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.export");
-                if (export is null || button.GetVisualParent() != export.GetVisualParent()) problems.Add("「出安卓包」不和「导出…」/ iPhone「更新这款」同一排");
+                if (button.GetVisualParent() is not Control box || Id(box) != "android.update") problems.Add("「出安卓包」不在安卓那一格（android.update）");
             }
             if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新这款」");
             Shot(w, "hero_android_firstpack_zh-Hans");
@@ -585,6 +587,23 @@ static class AndroidEntryProbe
             if (FirstPack(w) is not null) problems.Add("安卓出包关着也出了「出安卓包」");
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
         });
+
+        // 同一款只差安卓状态（没出过 / 出过要更新 / 出过无需更新）：安卓那一格的按钮左上角坐标三次都一样（不跳行、不挪位）
+        foreach (var width in new[] { 1280.0, 760.0 })
+            Case($"游戏页安卓那一格出过包前后位置不动·{width}", w =>
+            {
+                var states = new[] { ("没出过", ready), ("要更新", ready with { AndroidReady = true, AndroidUpdate = ["game"] }), ("无需更新", ready with { AndroidReady = true, AndroidUpdate = [] }) };
+                var spots = new List<string>();
+                foreach (var (name, g) in states)
+                {
+                    Set(w, "catalog", new LibraryCatalog([g, fresh], true, "密钥已就绪"));
+                    Set(w, "selectedGame", g.Id); Set(w, "page", "library"); Render(w);
+                    var b = AndroidSlot(w) ?? throw new InvalidOperationException(name + "：没有安卓那一格的按钮");
+                    var at = At(w, b) ?? throw new InvalidOperationException(name + "：算不出位置");
+                    spots.Add($"{name} ({at.X:0},{at.Y:0})");
+                }
+                if (spots.Select(x => x[(x.IndexOf(' ') + 1)..]).Distinct().Count() != 1) throw new InvalidOperationException("位置变了：" + string.Join("；", spots));
+            }, width);
 
         Case("游戏页「出安卓包」点了：只出安卓、带唯一一台安卓手机", w =>
         {
@@ -646,28 +665,52 @@ static class AndroidEntryProbe
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
         });
 
+        Case("置灰原因·右键移动（还没有游戏文件夹）/ 清除缓存（在出别的款）", w =>
+        {
+            // ready / fresh 没给存放位置 → LocationState 是 none（作业层「还没建」）
+            Set(w, "catalog", new LibraryCatalog([ready, fresh], true, "密钥已就绪"));
+            Set(w, "selectedGame", ready.Id); Set(w, "page", "library"); Render(w);
+            var problems = new List<string>();
+            var noFolder = T(w, "entry.blocked.noFolder");
+            if (noFolder != "这款还没有自己的游戏文件夹，没有东西可移动") problems.Add("文案：" + noFolder);
+            var move = MenuOf(w, ready.Id, "move");
+            if (move.IsEnabled || Tip(move) != noFolder || !ToolTip.GetShowOnDisabled(move)) problems.Add($"右键移动：可点 {move.IsEnabled}、提示 {Tip(move)}");
+            w.GetType().GetMethod("BeginJob", F)!.Invoke(w, [Enum.Parse(w.GetType().GetNestedType("JobKind", BindingFlags.NonPublic)!, "Pack"), fresh.Id]);
+            Render(w);
+            var other = T(w, "entry.blocked.packingOther");
+            if (other != "正在出别的游戏的包（出包要用共用的缓存），出完后可用") problems.Add("文案：" + other);
+            var clear = MenuOf(w, ready.Id, "clearCache");
+            if (clear.IsEnabled || Tip(clear) != other || !ToolTip.GetShowOnDisabled(clear)) problems.Add($"右键清缓存（出别的款）：可点 {clear.IsEnabled}、提示 {Tip(clear)}");
+            var self = MenuOf(w, fresh.Id, "clearCache");
+            if (self.IsEnabled || Tip(self) != T(w, "entry.blocked.packing")) problems.Add($"右键清缓存（出的就是这款）：可点 {self.IsEnabled}、提示 {Tip(self)}");
+            var export = MenuOf(w, ready.Id, "export");
+            if (!export.IsEnabled || Tip(export) is not null) problems.Add($"出别的款时这款右键出包应照常：可点 {export.IsEnabled}、提示 {Tip(export)}");
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+        });
+
         foreach (var width in new[] { 1280.0, 760.0 })
             foreach (var lang in new[] { "zh-Hans", "zh-Hant", "en", "ja", "es", "fr" })
-                Case($"游戏页最挤一排（建议更新 + 出安卓包 + 导出…）·{lang}·{width}", w =>
-                {
-                    Set(w, "language", lang);
-                    Set(w, "catalog", new LibraryCatalog([ready, fresh], true, "密钥已就绪"));
-                    Set(w, "updateHintsFor", "probe-library");
-                    ((Dictionary<string, string[]>)Get(w, "updateHints")!)[ready.Id] = ["rewriter"];
-                    Set(w, "selectedGame", ready.Id); Set(w, "page", "library"); Render(w);
-                    var row = new[] { "library.hero.update", "library.hero.androidFirstPack", "library.hero.export" }
-                        .Select(id => Buttons(w).FirstOrDefault(b => Id(b) == id) ?? throw new InvalidOperationException("这一排缺 " + id)).ToList();
-                    var problems = new List<string>();
-                    foreach (var b in row)
+                foreach (var (stateName, g) in new[] { ("firstpack", ready), ("update", ready with { AndroidReady = true, AndroidUpdate = ["game"] }) })
+                    Case($"游戏页最挤一排（建议更新 + 导出…）+ 安卓那一格·{stateName}·{lang}·{width}", w =>
                     {
-                        var right = Avalonia.VisualExtensions.TranslatePoint(b, new Avalonia.Point(b.Bounds.Width, 0), w)?.X ?? double.MaxValue;
-                        if (right > w.Bounds.Width) problems.Add($"{Id(b)} 出了窗口（右边 {right:0} > {w.Bounds.Width:0}）");
-                        foreach (var tb in b.GetVisualDescendants().OfType<TextBlock>())
-                            if (tb.TextLayout.TextLines.Count != 1 || tb.TextLayout.TextLines.Any(l => l.HasCollapsed)) problems.Add($"{Id(b)} 字不是完整一行：{tb.Text}");
-                    }
-                    if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
-                    Shot(w, $"hero_android_firstpack_row_{lang}_{width:0}");
-                }, width);
+                        Set(w, "language", lang);
+                        Set(w, "catalog", new LibraryCatalog([g, fresh], true, "密钥已就绪"));
+                        Set(w, "updateHintsFor", "probe-library");
+                        ((Dictionary<string, string[]>)Get(w, "updateHints")!)[g.Id] = ["rewriter"];
+                        Set(w, "selectedGame", g.Id); Set(w, "page", "library"); Render(w);
+                        var row = new[] { "library.hero.update", "library.hero.export", stateName == "firstpack" ? "library.hero.androidFirstPack" : "library.hero.androidUpdate" }
+                            .Select(id => Buttons(w).FirstOrDefault(b => Id(b) == id) ?? throw new InvalidOperationException("缺 " + id)).ToList();
+                        var problems = new List<string>();
+                        foreach (var b in row)
+                        {
+                            var right = Avalonia.VisualExtensions.TranslatePoint(b, new Avalonia.Point(b.Bounds.Width, 0), w)?.X ?? double.MaxValue;
+                            if (right > w.Bounds.Width) problems.Add($"{Id(b)} 出了窗口（右边 {right:0} > {w.Bounds.Width:0}）");
+                            foreach (var tb in b.GetVisualDescendants().OfType<TextBlock>())
+                                if (tb.TextLayout.TextLines.Count != 1 || tb.TextLayout.TextLines.Any(l => l.HasCollapsed)) problems.Add($"{Id(b)} 字不是完整一行：{tb.Text}");
+                        }
+                        if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
+                        Shot(w, $"hero_android_{stateName}_{lang}_{width:0}");
+                    }, width);
 
         Console.WriteLine($"{(fails == 0 ? "✓" : "✗")} 安卓入口：{total} 例，不通 {fails}");
         return fails == 0 ? 0 : 1;
