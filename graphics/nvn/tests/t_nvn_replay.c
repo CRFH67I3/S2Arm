@@ -5301,6 +5301,33 @@ static void t_view_memo_tmp(void) {
     printf("view memo tmp: stale=%d tmp=%d\n", stale, tmp);
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); res_fresh();
 }
+// 钉住临时视图归建它的线程（12-06 vivo 停帧：「release 之后仍在使用」来源 钉住临时、放于 rp_view_pin_end）：
+//   本线程窗口开着、临时视图已取到、还没 pass_begin 登记引用时，别的线程多收一次窗口（全局深度 1 → 0）不许把它放掉；
+//   本线程自己收窗口时才放。期望不跑被测实现即可写出：别人多收后 released=0，本线程收后 released=1、待放链回到原数。
+static void *pin_extra_end_thread(void *arg) { (void)arg; rp_view_pin_end(); return NULL; }
+static void t_pin_tmp_owner(void) {
+    nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(64);
+    tex_t a = mk_tex(8811, 0x10000, NVN_FORMAT_RGBA8, 16, 16, 1, 0), f = mk_tex(8812, 0x20000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+    nvn_be_reg_tex(41, &a, NULL);
+    const uint8_t dtt = NVN_TEXTURE_TARGET_2D_ARRAY + 1;   // 同 t_view_memo_tmp：走视图表
+    rp_view_pin_begin(); CHECK(rp_view_by_id_decl(41, dtt, 0, 0, &g_fake_cmd, NULL) != NULL); rp_view_pin_end();
+    const int pend_base = rp_view_pin_pending();
+    rp_view_pin_begin();
+    for (int i = 0; i < 3000; i++) { view_t w = vk_layer(i); (void)rp_view_for(&f, &w, &g_fake_cmd); }   // 视图表全被本窗口钉住
+    const int pend0 = rp_view_pin_pending();
+    nvn_gpu_view v1 = rp_view_by_id_decl(41, dtt, 0, 0, &g_fake_cmd, NULL);
+    const int rid1 = v1 ? v1->rid : -1, tmp = rp_view_pin_pending() == pend0 + 1;
+    CHECK(v1 && tmp);   // 场景成立：拿到的是临时视图
+    pthread_t th; CHECK(pthread_create(&th, NULL, pin_extra_end_thread, NULL) == 0); pthread_join(th, NULL);   // 别的线程多收一次
+    const int early = was_view_released(rid1);
+    CHECK(!early);   // 修前：全局深度到 0 就放光待放链 → 红
+    rp_view_pin_end();
+    const int late = was_view_released(rid1);
+    CHECK(late);     // 本线程窗口收到 0 层：放掉
+    CHECK(rp_view_pin_pending() == pend_base);
+    printf("pin tmp owner: early=%d late=%d tmp=%d\n", early, late, tmp);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); res_fresh();
+}
 static void t_view_memo_probe(void) {
     nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0);
     rp_view_pin_begin();
@@ -11797,6 +11824,7 @@ int main(int argc, char **argv) {
 #endif
     if (argc > 1 && !strcmp(argv[1], "--pass-plan-bench")) { bench_pass_plan(); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--frec-gputex")) { t_frec_gputex_load(); t_frec_gputex_3d(); t_frec_end_cmp(); t_frec_memd(); t_frec_reg_changes(); t_frec_pass_reset(); t_frec_img_diff(); printf("frec gputex: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
+    if (argc > 1 && !strcmp(argv[1], "--pin-tmp-owner")) { t_pin_tmp_owner(); printf("pin tmp owner: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--view-memo-tmp")) { t_view_memo_tmp(); printf("view memo tmp: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--cbuf-device-range")) { t_cbuf_device_range(); printf("CBUF range: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--ds-none")) { g_flag_ds_none = 1; t_ds_next_stale_clear(); printf("ds none: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }

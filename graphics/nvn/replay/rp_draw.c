@@ -346,17 +346,22 @@ static const struct rp_prog *lib_fallback_graphics(const struct rp_prog *p, int 
     for (int k = 0; k < rt->n && k < 8; k++) if (rt->color[k]) q.rt_format[k] = (uint32_t)(rt->has_cview[k] && rt->cview[k].set_format ? rt->cview[k].format : rt->color[k]->d.format);
     const struct rp_prog *np = NULL;
     *lib_retry = 1;
-    if (!prebind) rp_view_pin_end();
+    (void)prebind;
+    // 只有换成了现编版才收本笔窗口（调用方随即 goto draw_rebind，在 afbc_draw_rebind 重开）。取不到现编版时窗口保持开着：
+    //   调用方照原路画完这一笔、在 draw_done 收窗口。原先 !prebind 先收后取，取失败就多收一次，提前把窗口深度收到 0，
+    //   放掉同一线程 / 别的线程还要用的钉住临时视图（12-06 vivo 停帧：「release 之后仍在使用」来源 钉住临时、放于 rp_view_pin_end）。
     if (rp_shader_resolve(&q, &np) || !np) return NULL;
-    if (prebind) rp_view_pin_end();   // 换了程序才结束本笔 pin，否则前面已经短路取得的视图仍会用到
+    rp_view_pin_end();
     return np;
 }
 static const struct rp_prog *lib_fallback_compute(const struct rp_prog *p, int *lib_retry) {
     if (!p->lib_sourced || *lib_retry || !rp_shader_lib_reject || !rp_shader_lib_reject(p)) return NULL;
     const struct rp_prog *np = NULL;
     *lib_retry = 1;
+    // 同 lib_fallback_graphics：只在换成现编版时收窗口（调用方 goto cs_rebind 重开）；取不到时调用方走 done 收窗口，这里再收就是多收一次
+    if (rp_shader_resolve_compute(&np) || !np || np == p) return NULL;
     rp_view_pin_end();
-    return !rp_shader_resolve_compute(&np) && np && np != p ? np : NULL;
+    return np;
 }
 // 采样贴图取视图。出库版（还没回退过）带核对：声明目标与此刻绑的贴图桥接不了时返回 NULL、*unbridged = 1（不绑零贴图），
 //   调用方换现编版重绑；其余同 rp_view_by_id_decl / rp_view_by_ubo_handle_decl。

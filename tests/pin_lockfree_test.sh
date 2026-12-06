@@ -26,11 +26,11 @@ for san in (None, 'thread', 'address,undefined'):
     print('%s：%s' % (san or '不带消毒器', ' / '.join(l for l in out.splitlines() if l.startswith('档'))), flush=True)
 print('【负对照开始】', flush=True)
 src = open('graphics/nvn/replay/rp_res.c').read()
-M = [('提前放：内层收就放', '        if (d != 1) return;\n        __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) return;\n        pthread_mutex_lock(&g_rmu);\n        if (!PIN_DEPTH()) pin_drain_locked();',
-      '        if (d == 1) __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) return;\n        pthread_mutex_lock(&g_rmu);\n        pin_drain_locked();', 'address', 1),
+M = [('提前放：内层收就放', '        if (d != 1) goto own;\n        __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) goto own;\n        pthread_mutex_lock(&g_rmu);\n        if (!PIN_DEPTH()) pin_drain_locked(ra);',
+      '        if (d == 1) __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) goto own;\n        pthread_mutex_lock(&g_rmu);\n        pin_drain_locked(ra);', 'address', 1),
      ('提前放：无锁进窗口不加深度', '        if (__atomic_fetch_add(&g_pin_depth, 1, __ATOMIC_SEQ_CST) == 0) __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        // 之后取视图',
       '        __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);\n        // 之后取视图', 'address', 1),
-     ('漏放：无锁出窗口不放', '        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) return;\n', '        return;\n', None, 1),
+     ('漏放：无锁出窗口不放', '        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) goto own;\n', '        goto own;\n', None, 1),
      ('漏放：挂登记视图不记待放数', 'g_pinned_registered_views = r->owned; __atomic_add_fetch(&g_pin_pend, 1, __ATOMIC_SEQ_CST); }', 'g_pinned_registered_views = r->owned; }', None, 1)]
 for name, a, b, san, tries in M:
     if src.count(a) != 1: die('负对照锚点失效：' + name)

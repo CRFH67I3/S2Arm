@@ -33,6 +33,7 @@ native-test-nvn_replay:
 	  test "$$rc" -eq 1 && grep -qF 'unrelated=16 changed=16 repeat=0 expected=0/1/0' "$$out" && \
 	  grep -qF 'bindless RT wake changed=0 repeated=0 writes=0 expected=1/0/0' "$$out" || { cat "$$out"; exit 1; }; \
 	  echo '✓ 整池增量撤回：异池登记重写 16 槽，RT 首写未触发复核'
+	timeout 30 $(BUILD)/tests/t_nvn_replay --pin-tmp-owner   # 钉住临时视图归建它的线程：别的线程多收一次窗口不放它、本线程收窗口才放
 	T_VIEW_MEMO=1 timeout 30 $(BUILD)/tests/t_nvn_replay --view-memo-tmp   # 取视图备忘不许记窗口内临时视图（视图表一组全钉住时建、窗口结束即放）
 	@n=$$(grep -c '负对照锚点：view-memo-tmp' $(NVN_REPLAY_DIR)/rp_res.c); if [ "$$n" != 1 ]; then echo "【红】 负对照锚点 view-memo-tmp 应恰 1 处，实为 $$n 处"; exit 1; fi; \
 	  perl -ne 'print unless /负对照锚点：view-memo-tmp/' $(NVN_REPLAY_DIR)/rp_res.c > $(BUILD)/tests/rp_res_neg_vmtmp.c
