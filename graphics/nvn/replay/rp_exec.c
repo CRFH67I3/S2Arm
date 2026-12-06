@@ -202,7 +202,7 @@ static uint64_t g_fence;       // 最近一次提交的栅栏值
 static uint64_t g_wait_effect_fence;   // SyncWait：包括时间戳在内，所有完成回调对游戏内存的写。
 static uint64_t g_effect_fence, g_finish_prev;   // 见 nvn_be_finish_publish
 // 最近 32 次带回写的提交：栅栏值（SUB_STEP 的整数倍，低 6 位空着）或上回写类别位（1 时间戳、2 事件 / 别的计数器 / 遮挡、4 显卡写缓冲）。
-// 提交线程写、等待线程读，只给 nvn_be_wait 归类真等用（诊断读数，不改放行判定）。
+// 提交线程写、等待线程读：nvn_be_wait 归类真等（读数），以及本帧中间放行（mid_only_ts）证明所等区间里只有时间戳回写。
 enum { EFX_RING = 32, EFX_TS = 1, EFX_FX = 2, EFX_GW = 4 };
 static uint64_t g_efx_ring[EFX_RING]; static uint32_t g_efx_head;
 enum { SUB_STEP = 64 };       // 一次提交在时间线上占 64 个值：最后一段（带回写）取 g_fence + 64，它前面的前置段 / 中途先交的段依次取 +1、+2…
@@ -817,7 +817,7 @@ static uint64_t sub_commit_body(void) {
     pf_add(RP_PERF_SEG_MAIN, 1);
     idle_account(was_idle, t_call);
     pf_add(RP_PERF_COMMIT_NS, now_ns() - t0); pf_add(RP_PERF_SUBS, 1);
-    g_fence = f;
+    __atomic_store_n(&g_fence, f, __ATOMIC_RELEASE);   // 发布在回写环之后：等待线程按获取读到 f 时，这次提交的回写类别已经在环里（mid_only_ts）
     rp_debug_dump_poll(&g_fence);   // 调试开关 nvk_dump：有登记才做事
     return f;
 }
@@ -908,6 +908,29 @@ static int lag6_late_note(uint64_t fence, int ngw, int nrep, int nocc) {   // �
     if (!(ngw || nrep || nocc)) return 1;
     __atomic_fetch_add(&g_lag6_late_subs, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_lag6_late_gw, (uint64_t)ngw, __ATOMIC_RELAXED); __atomic_fetch_add(&g_lag6_late_rep, (uint64_t)nrep, __ATOMIC_RELAXED); __atomic_fetch_add(&g_lag6_late_occ, (uint64_t)nocc, __ATOMIC_RELAXED);
     return 1;
+}
+// 本帧中间放行（开关 nvk_sync_mid，缺省 1；只在 nvk_sync_lag=6 下生效）：游戏等本帧中间的栅栏时，回放已经录完那次提交、
+//   所等区间 (已完成, 栅栏] 里没有事件 / 别的计数器 / 遮挡 / 显卡写缓冲回写（只有时间戳或什么都没有），就不等显卡做完。
+// 为什么数据上安全：
+//   · 回放录一次提交时，用到的池页要么直写进镜像、要么拷进暂存录成 GPU 拷贝（rp_buf.c sync_write）——录完之后显卡只读镜像 / 暂存，
+//     不再读游戏内存；游戏放行后改写自己的内存，影响不到在飞的活。之后再直写镜像前先看这份镜像上一次用它的提交做完没有
+//     （rp_buf.c rp_fence_done(m->prev_fence)），没做完就录成 GPU 上有序的拷贝，不会写进显卡正在读的内容。
+//   · 游戏等完能读到的显卡结果只剩时间戳：晚一次提交落地，读到的是旧测量值；与 ADR-015 跨帧重叠同一类风险，按 g_lag6_release_fence 照样数晚落地。
+//   · GPU 写贴图的落回走读时同步（游戏读到时在缺页里等那次提交），不经这里。
+//   · 前提：池一律走镜像，后端不导入游戏内存给 GPU 直读（nvn_gpu_buf_wrap 回 UNSUPPORTED）。哪天接了零拷贝池后备，这里必须改成真等。
+// 有界：上屏后等刚交的那一帧仍按 lag6 只放行到上一帧做完；本帧中间放行只让游戏在本帧之内领先显卡。
+static int sync_mid_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_sync_mid", 1) != 0; return v; }
+static uint64_t g_mid_n;   // 本帧中间放行次数（读数，进跨帧重叠那一行）
+static int mid_only_ts(uint64_t done, uint64_t fence) {   // (done, fence] 里的回写只有时间戳；环转过 done 之后证明不了就回 0
+    uint64_t in = 0, oldest = UINT64_MAX;
+    for (int i = 0; i < EFX_RING; i++) {
+        const uint64_t e = __atomic_load_n(&g_efx_ring[i], __ATOMIC_ACQUIRE), ef = e & ~(uint64_t)(SUB_STEP - 1);
+        if (!e) continue;
+        if (ef < oldest) oldest = ef;
+        if (ef > done && ef <= fence) in |= e & (SUB_STEP - 1);
+    }
+    if (__atomic_load_n(&g_efx_head, __ATOMIC_RELAXED) >= EFX_RING && oldest > done) return 0;   // 区间里可能有被覆盖掉的项
+    return !(in & (EFX_FX | EFX_GW));
 }
 static int wait_log_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_wait_log", 0); return v; }
 static void wait_log(uint64_t fence, uint64_t ns, int effect) {
@@ -1016,10 +1039,17 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
                 if (__atomic_load_n(&g_lag6_release_fence, __ATOMIC_ACQUIRE) < fence) __atomic_store_n(&g_lag6_release_fence, fence, __ATOMIC_RELEASE);
                 if (g_lag6_flip_fence != cur) { g_lag6_flip_fence = cur; rp_buf_frame_flip(); }   // 每帧只换一次镜像
                 const uint64_t k = __atomic_add_fetch(&g_lag6_n, 1, __ATOMIC_RELAXED);
-                if (!(k % 600)) { char b[300]; snprintf(b, sizeof b, "跨帧重叠（nvk_sync_lag=6）：近 600 次放行里真等上一帧 %llu 次；晚落地的提交 %llu 次（显卡写的缓冲 %llu 段、计数器 / 事件 %llu 条、遮挡 %llu 条）",
-                        (unsigned long long)__atomic_exchange_n(&g_lag6_real_n, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_lag6_late_subs, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_lag6_late_gw, 0, __ATOMIC_RELAXED),
+                if (!(k % 600)) { char b[340]; snprintf(b, sizeof b, "跨帧重叠（nvk_sync_lag=6）：近 600 次放行里真等上一帧 %llu 次；同期本帧中间放行 %llu 次；晚落地的提交 %llu 次（显卡写的缓冲 %llu 段、计数器 / 事件 %llu 条、遮挡 %llu 条）",
+                        (unsigned long long)__atomic_exchange_n(&g_lag6_real_n, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_mid_n, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_lag6_late_subs, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_lag6_late_gw, 0, __ATOMIC_RELAXED),
                         (unsigned long long)__atomic_exchange_n(&g_lag6_late_rep, 0, __ATOMIC_RELAXED), (unsigned long long)__atomic_exchange_n(&g_lag6_late_occ, 0, __ATOMIC_RELAXED)); nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); }
                 lrw_release(prev, fence);   // 回写读时等：所放行区间里还没落地的小块回写目标加读保护（开关关时直接返回）
+                uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_FAKED_N, 1); fl_fence(w); return 1;
+            }
+            const uint64_t done = __atomic_load_n(&g_done_fence, __ATOMIC_ACQUIRE);
+            if (sync_mid_on() && fence > cur && fence <= __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE) && mid_only_ts(done, fence)) {   // 本帧中间的等待（见 sync_mid_on）
+                if (__atomic_load_n(&g_lag6_release_fence, __ATOMIC_ACQUIRE) < fence) __atomic_store_n(&g_lag6_release_fence, fence, __ATOMIC_RELEASE);   // 之后落地的时间戳按晚落地数
+                __atomic_fetch_add(&g_mid_n, 1, __ATOMIC_RELAXED);
+                lrw_release(done, fence);
                 uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_FAKED_N, 1); fl_fence(w); return 1;
             }
         } else if (lag > 0) {

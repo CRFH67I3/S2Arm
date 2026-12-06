@@ -114,6 +114,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_vf_key")) return g_flag_vf_key;
     if (!strcmp(name, "nvk_finish_lag")) return g_flag_finish_lag;
     if (!strcmp(name, "nvk_sync_lag")) return g_flag_sync_lag;
+    if (!strcmp(name, "nvk_sync_mid")) { const char *e = getenv("T_SYNC_MID"); return e ? atoi(e) : dflt; }   // --sync-mid 用例按它跑开 / 关两档
     if (!strcmp(name, "nvk_state_keep")) return g_flag_state_keep;
     if (!strcmp(name, "nvk_rt_cont")) return g_flag_rt_cont;
     if (!strcmp(name, "nvk_clear_park") || !strcmp(name, "nvk_pass_area") || !strcmp(name, "nvk_split_pass")) g_hot_flag_reads++;
@@ -11066,6 +11067,36 @@ static void t_sync_reuse_after_gpu_write(void) {
     nvn_be_pool_del(g_pmem); g_buf_cpu_auto = 0;
 }
 
+// 本帧中间放行（rp_exec.c sync_mid_on，nvk_sync_lag=6）：上屏栅栏都还是 0，所以这里每次等待都算「本帧中间」。
+//   期望（开，T_SYNC_MID 不设或 1）：只读提交、只带时间戳的提交，不等显卡做完就放行（返回 1），时间戳在做完时才落地；
+//   带显卡写缓冲、带事件的提交照旧真等（timeout 0 没做完 = 返回 0）。关（T_SYNC_MID=0）：四种一律真等。
+extern uint64_t g_rp_present_fence, g_rp_present_prev_fence;
+static void t_sync_mid(void) {
+    const char *e = getenv("T_SYNC_MID"); const int on = !e || atoi(e) != 0;
+    g_flag_sync_lag = 6; g_buf_cpu_auto = 1; g_rp_present_fence = g_rp_present_prev_fence = 0;
+    uint64_t pf[RP_PERF_N]; rp_perf_take(pf);
+    memset(g_pmem, 0x11, sizeof g_pmem); const uint64_t addr = (uint64_t)(uintptr_t)g_pmem;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_sub_begin(); nvn_be_sub_commit();   // ① 只读
+    CHECK(nvn_be_wait(nvn_be_last_fence(), 0) == on);
+    fake_complete(NVN_GPU_DONE_OK);
+    uint64_t ts[2] = {0, 0}; stream t = {0}; g_tick = 4242;   // ② 只带时间戳：放行时还没落地，做完才落
+    q_counter(&t, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_TIMESTAMP, ts); end(&t);
+    submit1(&t); CHECK(nvn_be_wait(nvn_be_last_fence(), 0) == on && ts[1] == 0);
+    fake_complete(NVN_GPU_DONE_OK); CHECK(ts[1] == 4242);
+    nvn_be_sub_begin(); nvn_gpu_buf b = NULL; uint64_t off = 0;   // ③ 显卡写缓冲：真等
+    CHECK(rp_buf_resolve(&g_fake_cmd, addr, 16, &b, &off)); CHECK(rp_post_gpu_write(addr, 16)); memset(b->cpu + off, 0x22, 16);
+    nvn_be_sub_commit(); CHECK(nvn_be_wait(nvn_be_last_fence(), 0) == 0);
+    fake_complete(NVN_GPU_DONE_OK); CHECK(g_pmem[0] == 0x22);
+    volatile uint32_t ev = 0; stream a = {0};   // ④ 事件：真等
+    uint8_t *r = put(&a, OP_SIGNAL_EVENT, 16); volatile uint32_t *pv = &ev; uint32_t mode = 0, value = 7;
+    memcpy(r, &pv, 8); memcpy(r+8, &mode, 4); memcpy(r+12, &value, 4); end(&a);
+    submit1(&a); CHECK(nvn_be_wait(nvn_be_last_fence(), 0) == 0);
+    fake_complete(NVN_GPU_DONE_OK); CHECK(ev == 7);
+    rp_perf_take(pf); CHECK(pf[RP_PERF_WAIT_FAKED_N] == (on ? 2u : 0u));   // 放行只有 ① ② 两次
+    nvn_be_pool_del(g_pmem); g_buf_cpu_auto = 0;
+}
+
 // ---------- 「分时」按游戏申请的帧率分段（rp_fps_seg.h）----------
 // 一个窗口里 60 → 30 → 60：各段的目标、帧数、实际帧率、达标比例、慢帧计数都按手算的对；空窗口 0 值也打。时间都是整纳秒，期望值手算：
 //   段 1 间隔 1：100.000 秒起每 1/60 秒一帧共 100 帧，再隔 120 毫秒一帧（101 帧；慢帧 1.5 倍 1、100 毫秒 1）；101.800 秒游戏设间隔 2
@@ -11769,6 +11800,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--view-memo-tmp")) { t_view_memo_tmp(); printf("view memo tmp: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--cbuf-device-range")) { t_cbuf_device_range(); printf("CBUF range: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--ds-none")) { g_flag_ds_none = 1; t_ds_next_stale_clear(); printf("ds none: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
+    if (argc > 1 && !strcmp(argv[1], "--sync-mid")) { t_sync_mid(); printf("sync mid: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--sync-reuse")) { t_sync_reuse_after_gpu_write(); printf("sync reuse: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--mirror-disjoint")) { t_mirror_disjoint(); printf("mirror disjoint: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--pass-plan")) {
