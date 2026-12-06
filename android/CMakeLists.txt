@@ -146,6 +146,9 @@ if(ANDROID)
         # 要装载器的模块表（game 模式才有）和共用前端（VK 引擎才编）都在，所以放在这里而不是前端源列表。
         if(S2A_ANDROID_VK_ENGINE)
             target_sources(s2arm_android PRIVATE native/nvn/nvn_drvinfo_android.c)
+            # Switch 2：宿主触发的 SystemEvent 与 nn::vi::GetDisplayVsyncEvent 的宿主实现（构造函数登记进 nvn2.c 的接管表；不链则游戏走 sdk 原路径要 nn::gs，
+            #   起局后崩，D-3XCK）。要装载器的 guest_sym（game 模式才有），所以同 nvn_drvinfo_android.c 放这里，不进共用前端源列表
+            target_sources(s2arm_android PRIVATE ../graphics/nvn/gfx/nvn/nvn2_vi.c)
             set_source_files_properties(native/nvn/nvn_drvinfo_android.c PROPERTIES COMPILE_OPTIONS "-Wno-error")
         endif()
         # Bionic exposes process_vm_readv (used by crash.c's safe frame read)
