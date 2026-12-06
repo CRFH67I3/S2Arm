@@ -11,6 +11,7 @@
 #      反证：没有 FAIL 的输出摘录照旧有【红】行和末尾行
 #   ⑦⑧ 见用例处注释（12-06 红在长输出中段、门禁守护整份留全文）
 set -uo pipefail
+unset GATE_RED_FULL GATE_RED_FULL_MAX   # 门禁守护（gate2 step.sh）给每步设 GATE_RED_FULL=1：本测各用例自己点名设，不继承（12-06 main 红）
 H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d "${TMPDIR:-/tmp}/t_red_sum.XXXXXX"); trap 'rm -rf "$T"' EXIT; bad=0
 ok() { echo "通 $1"; }; no() { echo "不通 $1"; bad=1; }
 eval "$(sed -n '/^# >>> show/,/^# <<< show/p' "$H/tools/gate.sh")"
