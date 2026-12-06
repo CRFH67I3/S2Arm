@@ -31501,3 +31501,10 @@ key	2a1778752567fa3f	f5fad219ccb4e1dc
 key	2a1778752567fa3f	fbc0e669fa03ca6a
 key	2a1778752567fa3f	ff89a76dcac8a563
 release	0.7.2	2a1778752567fa3f
+step	2a1778752567fa3f	0420ade149b647fb	1	Ampere 0x925 PIXLD 78..80 = 3（MY_INDEX，按 Mesa NAK SM70 编码表）在片元里读作采样号 0，改前整支拒翻（#2049）。扫的是 1 款（0400DDB020648000）玩家上传的 106 组失败转存：改前 6 支片元拒翻、改后 106 支全出；其余 100 支两版都出（这条只改这一种形式，不动别的产物）
+key	0420ade149b647fb	700fa99627d7135e
+key	0420ade149b647fb	730cf466186f9458
+key	0420ade149b647fb	734824f6387ce4db
+key	0420ade149b647fb	83eb20335029bb4c
+key	0420ade149b647fb	9d7c62a103f57475
+key	0420ade149b647fb	a23c9599e7a3bc91
