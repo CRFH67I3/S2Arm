@@ -692,7 +692,6 @@ public final class LibraryActivity extends Activity {
     // 不堵门：点的就是正在跑的那款 → 回到它；那款还在启动、收条没写出 → 等一会儿再回到它；
     //   正在跑的是别的款 → 问玩家要不要结束它（照常收局保存）再起这一款，而不是报「launch refused」
     private void launch(String titleId, int waited) {
-        if (pendingNotificationLaunch != null) return;
         if (imageMissing.contains(titleId)) {   // game.img 不见了：起不来，直接说怎么放回（同 iOS「需要游戏数据」）
             String name = names.getOrDefault(titleId, titleId);
             new android.app.AlertDialog.Builder(this)
@@ -703,6 +702,7 @@ public final class LibraryActivity extends Activity {
                 .show();
             return;
         }
+        if (pendingNotificationLaunch != null) return;   // 通知权限框还没回：等它回了再起这一局，期间的点击不重复起局
         Integer cannot = unusable.get(titleId);
         if (cannot != null) {   // 包起不来（和 App 版本不配 / 读不了）：不起局，直接说原因和办法（同 iOS 坏包的「How to fix ›」）
             new android.app.AlertDialog.Builder(this)
