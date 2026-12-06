@@ -1344,8 +1344,67 @@ static Result h_flushr(void *t) { return cv_flush(t, 0); }
 CV_INITS(vp9, CV_VP9)
 CV_INITS(vp8, CV_VP8)
 CV_INITS(av1, CV_AV1)
-// H.264 的初始化多带参数集（指针、长度）在栈上，宿主不用
-CV_INITS(h264, CV_H264)
+// H.264 的初始化末尾多带参数集（const void *、长度）：真机服务拿它当码流外的 SPS / PPS。有的游戏码流里从不带参数集（#351：0400C76024710000 片头 4 包都没有，
+//   宿主原先不读这两个参数 → 一直「还没见到 SPS / PPS」、片头一帧不出、游戏停在黑屏等视频）。三种写法都收：avcC 记录（首字节 1）、起始码分隔、4 字节长度前缀。
+//   栈上参数按游戏 AAPCS64 每个占 8 字节（声明成 u64）；寄存器 8 个用完才上栈，所以各个变体指针 / 长度的位置不同，逐个写
+static int nvn2_h264_ps_parse(const uint8_t *p, size_t n, uint8_t *sps, size_t *nsps, uint8_t *pps, size_t *npps, size_t cap) {
+    size_t nal[16][2]; int k = 0;
+    if (n >= 7 && p[0] == 1) {   // avcC：版本 1、profile、兼容、level、长度字节数、SPS 个数（低 5 位）+ 每个 2 字节长度，再 PPS 个数 + 每个 2 字节长度
+        size_t o = 5; int ns = p[o++] & 0x1f;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < ns; i++) {
+                if (o + 2 > n) return -1;
+                size_t l = (size_t)p[o] << 8 | p[o + 1]; o += 2;
+                if (!l || o + l > n) return -1;
+                if (k < 16) { nal[k][0] = o; nal[k][1] = o + l; k++; }
+                o += l;
+            }
+            if (pass == 0) { if (o >= n) break; ns = p[o++]; }
+        }
+    } else if ((k = nvn2_h264_nals(p, n, nal, 16)) < 0) return -1;
+    int got = 0;
+    for (int i = 0; i < k; i++) {
+        const uint8_t *q = p + nal[i][0]; size_t l = nal[i][1] - nal[i][0]; int ty = q[0] & 0x1f;
+        if ((ty != 7 && ty != 8) || l > cap) continue;
+        if (ty == 7 && !(got & 1)) { memcpy(sps, q, l); *nsps = l; got |= 1; }
+        if (ty == 8 && !(got & 2)) { memcpy(pps, q, l); *npps = l; got |= 2; }
+    }
+    return got;
+}
+static Result cv_h264_init(void *t, uint32_t w, uint32_t h, const void *ps, uint64_t pn) {
+    Result r = cv_init(t, CV_H264, w, h);
+    if (r || !ps || !pn) return r;
+    cvdec *d = cv_of(t);
+    if (pn > 4096) { LOG("【红】Switch 2 视频：H.264 初始化给的参数集 %llu 字节，超过 4096 不读（码流里有参数集照样能出）", (unsigned long long)pn); return r; }
+    pthread_mutex_lock(&d->mu);
+    int got = nvn2_h264_ps_parse(ps, (size_t)pn, d->sps, &d->nsps, d->pps, &d->npps, sizeof d->sps);
+    pthread_mutex_unlock(&d->mu);
+    const uint8_t *b = ps;
+    if (got == 3) LOG("Switch 2 视频：H.264 初始化带参数集 %llu 字节（%s）：SPS %zu、PPS %zu 字节，码流里不带也能出画面", (unsigned long long)pn, b[0] == 1 ? "avcC" : "NAL", d->nsps, d->npps);
+    else LOG("【红】Switch 2 视频：H.264 初始化给的参数集 %llu 字节没认出 SPS + PPS（结果 %d，前 8 字节 %02x %02x %02x %02x %02x %02x %02x %02x）：只能等码流里的", (unsigned long long)pn, got,
+             b[0], pn > 1 ? b[1] : 0, pn > 2 ? b[2] : 0, pn > 3 ? b[3] : 0, pn > 4 ? b[4] : 0, pn > 5 ? b[5] : 0, pn > 6 ? b[6] : 0, pn > 7 ? b[7] : 0);
+    return r;
+}
+// 按传输内存（`Pvmmttj` + 输入 / 输出格式）：x0..x7 = 对象、工作区、大小、对齐、宽、高、帧率、输入格式；栈 = 输出格式、参数集、长度
+static Result h_init_tm_h264(void *t, void *work, uint64_t wn, uint64_t a, uint32_t w, uint32_t h, uint32_t rate, uint32_t in, uint64_t out, const void *ps, uint64_t pn) {
+    (void)work; (void)wn; (void)a; (void)rate; (void)in; (void)out; return cv_h264_init(t, w, h, ps, pn);
+}
+// 同上多一个输出模式：栈 = 输出格式、输出模式、参数集、长度
+static Result h_init_tmm_h264(void *t, void *work, uint64_t wn, uint64_t a, uint32_t w, uint32_t h, uint32_t rate, uint32_t in, uint64_t out, uint64_t mode, const void *ps, uint64_t pn) {
+    (void)work; (void)wn; (void)a; (void)rate; (void)in; (void)out; (void)mode; return cv_h264_init(t, w, h, ps, pn);
+}
+// 按远程内存（`mttj`）：x0..x6 = 对象、对齐、宽、高、帧率、输入、输出，x7 = 参数集；栈 = 长度
+static Result h_init_rm_h264(void *t, uint64_t a, uint32_t w, uint32_t h, uint32_t rate, uint32_t in, uint32_t out, const void *ps, uint64_t pn) {
+    (void)a; (void)rate; (void)in; (void)out; return cv_h264_init(t, w, h, ps, pn);
+}
+// 同上多一个输出模式：x0..x7 占满；栈 = 参数集、长度
+static Result h_init_rmm_h264(void *t, uint64_t a, uint32_t w, uint32_t h, uint32_t rate, uint32_t in, uint32_t out, uint32_t mode, const void *ps, uint64_t pn) {
+    (void)a; (void)rate; (void)in; (void)out; (void)mode; return cv_h264_init(t, w, h, ps, pn);
+}
+// SDK 19（`mmttj`）：x0..x7 = 对象、两个大小、宽、高、帧率、输入、输出；栈 = 参数集、长度
+static Result h_init_mm_h264(void *t, uint64_t a, uint64_t b, uint32_t w, uint32_t h, uint32_t rate, uint32_t in, uint32_t out, const void *ps, uint64_t pn) {
+    (void)a; (void)b; (void)rate; (void)in; (void)out; return cv_h264_init(t, w, h, ps, pn);
+}
 
 static Result cvenc_pool_init(void *, uint8_t *, uint64_t, const uint32_t *, uint32_t);
 static void cvenc_pool_fini(void *);
@@ -1412,14 +1471,14 @@ static const struct { const char *n; void *f; } g_cv_names[] = {
     { "_ZN2nn5codec34GetH264DecoderSubmissionReadyEventEPPNS_2os15SystemEventTypeEPNS0_15H264DecoderTypeE", (void *)h_ready_old },
     { "_ZN2nn5codec30CalculateH264DecoderWorkBufferEPmS1_mtt", (void *)h_work_size },
     // SDK 20 的 H.264 第三种初始化（带输出模式、经传输内存）：前段参数与上面同，栈上多一个模式
-    { "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_tm_h264 },
+    { "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_tmm_h264 },
     { "_ZN2nn5codec26ReadDecoderOutputImageBgraEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm", (void *)cv_read_bgra },
     CV_SET("Vp9", vp9)
     CV_SET("Vp8", vp8)
     CV_SET("Av1", av1)
     // H.264 的名字长度多 1（类型名 H264DecoderType 15 个字符），单列
-    { "_ZN2nn5codec37InitializeH264DecoderByTransferMemoryEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_tm_h264 },
-    { "_ZN2nn5codec35InitializeH264DecoderByRemoteMemoryEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_rm_h264 },
+    { "_ZN2nn5codec37InitializeH264DecoderByTransferMemoryEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_tmm_h264 },
+    { "_ZN2nn5codec35InitializeH264DecoderByRemoteMemoryEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm", (void *)h_init_rmm_h264 },
     { "_ZN2nn5codec19FinalizeH264DecoderEPNS0_15H264DecoderTypeE", (void *)h_fini },
     { "_ZN2nn5codec25RegisterH264DecoderBufferEPNS0_15H264DecoderTypeEjPNS0_25VideoDecoderImagePoolTypeEj", (void *)cv_register },
     { "_ZN2nn5codec27UnregisterH264DecoderBufferEPNS0_15H264DecoderTypeEj", (void *)cv_unregister },
