@@ -615,6 +615,9 @@ namespace S2A.DirectCompiler
         }
 
         // Same address provenance rules as dmsh_build.py, without guessing from allocation order.
+        // NVN2 推常量槽：常量库 c[24 + k]、8 槽（nvn2_cmd.h NVN2_PUSH_BANK / NVN2_PUSH_SLOTS）
+        private const int PushFirstCbuf = 24, PushSlots = 8;
+
         private static void ApplyStorageDescriptor(DirectBinding binding, BufferDescriptor descriptor)
         {
             binding.CbSlot = descriptor.SbCbSlot;
@@ -637,6 +640,11 @@ namespace S2A.DirectCompiler
             };
             if (binding.CbSlot == 0 && binding.Stage == "cs" && off >= 0x210 && off < 0x310 && (off - 0x210) % 16 == 0)
                 binding.UboPtr = (off - 0x210) / 16;
+            else if (binding.CbSlot >= PushFirstCbuf && binding.CbSlot < PushFirstCbuf + PushSlots)
+            {
+                // NVN2：地址在推常量槽 k = c[24 + k] 的 cbOffset 处（{8 字节地址, 4 字节大小}，同 Dsh.cs sbuf_push / iOS nvn_refl.h SBUFQ）。
+                //   不是用户 UBO：原先落进下一支成 uboSlot 21..28，安卓按 UBO 槽 < 16 具名拒。结果里写 pushSlot / pushOffset（见 WriteContent）
+            }
             else if (binding.CbSlot >= 3)
             {
                 binding.UboSlot = binding.CbSlot - 3;
@@ -846,6 +854,11 @@ namespace S2A.DirectCompiler
                         {
                             writer.WriteNumber("uboSlot", binding.UboSlot);
                             writer.WriteNumber("uboOffset", binding.UboOffset);
+                        }
+                        else if (binding.CbSlot >= PushFirstCbuf && binding.CbSlot < PushFirstCbuf + PushSlots)
+                        {
+                            writer.WriteNumber("pushSlot", binding.CbSlot - PushFirstCbuf);
+                            writer.WriteNumber("pushOffset", binding.CbOffset);
                         }
                     }
                     writer.WriteEndObject();

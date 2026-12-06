@@ -82,6 +82,7 @@ struct fd_binding {
     // kind==1 的地址来源（编译期从 ShaderProgramInfo.SBuffers 解析）：
     // 0 = 没有映射；1 = NVN storage 槽；2 = 用户 UBO 槽内的 SbDescriptor；
     // 3 = 间接 UBO 指针（只有地址、没有 extent，运行时必须报红）。
+    // 4 = NVN2 推常量槽内的 {8 字节地址, 4 字节大小}（storage_slot = 槽 0..7、storage_cb_offset = 槽内字节偏移；回放 NVN_RB_SBUFQ，同 iOS nvn_refl.h SBUFQ）。
     int32_t storage_cb_slot, storage_cb_offset;
     int8_t storage_kind, storage_slot;
     uint8_t storage_writable;
@@ -112,7 +113,7 @@ int nvn_vk_spirv_link_ok(const uint8_t *producer, size_t producer_bytes, const u
 #endif
 
 /* Compute keeps its own stage layout; graphics stage indices remain unchanged. */
-enum nvn_vk_storage_mapping { NVK_STORAGE_UNKNOWN, NVK_STORAGE_NVN, NVK_STORAGE_UBO_PTR, NVK_STORAGE_UBO_ADDRESS };
+enum nvn_vk_storage_mapping { NVK_STORAGE_UNKNOWN, NVK_STORAGE_NVN, NVK_STORAGE_UBO_PTR, NVK_STORAGE_UBO_ADDRESS, NVK_STORAGE_PUSH };   /* PUSH：NVN2 推常量槽 index、槽内偏移 offset（c[24 + index]） */
 struct nvn_vk_compute_storage {
     uint32_t cb_slot, cb_offset; /* source constant buffer and byte offset */
     int writable; /* proven BufferUsageFlags.Write */

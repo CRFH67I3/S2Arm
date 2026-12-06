@@ -3,6 +3,8 @@
 //   （rp_draw.c NVN_RB_PUSH，同 iOS nvn_mtl.m push_gpu）。真实 rp_state + rp_draw + rp_buf + Vulkan 后端，读回像素。
 //   期望值不跑被测实现：左半边是第一笔之前推的颜色、右半边是第二笔之前推的颜色；另推一个别的槽不影响本槽。
 //   负对照：回放没有 NVN_RB_PUSH 分支时两笔都按 binding_source_unknown 跳过（发出 0 笔、记未接 1 种）
+// 第二臂 SBUFQ：存储缓冲的 {8 字节地址, 4 字节大小} 推在槽 1 偏移 16（rp_draw.c sbufq_snapshot，同 iOS nvn_mtl.m SBUFQ）；两笔之前各推一块游戏缓冲的地址，
+//   片元读它的第 0 个 uvec4。期望同上按左右半边对位；负对照：回放没有 SBUFQ 分支时两笔跳过
 #include "rp_exec.h"
 #include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
@@ -48,7 +50,7 @@ static nvn_gpu_shader shader(const char *dir,const char *name,nvn_gpu_stage stag
 }
 // 程序与池登记用固定夹具。缓冲解析、回放绑定与 Vulkan 后端使用生产实现。
 int g_s2a_logfd=2,s2a_nvn_rast_flip;
-enum { GUEST_BYTES = 0x10000 };
+enum { GUEST_BYTES = 0x10000, BUF_A = 0x1000, BUF_B = 0x2000 };
 static alignas(4096) unsigned char guest[GUEST_BYTES];
 static struct rp_prog prog;static p_set_rt target;static tex_t target_tex;
 static nvn_gpu_view target_view;static nvn_gpu_cmd active;
@@ -110,20 +112,31 @@ static void push(unsigned slot, const uint32_t c[4]) {
     memcpy(op, &h, sizeof h); memcpy(op + sizeof h, c, 16);
     REQUIRE(rp_state_op(OP_PUSH_CONST, op, sizeof op));
 }
-static void run_case(struct s2a_vk_device *device, const char *dir) {
+// 推一个存储描述符：槽 slot、字节 16 起 {8 字节地址, 4 字节大小, 4 字节 0}
+static void push_storage(unsigned slot, const void *addr, uint32_t size) {
+    unsigned char op[sizeof(p_push_const) + 16];
+    const p_push_const h = {.compute = 0, .slot = (uint8_t)slot, .offset = 16, .size = 16};
+    const uint64_t a = (uint64_t)(uintptr_t)addr; const uint32_t zero = 0;
+    memcpy(op, &h, sizeof h); memcpy(op + sizeof h, &a, 8); memcpy(op + sizeof h + 8, &size, 4); memcpy(op + sizeof h + 12, &zero, 4);
+    REQUIRE(rp_state_op(OP_PUSH_CONST, op, sizeof op));
+}
+static void run_case(struct s2a_vk_device *device, const char *dir, int sbufq) {
     nvn_gpu_open_desc open = {.host_device = device, .app_label = "real-replay-push-const"};
     GPU(nvn_gpu_open(&open, &err));
 
     memset(&prog, 0, sizeof prog);
     prog.nent[1] = 1;
     nvn_gpu_layout_ent *ent = &prog.ent[1][0];
-    *ent = (nvn_gpu_layout_ent){
+    *ent = sbufq ? (nvn_gpu_layout_ent){
+        .set = 1, .binding = 0, .cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_SBUFQ,
+        .src_reg = 1, .src_off = 16, .count = 1, .access = NVN_GPU_ACC_R, .stages = 1u << NVN_GPU_SH_FS
+    } : (nvn_gpu_layout_ent){
         .set = 0, .binding = 1, .cls = NVN_GPU_RES_UBO, .src_kind = NVN_RB_PUSH,
         .src_reg = 2, .count = 1, .access = NVN_GPU_ACC_R, .stages = 1u << NVN_GPU_SH_FS
     };
     nvn_gpu_layout layout = {.ent = ent, .nent = 1};
     prog.sh[0] = shader(dir, "quad.vert", NVN_GPU_SH_VS, NULL);
-    prog.sh[1] = shader(dir, "replay_push_const.frag", NVN_GPU_SH_FS, &layout);
+    prog.sh[1] = shader(dir, sbufq ? "replay_push_storage.frag" : "replay_push_const.frag", NVN_GPU_SH_FS, &layout);
     prog.attr_mask = 3;
     prog.color_out_mask = 15;
 
@@ -164,18 +177,19 @@ static void run_case(struct s2a_vk_device *device, const char *dir) {
     rp_S.poly.mode = NVN_POLYGON_MODE_FILL;
 
     static const uint32_t first[4] = {17, 34, 51, 255}, second[4] = {119, 68, 85, 255}, other[4] = {250, 250, 250, 250};
+    memcpy(guest + BUF_A, first, 16); memcpy(guest + BUF_B, second, 16);
     GPU(nvn_gpu_cmd_begin(NULL, &active, &err));
     serial++;
     pass(active, 1);
     rp_pass_flush(active);
     const unsigned before = emitted;
     p_draw draw = {.prim = 4, .count = 6, .instances = 1};
-    push(2, first);
+    if (sbufq) push_storage(1, guest + BUF_A, 16); else push(2, first);
     rp_draw(active, &draw, NULL, &draw);
     // 同一命令缓冲、同一程序：右半边之前重推本槽、另推槽 3。两半分得出「沿用了旧片」与「没画」
     const p_scissor right = {32, 0, 32, 64};
     REQUIRE(rp_state_op(OP_SCISSOR, &right, sizeof right));
-    push(2, second);
+    if (sbufq) push_storage(1, guest + BUF_B, 16); else push(2, second);
     push(3, other);
     rp_draw(active, &draw, NULL, &draw);
     rp_pass_flush(active);
@@ -189,8 +203,8 @@ static void run_case(struct s2a_vk_device *device, const char *dir) {
     for (unsigned i = 0; i < 64 * 64; i++) {
         if (memcmp(pixels + i * 4, expected[(i % 64) >= 32], 4)) bad++;
     }
-    printf("PUSH draws=%u pixels=4096 bad=%u unimpl=%d first=%u,%u,%u,%u last=%u,%u,%u,%u\n",
-           emitted - before, bad, nvn_unimpl_kinds(), pixels[0], pixels[1], pixels[2], pixels[3],
+    printf("%s draws=%u pixels=4096 bad=%u unimpl=%d first=%u,%u,%u,%u last=%u,%u,%u,%u\n",
+           sbufq ? "SBUFQ" : "PUSH", emitted - before, bad, nvn_unimpl_kinds(), pixels[0], pixels[1], pixels[2], pixels[3],
            pixels[64 * 64 * 4 - 4], pixels[64 * 64 * 4 - 3], pixels[64 * 64 * 4 - 2], pixels[64 * 64 * 4 - 1]);
     REQUIRE(emitted == before + 2);
     REQUIRE(nvn_unimpl_kinds() == 0);
@@ -219,7 +233,8 @@ int main(int argc, char **argv) {
         return 2;
     }
     printf("device: %s\n", device.properties.deviceName);
-    run_case(&device, argv[1]);
+    run_case(&device, argv[1], 0);
+    run_case(&device, argv[1], 1);
     REQUIRE(!s2a_vk_device_destroy(&device, 1));
     return failures ? 1 : 0;
 }

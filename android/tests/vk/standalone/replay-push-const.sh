@@ -10,7 +10,7 @@ mkdir -p "$out/shaders"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}"
 : "${S2A_VK_LAYER_DIR:?validation required}"
 [ -f "$repo/build/c883-ndk/vulkan/vulkan_core.h" ] || { echo 'NDK 29 headers missing' >&2; exit 2; }
-for shader in quad.vert replay_push_const.frag; do
+for shader in quad.vert replay_push_const.frag replay_push_storage.frag; do
     "${GLSLC:-glslc}" --target-env=vulkan1.1 "$repo/android/tests/vk/shaders/$shader" -o "$out/shaders/$shader.spv"
 done
 inc=(-I "$repo/build/c883-ndk")
@@ -34,4 +34,4 @@ if [ "$rc" -ne 0 ] || ! grep -q 'device: llvmpipe' "$out/run.log" || grep -qE 'V
     echo "【红】NVN2 推常量回放 Vulkan 验证失败 rc=$rc" >&2
     exit 1
 fi
-echo '【绿】NVN2 推常量槽两笔各读到自己之前推进来的数据，4096 像素准确，validation 0 条'
+echo '【绿】NVN2 推常量槽（常量与存储缓冲地址两形）两笔各读到自己之前推进来的数据，各 4096 像素准确，validation 0 条'

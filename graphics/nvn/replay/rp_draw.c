@@ -310,7 +310,7 @@ static void pass_store_order(nvn_gpu_cmd c, uint32_t streams) {
             const uint64_t n = sb ? sb_len(sb, 1) : 0;   // 游戏绑的那一段（不是对齐后的宿主窗口：对齐补出来的余数不是这块缓冲的）
             if (!n) continue;   // 没绑真实内存（空缓冲照画，见 sb_unmapped）：不碰游戏内存
             sbo_add(sb->addr, n, pre_w); any_w |= pre_w;
-        } else if (pre_w && (e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA)) {
+        } else if (pre_w && (e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFQ)) {
             g_sbo_wany = 1;
         }
     }
@@ -328,7 +328,7 @@ static int prog_shader_writes(const struct rp_prog *pg) {
     for (int st = 0; st < RP_PROG_STAGES; st++)
         for (uint32_t i = 0; i < pg->nent[st]; i++) {
             const nvn_gpu_layout_ent *e = &rp_prog_ent(pg, st)[i];
-            if ((e->access & NVN_GPU_ACC_W) && (e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_GMEM)) return 1;
+            if ((e->access & NVN_GPU_ACC_W) && (e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA || e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_SBUFQ)) return 1;
         }
     return 0;
 }
@@ -1649,7 +1649,7 @@ static int fast_items_ok(const struct rp_prog *pg, int pi, int st, const nvn_gpu
             if (e->access & NVN_GPU_ACC_W) return 0;
             if (i >= RP_PROG_ENT_MAX || !g_sb_ok[st][i]) return 0;
             break;
-        case NVN_RB_UBOA: return 0;
+        case NVN_RB_UBOA: case NVN_RB_SBUFQ: return 0;   // 每笔重读指针（UBO 里 / 推常量槽里）
         case NVN_RB_TBUF: return 0;  // 临时缓冲视图每笔重新建并绑定
         case NVN_RB_FBC: return 0;   // 高级混合的目标快照：视图跟着这笔的颜色附件，后端每笔按需重拍快照
         case NVN_RB_TEXP: case NVN_RB_SAMPP: return 0;   // 池快照不在 b[] 里，每笔在普通绑定之后重发 pool_bind
@@ -1724,6 +1724,20 @@ static int vac_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_draw *d
 #define g_spill_len (R->spill_len)   // 本次派发的共享内存溢出缓冲（rp_dispatch 分配，绑定时用；0 = 没有）
 static int g_spill_on = -1, g_spill_said;   // 平台开关 nvk_spill（缺省开；关时 spill 程序的派发报名跳过，真机 A/B 用）；会话内前 64 次 spill 派发各记一行
 static int bind_stage(nvn_gpu_cmd c, const struct rp_prog *pg, int st, uint32_t base_instance, const nvn_gpu_view *tv, const nvn_gpu_samp *ts, const void *rec) { return bind_stage_at(c, pg, st, st, base_instance, tv, ts, NULL, rec); }
+// NVN2 推常量槽里的存储缓冲（NVN_RB_SBUFQ）：槽 src_reg 内 src_off 处 {8 字节地址, 4 字节大小}（地址同 iOS nvn_mtl.m SBUFQ；
+//   大小同 NVN 存储描述符 / SBUFP 口径：0 = 地址所在池的剩余长度）。数据在推送时已拷进 rp_S.push，不碰游戏内存、没有 GPU 待写回的问题。
+//   可写的要登记 GPU 写回，大小说不清（0 / 槽内放不下）不猜整池，具名跳过
+static const char *sbufq_snapshot(const nvn_gpu_layout_ent *e, int st, uint64_t *target, uint64_t *size) {
+    const uint8_t *slot = rp_S.push[st == NVN_GPU_SH_CS][e->src_reg & (NVN2_PUSH_SLOTS - 1)];
+    if ((uint64_t)e->src_off + 8 > NVN2_PUSH_BYTES) return "push_storage_offset_outside";
+    uint64_t a; uint32_t n = 0;
+    memcpy(&a, slot + e->src_off, 8);
+    if ((uint64_t)e->src_off + 12 <= NVN2_PUSH_BYTES) memcpy(&n, slot + e->src_off + 8, 4);
+    if (!a) return "push_storage_null";
+    *target = nvn_ga2ca(a); *size = n;
+    if ((e->access & NVN_GPU_ACC_W) && !n) return "push_storage_writable_size_unknown";
+    return NULL;
+}
 static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st, uint32_t base_instance,
                          const nvn_gpu_view *tv, const nvn_gpu_samp *ts, const uint64_t *uboa, const void *rec) {
     struct rp_rec *const R = rp_rec_cur;
@@ -1775,7 +1789,7 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
         }
         nvn_gpu_binding *o = &b[n]; memset(o, 0, sizeof *o); o->ent = (uint16_t)i; o->cls = e->cls;
         nvn_gpu_slice sl;
-        if (keep && !(patch_ubo && e->src_kind == NVN_RB_CBUF) && e->src_kind != NVN_RB_SBUFP && e->src_kind != NVN_RB_UBOA &&
+        if (keep && !(patch_ubo && e->src_kind == NVN_RB_CBUF) && e->src_kind != NVN_RB_SBUFP && e->src_kind != NVN_RB_UBOA && e->src_kind != NVN_RB_SBUFQ &&
             e->src_kind != NVN_RB_UBOP &&
             e->src_kind != NVN_RB_TEX && e->src_kind != NVN_RB_TEXU && e->src_kind != NVN_RB_IMG && e->src_kind != NVN_RB_TBUF) { *o = g_lb[pi].b[n]; n++; continue; }
         const nvn_gpu_binding *chk = NULL; nvn_gpu_binding chk_v; const uint8_t *chk_cpu = NULL; sl.cpu = NULL;
@@ -1836,25 +1850,35 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
                         rp_post_gpu_write_source(sb->addr, bytes, st == NVN_GPU_SH_CS ? NVN_GPU_LAND_CS_SSBO : NVN_GPU_LAND_OTHER);
                     else rp_post_gpu_write(sb->addr, bytes); }
                 o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = wl; break; }
-            case NVN_RB_UBOA: {   // 计算存储缓冲来自「用户 UBO 槽 r 内 src_off 处的 8 字节 guest 裸指针」（map 3，NVK_STORAGE_UBO_ADDRESS）：
-                // 图形阶段：开通道之前已解析（见 rp_draw 准备阶段），这里不解析、不再同步池页；计算派发走 uboa 快照。
+            case NVN_RB_UBOA: case NVN_RB_SBUFQ: {   // 计算存储缓冲来自「用户 UBO 槽 r 内 src_off 处的 8 字节 guest 裸指针」（map 3，NVK_STORAGE_UBO_ADDRESS）；
+                // SBUFQ 同形，指针与大小在 NVN2 推常量槽里（sbufq_snapshot）。图形阶段：开通道之前已解析（见 rp_draw 准备阶段），这里不解析、不再同步池页；计算派发走 uboa 快照。
+                const int q = e->src_kind == NVN_RB_SBUFQ; uint64_t qa = 0, qn = 0;
+                if (q) { const char *why = sbufq_snapshot(e, st, &qa, &qn); if (why) return skip(why, rec); }
                 if (uboa) {
-                    const uint64_t target = uboa[i];
+                    const uint64_t target = q ? qa : uboa[i];
                     nvn_gpu_buf gb; uint64_t go;
                     const uint8_t *pmem = NULL; uint64_t psz = 0;
                     if (!rp_pool_find(target, 1, &pmem, &psz)) return skip("storage_buffer_outside_pools", rec);
                     uint64_t extent = psz - (target - (uint64_t)(uintptr_t)pmem);
                     { nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);   // 本函数作用域里没有外层 caps：这里自己取一次
                       if (cp.max_ssbo_range && extent > cp.max_ssbo_range) extent = cp.max_ssbo_range; }
+                    if (qn && qn < extent) extent = qn;   // SBUFQ：描述符给了大小就只绑这一段
                     if (!extent) return skip("storage_buffer_indirect_empty", rec);
                     if (!rp_buf_resolve(c, target, extent, &gb, &go)) return skip("storage_buffer_unresolved", rec);
                     const uint32_t al = caps_cached()->min_ssbo_align;
                     if (al > 1 && (go & (al - 1))) return skip("storage_buffer_offset_unaligned", rec);
-                    o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = extent; break;
+                    o->u.b.buf = gb; o->u.b.off = go; o->u.b.len = extent;
+                } else {
+                    if (st >= RP_PROG_STAGES || i >= RP_PROG_ENT_MAX || !g_uboa_ok[st][i])
+                        return skip(g_uboa_why[st][i] ? g_uboa_why[st][i] : "storage_buffer_unresolved", rec);
+                    o->u.b.buf = g_uboa_buf[st][i]; o->u.b.off = g_uboa_off[st][i]; o->u.b.len = g_uboa_len[st][i];
                 }
-                if (st >= RP_PROG_STAGES || i >= RP_PROG_ENT_MAX || !g_uboa_ok[st][i])
-                    return skip(g_uboa_why[st][i] ? g_uboa_why[st][i] : "storage_buffer_unresolved", rec);
-                o->u.b.buf = g_uboa_buf[st][i]; o->u.b.off = g_uboa_off[st][i]; o->u.b.len = g_uboa_len[st][i]; break; }
+                // SBUFQ 可写：登记 GPU 写回（游戏的这一段，同 SBUFP 的通用登记；UBOA 可写在快照里就具名拒了）
+                if (q && (e->access & NVN_GPU_ACC_W)) {
+                    if (rp_post_gpu_write_source) rp_post_gpu_write_source(qa, o->u.b.len, st == NVN_GPU_SH_CS ? NVN_GPU_LAND_CS_SSBO : NVN_GPU_LAND_OTHER);
+                    else rp_post_gpu_write(qa, o->u.b.len);
+                }
+                break; }
             case NVN_RB_SUPPORT: {
                 uint32_t flags = (rp_depth_zero() ? 0u : 1u) | 2u;   // 位 0：深度 −1..1；位 1：base vertex / instance 取内建（后端基线要求 shaderDrawParameters）
                 // 内部分辨率（rp_rscale.h）：缩放的通道里 render_scale[0] / render_scale_y[0] = 通道比例，片元坐标除以它回到游戏坐标（编译端 Ryujinx
@@ -2801,15 +2825,16 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
     memset(g_uboa_ok, 0, sizeof g_uboa_ok);
     for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st] && i < RP_PROG_ENT_MAX; i++) {
         const nvn_gpu_layout_ent *e = &rp_prog_ent(g_prog, st)[i];
-        if (e->src_kind != NVN_RB_UBOA) continue;
-        uint64_t target;
-        const char *why = uboa_snapshot(e, st, &target);
+        if (e->src_kind != NVN_RB_UBOA && e->src_kind != NVN_RB_SBUFQ) continue;
+        uint64_t target, qn = 0;
+        const char *why = e->src_kind == NVN_RB_SBUFQ ? sbufq_snapshot(e, st, &target, &qn) : uboa_snapshot(e, st, &target);
         if (why) { g_uboa_why[st][i] = why; continue; }
         const uint8_t *pmem = NULL; uint64_t psz = 0;
         if (!rp_pool_find(target, 1, &pmem, &psz)) { g_uboa_why[st][i] = "storage_buffer_outside_pools"; continue; }
         uint64_t extent = psz - (target - (uint64_t)(uintptr_t)pmem);
         const nvn_gpu_caps *cp = caps_cached();
         if (cp->max_ssbo_range && extent > cp->max_ssbo_range) extent = cp->max_ssbo_range;
+        if (qn && qn < extent) extent = qn;   // SBUFQ：描述符给了大小就只绑这一段
         if (!extent) { g_uboa_why[st][i] = "storage_buffer_indirect_empty"; continue; }
         nvn_gpu_buf gb; uint64_t go;
         if (!rp_buf_resolve(c, target, extent, &gb, &go)) { g_uboa_why[st][i] = "storage_buffer_unresolved"; continue; }
@@ -3166,6 +3191,8 @@ afbc_draw_rebind:;
                 const p_bind_buf *sb = e->src_reg < 16 ? (e->src_kind == NVN_RB_UBOP ? &rp_S.ubo[st][e->src_reg] : &rp_S.ssbo[st][e->src_reg]) : NULL;
                 if (g_sb_ok[st][i] && sb) { uint64_t wa, wl; (void)sb_window(sb, e->src_kind == NVN_RB_SBUFP, &wa, &wl); ACCESS_READ(compute_read_buf(g_sb_buf[st][i], g_sb_off[st][i], wl)); }
                 else if (sb && sb_unmapped(sb) && e->src_kind == NVN_RB_SBUFP) ACCESS_READ(compute_read_buf(rp_buf_for_null_storage(), 0, 0x10000));
+            } else if (e->src_kind == NVN_RB_SBUFQ) {   // 推常量槽里的存储缓冲：准备阶段解析好的那一段（g_uboa_*）
+                if (g_uboa_ok[st][i]) ACCESS_READ(compute_read_buf(g_uboa_buf[st][i], g_uboa_off[st][i], g_uboa_len[st][i]));
             } else if (e->src_kind == NVN_RB_TEX || e->src_kind == NVN_RB_TEXU || texel_tmp(e)) {
                 if (e->count > 1) { for (uint32_t k = 0; k < e->count && !need; k++) ACCESS_READ(compute_read_view(g_av[st][k])); }
                 else ACCESS_READ(compute_read_view(tv[st][i]));
@@ -4178,8 +4205,9 @@ cs_rebind:
     // 即使它所在的 UBO 同时是本笔的可写绑定，也只会因更早的 GPU 写而拒绝。
     for (uint32_t i = 0; i < pg->nent[0]; i++) {
         const nvn_gpu_layout_ent *e = &pg->ent[0][i];
-        if (e->src_kind != NVN_RB_UBOA) continue;
-        const char *why = uboa_snapshot(e, NVN_GPU_SH_CS, &uboa[i]);
+        if (e->src_kind != NVN_RB_UBOA && e->src_kind != NVN_RB_SBUFQ) continue;
+        uint64_t qn;
+        const char *why = e->src_kind == NVN_RB_SBUFQ ? sbufq_snapshot(e, NVN_GPU_SH_CS, &uboa[i], &qn) : uboa_snapshot(e, NVN_GPU_SH_CS, &uboa[i]);
         if (why) { skip(why, rec); goto done; }
     }
     { const char *why = compute_views(c, &pg, 5, &lib_retry, tv, ts, img_snap, images, rec);

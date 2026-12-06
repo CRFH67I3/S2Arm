@@ -205,6 +205,27 @@ int main(int argc, char **argv) {
         CHECK(ok && e.cls == NVN_GPU_RES_UBO && e.src_kind == NVN_RB_PUSH && e.src_reg == k && e.count == 1 && e.access == NVN_GPU_ACC_R, what);
     }
     CHECK(map_ub(3, &e, why, sizeof why) && e.src_kind == NVN_RB_CBUF && e.src_reg == 0, "uniform slot 3 stays NVN_RB_CBUF reg 0");
+    // 存储缓冲的地址在 NVN2 推常量槽 k 内（c[24 + k]，现编器写 pushSlot / pushOffset）→ NVN_RB_SBUFQ、src_reg = k、src_off = 偏移；rw 带写位。
+    //   cbSlot / cbOffset 对不上、地址伸出 256 字节槽、槽 8、只给一半：解析整份拒（不猜）
+    {
+        int parsed = 0;
+        int ok = map_sb("\"rw\":false,\"cbSlot\":25,\"cbOffset\":16,\"pushSlot\":1,\"pushOffset\":16", &e, why, sizeof why, &parsed);
+        CHECK(ok && e.cls == NVN_GPU_RES_SSBO && e.src_kind == NVN_RB_SBUFQ && e.src_reg == 1 && e.src_off == 16 && e.access == NVN_GPU_ACC_R,
+              "push slot 1 + 16 storage maps to NVN_RB_SBUFQ reg 1 off 16 (read-only)");
+        ok = map_sb("\"rw\":true,\"cbSlot\":31,\"cbOffset\":240,\"pushSlot\":7,\"pushOffset\":240", &e, why, sizeof why, &parsed);
+        CHECK(ok && e.src_kind == NVN_RB_SBUFQ && e.src_reg == 7 && e.src_off == 240 && e.access == (NVN_GPU_ACC_R | NVN_GPU_ACC_W),
+              "push slot 7 + 240 writable storage maps to NVN_RB_SBUFQ with the write bit");
+        static const char *const badq[] = {
+            "\"rw\":false,\"cbSlot\":26,\"cbOffset\":16,\"pushSlot\":1,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":20,\"pushSlot\":1,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":252,\"pushSlot\":1,\"pushOffset\":252",
+            "\"rw\":false,\"cbSlot\":32,\"cbOffset\":16,\"pushSlot\":8,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":16,\"pushSlot\":1" };
+        for (unsigned k = 0; k < sizeof badq / sizeof badq[0]; k++) {
+            char what[96]; snprintf(what, sizeof what, "push storage source %u is refused at parse", k);
+            CHECK(!map_sb(badq[k], &e, why, sizeof why, &parsed) && !parsed, what);
+        }
+    }
     { static const int off[] = {19, 23, 32}; for (unsigned k = 0; k < 3; k++) { char what[96]; snprintf(what, sizeof what, "uniform slot %d is refused", off[k]); CHECK(!map_ub(off[k], &e, why, sizeof why), what); } }
     // 2) 表达不了的不猜槽位：tex_slot 保持 -1，layout_ent 具名拒（程序整份失败，不是静默绑到别的槽）
     static const struct { int slot, count; const char *what; } bad[] = {
