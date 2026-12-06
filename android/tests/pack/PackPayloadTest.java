@@ -225,8 +225,10 @@ public final class PackPayloadTest {
         PackPayload pp = new PackPayload(files);
         check(pp.needsRebuild("abc"), "④ 没有戳记要重建");
         check(!pp.needsRebuild(""), "④ 期望戳记为空不重建");
-        byte[] gz = gzip(payload());
-        String want = sha(gz);
+        byte[] gzBytes = gzip(payload());
+        String want = sha(gzBytes);
+        File gz = new File(tmp, "payload.pkg");
+        Files.write(gz.toPath(), gzBytes);
         Map<String, String> man = Map.of("rootfs/usr/lib/s2a/libs2a_execld.so", sha("SHIM".getBytes(StandardCharsets.UTF_8)));
 
         File outside = new File(tmp, "keep");
@@ -236,7 +238,7 @@ public final class PackPayloadTest {
         write(new File(files, "build/work.txt"), "w");
         Rec r = new Rec();
         List<Integer> pct = new ArrayList<>();
-        pp.rebuild(new ByteArrayInputStream(gz), want, 12, man, r, pct::add);
+        pp.rebuild(gz, want, 12, man, r, pct::add);
         String f = files.getPath();
         check(!new File(files, "rootfs/old.txt").exists(), "⑤ 旧 rootfs 删掉");
         check(new File(outside, "precious").isFile(), "⑤ 删旧树不跟随外指链接（外面的文件还在）");
@@ -251,22 +253,43 @@ public final class PackPayloadTest {
         eq(pct.get(pct.size() - 1), 100, "⑤ 进度到 100");
         check(pct.contains(99), "⑤ 解包完进度 99");
 
-        throwsWith(() -> pp.rebuild(new ByteArrayInputStream(gz), "00" + want.substring(2), 0, man, new Rec(), p -> {}),
-            "sha256 不符", "⑥ 环境包 sha256 不符 报错");
-        check(!new File(files, ".s2a-payload").exists(), "⑥ sha256 不符不写戳记");
-        throwsWith(() -> pp.rebuild(new ByteArrayInputStream(gz), want, 0,
+        // ⑥ 解包前核整文件：不符就报、本机旧环境（戳记 + 三个顶层目录）一点不动、guest 一条都不跑。
+        //    负对照 = 上面 ⑤ 同一套布置、戳记对得上时旧树确实被换掉；这里换成对不上，旧树必须原样还在。
+        write(new File(files, "rootfs/old.txt"), "old");
+        Rec none = new Rec();
+        throwsWith(() -> pp.rebuild(gz, "00" + want.substring(2), 0, man, none, p -> {}),
+            "sha256 不符（解包前核，本机旧环境未动）", "⑥ 环境包 sha256 不符 报错");
+        eq(read(new File(files, ".s2a-payload")), want, "⑥ sha256 不符：旧戳记不动");
+        eq(read(new File(files, "rootfs/old.txt")), "old", "⑥ sha256 不符：旧 rootfs 不删");
+        eq(read(new File(files, "s2a-fonts/a.bfttf")), "FONT", "⑥ sha256 不符：旧 s2a-fonts 不删");
+        eq(none.calls, List.of(), "⑥ sha256 不符：guest 一条都不跑");
+        File cut = new File(tmp, "cut.pkg");
+        Files.write(cut.toPath(), java.util.Arrays.copyOf(gzBytes, gzBytes.length - 7));
+        throwsWith(() -> pp.rebuild(cut, want, 0, man, new Rec(), p -> {}),
+            "解包前核，本机旧环境未动", "⑥ 下载不全（截掉 7 字节）解包前就报");
+        eq(read(new File(files, "rootfs/old.txt")), "old", "⑥ 下载不全：旧 rootfs 不删");
+        throwsWith(() -> pp.rebuild(new File(tmp, "nope.pkg"), want, 0, man, new Rec(), p -> {}),
+            "nope.pkg", "⑥ 环境包文件不存在 报错带路径");
+        eq(read(new File(files, ".s2a-payload")), want, "⑥ 文件不存在：旧戳记不动");
+        // 读 APK 带的戳记
+        eq(PackPayload.readStamp(new ByteArrayInputStream((want.toUpperCase() + "\n").getBytes(StandardCharsets.UTF_8))), want,
+            "⑥ readStamp 去空白、转小写");
+        throwsWith(() -> PackPayload.readStamp(new ByteArrayInputStream("abc\n".getBytes(StandardCharsets.UTF_8))),
+            "不是 sha256", "⑥ readStamp 不是 64 位十六进制 报错");
+        throwsWith(() -> PackPayload.readStamp(new ByteArrayInputStream(new byte[0])), "不是 sha256", "⑥ readStamp 空 报错");
+        throwsWith(() -> pp.rebuild(gz, want, 0,
             Map.of("rootfs/usr/lib/s2a/libs2a_execld.so", sha("X".getBytes(StandardCharsets.UTF_8))), new Rec(), p -> {}),
             "清单里的文件 sha256 不符", "⑥ 清单文件 sha256 不符 报错");
-        throwsWith(() -> pp.rebuild(new ByteArrayInputStream(gz), want, 0, Map.of("rootfs/nope", "00"), new Rec(), p -> {}),
+        throwsWith(() -> pp.rebuild(gz, want, 0, Map.of("rootfs/nope", "00"), new Rec(), p -> {}),
             "缺清单里的文件", "⑥ 缺清单文件 报错");
         Rec bad = new Rec();
         bad.failAt = 1;
-        throwsWith(() -> pp.rebuild(new ByteArrayInputStream(gz), want, 0, man, bad, p -> {}),
+        throwsWith(() -> pp.rebuild(gz, want, 0, man, bad, p -> {}),
             "fix_globalization.py）失败（退出码 3）：boom", "⑥ 修补退出码非 0 报错并带输出");
         check(!new File(files, ".s2a-payload").exists(), "⑥ 修补失败不写戳记");
         Rec silent = new Rec();
         silent.selfCheck = "ImportError: numpy\n";
-        throwsWith(() -> pp.rebuild(new ByteArrayInputStream(gz), want, 0, man, silent, p -> {}),
+        throwsWith(() -> pp.rebuild(gz, want, 0, man, silent, p -> {}),
             "自检没有输出 guest ok", "⑥ 自检没输出 guest ok 报错");
         check(!new File(files, ".s2a-payload").exists(), "⑥ 自检失败不写戳记");
     }

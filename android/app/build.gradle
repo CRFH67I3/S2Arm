@@ -2,6 +2,7 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
@@ -117,6 +118,40 @@ def thirdPartyLicenseAssets = tasks.register('thirdPartyLicenseAssets', ThirdPar
     lz4License.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/lz4.txt") }))
     nxnativeLicense.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/nxnative-MIT.txt") }))
     outputDirectory.set(layout.buildDirectory.dir('generated/licenses'))
+}
+
+// 设备端出包环境包的戳记：同一次发版先出 payload.pkg（android/builder/build_payload.sh），再把它的 payload-stamp
+// （整个 payload.pkg 的 sha256）与 manifest.json 打进 APK 的 assets/payload/。App 下载 payload.pkg 后、解包前按它核整文件
+// sha256（PackPayload.rebuild），不符就报真实原因、本机旧环境不动。戳记不能写进源码：payload 里带的就是本仓这一提交的源码。
+// -Ps2arm.payloadDir=<build_payload.sh 的输出目录>；不给就不带戳记（App 端读不到戳记时如实报缺，不出包）。
+abstract class PayloadStampAssetsTask extends DefaultTask {
+    @Optional @InputFile abstract RegularFileProperty getStamp()
+    @Optional @InputFile abstract RegularFileProperty getManifest()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction void copy() {
+        def out = new File(outputDirectory.get().asFile, 'payload')
+        out.deleteDir()
+        if (!stamp.present) return
+        def s = stamp.get().asFile.text.trim()
+        if (!(s ==~ /[0-9a-f]{64}/)) throw new GradleException("payload-stamp 不是 64 位十六进制 sha256：${stamp.get().asFile}")
+        if (!out.mkdirs()) throw new GradleException('Cannot create payload stamp assets')
+        new File(out, 'payload-stamp').text = s + '\n'
+        new File(out, 'manifest.json').bytes = manifest.get().asFile.bytes
+    }
+}
+
+def payloadDir = project.findProperty('s2arm.payloadDir')
+def payloadStampAssets = tasks.register('payloadStampAssets', PayloadStampAssetsTask) {
+    if (payloadDir != null) {
+        def d = file(payloadDir)
+        ['payload-stamp', 'manifest.json'].each { n ->
+            if (!new File(d, n).isFile()) throw new GradleException("s2arm.payloadDir 下没有 ${n}：${d}（先跑 android/builder/build_payload.sh）")
+        }
+        stamp.set(new File(d, 'payload-stamp'))
+        manifest.set(new File(d, 'manifest.json'))
+    }
+    outputDirectory.set(layout.buildDirectory.dir('generated/payload-stamp'))
 }
 
 // Per-game APK (implementation plan §2.3 / §8.2): S2ARM_ANDROID_GAME_DIR or -Ps2arm.gameDir, the
@@ -279,6 +314,7 @@ android {
             variant.sources.jniLibs.addGeneratedSourceDirectory(capprobeJniTask) { task -> task.outputDirectory }
             variant.sources.jniLibs.addGeneratedSourceDirectory(gldbootJniTask) { task -> task.outputDirectory }
             variant.sources.assets.addGeneratedSourceDirectory(thirdPartyLicenseAssets) { task -> task.outputDirectory }
+            variant.sources.assets.addGeneratedSourceDirectory(payloadStampAssets) { task -> task.outputDirectory }
         }
     }
     signingConfigs {

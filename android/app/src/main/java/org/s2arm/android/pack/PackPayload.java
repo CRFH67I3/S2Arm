@@ -26,7 +26,9 @@ import java.util.zip.GZIPInputStream;
  * rootfs/、tool/、s2a-fonts/ 三个顶层目录；payload-stamp = payload.pkg 的 sha256；manifest.json 带
  * payload_bytes 与要逐个核对的 sha256（现为 rootfs/usr/lib/s2a/libs2a_execld.so）。
  *
- * <p>重建（{@link #rebuild}）：先删戳记、再删三个顶层目录、边解包边算 sha256；解完核 sha256 = 期望戳记、核清单里的文件，
+ * <p>期望戳记随 APK 走（app/build.gradle 的 payloadStampAssets 把同一次发版的 payload-stamp 与 manifest.json 打进
+ * assets/payload/，{@link #readStamp} 读）。重建（{@link #rebuild}）：解包前先核整个 payload.pkg 的 sha256 = 期望戳记，不符就报
+ * 真实原因、本机旧环境一点不动；核过才删戳记、删三个顶层目录、解包（边解边再算一遍，防解包中途文件被换）、核清单里的文件，
  * 再跑 guest 修补（guest_fix.py 把 rootfs 里的绝对符号链接 / shebang 改到 rootfs 自己的文件；fix_globalization.py 给 .NET
  * 的 runtimeconfig 声明 invariant 模式），最后用 python 导入出包硬门要的包做自检；全过才写戳记。中途断了，下次启动戳记对不上，
  * 整个重来。
@@ -69,6 +71,20 @@ public final class PackPayload {
     public File toolBin() { return new File(tool(), "bin"); }
     public File s2a() { return new File(tool(), "s2a"); }
     public File prepare() { return new File(s2a(), "Binaries/Prepare"); }
+
+    /** APK 里 assets/payload/payload-stamp 的路径（相对 assets）。 */
+    public static final String STAMP_ASSET = "payload/payload-stamp";
+    /** APK 里 assets/payload/manifest.json 的路径（相对 assets）。 */
+    public static final String MANIFEST_ASSET = "payload/manifest.json";
+
+    /**
+     * 读 APK 带的期望戳记（payload-stamp 的内容）。不是 64 位十六进制就如实报：这版 APK 没带对戳记，不能拿它去核环境包。
+     */
+    public static String readStamp(InputStream in) throws IOException {
+        String s = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT);
+        if (!s.matches("[0-9a-f]{64}")) throw new IOException("APK 带的环境包戳记不是 sha256（" + STAMP_ASSET + "）：「" + s + "」");
+        return s;
+    }
 
     /** 本机环境的戳记（没有就是空串）。 */
     public String storedStamp() {
@@ -139,18 +155,24 @@ public final class PackPayload {
 
     /**
      * 用环境包重建本机环境。
-     * @param pkg          payload.pkg（tar.gz）
-     * @param want         payload-stamp（payload.pkg 的 sha256）
+     * @param pkg          下载好的 payload.pkg（tar.gz）
+     * @param want         APK 带的 payload-stamp（payload.pkg 的 sha256）
      * @param payloadBytes manifest.json 的 payload_bytes（进度用；0 = 不知道）
      * @param sha256       manifest.json 的 sha256 表（相对 files 的路径 → 十六进制）
      */
-    public void rebuild(InputStream pkg, String want, long payloadBytes, Map<String, String> sha256, Runner runner,
+    public void rebuild(File pkg, String want, long payloadBytes, Map<String, String> sha256, Runner runner,
                         Progress progress) throws IOException, InterruptedException {
+        // 解包前核整个文件：下载不全 / 被换 / 与这版 APK 不是同一次发版，都在动本机旧环境之前报出来
+        String pre = hex(fileSha256(pkg));
+        if (!pre.equalsIgnoreCase(want))
+            throw new IOException("环境包 sha256 不符（解包前核，本机旧环境未动）：期望 " + want + "，实际 " + pre + "，文件 " + pkg
+                + "（" + pkg.length() + " 字节）");
         Files.createDirectories(files.toPath());
         Files.deleteIfExists(new File(files, STAMP_FILE).toPath());
         for (String r : ROOTS) deleteTree(new File(files, r).toPath());
         MessageDigest md = sha256();
-        try (DigestInputStream dig = new DigestInputStream(pkg, md); GZIPInputStream gz = new GZIPInputStream(dig, 1 << 16)) {
+        try (InputStream in = Files.newInputStream(pkg.toPath()); DigestInputStream dig = new DigestInputStream(in, md);
+             GZIPInputStream gz = new GZIPInputStream(dig, 1 << 16)) {
             Tar.unpack(gz, files, ROOTS, n -> {
                 if (payloadBytes > 0) progress.percent((int) Math.min(99, n * 99 / payloadBytes));
             });
@@ -158,7 +180,8 @@ public final class PackPayload {
             while (dig.read(rest) >= 0) { /* 读完尾部（gzip 尾 + tar 补齐），sha256 才是整个文件的 */ }
         }
         String got = hex(md.digest());
-        if (!got.equalsIgnoreCase(want)) throw new IOException("环境包 sha256 不符：期望 " + want + "，实际 " + got);
+        if (!got.equalsIgnoreCase(want))
+            throw new IOException("环境包在解包中途被改了（解包前 sha256 " + pre + "，解包读到的 " + got + "）：" + pkg);
         for (Map.Entry<String, String> kv : sha256.entrySet()) {
             File f = new File(files, kv.getKey());
             if (!f.isFile()) throw new IOException("环境包缺清单里的文件：" + kv.getKey());
