@@ -189,7 +189,8 @@ static void wsi_destroy_swapchain(struct nvn_gpu_surface_s *s) {
 // 「轮着用 nimages + 1 把」只保证 GPU 上大概率早做完了，不保证主机已经看到那次等待完成：worker 落后（CPU 忙、
 // 前面有慢段）时第 nimages + 2 次取图就会把还挂着等待的信号量交给驱动（VUID-vkAcquireNextImageKHR-semaphore-01779，
 // 规范上的未定义行为，不只是校验层的说法）。正常节拍下 worker 早就等完了，这里只是查一次数；落后时有界地等它。
-// 0 = 可以用；-1 = 到时限还没等到（按「没有空闲的交换链图」处理，这一帧不取图）。
+// 0 = 可以用；-1 = 到时限还没等到（按「没有空闲的交换链图」处理，这一帧不取图）；-2 = 设备已丢失；-3 = 会话正在关闭。
+//   设备丢失 / 关闭不是「还没证明」：按超时报会让上屏层当没空闲图悄悄丢帧，游戏照跑、屏幕不再更新、一行报错都没有（片头 4743 帧后上屏全丢）。
 static int wsi_wait_acquire_free(uint64_t seq, uint64_t timeout_ns) {
     if (!seq) return 0;
     uint64_t deadline = add_sat(now_ns(), timeout_ns);
@@ -201,9 +202,9 @@ static int wsi_wait_acquire_free(uint64_t seq, uint64_t timeout_ns) {
         struct timespec ts; deadline_after(&ts, deadline - now);
         pthread_cond_timedwait(&g_cv, &g_mu, &ts);
     }
-    if (g.wsi_done < seq && (g.device_lost || g.stop)) ok = 0;
+    if (g.wsi_done < seq && (g.device_lost || g.stop)) ok = g.device_lost ? -2 : -3;
     pthread_mutex_unlock(&g_mu);
-    return ok ? 0 : -1;
+    return ok == 1 ? 0 : ok == 0 ? -1 : ok;
 }
 
 // 等内部段与游戏段都执行完：之后销毁交换链 / 信号量才合法。0 = 等到了。
@@ -366,6 +367,8 @@ nvn_gpu_rc nvn_gpu_drawable_acquire(nvn_gpu_surface s, uint64_t timeout_ns, void
     if (out) memset(out, 0, sizeof *out);
     if (!s || !out) return fail(err, NVN_GPU_E_ARG, "参数为空");
     if (!s->gen) return fail(err, NVN_GPU_E_REVOKED, "面已撤销");
+    // 设备丢失是终态（nvn_backend.h NVN_GPU_E_DEVICE：之后所有可失败函数都返回它）：取图也照此报，交给上屏层报红计数
+    if (atomic_load_explicit(&g.device_lost, memory_order_acquire)) return fail(err, NVN_GPU_E_DEVICE, "设备已丢失，不再取图");
     if (s->outdated || !s->swapchain) return fail(err, NVN_GPU_E_OUTDATED, "交换链已过期，先重建");
     uint32_t idx, sem;
     if (s->held >= 0) { idx = (uint32_t)s->held; sem = s->held_sem; s->held = -1; }   // 上次取了没呈现的那张
@@ -373,7 +376,10 @@ nvn_gpu_rc nvn_gpu_drawable_acquire(nvn_gpu_surface s, uint64_t timeout_ns, void
         sem = s->acquire_next;
         if (sem > s->nimages) return fail(err, NVN_GPU_E_ORDER, "取图信号量下标越界");
         struct timespec q0, q1; clock_gettime(CLOCK_MONOTONIC, &q0);
-        if (wsi_wait_acquire_free(s->acquire_waiter[sem], timeout_ns)) return fail(err, NVN_GPU_E_TIMEOUT, "上一次等这把取图信号量的呈现段还没确认完成");
+        int fr = wsi_wait_acquire_free(s->acquire_waiter[sem], timeout_ns);
+        if (fr == -2) return fail(err, NVN_GPU_E_DEVICE, "设备已丢失：上一次等这把取图信号量的呈现段不会再完成");
+        if (fr == -3) return fail(err, NVN_GPU_E_STOPPED, "会话正在关闭");
+        if (fr) return fail(err, NVN_GPU_E_TIMEOUT, "上一次等这把取图信号量的呈现段还没确认完成");
         VkResult r = vkAcquireNextImageKHR(g.d, s->swapchain, timeout_ns, s->acquire[sem], VK_NULL_HANDLE, &idx);
         clock_gettime(CLOCK_MONOTONIC, &q1); __atomic_fetch_add(&g_acq_ns, (uint64_t)(q1.tv_sec - q0.tv_sec) * 1000000000ull + (uint64_t)q1.tv_nsec - (uint64_t)q0.tv_nsec, __ATOMIC_RELAXED);
         if (r == VK_TIMEOUT || r == VK_NOT_READY) return fail(err, NVN_GPU_E_TIMEOUT, "没有空闲的交换链图");

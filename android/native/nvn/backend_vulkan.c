@@ -11419,6 +11419,15 @@ void nvn_gpu_vk_test_set_fault(int mode) {
     pthread_mutex_unlock(&g_mu);
 }
 
+// 测试钩子：置 / 清设备丢失（只给测试核「设备丢失后取图返回 E_DEVICE、不当超时」；清掉只为同一进程里后面的用例接着跑）。
+void nvn_gpu_vk_test_device_lost(int on) {
+    if (!g_open) return;
+    pthread_mutex_lock(&g_mu);
+    g.device_lost = on != 0;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
 #include "backend_vulkan_wsi.inc"
 
 #ifdef S2A_NVK_BACKEND_HOST_TEST

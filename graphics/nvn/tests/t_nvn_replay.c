@@ -10151,6 +10151,12 @@ static void t_present(void) {   // 上屏：没有窗口按丢帧报；有窗口
     uint64_t sh = 0, dp = 0; rp_present_stats(&sh, &dp); CHECK(sh == 4 && dp == 2);
     CHECK(g_fl_presents == 4);                                      // 帧日志：成功上屏才记一条（没有窗口 / 取不到图的两帧不记）
     CHECK(g_fl_acq_ns != UINT64_MAX && g_fl_pres_ns != UINT64_MAX);  // 带取图 / 交上屏的 CPU 耗时，不是「未采集」
+    // 设备丢失：不能像「没空闲图」那样悄悄丢——首次与 2 的幂次报红、带累计帧数，计数进未接表（片头 4743 帧后上屏全丢、一行报错都没有）
+    { int red0 = g_red_lines;
+      for (int i = 0; i < 3; i++) { g_acq_i = 0; g_acq_script[0] = NVN_GPU_E_DEVICE; CHECK(nvn_be_present(&t, 0, NULL) == (uint64_t)(7 + i) && nvn_be_presented_time(7 + i) == -1); }
+      CHECK(g_presents == 4 && nvn_unimpl_count("present", "device_lost") == 3 && nvn_unimpl_count("present", "acquire_failed") == 0);
+      CHECK(g_red_lines - red0 == 3 && strstr(g_last_red, "设备已丢失") && strstr(g_last_red, "累计第 2 帧"));   // 未接表首次 1 行 + 第 1、2 帧各 1 行；第 3 帧不报
+      uint64_t sh2 = 0, dp2 = 0; rp_present_stats(&sh2, &dp2); CHECK(sh2 == 4 && dp2 == 5); }
     rp_present_set_surface(NULL, 0);
     CHECK(nvn_be_has_window() == 0);
     nvn_be_tex_release(&t); pass_fresh(); rp_present_reset();
