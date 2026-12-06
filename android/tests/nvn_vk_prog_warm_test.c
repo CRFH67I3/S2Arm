@@ -286,6 +286,47 @@ int main(void) {
         CHECK(nvk_prog_warm_take(&got) == 1 && rec_is(&got, 1) && got.uses == 3, "touch counted two uses (got uses=%u, want 3)", (unsigned)got.uses);
     }
 
+    // 2y) 同内容组的变体（rec.alias）：标记随清单落盘读回；读回后 take 只给代表（按 uses 热点序），
+    //     代表没取完 take_alias 给 0，取完后才按热点序给变体；pending / alias_pending 分开记。
+    //     期望手算：代表 1(uses 1)、3(uses 2)；变体 2(uses 4)、4(uses 3) → take 次序 3、1；take_alias 次序 2、4。
+    {
+        dir_reset();
+        struct nvk_prog_rec r1 = mkrec(1, 3), v2 = mkrec(2, 3), r3 = mkrec(3, 3), v4 = mkrec(4, 3);
+        v2.alias = 1; v4.alias = 1;
+        nvk_prog_warm_note(&r1);
+        for (int i = 0; i < 4; i++) nvk_prog_warm_note(&v2);
+        for (int i = 0; i < 2; i++) nvk_prog_warm_note(&r3);
+        for (int i = 0; i < 3; i++) nvk_prog_warm_note(&v4);
+        nvk_prog_warm_save();
+        nvk_prog_warm_reset();
+        CHECK(load_now() == 4, "alias round-trip loads all 4 records");
+        CHECK(nvk_prog_warm_pending() == 2 && nvk_prog_warm_alias_pending() == 2, "pending counts 2 representatives and 2 variants (got %d / %d)",
+              nvk_prog_warm_pending(), nvk_prog_warm_alias_pending());
+        struct nvk_prog_rec g;
+        CHECK(nvk_prog_warm_take_alias(&g) == 0, "variants wait until every representative is taken");
+        CHECK(nvk_prog_warm_take(&g) == 1 && rec_is(&g, 3) && g.alias == 0, "take #1 is representative 3 (uses 2)");
+        CHECK(nvk_prog_warm_take_alias(&g) == 0, "variants still wait with one representative left");
+        CHECK(nvk_prog_warm_take(&g) == 1 && rec_is(&g, 1) && g.alias == 0, "take #2 is representative 1 (uses 1)");
+        CHECK(nvk_prog_warm_take(&g) == 0, "take never hands out a variant");
+        CHECK(nvk_prog_warm_take_alias(&g) == 1 && rec_is(&g, 2) && g.alias == 1 && g.uses == 4, "take_alias #1 is variant 2 (uses 4), alias kept");
+        CHECK(nvk_prog_warm_take_alias(&g) == 1 && rec_is(&g, 4) && g.alias == 1 && g.uses == 3, "take_alias #2 is variant 4 (uses 3), alias kept");
+        CHECK(nvk_prog_warm_take_alias(&g) == 0 && nvk_prog_warm_alias_pending() == 0, "variant cursor is exhausted");
+    }
+    // 2x) 满表淘汰先挑变体：上限 3，代表 1(uses 1)、变体 2(uses 5)、代表 3(uses 1)，再记 4 → 淘汰变体 2（它 uses 最高也先走）。
+    {
+        dir_reset();
+        g_warm_max = 3;
+        struct nvk_prog_rec r1 = mkrec(1, 3), v2 = mkrec(2, 3), r3 = mkrec(3, 3), r4 = mkrec(4, 3);
+        v2.alias = 1;
+        nvk_prog_warm_note(&r1);
+        for (int i = 0; i < 5; i++) nvk_prog_warm_note(&v2);
+        nvk_prog_warm_note(&r3);
+        nvk_prog_warm_note(&r4);
+        CHECK(!nvk_prog_warm_contains(v2.identity) && nvk_prog_warm_contains(r1.identity) && nvk_prog_warm_contains(r3.identity) &&
+              nvk_prog_warm_contains(r4.identity), "full list evicts the variant before any representative");
+        g_warm_max = -1;
+    }
+
     // 2a) 预编库可用位 lp_ok：随清单落盘读回；旧清单（保留字节为 0）读作 0；同身份再 note 时按最新值刷新。
     {
         dir_reset();

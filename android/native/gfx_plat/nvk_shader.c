@@ -319,11 +319,15 @@ static const uint8_t *prog_warm_identity(const struct rp_prog *p) {
     for (int i = 0; i < 32; i++) acc |= p->warm_identity[i];
     return acc ? p->warm_identity : p->identity;
 }
-// 记进程序清单：这份程序不是代表，就只给代表那条加一次使用；代表不在清单里（被挤掉）才照记自己。
+// 记进程序清单：这份程序不是代表，就给代表那条加一次使用，自己按「变体」记（rec.alias = 1）——管线预热靠代表就够，
+//   但变体身份不预热发布的话，真实绘制首遇它要在提交线程上从跨局缓存读盘、建程序（12-06 鸿蒙 01004D300C5A：
+//   一窗 100–130 个、长帧里「取程序」538 / 817 毫秒）；变体在预热里排在管线之后（nvk_prog_warm_take_alias）。
+//   代表不在清单里（被挤掉）就照代表记自己。
 static void prog_warm_note(const struct nvk_prog_rec *rec, const struct rp_prog *p) {
     const uint8_t *rep = prog_warm_identity(p);
-    if (memcmp(rep, rec->identity, 32) && nvk_prog_warm_touch(rep)) return;
-    nvk_prog_warm_note(rec);
+    struct nvk_prog_rec r = *rec;
+    r.alias = memcmp(rep, rec->identity, 32) && nvk_prog_warm_touch(rep);
+    nvk_prog_warm_note(&r);
 }
 static int progs_publish(const uint8_t identity[32], struct entry *e, int from_warm, uint64_t epoch, struct entry **existing, int *failed) {
     if (existing) *existing = NULL;

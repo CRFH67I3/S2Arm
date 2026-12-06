@@ -34,6 +34,10 @@ cases = [
     ('device-reject', [(OD, OD + '\n    if (other_device) { bad = "设备不同"; mismatch = 1; }')], 'manifest from another device is accepted whole'),   # 恢复按设备键 / ABI 整份拒
     ('keep-old-files', [('    if (!rc) warm_drop_old(dir);', '    (void)warm_drop_old;')], 'save drops the old-format files'),
     ('note-no-sha-check', [('    if (memcmp(sha, r->identity, 32)) { *why = "规范输入原文的 SHA-256 与身份不符"; return -1; }\n', '')], 'notes without / with a mismatching input'),
+    ('alias-not-saved', [('put_u8(&p, s->rec.alias);', 'put_u8(&p, 0);')], 'pending counts 2 representatives and 2 variants'),   # 变体标记不落盘
+    ('alias-not-tail', [('    int have = g.plan_i < g.plan_a0;', '    int have = g.plan_i < g.plan_n;')], 'take never hands out a variant'),   # take 不止步于变体尾档
+    ('alias-before-reps', [('    int have = g.plan_i >= g.plan_a0 && g.plan_ai < g.plan_n;', '    int have = g.plan_ai < g.plan_n;')], 'variants wait until every representative is taken'),
+    ('evict-alias-not-first', [('                if (pass == 0 && !g.v[i].rec.alias) continue;\n', '')], 'full list evicts the variant before any representative'),
     ('compute-warm-default-off', [('    int cs = nvn_plat_flag("nvk_compute_warm", 1);', '    int cs = nvn_plat_flag("nvk_compute_warm", 0);')], 'compute warm default includes and prioritizes compute program'),
 ]
 for name, edits, expect in cases:
