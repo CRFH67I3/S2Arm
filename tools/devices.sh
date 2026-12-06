@@ -1,4 +1,5 @@
-# S2Arm 测试设备名单与选机（source 本文件后 s2a_device <1|2|3|any|iphone|duo|UDID|CoreDevice 标识>）。
+# S2Arm 测试设备名单与选机（source 本文件后 s2a_device <1|2|any|iphone|duo|UDID|CoreDevice 标识>）。
+# 12-06 维护者：Duo 已不在，测试设备只剩 1、2（两台 iPhone 17 Pro Max）；名单去掉 3 号。机型类机制留着（贡献者 machine.local 可自填）
 # 11-06 维护者：「测试设备1和2和 Duo 都能用，做成负载均衡的吧。各线也可以指定要在 iPhone 17 Pro Max（2台配置一模一样）还是 Duo 上做」：
 #   名单每行第 7 列是机型类（iphone = 测试设备1 / 2 两台 17 Pro Max，duo = Duo；没写按名字认，见 _s2a_cls）；s2a_device 收到 any / iphone / duo 时由 s2a_device_pick 在该类里挑最闲的那台
 #   （负载 = 锁有人持 + 排队号数 + 刚选中还没取锁的占位；同负载先挑已装这款容器的那台，再挑机号小的），选中后导出 DEVNUM=<机号>，调用方把 DEV 改成它。
@@ -16,8 +17,7 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/machine.sh"
 _S2A_DEV_CODE_PHONE=00000000-0000000000000000
 _S2A_DEV_CODE_LIST="1|测试设备1|00000000-0000000000000001|00000000-0000-0000-0000-000000000001|$HOME/sw-work/run/ios/device.lock|$HOME/sw-work/run/ios|iphone
-2|测试设备2|00000000-0000000000000002|00000000-0000-0000-0000-000000000002|${S2A_RUN_ROOT:-$HOME/.s2arm/run}/devq2/device2.lock|${S2A_RUN_ROOT:-$HOME/.s2arm/run}/devq2/battery|iphone
-3|Duo|00000000-0000000000000003|00000000-0000-0000-0000-000000000003|$HOME/.s2arm/devices/00000000-0000000000000003/device.lock|$HOME/.s2arm/devices/00000000-0000000000000003/battery|duo"
+2|测试设备2|00000000-0000000000000002|00000000-0000-0000-0000-000000000002|${S2A_RUN_ROOT:-$HOME/.s2arm/run}/devq2/device2.lock|${S2A_RUN_ROOT:-$HOME/.s2arm/run}/devq2/battery|iphone"
 if [ "${S2A_DEVICES_NO_LOCAL:-0}" = 1 ]; then
   S2A_DAILY_PHONE=$_S2A_DEV_CODE_PHONE; S2A_DEVICES=$_S2A_DEV_CODE_LIST
 else
@@ -81,7 +81,7 @@ s2a_device_pick() {
 _s2a_own_root() { if [ -n "${S2A_TEST_ROOT:-}" ]; then echo "$S2A_TEST_ROOT/own_devices"; else echo "${S2A_OWN_DEV_ROOT:-$HOME/.s2arm/devices}"; fi; }
 _s2a_own_note() { local d; d=$(_s2a_own_root)/$1; mkdir -p "$d" 2> /dev/null && printf '%s\t%s\n' "$2" "$3" > "$d/registered.tsv" 2> /dev/null || :; }
 s2a_device() {
-  local want=${1:?s2a_device <1|2|3|any|iphone|duo|UDID|CoreDevice 标识>} line n name udid cd lock bdir cls
+  local want=${1:?s2a_device <1|2|any|iphone|duo|UDID|CoreDevice 标识>} line n name udid cd lock bdir cls
   case $want in any|iphone|duo) want=$(s2a_device_pick "$want" "${2:-${BUNDLE:-}}") || return 1;; esac
   if [ "$want" = "$S2A_DAILY_PHONE" ]; then echo "【红】$want 是日常手机，不碰" >&2; return 1; fi
   while IFS='|' read -r n name udid cd lock bdir cls; do
@@ -134,7 +134,7 @@ PY
     export S2A_DEVICES SW_DEVICE=$cd SW_IOS_UDID=$udid DEVNAME=$name SW_DEVLOCK_DIR=$lock SW_DEVLOCK_QUEUE=${lock%.lock}.queue SW_DEVBATTERY_LOCKS=$lock DEVBATTERY_DIR=$bdir
     return 0
   fi
-  echo "【红】设备 $want 不在测试设备名单（只认测试设备1 / 测试设备2 / Duo，或 any / iphone / duo；贡献者用自己的设备设 S2A_DEVICE_OWN=1），不碰" >&2; return 1
+  echo "【红】设备 $want 不在测试设备名单（只认测试设备1 / 测试设备2，或 any / iphone；贡献者用自己的设备设 S2A_DEVICE_OWN=1），不碰" >&2; return 1
 }
 # 白名单核对（执行器在任何 devicectl 动作前调）：$1 是 CoreDevice 标识或硬件 UDID
 s2a_device_allowed() {
