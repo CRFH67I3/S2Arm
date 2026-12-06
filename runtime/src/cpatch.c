@@ -19,6 +19,7 @@
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include "s2a_docs.h"
+#include "../../platform/plat.h"   // plat_mem_read32（FPSLocker 条件锁帧读条件字节）
 #include "loader.h"   // s2a_loader_source（安卓起局的验签读面，s2a_cheats_seed_source）
 #define CP_SLOT 2046
 // 开关槽所在模块（即时存档恢复前后保持 / 重写用，见 s2a_cpatch_snap_hold）：v = 恢复写回前本进程槽里的值
@@ -42,6 +43,50 @@ static _Atomic int g_nfps;   // 设置页可与会话装载 / 释放并发查询
 static int g_fps_target;   // 当前选中档的目标帧率（fps_pick 定；s2a_cpatch_fps_follow → fps_link 按它定出图上限与节拍）
 static int g_itv_cap;   // 交给直连层的出图间隔上限（0 = 不封；选中的帧率补丁改在 sdk 模块时 1、是 FPSLocker 配置时按目标锁，见 s2a_cpatch_fps_follow）
 int s2a_cpatch_itv_cap(void) { return g_itv_cap; }
+// FPSLocker 条件锁帧（#2580 01007EF00011E000 1.9.0：上游 ALL_FPS 里「cutscene_state == 0 时 refresh_rate 30」，30 帧预录影片才按原速放）：
+//   pack/fpslocker.py 转成 present_cap（条件地址出包时已换成 [MAIN, 偏移]），服务层 FpsLocker.cs 按选中那份登记主程序偏移（选中变了先清再登）。直连层每次算交帧间隔时问一次
+//   （graphics/nvn/gfx/nvn/hle_nvn.c game_itv）：选中的是 FPSLocker 配置、按目标锁着时，任一条件成立 → 交帧间隔按那条的帧率（60 Hz 节拍下 60 / 帧率）。
+//   读：主程序模块在宿主的映像（FPSLocker 那份补丁的模块，同 data_writes 写的那份）+ 偏移，对齐的 4 字节安全读（plat_mem_read32，地址无效回非 0、不崩）
+//   再取那几字节，1 / 2 / 4 字节值，不跨页。按偏移登记、宿主自己加基址：安卓上客体地址与宿主映像地址不同，不能直接拿服务层解析出的客体地址读
+// 平台层安全读的弱缺省：宿主链了平台层（苹果 platform/apple/plat_apple.c、安卓 android/native/fps_provider.c）就用强定义；
+//   没链的构建（只链 cpatch.c 的单测、安卓宿主侧闭包测试）照样能链，读一律算失败、条件不成立，并报红一次说明条件锁帧不起作用
+__attribute__((weak)) int plat_mem_read32(uint64_t addr, uint32_t *value) {
+    (void)addr; (void)value; static _Atomic int said;
+    if (!atomic_exchange(&said, 1)) LOG("【红】社区补丁：FPSLocker 条件锁帧没有平台层安全读（plat_mem_read32 没链），条件一律不成立");
+    return 5;   // EIO
+}
+enum { NCOND = 8 };
+static struct { uint64_t addr; int size, sgn, op, itv; int64_t val; } g_cond[NCOND];
+static _Atomic int g_ncond, g_fl_on;   // g_fl_on：选中的是 FPSLocker 配置且按目标锁着（s2a_cpatch_fps_follow 定）
+void s2a_cpatch_fps_cond_clear(void) { atomic_store(&g_ncond, 0); }
+// off：主程序内偏移；op：0 ==、1 !=、2 <、3 <=、4 >、5 >=；fps：条件成立时的帧率（1–59）。→ 0 登记了；-1 参数不收 / 没有 FPSLocker 那份的模块
+int s2a_cpatch_fps_cond_add(uint64_t off, int size, int sgn, int op, int64_t val, int fps) {
+    module_t *m = NULL; for (int i = 0; i < g_nfu && !m; i++) if (g_fu[i].fl) m = g_fu[i].m;
+    int n = atomic_load(&g_ncond);
+    if (!m || n >= NCOND || (size != 1 && size != 2 && size != 4) || (off & (uint64_t)(size - 1)) || off + (uint64_t)size > m->size ||
+        op < 0 || op > 5 || fps <= 0 || fps >= 60) return -1;
+    uint64_t addr = (uint64_t)(uintptr_t)m->base + off;
+    g_cond[n].addr = addr; g_cond[n].size = size; g_cond[n].sgn = sgn; g_cond[n].op = op; g_cond[n].val = val; g_cond[n].itv = 60 / fps;
+    atomic_store(&g_ncond, n + 1);   // 先填后发布：直连层只读到已填好的那几条
+    LOG("社区补丁：FPSLocker 条件锁帧：%s+%#llx（%d 字节）%s %lld 时按 %d 帧交帧（间隔 %d）", m->name, (unsigned long long)off, size,
+        (const char *[]){"==", "!=", "<", "<=", ">", ">="}[op], (long long)val, fps, 60 / fps);
+    return 0;
+}
+int s2a_cpatch_itv_cond(void) {
+    if (!atomic_load_explicit(&g_fl_on, memory_order_relaxed)) return 0;
+    int n = atomic_load(&g_ncond), itv = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t w; if (plat_mem_read32(g_cond[i].addr & ~3ull, &w)) continue;   // 地址无效 / 不可读：这条这一帧不算
+        int sh = (int)(g_cond[i].addr & 3) * 8; uint64_t raw = (w >> sh) & (g_cond[i].size == 4 ? 0xffffffffull : (1ull << (8 * g_cond[i].size)) - 1);
+        int64_t v = g_cond[i].sgn ? (g_cond[i].size == 1 ? (int8_t)raw : g_cond[i].size == 2 ? (int16_t)raw : (int32_t)raw) : (int64_t)raw, c = g_cond[i].val;
+        int hit = g_cond[i].op == 0 ? v == c : g_cond[i].op == 1 ? v != c : g_cond[i].op == 2 ? v < c : g_cond[i].op == 3 ? v <= c : g_cond[i].op == 4 ? v > c : v >= c;
+        if (hit && g_cond[i].itv > itv) itv = g_cond[i].itv;
+    }
+    static _Atomic int last, said;   // 条件翻转记一行（前 64 次）：玩家日志里能直接看到过场有没有按条件帧率交
+    if (atomic_exchange_explicit(&last, itv, memory_order_relaxed) != itv && atomic_fetch_add_explicit(&said, 1, memory_order_relaxed) < 64)
+        LOG("社区补丁：FPSLocker 条件锁帧%s", itv ? "成立，按条件帧率交帧" : "不成立，恢复按目标交帧");
+    return itv;
+}
 static int g_fps_on = -1, g_fps_want;   // 跟随开关的最近状态（-1 = 还没跟随过）；玩家选的档（0 = 没选：默认取不超过屏幕最高刷新率的最高一档）
 // 金手指（编号 cheat:，pack/cpatch.py scan_cheats；11-12）：缺省全关、不看 S2A_CPATCH_ON，由服务层金手指线程（services/S2A.Services/Cheats.cs）按玩家开关逐条调 s2a_cpatch_cheat。
 //   「位」列是逗号表（共享挂钩按「共用这条改动的条目集合」分位，见 cpatch.py）或「-」（只写填充 / 数据、不占位）。
@@ -777,6 +822,7 @@ void s2a_cpatch_fps_follow(int on) {
         if (g_fu[i].fl) fl = 1;
     }
     g_itv_cap = sdk ? 1 : fl && pick > 0 ? (pick >= 60 ? 1 : 60 / pick) : g_fl30 ? 2 : 0;   // 局中关、FPSLocker 保持：按 30 帧档封到 2
+    atomic_store(&g_fl_on, !sdk && fl && pick > 0);   // 条件锁帧只在 FPSLocker 配置按目标锁着时起作用（局中关按 30 跑时本来就是 30）
     void (*itv_cap)(int) = (void (*)(int))dlsym(RTLD_DEFAULT, "nvn_present_itv_cap");
     if (itv_cap) itv_cap(g_itv_cap);
     // 60 帧开关开着、包里却没有可用的帧率补丁（11-15 #934：日志「本局 60 帧开」只说明开关，玩家据此以为在 60 帧）：写明实际怎么跑
