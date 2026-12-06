@@ -80,7 +80,7 @@ enum { PD_SLOTS = 64 };
 uint32_t g_nvn_diag;
 static struct { _Atomic uintptr_t cb; _Atomic uint32_t pending; } g_pd[PD_SLOTS];
 static _Atomic uint32_t g_pd_next;
-#define PD_ALL (NVK_PD_W_XFER | NVK_PD_W_COMPUTE | NVK_PD_W_GSTORE | NVK_PD_W_ATTACH)
+#define PD_ALL (NVK_PD_W_XFER | NVK_PD_W_COMPUTE | NVK_PD_W_GSTORE | NVK_PD_W_ATTACH | NVK_PD_W_XFER_IMG)
 static int pd_slot(VkCommandBuffer cb) {
     for (int i = 0; i < PD_SLOTS; i++) if (atomic_load_explicit(&g_pd[i].cb, memory_order_acquire) == (uintptr_t)cb) return i;
     return -1;
@@ -464,7 +464,7 @@ struct nvn_gpu_cmd_s {
     // 上一道全屏障之后录过「缓冲作目标」的传输：传输只在开头带屏障，绘制有渲染通道开头的外部依赖兜着，
     // 计算派发没有，所以派发前按它补一道（开段置 1：前置段 / 上一段的传输写，段末那道屏障只对主机可见）
     int xfer_dirty;
-    uint32_t pd_begin;           // 开这个通道时还没对顶点阶段可见的写（只剩附件写时才留着，见 pd_pass_begin）：通道里遇到 pd_prefrag 的笔要先补屏障重开
+    uint32_t pd_begin;           // 开这个通道时还没对顶点阶段可见的写（只剩附件写 / 只写图像的传输时才留着，见 pd_pass_begin）：通道里遇到 pd_prefrag 的笔要先补屏障重开
     uint8_t pd_reopen_bar;       // pass_reopen 收通道之后、重开之前补一道到顶点阶段的屏障
     nvn_gpu_rc sticky;
     char why[192];
@@ -3936,7 +3936,7 @@ static uint64_t g_pd_bars[3];   // 读数：开通道前补 / 通道里重开补
 static VkPipelineStageFlags pd_src_stages(uint32_t pend) {
     if ((pend & PD_ALL) == PD_ALL) return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkPipelineStageFlags st = 0;
-    if (pend & NVK_PD_W_XFER) st |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (pend & (NVK_PD_W_XFER | NVK_PD_W_XFER_IMG)) st |= VK_PIPELINE_STAGE_TRANSFER_BIT;
     if (pend & NVK_PD_W_COMPUTE) st |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;   // 后端内部派发（BC / ASTC 解码、D24 回读、解排、冷路径守卫）
     if (pend & NVK_PD_W_GSTORE) st |= VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;      // 图形着色器存储写、变换反馈
     if (pend & NVK_PD_W_ATTACH) st |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
@@ -3947,11 +3947,12 @@ static void pd_vertex_barrier(struct nvn_gpu_cmd_s *c, uint32_t pend) {
     pd_clear(c->cb);
 }
 // 开通道前（通道外）：还没对顶点阶段可见的写里有传输 / 计算 / 图形存储写——顶点输入、间接参数、顶点读的缓冲都可能是它们写的——就在这里补；
-//   只剩附件写（链式后处理的常态）先不补，记进 c->pd_begin，通道里遇到顶点前阶段采样图像 / 写的笔（管线 pd_prefrag）再补。
+//   只剩只可能被当贴图读到的写（附件写——链式后处理的常态，或只写图像的传输——贴图上传 / 清图）先不补，记进 c->pd_begin，
+//   通道里遇到顶点前阶段采样图像 / 写的笔（管线 pd_prefrag）再补；重开时 pend 里仍带着这些位（pd 表没清），源阶段照样罩到。
 //   遮挡查询不能在这里拆开；关闭反馈保留时旧通道可能丢弃附件。这两类都在开通道前补。
 static void pd_pass_begin(struct nvn_gpu_cmd_s *c, int occlusion) {
     uint32_t pend = pd_get(c->cb);
-    if (c->pd_reopen_bar || (pend & ~(uint32_t)NVK_PD_W_ATTACH) || (pend && (occlusion || !c->feedback_on))) {
+    if (c->pd_reopen_bar || (pend & ~(uint32_t)NVK_PD_W_IMG_ONLY) || (pend && (occlusion || !c->feedback_on))) {
         if (c->pd_reopen_bar) __atomic_fetch_add(&g_pd_bars[1], 1, __ATOMIC_RELAXED); else __atomic_fetch_add(&g_pd_bars[0], 1, __ATOMIC_RELAXED);
         pd_vertex_barrier(c, c->pd_reopen_bar ? (pend | NVK_PD_W_ATTACH) : pend); pend = 0; c->pd_reopen_bar = 0;
     }
@@ -8489,6 +8490,7 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     } else {
         DIAG_DRAW(vkCmdDraw(c->cb, a->count, inst, a->first, a->base_instance));
     }
+    if (p->pd_store) pd_note_cb(c->cb, NVK_PD_W_GSTORE);   // 着色器存储写：通道外部依赖只挡片元，之后顶点前阶段要读就得补（nvn_vk_pass_dep.h nvk_pd_pass_end）
     if (dm != 1 && (a->ind ? !a->cnt || a->max_draws : a->count)) {
         if (diag_on(NVN_DIAG_LONGFRAME))
             atomic_fetch_add_explicit(&g_draw_by_origin[p->prebuilt_for_draw], 1, memory_order_relaxed);
