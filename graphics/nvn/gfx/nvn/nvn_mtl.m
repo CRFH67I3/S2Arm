@@ -6583,6 +6583,7 @@ static void gpu_land(const tex_t *t) {
     } else ok = 0;
     t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     size_t o2 = 0; uint64_t landed = 0;
+    uint64_t w_rd = 0, w_swz = 0, w_chk = 0, w_prep = 0, w_cpy = 0, w_clr = 0, w_runs = 0;   // 写段分步（#2583：写段 20–25 ms 慢在哪）：读游戏内存 / 重排 / 可读判定 / 写跟踪准备 / 拷贝 / 清过期标记，过期段数
     for (uint32_t i = 0; i < n; i++) {
         alias_key k = L[i].k; id mt = CFBridgingRelease(L[i].o); (void)mt;
         if (ok && !L[i].bad) {
@@ -6594,17 +6595,20 @@ static void gpu_land(const tex_t *t) {
                 uint8_t *dst = p->mem + k.off; uint64_t *runs = NULL, sb = 0; int nr = gpw_stale(dst, TL.size, &runs, &sb), swz = 1;
                 // 读游戏内存走安全拷、写回只落整段可读的过期字节（12-05 D-G6MA 电车 GO iPad：游戏把窗口里一页改成不可访问（--- / 最大 rwx，这款一局解除物理映射 7.9 万次），
                 //   原先整段 memcpy 读它，提交线程 SIGBUS 在 gpu_land_eager。同 tex_src 一族 #b5a081 / #a4a895 / #f83b30：宿主读客体存储前先按当前权限判可读）
-                if (nr) { safe_copy(tmp, dst, TL.size); size_t o3 = o2;
+                if (nr) { uint64_t q0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); safe_copy(tmp, dst, TL.size); size_t o3 = o2; uint64_t q1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_rd += q1 - q0;
                     for (unsigned ly = 0; ly < layers && swz; ly++) for (unsigned lv = 0; lv < nl && swz; lv++) {
                         uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
                         nvn_deswizzle_geom(&k.d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
                         if (nvn_swizzle(&k.d, lv, ly, (const uint8_t *)buf.contents + o3, rb, tmp)) swz = 0;
                         o3 += (size_t)rb * rows * slices; }
+                    uint64_t q2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_swz += q2 - q1; w_runs += (uint64_t)nr;
                     for (int r = 0; swz && r < nr; r++) { uint64_t a = runs[2 * r], e = runs[2 * r + 1];
-                        if (!span_readable(dst + a, e - a)) {   // 游戏已不让访问的那段：不落（落了也没人读），记数、首次报红
+                        uint64_t q3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int rd_ok = span_readable(dst + a, e - a); uint64_t q4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_chk += q4 - q3;
+                        if (!rd_ok) {   // 游戏已不让访问的那段：不落（落了也没人读），记数、首次报红
                             g_land_unreadable_b += e - a; static int once; if (!once++) MLOG("【红】 GPU content to land: guest bytes %p +%llu of ser=%llu are not accessible now (the game unmapped or protected them): not landed there", (void *)(dst + a), (unsigned long long)(e - a), (unsigned long long)t->serial);
                             continue; }
-                        dm_guest_write_prepare(dst + a, e - a); memcpy(dst + a, tmp + a, e - a); gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); landed += e - a; } }
+                        dm_guest_write_prepare(dst + a, e - a); uint64_t q5 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); memcpy(dst + a, tmp + a, e - a); uint64_t q6 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                        gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); uint64_t q7 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_prep += q5 - q4; w_cpy += q6 - q5; w_clr += q7 - q6; landed += e - a; } }
                 free(runs); free(tmp);
             }
             pthread_mutex_unlock(&g_wb_mu);
@@ -6617,9 +6621,9 @@ static void gpu_land(const tex_t *t) {
     uint64_t *r1 = NULL, left = 0; gpw_stale(t->mem, t->L.size, &r1, &left); free(r1); g_land_left_b += left;   // stale bytes no known GPU texture covered (or a write still being recorded)
     // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
     uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory %s: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
-        "%.2f ms (wait %.2f, read back %.2f, write %.2f) (%llu calls, %llu MB, %.1f ms on the submit thread so far; %llu textures drawn back from internal resolution, %llu could not be)",
+        "%.2f ms (wait %.2f, read back %.2f, write %.2f = guest read %.2f + swizzle %.2f + readable check %.2f + write prepare %.2f + copy %.2f + stale clear %.2f over %llu runs) (%llu calls, %llu MB, %.1f ms on the submit thread so far; %llu textures drawn back from internal resolution, %llu could not be)",
         g_land_why, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
-        (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6, (unsigned long long)g_land_scaled, (unsigned long long)g_land_scaled_bad);
+        (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, w_rd / 1e6, w_swz / 1e6, w_chk / 1e6, w_prep / 1e6, w_cpy / 1e6, w_clr / 1e6, (unsigned long long)w_runs, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6, (unsigned long long)g_land_scaled, (unsigned long long)g_land_scaled_bad);
 }
 // GPU-written content the game reads with the CPU, no texture uploading from that memory (12-02 0100F2C0115B6000 grass, D-8D8D, after gpu_land): on the Switch the GPU's
 //   rendering is in the memory as soon as the work is done, and the game reads it with the CPU (the grass streaming copies tiles out of rendered storage); gpu_land only
