@@ -74,6 +74,15 @@ class AndroidDeliveryTest(unittest.TestCase):
         self.assertEqual(child(mod.build_environment(dirty)), baseline)
         self.assertNotEqual(child(dirty), baseline)  # removing the whitelist is a real red control
 
+    def test_bundled_python_home_reaches_child_python(self):
+        # D-JSCG：Windows 随包 Python 靠 PYTHONHOME / PYTHONNOUSERSITE 定模块路径（嵌入版去了 ._pth）；白名单滤掉后
+        #   make_pack 子进程读注册表里另装的 Python，混载别版本的 .pyd 崩溃。期望手写：两项原样到子进程，PYTHONPATH 照旧滤掉
+        env = mod.build_environment({'PATH': os.defpath, 'PYTHONHOME': r'E:\S2Arm\Runtime\python', 'PYTHONNOUSERSITE': '1',
+                                     'PYTHONPATH': r'C:\Other\Lib'})
+        self.assertEqual(env['PYTHONHOME'], r'E:\S2Arm\Runtime\python')
+        self.assertEqual(env['PYTHONNOUSERSITE'], '1')
+        self.assertNotIn('PYTHONPATH', env)
+
     def test_release_keystore_override_reaches_host_builder(self):
         keystore = str(self.base / 'custom signing' / 'release.p12')
         base = {'HOME': str(self.base), 'PATH': os.defpath}
