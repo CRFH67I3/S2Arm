@@ -78,7 +78,7 @@ sealed unsafe class InprocSpvCross : ISpvCross
     public string Msl(byte[] spv, out string err) => Run(spv, true, out err);
     public string Glsl450(byte[] spv, out string err) => Run(spv, false, out err);
     // 单测入口（tests/spvc_deep_stack_test.sh）：在线程池线程上翻一支，同出库 Translate 的 Parallel.ForEach；翻成功返回 0。
-    //   嵌套深的着色器不栈溢出靠的是 dsh_batch.csproj 的 System.Threading.DefaultStackSize = 64 MB（#57），它对线程池线程同样生效
+    //   嵌套深的着色器不栈溢出靠的是 dsh_batch.csproj 的 System.Threading.DefaultStackSize = 64 MB（#57，对线程池线程同样生效；Windows NativeAOT 发版件另靠同文件的 IlcDefaultStackSize）
     public static int FileCli(string lib, string spvPath)
     {
         var xc = new InprocSpvCross(lib); var spv = File.ReadAllBytes(spvPath);
