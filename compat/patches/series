@@ -732,3 +732,4 @@
 20261206-0314-ampere-c1-not-sbuf-base.patch
 20261206-0627-nvdec-h264-dpb-ref-count.patch
 20261206-0905-audio-credit-sort-no-alloc.patch
+20261206-1251-audio-depth-wait-min-sleep.patch
