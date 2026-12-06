@@ -370,6 +370,42 @@ static class Program
         }
         Console.WriteLine("PASS IDR resize, non-IDR change red+false, old view invalidated");
     }
+    // 参考帧数与失败恢复：vectors/refs/mmco-wrap 真实 max_num_ref_frames=1、滑窗为主夹 MMCO1、MaxFrameNum 16。
+    //   期望像素来自 FFmpeg（generate_refs_vector.py），不来自被测实现。重建 SPS 写死 16 参考帧时第 21 帧报 0x461。
+    static void References(string directory)
+    {
+        using var manifest=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"mmco-wrap.json"))); var m=manifest.RootElement;
+        int width=m.GetProperty("width").GetInt32(),height=m.GetProperty("height").GetInt32();
+        byte[] bytes=File.ReadAllBytes(Path.Combine(directory,m.GetProperty("file").GetString()!));
+        var frames=m.GetProperty("frames").EnumerateArray().ToArray();
+        // 每帧元数据带游戏侧驱动的参考表（期望由 generate_refs_vector.py 按规范标记过程算出），经生产 PictureInfo.Convert 转换
+        var infos=frames.Select(f=>CallPath.Metadata(Info(m),f.GetProperty("dpb_ref_frames").GetInt32()).Convert()).ToArray();
+        Check(infos.Skip(1).First().DpbRefFrames==1,"Convert counts dpb reference entries");
+        byte[][] aus=frames.Select(f=>StripHeaders(bytes.AsSpan(f.GetProperty("offset").GetInt32(),f.GetProperty("length").GetInt32()))).ToArray();
+        bool Same(AvcSurface s,int i)=>new[]{Hash(s.YPlane,width,height,s.Stride),Hash(s.UPlane,width/2,height/2,s.UvStride),Hash(s.VPlane,width/2,height/2,s.UvStride)}
+            .SequenceEqual(frames[i].GetProperty("planes_sha256").EnumerateArray().Select(x=>x.GetString()!));
+        using(var decoder=new AvcH264Decoder())
+        using(var surface=(AvcSurface)decoder.CreateSurface(width,height))
+        {
+            for(int i=0;i<aus.Length;i++) { Check(decoder.Decode(ref infos[i],surface,aus[i]),"refs frame "+i+" decodes"); Check(Same(surface,i),"refs frame "+i+" pixels"); }
+        }
+        Console.WriteLine("PASS reference count: "+aus.Length+"/"+aus.Length+" frames match FFmpeg across frame_num wraps with MMCO");
+        // 第 5 帧截成只剩 slice 头的残片：这一帧失败；其后到下一个 IDR（第 32 帧）前不出图；IDR 起恢复且像素正确
+        int idr=Array.FindIndex(frames,1,f=>f.GetProperty("idr").GetBoolean());
+        Check(idr==32,"fixture second IDR at 32");
+        byte[] broken=aus[5][..Math.Min(aus[5].Length,12)];
+        using(var decoder=new AvcH264Decoder())
+        using(var surface=(AvcSurface)decoder.CreateSurface(width,height))
+        {
+            for(int i=0;i<aus.Length;i++)
+            {
+                bool ok=decoder.Decode(ref infos[i],surface,i==5?broken:aus[i]);
+                if(i<5 || i>=idr) { Check(ok,"recovery frame "+i+" decodes"); Check(Same(surface,i),"recovery frame "+i+" pixels"); }
+                else Check(!ok && surface.YPlane.Pointer==0,"frame "+i+" before next IDR has no picture");
+            }
+        }
+        Console.WriteLine("PASS failure recovery: broken frame 5 red+false, frames 6.."+(idr-1)+" false, IDR "+idr+".."+(aus.Length-1)+" match FFmpeg");
+    }
     static int Main(string[] args)
     {
         try
@@ -385,6 +421,7 @@ static class Program
             }
             if(args.Length>0 && args[0]=="vp9-hdr") Vp9Hdr();
             else if(args.Length>0 && args[0]=="vp9") Vp9Mc();
+            else if(args.Length>1 && args[0]=="refs") References(args[1]);
             else if(args.Length==0) Contracts(); else { Vectors(args[0],args.Length>1?args[1]:""); if(args.Length==1) Reconfiguration(args[0]); }
             return 0;
         }

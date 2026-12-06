@@ -730,3 +730,4 @@
 20261205-0130-ampere-handle-register-forms.patch
 20261206-0037-ampere-pixld-myindex.patch
 20261206-0314-ampere-c1-not-sbuf-base.patch
+20261206-0627-nvdec-h264-dpb-ref-count.patch
