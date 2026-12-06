@@ -87,7 +87,8 @@ for f in "$BUILDER_CACHE/payload-arm64.tar.gz" "$BUILDER_CACHE/dotnet-sdk-10.0.4
     [[ -e $f ]] || { echo "missing input: $f" >&2; exit 1; }
 done
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/s2a-payload-build.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/s2a-payload-build.XXXXXX") && [[ -d $work ]] || { echo "建不了临时目录（TMPDIR=${TMPDIR:-/tmp}）" >&2; exit 1; }
+work=$(cd "$work" && pwd -P)   # 走真名：/tmp、/var/folders 都是符号链接，dotnet 指纹任务按 StartsWith(root) 收文件
 SIM=
 trap 'rm -rf "$work" ${SIM:+"$SIM"}' EXIT
 mkdir -p "$work/rootfs" "$work/tool/toolchain/dotnet" "$work/tool/pylibs" "$work/tool/s2a" \
@@ -633,7 +634,8 @@ HOST_DOTNET=$(bash "$REFREPO/android/cs/build.sh" --print-dotnet | tail -1)
 # -p:PublishReadyToRun=false 压不掉），异架构宿主（CI x64）加载即 FileLoadException——行为探针改跑
 # 同一份源码（同一 REFREPO）的免 RID IL publish（throwaway 目录，不进载荷）；指纹身份锚在上面的
 # .vkfpv 对拍（源码口径），不靠这一步。Mac 本机产物口径不变。
-HK=$(mktemp -d "${TMPDIR:-/tmp}/s2a-vklib-hostcheck.XXXXXX")
+HK=$(mktemp -d "${TMPDIR:-/tmp}/s2a-vklib-hostcheck.XXXXXX") && [[ -d $HK ]] || { echo "建不了临时目录（TMPDIR=${TMPDIR:-/tmp}）" >&2; exit 1; }
+HK=$(cd "$HK" && pwd -P)   # 走真名：/tmp、/var/folders 都是符号链接，dotnet 指纹任务按 StartsWith(root) 收文件
 env DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "$HOST_DOTNET" publish \
     "$REFREPO/graphics/tools/direct/vklib/S2A.DshVkLib.csproj" \
     -c Release --no-self-contained -m:1 -o "$HK" -nologo -v q \
@@ -703,7 +705,8 @@ echo "   s2arm-host .src_digest 对拍一致: ${HG_DIGEST:0:16}…"
 # ...and it must STILL hit after the device's guest_fix pass: guest_fix rewrites shebangs in the tool
 # tree (skipping runtime/rewriter by contract) — simulate that pass on a copy of the staged tree and
 # re-prove bundled(). A regression here strands the rewriter on the device, not in this build.
-SIM=$(mktemp -d "${TMPDIR:-/tmp}/s2a-guestfix-sim.XXXXXX")
+SIM=$(mktemp -d "${TMPDIR:-/tmp}/s2a-guestfix-sim.XXXXXX") && [[ -d $SIM ]] || { echo "建不了临时目录（TMPDIR=${TMPDIR:-/tmp}）" >&2; exit 1; }
+SIM=$(cd "$SIM" && pwd -P)   # 走真名：/tmp、/var/folders 都是符号链接，dotnet 指纹任务按 StartsWith(root) 收文件
 cp -a "$work/tool" "$SIM/tool"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$work/rootfs" "$SIM/tool" <<'PY'
 import sys

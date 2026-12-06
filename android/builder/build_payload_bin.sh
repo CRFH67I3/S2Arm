@@ -103,7 +103,8 @@ extract_deb() {
     rm -rf "$tmp"
 }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/s2a-payload-bin-build.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/s2a-payload-bin-build.XXXXXX") && [[ -d $work ]] || { echo "建不了临时目录（TMPDIR=${TMPDIR:-/tmp}）" >&2; exit 1; }
+work=$(cd "$work" && pwd -P)   # 走真名：/tmp、/var/folders 都是符号链接，dotnet 指纹任务按 StartsWith(root) 收文件
 cleanup() { rm -rf "$work"; }
 trap cleanup EXIT
 mkdir -p "$OUT"

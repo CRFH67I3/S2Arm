@@ -28,7 +28,7 @@ DOTNET=${S2A_DOTNET:-$(command -v dotnet || echo "$HOME/.dotnet/dotnet")}
 [[ -x $DOTNET ]] || { echo "【红】找不到 dotnet（S2A_DOTNET 可指定；publish 要 .NET 10 SDK）" >&2; exit 1; }
 
 # 源码快照：只取这一提交（工作区改动不进产物）
-SRC=$(mktemp -d "${TMPDIR:-/tmp}/s2a-prebuilt-tools.XXXXXX")
+SRC=$(mktemp -d "${TMPDIR:-/tmp}/s2a-prebuilt-tools.XXXXXX") && [[ -d $SRC ]] || { echo "建不了临时目录（TMPDIR=${TMPDIR:-/tmp}）" >&2; exit 1; }
 trap 'rm -rf "$SRC"' EXIT
 git archive "$REF" | tar -x -C "$SRC"   # 整仓（romfs_index 经 S2A.Services 引 compat/tree 的 Ryujinx 工程，另有根目录 nuget.config 等）
 SRC=$(cd "$SRC" && pwd -P)
