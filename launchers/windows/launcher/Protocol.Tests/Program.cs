@@ -196,4 +196,5 @@ await WindowsLibraryCases.Run(Check);
 await WindowsProbeCases.Run(Check);
 await ControlPortCases.Run(Check);
 await UpdateClientCases.Run(Check);
+InstallerYieldCases.Run(Check);
 Console.WriteLine($"Launcher protocol: {assertions} assertions passed");
