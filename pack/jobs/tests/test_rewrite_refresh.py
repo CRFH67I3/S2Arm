@@ -144,6 +144,14 @@ class RewriteRefreshTests(unittest.TestCase):
         self.assertEqual((kits["0100A"] / "sdk.patched.bin").read_bytes(), b"new-sdk")
         self.assertEqual((kits["0100A"] / "main.patched.bin").read_bytes(), b"old-main")
 
+    def test_pac_strip_module_counts_as_affected(self):
+        # 12-06 指针认证去密钥（#2542 / #2612）：统计行 pac_* 或 ldra > 0 的模块产物会变，要换新产物
+        for key in ("pac_ret", "pac_hint", "ldra"):
+            self.info.clear()
+            updated, kits = self.run_refresh(["0100A"], hits=["sdk"], key=key)
+            self.assertEqual(updated, ["0100A"], key)
+            self.assertEqual((kits["0100A"] / "sdk.patched.bin").read_bytes(), b"new-sdk", key)
+
     def test_sainit_counts_only_with_static_big_claim(self):
         # 11-20 分配器初始化闸：几乎每款 sdk 都挂得上（统计 sdk_sainit > 0），只有地址表认出开局大区（别名区GB ≠ 0）的款算受影响：
         #   换 sdk 产物并换上重出的地址表；没有大区的款 sdk 一个字节不动、地址表不动
