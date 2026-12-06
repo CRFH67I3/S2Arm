@@ -32,6 +32,7 @@ int nvn_plat_flag(const char *name, int dflt) {
 static unsigned requested;
 void rp_perf_add(int index, uint64_t value) { if (index == RP_PERF_P_AREA) requested += (unsigned)value; }
 uint64_t rp_frame(void) { return 0; }
+void rp_draw_stats(uint64_t *draws, uint64_t *skips) { if (draws) *draws = 0; if (skips) *skips = 0; }   // rp_res.c 的写时间戳读它（rp_exec.c 不进本夹具）
 uint64_t rp_seg_serial(void) { return 1; }
 uint64_t rp_sub_serial(void) { return 1; }
 int rp_origin_lower_left(void) { return 0; }
