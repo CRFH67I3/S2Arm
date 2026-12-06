@@ -555,11 +555,18 @@ namespace S2A.Services
             if (line != null) Console.Error.WriteLine(line);
             return e;
         }
+        // 复用流（渲染器 RequestUpdate 每会话一条，每秒约 200 次）配一个固定的写入器，不每次新建 BinaryWriter（D-GCAL 修后余量的一半在这）
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MemoryStream, BinaryWriter> _writers = new();
+        private static BinaryWriter WriterFor(MemoryStream ms)
+        {
+            if (!_writers.TryGetValue(ms, out BinaryWriter w)) _writers.AddOrUpdate(ms, w = new BinaryWriter(ms));
+            return w;
+        }
         private static byte[] SerializeCore(int seq, uint num, ulong cookie, long cmd, string n, byte* msg, int size, MemoryStream into)
         {
             List<Desc> ds = ParseDescs(msg, size, t_serDescs ??= new List<Desc>());
             AddRawPointers(ds, n, cmd, msg, size);
-            var ms = into ?? new MemoryStream(); ms.SetLength(0); var w = new BinaryWriter(ms);
+            var ms = into ?? new MemoryStream(); ms.SetLength(0); var w = into == null ? new BinaryWriter(ms) : WriterFor(into);
             w.Write(EntReq); w.Write(seq); w.Write(num); w.Write(cookie); w.Write(cmd); w.Write(n);
             w.Write(size); w.Write(new ReadOnlySpan<byte>(msg, size));
             w.Write(ds.Count);

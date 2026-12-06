@@ -730,3 +730,4 @@
 20261205-0130-ampere-handle-register-forms.patch
 20261206-0037-ampere-pixld-myindex.patch
 20261206-0314-ampere-c1-not-sbuf-base.patch
+20261206-0905-audio-credit-sort-no-alloc.patch
