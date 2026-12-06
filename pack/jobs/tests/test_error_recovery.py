@@ -256,7 +256,7 @@ raise SystemExit(main.main())
                  "   at System.Threading.ThreadPoolBoundHandle.OnNativeIOCompleted(IntPtr, IntPtr, IntPtr, UInt32, UIntPtr, IntPtr) + 0x161")
         code, why = errors.classify_failure("unpack", None, [crash])
         self.assertEqual(code, "package_failed", why)
-        # 负对照：解包真报内容坏（没有未处理异常）照旧按阶段 content_invalid
+        # 反例：解包真报内容坏（没有未处理异常）照旧按阶段 content_invalid（只断言、不打反证输出）
         self.assertEqual(errors.classify_failure("unpack", None, ["🔴 第 0 段数据 校验不过：ResultFsNonRealDataVerificationFailed"])[0], "content_invalid")
 
     def test_windows_app_control_block_named(self):
