@@ -51,6 +51,12 @@ class OwnBuildError(Exception):
 FETCH_TRIES = 3   # 固定来源下载的次数：11-18 出 Mac 候选时 GitHub 下到 20181775 / 21075552 字节断开，一次失败整次出包就红
 
 
+def _download(url, dest):
+    """一次下载（超时同 core.download；重试由 own_artifact 的循环管）"""
+    from core import download
+    return download(url, dest, tries=1)
+
+
 def own_artifact(name, want, cache, fetch=None):
     """自编产物 name（SHA-256 应为 want）→ 缓存里核过的那份路径。缓存有且哈希对 → 直接用；否则从 OWN_RELEASE 下到缓存（先写 .part，核对了再换上）。
     下不来 / 下来的哈希不对 → OwnBuildError（说清哪个地址、拿到的哈希是多少），不退回别的来源"""
@@ -61,9 +67,9 @@ def own_artifact(name, want, cache, fetch=None):
     if os.path.isfile(src) and digest(src) == want:
         return src
     url, part = OWN_RELEASE + name, src + '.part'
-    for attempt in range(1, FETCH_TRIES + 1):   # 网络中途断开（urlretrieve 报 retrieval incomplete）重下；每次都从头写 .part
+    for attempt in range(1, FETCH_TRIES + 1):   # 网络中途断开 / 超时没数据重下；每次都从头写 .part
         try:
-            (fetch or urllib.request.urlretrieve)(url, part)
+            (fetch or _download)(url, part)
             break
         except OSError as e:
             if os.path.exists(part):
