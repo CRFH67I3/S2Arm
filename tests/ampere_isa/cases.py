@@ -583,6 +583,23 @@ refl('NVN2 计算推常量块 0 之后才是块 1', True,
      cs_shader([LDC64(8, 0x30), MOVI(0, 7), STG32(8, 0, 0)], push=1, pb1=2), sbuf_from('sbuf_push', 1, 0x10),
      '块 0 一个字取整到 0x10（0x10..0x20），块 1 两项 0x20..0x40，0x30 = 块 1 第二项 → c[25] + 0x10')
 
+# D-94H2（#2049）：Ampere 的 c1 是着色器自带常量段（编进程序的常数，nvn_refl NVN_RB_C1），里面没有 GPU 地址。游戏把推常量槽里的指针加上 c1 里的偏移再访存，
+#   修前 GlobalToStorage 两个源都不是 c0 时按「常量缓冲在第二源」把 c1:0 当基址，反射出 sbuf reg 空，宿主「has no resolved slot number」整支拒载（两支着色器各 27 / 87 次）。
+#   期望（按布局手算）：指针在推常量块 1 第一项（c[0] 0x10 → c[25] + 0），c1 只是偏移 → 反射 sbuf_push 槽 1 偏移 0，没有 reg 为空的 sbuf
+def c1_offset_job():
+    st, code, ctl = cs_shader([LDC64(8, 0x10), IADD3C1(10, 8, 0), MOVR(11, 9), MOVI(0, 7), STG32(10, 0, 0)], pb1=1)
+    code = code + struct.pack('<QQ', 0x70, 0xb0)   # c1 段 16 字节：偏移 0x70 / 0xb0（同那两支着色器的 c1 开头）
+    ctl = bytearray(ctl); struct.pack_into('<II', ctl, 0x40, len(code) - 16, len(code)); return (st, code, bytes(ctl))
+IADD3C1 = lambda rd, ra, word: alu(0x010, 5, rd, ra, off=(38, 4 * word), bank=(54, 1), rc=(64, RZ), p0=(81, PT), p1=(84, PT), q0=(87, PT), q1=(77, PT))   # IADD3 Rd = Ra + c[1][4·word] + RZ
+def no_unslotted_sbuf(kind, reg, off):
+    def f(msl, j):
+        b = json.loads(j).get('bindings', [])
+        bad = [x.get('msl_name') for x in b if x.get('kind') == 'sbuf' and x.get('reg') is None]
+        return sbuf_from(kind, reg, off)(msl, j) or (f'没有槽号的 sbuf {bad}' if bad else None)
+    return f
+refl('Ampere 推常量指针 + c1 偏移：基址是推常量槽、不是 c1（D-94H2）', True, c1_offset_job(), no_unslotted_sbuf('sbuf_push', 1, 0),
+     'c1 是编进程序的常量段、不放地址；修前反射 sbuf（c1:0）reg 空，宿主拒载整支')
+
 # ATOMS.ADD.F32.FTZ.RN（0x38c，大小 73..76 = 3、操作 87..91 = 0 加）：共享内存上的浮点加（11-06，上游参考实现（MIT）b1d7c707 的比较交换循环扩到所有存储种类；
 #   我方 a83499002 只做了全局内存，共享内存走「Invalid reduction type」记一行丢掉）。期望：MSL 里有线程组内存上的比较交换（atomic_compare_exchange 落在 threadgroup atomic_uint*），
 #   反射 notes 里没有 Invalid reduction；结果经 STG 写进存储槽 0，原子不会被当死代码删。控制段 +0x58 线程组 32×1×1、+0x64 共享内存 16 字节（Dsh.cs Nvn2Job 读的字段）
