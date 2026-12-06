@@ -223,7 +223,8 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
 
         if (Metal.Init(NoMac ? null : (MacMetal, MacRecord, "macosx"), IosLib ? (IosMetal, IosRecord, "iphoneos") : null, Work, NJ) is { } broken) { Say(broken); return 1; }
         Phase("读表 / 键摘要");
-        Translate(); GuestBuild(); Packs.Clear(); var res = Finish(); Phase("翻译与逐键收尾");   // 着色器包记录只在键摘要与翻译里读：翻完即放（审计 #1417 P1-77：原先留到进程结束）
+        Translate(); Phase("翻译与逐键收尾");   // 翻译段单独计时：GuestBuild 末尾自己打「客体输入」，原先放在它之后，翻译耗时全记到「客体输入」名下、这一段恒为 0（12-06 #2647 误读 4138 秒）
+        GuestBuild(); Packs.Clear(); var res = Finish();   // 着色器包记录只在键摘要与翻译里读：翻完即放（审计 #1417 P1-77：原先留到进程结束）
         bool flushed = Defer.Count > 0;
         var c1cb = Task.Run(C1CbFill);   // 两张表：编批库期间并发算（批库只往反射写库名，不动两张表读的 MSL / c1 / 绑定）
         if (flushed)
