@@ -227,7 +227,7 @@ env "${DN_ENV[@]}" "$DOTNET" publish "$SRC/graphics/tools/direct/vklib/S2A.DshVk
 GOT=$(cd "$CHECK" && env "${DN_ENV[@]}" "$DOTNET" dsh_vklib.dll --fp)
 rm -rf "$CHECK"
 [[ $GOT =~ ^[0-9a-f]{16}$ ]] || { echo "宿主 dotnet 跑 dsh_vklib.dll --fp 失败: '$GOT'" >&2; exit 1; }
-[[ $GOT == "$WANT" ]] || { echo "内置件自报指纹 $GOT != 源码合算 $WANT（bundle_engine 口径）" >&2; exit 1; }
+[[ $GOT == "$WANT" ]] || { echo "内置件自报指纹 $GOT != 源码合算 ${WANT}（bundle_engine 口径）" >&2; exit 1; }
 echo "   dsh_vklib --fp -> $GOT = vk_want ✓"
 
 rm -rf "$OUT/publish" "$OUT/dsx" "$OUT/dstree" "$OUT/dsx_build.log" "$OUT/digest.txt" "$OUT/vkfpv.txt" "$OUT/vkfpv.err" "$OUT/xfp.txt"

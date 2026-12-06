@@ -662,7 +662,7 @@ PY
 # （prebuilt_vklib.sh ⑤ 产出），与仓库现值不一致 = 源码改了没重编 → 红在组装，不上手机。
 SHM_SRC_DIGEST=$(shasum -a 256 "$ROOT/android/builder/shmredirect/libshmredirect.c" | awk '{print $1}')
 [[ $SHM_SRC_DIGEST == "$(cat "$PREBUILT_SHM/.src_digest")" ]] \
-    || { echo "libshmredirect.so 预编件与源码不符（预编 $(cat "$PREBUILT_SHM/.src_digest") vs 现算 $SHM_SRC_DIGEST）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
+    || { echo "libshmredirect.so 预编件与源码不符（预编 $(cat "$PREBUILT_SHM/.src_digest") vs 现算 ${SHM_SRC_DIGEST}）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 echo "   libshmredirect .src_digest 对拍一致: ${SHM_SRC_DIGEST:0:16}…"
 # execve 垫片进 rootfs/usr/lib/s2a/：同样核 aarch64 ELF shared object + .src_digest 对拍仓库源码（源码改了没重编 → 红在组装）
 EXECLD=$work/rootfs/usr/lib/s2a/libs2a_execld.so
@@ -673,7 +673,7 @@ file "$EXECLD" | grep -q "ELF 64-bit LSB shared object, ARM aarch64" \
     || { echo "libs2a_execld.so 不是 aarch64 ELF shared object: $(file "$EXECLD")" >&2; exit 1; }
 EXECLD_SRC_DIGEST=$(shasum -a 256 "$ROOT/android/builder/execld/libs2a_execld.c" | awk '{print $1}')
 [[ $EXECLD_SRC_DIGEST == "$(cat "$PREBUILT_EXECLD/.src_digest")" ]] \
-    || { echo "libs2a_execld.so 预编件与源码不符（预编 $(cat "$PREBUILT_EXECLD/.src_digest") vs 现算 $EXECLD_SRC_DIGEST）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
+    || { echo "libs2a_execld.so 预编件与源码不符（预编 $(cat "$PREBUILT_EXECLD/.src_digest") vs 现算 ${EXECLD_SRC_DIGEST}）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 EXECLD_SHA256=$(shasum -a 256 "$EXECLD" | awk '{print $1}')
 echo "   libs2a_execld.so 就位 rootfs/usr/lib/s2a/（源 ${EXECLD_SRC_DIGEST:0:16}…，二进制 ${EXECLD_SHA256:0:16}…）"
 echo "   内置 dsh_vklib.dll 宿主 dotnet --fp -> $VK_FP"
@@ -698,7 +698,7 @@ print('   s2arm-host 就位（aarch64 ELF executable，PT_INTERP 待设备端 pa
 PY
 HG_DIGEST=$(cat "$ROOT/android/builder/hostguest/plat_linux.c" "$ROOT/android/builder/hostguest/tool_main.c" "$ROOT/android/builder/hostguest/stubs_linux.c" | shasum -a 256 | awk '{print $1}')
 [[ $HG_DIGEST == "$(cat "$HOST_DIR/.src_digest")" ]] \
-    || { echo "s2arm-host 预编件与 hostguest 源码不符（预编 $(cat "$HOST_DIR/.src_digest") vs 现算 $HG_DIGEST）：重跑 android/builder/prebuilt_host.sh" >&2; exit 1; }
+    || { echo "s2arm-host 预编件与 hostguest 源码不符（预编 $(cat "$HOST_DIR/.src_digest") vs 现算 ${HG_DIGEST}）：重跑 android/builder/prebuilt_host.sh" >&2; exit 1; }
 echo "   s2arm-host .src_digest 对拍一致: ${HG_DIGEST:0:16}…"
 # ...and it must STILL hit after the device's guest_fix pass: guest_fix rewrites shebangs in the tool
 # tree (skipping runtime/rewriter by contract) — simulate that pass on a copy of the staged tree and

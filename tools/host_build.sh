@@ -23,7 +23,7 @@ if [ -x "$PB" ]; then
   plock_take "$T/build/.make_host.lock" "${S2A_HOST_LOCK_S:-600}"; rc=$?
   [ $rc = 0 ] || { echo "【红】host_build：等编宿主锁 ${S2A_HOST_LOCK_S:-600} 秒没拿到（$T/build/.make_host.lock，持锁者 $(plock_holder "$T/build/.make_host.lock")）" >&2; [ $rc = 1 ] && exit 75; exit 1; }
   lk=$PLOCK_PID
-  cp -f "$PB" "$T/build/.s2arm-host.tmp.$$" && mv -f "$T/build/.s2arm-host.tmp.$$" "$T/build/s2arm-host" && chmod 755 "$T/build/s2arm-host" || { plock_release "$lk"; echo "【红】host_build：预编宿主就位失败（$PB）" >&2; exit 1; }
+  cp -f "$PB" "$T/build/.s2arm-host.tmp.$$" && mv -f "$T/build/.s2arm-host.tmp.$$" "$T/build/s2arm-host" && chmod 755 "$T/build/s2arm-host" || { plock_release "$lk"; echo "【红】host_build：预编宿主就位失败（${PB}）" >&2; exit 1; }
   plock_release "$lk"
   echo "[s2a] 宿主用预编件（guest 无编译器）：Binaries/Prepare/host/s2arm-host"
   exit 0

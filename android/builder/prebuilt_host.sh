@@ -75,7 +75,7 @@ export PATH="$LLD_DIR:$PATH"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/runtime" "$STAGE/platform" "$STAGE/android/native" "$STAGE/graphics" "$STAGE/shim"
 git -C "$REPO" rev-parse --verify -q "$REF^{commit}" > /dev/null \
-    || { echo "REF 取不到: $REF（$REPO 里没有，fetch 后再跑）" >&2; exit 1; }
+    || { echo "REF 取不到: ${REF}（$REPO 里没有，fetch 后再跑）" >&2; exit 1; }
 git -C "$REPO" archive "$REF" runtime platform \
     android/native/module.c android/native/module.h android/native/runtime \
     graphics/track graphics/nvn/gfx/nvn \
@@ -195,10 +195,10 @@ $HG/plat_linux.c $HG/tool_main.c $HG/stubs_linux.c"
 LOG=$STAGE/build.log; : > "$LOG"
 for f in $SRCS; do
   o=$OBJ/$(basename "$f" | sed 's/\.[^.]*$//').o
-  "$CLANG" $CFLAGS $INC -c "$f" -o "$o" 2>> "$LOG" || { grep -m6 "error" "$LOG" >&2; echo "编译失败：$f（全文 $LOG）" >&2; exit 1; }
+  "$CLANG" $CFLAGS $INC -c "$f" -o "$o" 2>> "$LOG" || { grep -m6 "error" "$LOG" >&2; echo "编译失败：${f}（全文 ${LOG}）" >&2; exit 1; }
 done
 "$CLANG" $CFLAGS -o "$BIN/s2arm-host" "$OBJ"/*.o -lm -lpthread 2>> "$LOG" \
-    || { grep -m10 "error\|undefined" "$LOG" >&2; echo "链接失败（全文 $LOG）" >&2; exit 1; }
+    || { grep -m10 "error\|undefined" "$LOG" >&2; echo "链接失败（全文 ${LOG}）" >&2; exit 1; }
 "$BINDIR/llvm-strip" --strip-debug "$BIN/s2arm-host"   # 载荷不带调试段（engine 二进制同口径）
 
 # ---- verify (all red here = stop, nothing ships) ---------------------------------------------
