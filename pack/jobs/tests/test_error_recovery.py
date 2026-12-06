@@ -249,6 +249,16 @@ raise SystemExit(main.main())
         code, why = errors.classify_failure("ipa", None, ["OSError: [WinError 483] 由于设备硬件出现致命错误，请求失败。: 'D:\\lib\\a.bin'"])
         self.assertEqual(code, "disk_io_error", why)
 
+    def test_unpack_tool_crash_not_content_invalid(self):
+        # 诊断#24fb13（D-TK5G，Windows 0.7.2）：解包工具 .NET 未处理异常崩了，原先按阶段落 content_invalid「文件结构校验没通过」，告诉玩家原件坏了
+        import errors
+        crash = ("资源镜像：16262 MB，16 路读、按顺序写\nUnhandled exception. System.InvalidOperationException: 'overlapped' has already been freed.\n"
+                 "   at System.Threading.ThreadPoolBoundHandle.OnNativeIOCompleted(IntPtr, IntPtr, IntPtr, UInt32, UIntPtr, IntPtr) + 0x161")
+        code, why = errors.classify_failure("unpack", None, [crash])
+        self.assertEqual(code, "package_failed", why)
+        # 负对照：解包真报内容坏（没有未处理异常）照旧按阶段 content_invalid
+        self.assertEqual(errors.classify_failure("unpack", None, ["🔴 第 0 段数据 校验不过：ResultFsNonRealDataVerificationFailed"])[0], "content_invalid")
+
     def test_windows_app_control_block_named(self):
         # #0745b9：Windows 应用控制（4551 智能应用控制 / WDAC、1260 组策略、225 / 226 杀毒软件）拦下我们自带的工具 → app_control_blocked，
         #   上屏点名被拦的工具（winproc.popen 补的文件名）；原先落到「本地任务失败，请检查日志和输入」。errno 写成 EACCES 也先认应用控制
