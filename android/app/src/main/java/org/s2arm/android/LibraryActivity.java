@@ -54,6 +54,9 @@ public final class LibraryActivity extends Activity {
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
         PICK_MOD_ZIP = 5, PICK_MOD_DIR = 6, PICK_SAVE = 7, EXPORT_SAVE = 8;
+    private static final int REQUEST_GAME_NOTIFICATIONS = 9;
+    private static final String STATE_NOTIFICATION_LAUNCH = "pendingNotificationLaunch";
+    private String pendingNotificationLaunch;
     // 资源替换类 mod（GameMods）：面板打开时正中那张卡片的那一款；一次只做一件（导入 / 开关 / 删除）
     private String modsTitle;
     private boolean modsBusy;
@@ -92,6 +95,7 @@ public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
+            pendingNotificationLaunch = state.getString(STATE_NOTIFICATION_LAUNCH);
             pendingSave = state.getString(STATE_PENDING_SAVE);
             pendingSaveTitle = state.getString(STATE_SAVE_TITLE);
             pendingExportPath = state.getString(STATE_EXPORT_PATH);
@@ -698,6 +702,7 @@ public final class LibraryActivity extends Activity {
                 .show();
             return;
         }
+        if (pendingNotificationLaunch != null) return;   // 通知权限框还没回：等它回了再起这一局，期间的点击不重复起局
         Integer cannot = unusable.get(titleId);
         if (cannot != null) {   // 包起不来（和 App 版本不配 / 读不了）：不起局，直接说原因和办法（同 iOS 坏包的「How to fix ›」）
             new android.app.AlertDialog.Builder(this)
@@ -727,6 +732,7 @@ public final class LibraryActivity extends Activity {
                 return;
             }
         }
+        if (pid == 0 && requestGameNotifications(titleId)) return;
         try {
             startActivity(GameActivity.launch(this, options, titleId));
         } catch (RuntimeException error) {
@@ -734,6 +740,32 @@ public final class LibraryActivity extends Activity {
             status.setTextColor(0xFFFF5252);
             show(PlayerError.text(this, R.string.player_err_start, error));
         }
+    }
+
+    // 系统权限框留在库页。获准、拒绝或取消都继续玩家选的那一局。
+    private boolean requestGameNotifications(String titleId) {
+        String permission = android.Manifest.permission.POST_NOTIFICATIONS;
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+        android.content.SharedPreferences prefs = getSharedPreferences("game_session", MODE_PRIVATE);
+        if (prefs.getBoolean("notifications_requested", false)) return false;
+        prefs.edit().putBoolean("notifications_requested", true).apply();
+        pendingNotificationLaunch = titleId;
+        try {
+            requestPermissions(new String[] {permission}, REQUEST_GAME_NOTIFICATIONS);
+            return true;
+        } catch (IllegalStateException | SecurityException error) {
+            pendingNotificationLaunch = null;
+            android.util.Log.w("S2Arm", "Cannot request game notification permission", error);
+            return false;
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(request, permissions, grantResults);
+        if (request != REQUEST_GAME_NOTIFICATIONS) return;
+        String titleId = pendingNotificationLaunch;
+        pendingNotificationLaunch = null;
+        if (titleId != null && !isFinishing() && !isDestroyed()) launch(titleId);
     }
 
     private String label(String titleId) {
@@ -831,6 +863,7 @@ public final class LibraryActivity extends Activity {
     };
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if (pendingNotificationLaunch != null) state.putString(STATE_NOTIFICATION_LAUNCH, pendingNotificationLaunch);
         if (pendingSave != null) state.putString(STATE_PENDING_SAVE, pendingSave);
         if (pendingSaveTitle != null) state.putString(STATE_SAVE_TITLE, pendingSaveTitle);
         if (pendingExportPath != null) {
