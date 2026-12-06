@@ -192,6 +192,34 @@ class ProgramStoreTests(unittest.TestCase):
         r, _ = self.adopt("P2", {"b.bin": "2"}, shell="S2")
         self.assertFalse(r.get("skipped"), "③ 引擎壳号变了要整收")
 
+    def test_recipe_and_rebuild_only_trust_original_of_same_build(self):
+        # 12-05：原始程序与程序件按游戏号各存一份，换了版本会错配（测试链两款：手机跑上一版程序配这一版资源）。期望手写：
+        #   ① 原始程序构建 A、程序件 unpack.tsv 记 main:A（只记前 16 字节）→ 配方照旧剥掉改写产物
+        #   ② 程序缓存清掉后存着的原始程序换成构建 B → 按配方现建报错（不拿 B 去改 A 的表）
+        #   ③ 原始程序是 B、收进记 main:A 的程序件 → 配方存整份（带 main.patched.bin），清缓存后现建出来的 main 产物与收进来的逐字节同
+        a, b = bytes(range(0x20)), bytes(range(0x20, 0x40))
+        def nso(bid):
+            d = self.root / ("nso-" + bid.hex()[:4]); d.mkdir(exist_ok=True)
+            (d / "main").write_bytes(b"NSO0" + bytes(0x3c) + bid + b"main"); (d / "main.npdm").write_bytes(b"npdm"); (d / "sdk").write_bytes(b"sdk")
+            return d
+        def export(bid):
+            root = self.product()
+            (root / "unpack.tsv").write_text("title_id\t" + GID.lower() + "\nbuilds\tmain:" + bid[:16].hex() + " sdk:00\n")
+            return library.save_container_kit(self.c, GID, root)
+        sgrade.save_program(self.c, GID, nso(a))
+        export(a)
+        self.assertNotIn("main.patched.bin", self.names(self.store / "recipe.tar.zst"), "① 同一构建：配方剥掉改写产物")
+        shutil.rmtree(self.cache / "kit")                  # 先清了程序缓存（释放空间），之后存进别的构建的原始程序：配方没跟着重存
+        sgrade.save_program(self.c, GID, nso(b))
+        from core import Failure
+        with self.assertRaises(Failure, msg="② 原始程序换了构建，按配方现建要报错"):
+            programs.rebuild(self.c, GID)
+        kit = export(a)
+        self.assertIn("main.patched.bin", self.names(self.store / "recipe.tar.zst"), "③ 原始程序不是这份 kit 的构建：配方存整份")
+        want = (kit / "main.patched.bin").read_bytes()
+        shutil.rmtree(self.cache / "kit")
+        self.assertEqual((programs.rebuild(self.c, GID) / "main.patched.bin").read_bytes(), want, "③ 现建出来就是收进来的那份")
+
     def test_adopt_product_without_pack_id_is_refused_before_touching_library(self):
         # 期望手写：资源包清单没有 index_sha256 → package_failed，游戏库里不留这款的程序件
         from core import Failure

@@ -113,20 +113,23 @@ def rewriter_bin(c):
     return path
 
 
-def original_exefs(c, game, work):
+def original_exefs(c, game, work, kit=None):
     """这款的原始 exefs 目录；取不到（原件不在 / 不是 NSP、XCI）→ None。
-    顺序：共用解包目录 → 这款的 Mac 运行版本自带的 exefs/（出过 Mac 版的款，原件删了 / 外接盘没插也能补 S 级优化）→ 从原件只解 exefs"""
+    顺序：共用解包目录 → 这款的 Mac 运行版本自带的 exefs/（出过 Mac 版的款，原件删了 / 外接盘没插也能补 S 级优化）→ 从原件只解 exefs。
+    给了 kit：只认和它同一构建的原始程序（programs.build_matches），别的版本的一律跳过，原件解出来是别的版本也不用、不存 → None"""
     from build import extract_valid, shared_dir
     from library import selected_packages, source_path
+    import programs
     import sgrade
+    ok = lambda d: d is not None and (kit is None or programs.build_matches(d, kit))
     saved = sgrade.saved_program(c, game["id"])   # 出包时存下的原始程序（pack/jobs/sgrade.py）：有就不用回原件
-    if saved:
+    if ok(saved):
         return saved
-    if extract_valid(c, game):
+    if extract_valid(c, game) and ok(shared_dir(c, game) / "extract/exefs"):
         return shared_dir(c, game) / "extract/exefs"
     try:
         mac = layout.image_mac(c, game["id"], create=False) / "exefs"
-        if (mac / "main").is_file() and (mac / "main.npdm").is_file():
+        if (mac / "main").is_file() and (mac / "main.npdm").is_file() and ok(mac):
             return mac
     except (OSError, Failure):
         pass
@@ -136,9 +139,11 @@ def original_exefs(c, game, work):
     #   调用方（check_and_update 外层只接 Failure / OSError / SubprocessError）按这一款「没补上」记，不让整轮升级作业崩掉
     try:
         if formats and formats <= {"nup"}:
-            return _original_nup_exefs(c, game, packages, work)
+            x = _original_nup_exefs(c, game, packages, work)
+            return x if ok(x) else None
         if formats and formats <= {"dump", "extract", "loose"}:
-            return _original_tree_exefs(c, game, packages, work)
+            x = _original_tree_exefs(c, game, packages, work)
+            return x if ok(x) else None
     except (ValueError, RuntimeError, KeyError, IndexError, struct.error) as e:
         raise Failure(str(e)) from e
     if any(p.get("format") for p in packages if p.get("format") not in (None, "nsp", "xci", "nsz", "xcz")):
@@ -160,7 +165,7 @@ def original_exefs(c, game, work):
         work / "exefs.log",
         c.env(),
     )
-    if not (out / "exefs/main").is_file():
+    if not (out / "exefs/main").is_file() or not ok(out / "exefs"):   # 导入的原件不是出这份 kit 的那一版：不用、不存
         return None
     return sgrade.save_program(c, game["id"], out / "exefs") or out / "exefs"   # 从原件解出来的存一份，下次不用回原件
 
@@ -718,14 +723,17 @@ def check_and_update(c, gid, kit, target, rid, ignore_rewriter=False):
     info = layout.game_info(c, gid)
     side = info.get("ios") or {}
     key = ios_key(c, gid, rid)
-    if _current(side.get("rewriterId"), side.get("sgradeKey"), rid, key, ignore_rewriter) and side.get("tablesId", "") == tables_id(c, game_bid(c, gid), gid):
+    import programs
+    kb = programs.kit_main_build(kit)[:16].upper()   # 记录里的构建号与 kit 的对不上（旧版拿错配的原始程序改过）：不算「没变」，按 kit 的构建重核
+    if _current(side.get("rewriterId"), side.get("sgradeKey"), rid, key, ignore_rewriter) and side.get("tablesId", "") == tables_id(c, game_bid(c, gid), gid) \
+            and (not kb or not side.get("mainBid") or side["mainBid"].upper() == kb):
         return "skip"
     game = next((g for g in c.catalog()["games"] if g["id"].upper() == gid.upper()), None)
     if game is None or not (kit / "main.patched.bin").is_file():
         return "unavailable"
     with tempfile.TemporaryDirectory(dir=c.private) as tmp:
         work = Path(tmp)
-        exefs = original_exefs(c, game, work)
+        exefs = original_exefs(c, game, work, kit=kit)
         if exefs is None:
             return "unavailable"
         bid = (Path(exefs) / "main").read_bytes()[0x40:0x48].hex().upper()
