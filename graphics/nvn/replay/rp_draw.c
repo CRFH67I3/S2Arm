@@ -1948,6 +1948,13 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
                 { const nvn_gpu_caps *cp = caps_cached(); if (cp->max_ubo_range && c1n > cp->max_ubo_range) return skip("c1_segment_over_ubo_range", rec); }
                 if (!slc_get_x(c, (uint64_t)(uintptr_t)pg ^ (uint64_t)(pi + 1) << 60, c1n, pg->c1[pi], &sl, 1)) return skip("arena_alloc_failed", rec);
                 o->u.b.buf = sl.buf; o->u.b.off = sl.off; o->u.b.len = c1n; break; }
+            case NVN_RB_PUSH: {   // NVN2 推常量槽 src_reg（常量库 c[24 + k]）：本笔之前最后推进来的 256 字节（rp_state.c OP_PUSH_CONST / _PTR 拷进 rp_S.push）。
+                //   同 iOS nvn_mtl.m push_gpu：从没推过的槽读 0；切片按推送序号 push_ver（全局递增，0 = 没推过）去重，同一段里没再推过的槽每笔绑同一片。
+                //   内容在推送时已拷进回放状态、不随游戏内存变，按 stable 片处理（不看写代号）；键的最高字节 0x01 与常量缓冲的地址键分开
+                const int pc = st == 5; const unsigned k = e->src_reg & (NVN2_PUSH_SLOTS - 1);
+                if (!slc_get_x(c, 0x0100000000000000ull | (uint64_t)pc << 55 | rp_S.push_ver[pc][k], NVN2_PUSH_BYTES, rp_S.push[pc][k], &sl, 1))
+                    return skip("arena_alloc_failed", rec);
+                o->u.b.buf = sl.buf; o->u.b.off = sl.off; o->u.b.len = NVN2_PUSH_BYTES; break; }
             case NVN_RB_CBUF: {
                 const uint64_t cbuf_t0 = btm ? dt_now() : 0;
                 const p_bind_buf *ub = &rp_S.ubo[st][e->src_reg];
