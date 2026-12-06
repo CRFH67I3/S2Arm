@@ -1472,12 +1472,17 @@ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len) {
     // 一个大池的缓冲合计有上限。块互相重叠（每块盖到要读的末尾再多一个步长，不知道读多远的给 64 MB：一块 32～96 MB，步长才 16 MB），加长替下的旧块也活到池走；
     //   设备的 GPU 已分配对每个缓冲按整块长度记，重叠的部分记多次。896 MB 的池 56 个步长各查一次（长度 1）记 5136 MB；同一步长读 16、32 … 480 MB 记 3840 MB（t_nvn_big_pool ㉒ ㉓）。
     //   iPad Pro M4（建议上限 5461 MB）读档后玩 520 秒，驻留的内存池 1249 → 3979 MB、GPU 已分配 2381 → 5353 MB（98%），下一条命令缓冲报内存不足、整局安全停。
-    //   改包整池一个缓冲（同 gmem_map 那条 full）只在逼近设备上限时：再建这一块、再加上整池缓冲（改的那一刻块还没走，两次提交后才放）会让设备 GPU 已分配越过建议上限的
-    //   90%（big_budget）时才改，之后所有查找都落到它，不再建块；到期后这个池只剩整池一个缓冲。
+    //   改包整池一个缓冲（同 gmem_map 那条 full）只在逼近设备上限、且整池比块省时（条件见下），之后所有查找都落到它，不再建块；
+    //   改的那一刻块还没走（两次提交后才放），到期后这个池只剩整池一个缓冲。
     //   原先「这个池的块合计过池长一半就改」：#2194 Mac M2 8 GB（建议上限 5461 MB）一款动作游戏（01004A4010FEA000）改整池前 GPU 已分配 2973 MB、60 帧，改整池后 4357 MB、42–45 帧、本局不回——
     //   整池缓冲把整池锁页，离上限还远时块只锁用到的，内存小的机器上更顺；只有块的重复计数真要顶到上限（D-3N8R / iPad 98%）时整池才划算。
     //   不改的三种：整池超过单个缓冲上限（包不住）；游戏已释放、等回收的池（至多再活两次提交）；整池缓冲建不出来过（只试一次，记一条红，之后照旧建块、没有上限）
-    if (!b->nofull && !b->dead && (uint64_t)g_dev.currentAllocatedSize + (end - lo) + (uint64_t)(b->b - b->a) > big_budget() && (uint64_t)(b->b - b->a) <= ((uint64_t)g_dev.maxBufferLength & ~(uint64_t)(getpagesize() - 1))) {
+    //   12-06 #2628（iPhone Duo 8 GB，0400A3A01EE4C000）：原条件是「已分配 + 这一块 + 整池」越过门槛就改——块合计远小于池长时也改，改了反而更占：3500 MB 的池块合计 1440 MB、
+    //   已分配 3822 MB（门槛 7372）时改整池，已分配跳到 7284 MB、整池锁页，系统换页，下一帧首遇建管线一帧 44 秒。改整池只在它更省时才划算，两条同时成立才改：
+    //   ① 接着建块会越过门槛（已分配 + 这一块 > big_budget）；② 这个池的缓冲合计（块 + 替下的旧块，b->made）再加这一块超过池长（到期后整池一个缓冲比块省）。
+    //   ① 不成立：离上限远，块只锁用到的（#2194）；② 不成立：块比整池省，改了只会更快顶到上限，照建块
+    if (!b->nofull && !b->dead && (uint64_t)g_dev.currentAllocatedSize + (end - lo) > big_budget() && b->made + (end - lo) > (uint64_t)(b->b - b->a)
+        && (uint64_t)(b->b - b->a) <= ((uint64_t)g_dev.maxBufferLength & ~(uint64_t)(getpagesize() - 1))) {
         uint64_t had = b->made, cur0 = (uint64_t)g_dev.currentAllocatedSize; int w = big_new(b, b->a, b->b, b->b);
         if (w >= 0) {
             // 改整池之后块与旧块不再有人查（查找都落到整池那个）：块条目按池注销同一口径到期（dead = 下下次提交，pool_reap 走延后释放），旧块同时到期（old_dead）。
@@ -1486,7 +1491,7 @@ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len) {
             size_t nk = ((b->b - b->a) >> 24) + 1;
             for (size_t q = 0; q < nk; q++) { int c = b->chunk[q] - 1; if (c >= 0 && c != w) g_pools[c].dead = g_sub_serial + 2; b->chunk[q] = 0; }
             if (b->old.count) b->old_dead = g_sub_serial + 2;
-            b->full = w + 1; MLOG("memory pool %p+%llu MB: its chunks came to %llu MB (they overlap and each counts in full) and GPU allocated was nearing the device limit (%llu MB before this, switch point %llu MB = 90%% of the recommended working set), one buffer over the whole pool from here on (the chunks and old buffers go after two more submissions)", b->mem, (unsigned long long)((b->hi - b->lo) >> 20), (unsigned long long)(had >> 20), (unsigned long long)(cur0 >> 20), (unsigned long long)(big_budget() >> 20)); return w; }
+            b->full = w + 1; MLOG("memory pool %p+%llu MB: its chunks would come to %llu MB with this one (they overlap and each counts in full), more than the pool itself, and GPU allocated was nearing the device limit (%llu MB before this, switch point %llu MB = 90%% of the recommended working set), one buffer over the whole pool from here on (the chunks and old buffers go after two more submissions)", b->mem, (unsigned long long)((b->hi - b->lo) >> 20), (unsigned long long)((had + (end - lo)) >> 20), (unsigned long long)(cur0 >> 20), (unsigned long long)(big_budget() >> 20)); return w; }
         b->nofull = 1;
         MLOG("【红】 memory pool %p+%llu MB: its chunks came to %llu MB and the one buffer over the whole pool could not be made: chunks go on without a cap (GPU allocated counts each of them in full)", b->mem, (unsigned long long)((b->hi - b->lo) >> 20), (unsigned long long)(had >> 20));
     }
