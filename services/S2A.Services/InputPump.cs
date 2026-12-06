@@ -429,7 +429,7 @@ namespace S2A.Services
                 // 游戏声明触屏配置时告诉宿主前端：iOS 壳自动切仅触屏（ios/touch_config.m），Mac 游戏窗口在缺省键位下把左键让给触屏（front_mac.m）；平台例外同上，安卓宿主没有这个导出
                 if (NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "s2a_vpad_touch_configured", out nint vconfigured))   // 平台例外：宿主前端（iOS 壳 touch_config.m / Mac 游戏窗口 front_mac.m）专有导出，同 s2a_vpad_touch_wanted / s2a_vpad_read_touch，安卓与无窗口宿主没有，进不了 Native.Imports 的 DllImport
                     VPadTouchConfigured = (delegate* unmanaged<int, int>)vconfigured;
-                // 单只 Joy-Con 原始方向（#520 A）：Mac 游戏窗口（macos/front_mac.m）专有导出；平台例外同 s2a_vpad_touch_configured，iOS / 安卓宿主没有
+                // 单只 Joy-Con 原始方向（#520 A）：Mac 游戏窗口（macos/front_mac.m）与 iOS 壳（ios/controller.m，#2244）导出；平台例外同 s2a_vpad_touch_configured，安卓宿主没有
                 if (NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "s2a_vpad_joycon_style", out nint vjoycon) &&   // 平台例外：Mac 游戏窗口专有导出，进不了 Native.Imports 的 DllImport
                     NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "s2a_vpad_set_style", out nint vstyle))   // 平台例外：同上
                 {
