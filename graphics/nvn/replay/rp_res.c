@@ -1549,8 +1549,8 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
         // 后端校验 / 暂存失败不粘滞命令缓冲、报 rc：具名记一笔，本张照原样走下面 CPU 上传；x->uploaded 只在 rc==0 时设。
         nvn_gpu_rc grc = { .code = NVN_GPU_OK };
         for (uint32_t l = 0; l < levels && nvn_gpu_ok(grc); l++) for (uint32_t y = 0; y < layers && nvn_gpu_ok(grc); y++)
-            { grc = nvn_gpu_tex_upload_blocklinear(c, x->g, l, y, &t->L, src, t->L.size); if (nvn_gpu_ok(grc)) up_bytes_add(t->L.size); }
-        if (nvn_gpu_ok(grc)) goto done;
+            grc = nvn_gpu_tex_upload_blocklinear(c, x->g, l, y, &t->L, src, t->L.size);   // 每次只拷 (l, y) 那一段子资源
+        if (nvn_gpu_ok(grc)) { up_bytes_add(t->L.size); goto done; }   // 各级各层合起来 = 整张一次 L.size（逐级逐层记整张会乘上级数 × 层数）
         nvn_unimpl("tex", "gpu_deswizzle_backend_fail", t);
     }
     for (uint32_t l = 0; l < levels && !rc; l++) {
