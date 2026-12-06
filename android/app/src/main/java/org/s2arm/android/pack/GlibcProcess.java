@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,9 +22,10 @@ import java.util.Set;
  * 环境：继承来的 LD_*（属于 App 自己的 bionic 进程，linker64 也会照用）与旧的 S2A_LDSO* / S2A_GLD_* / S2A_SELF_EXE 全清，
  * 再放 PackEnv.variables() 与 S2A_SELF_EXE=&lt;程序&gt;（/proc/self/exe 指的是装载器，垫片据此答程序本身）。
  *
- * <p>取消：java.lang.Process 在安卓上没有进程号，起进程后按 /proc 认出顶层（父进程是本进程、cmdline 等于 argv）；取消时
- * 先对顶层和全部子孙发 SIGSTOP（停住就不会再 fork），反复扫到没有新进程，再统一 SIGKILL，最后 destroyForcibly。
- * 已经脱离这棵树的进程（父进程先退出、被 init 收养的孙进程）找不到——跳板起的顶层若先 setsid，可以改成按进程组杀。
+ * <p>取消：顶层环境带 S2A_GLD_SETSID=1，跳板跳入口前 setsid()，整棵 guest 树（含父进程先退出、被 init 收养的孙进程）同在
+ * 以顶层进程号为号的进程组里。java.lang.Process 在安卓上没有进程号（android-36 的 Process 没有 pid()），起进程后按 /proc
+ * 认出顶层（父进程是本进程、cmdline 等于 argv）；取消时对该组先 SIGSTOP 再 SIGKILL，最后 destroyForcibly。
+ * 自己再调 setsid / setpgid 离开这个组的进程杀不到。
  */
 public final class GlibcProcess {
     /** 逐行输出；stderr=true 表示来自标准错误（合并输出时总是 false）。 */
@@ -35,16 +35,17 @@ public final class GlibcProcess {
 
     /** 发信号（生产用 AndroidSignals，单测用记录桩）。 */
     public interface Signals {
-        void stop(int pid);
+        void stopGroup(int pgid);
 
-        void kill(int pid);
+        void killGroup(int pgid);
     }
 
     /** 顶层退出后等输出读完的上限：还有进程占着管道（脱离了树的后台进程）就不再等。 */
     static final long DRAIN_MS = 5000;
     private static final Object START_LOCK = new Object();
     private static final Set<Integer> CLAIMED = new HashSet<>();
-    private static final Set<String> RESERVED = Set.of("S2A_LDSO", "S2A_LDSO_BOOT", "S2A_GLD_PRELOAD", "S2A_GLD_LIBPATH", "S2A_SELF_EXE");
+    private static final Set<String> RESERVED = Set.of("S2A_LDSO", "S2A_LDSO_BOOT", "S2A_GLD_PRELOAD", "S2A_GLD_LIBPATH", "S2A_SELF_EXE",
+        "S2A_GLD_SETSID");
 
     public static Command command(PackEnv env, String program, String... args) {
         return new Command(env, program, List.of(args));
@@ -101,6 +102,7 @@ public final class GlibcProcess {
             }
             e.putAll(env.variables());
             e.put("S2A_SELF_EXE", program);
+            e.put("S2A_GLD_SETSID", "1");   // 只给顶层：跳板据此 setsid 并吃掉这个变量，子进程留在组里
             e.putAll(extra);
             return e;
         }
@@ -120,7 +122,7 @@ public final class GlibcProcess {
                 if (pid > 0) CLAIMED.add(pid);
             }
             p.getOutputStream().close();   // 没有标准输入：guest 读 stdin 立刻 EOF，不会挂住
-            GlibcProcess g = new GlibcProcess(p, pid, tree, signals, sink);
+            GlibcProcess g = new GlibcProcess(p, pid, signals, sink);
             if (pid <= 0) g.emit("[GlibcProcess] 没认出顶层进程号（/proc 不可读或进程已退出），取消只能结束顶层进程");
             g.read(p.getInputStream(), false);
             if (!merge) g.read(p.getErrorStream(), true);
@@ -130,16 +132,14 @@ public final class GlibcProcess {
 
     private final Process process;
     private final int pid;
-    private final ProcTree tree;
     private final Signals signals;
     private final LineSink sink;
     private final List<Thread> readers = new ArrayList<>();
-    private volatile boolean cancelled;
+    private volatile boolean cancelled, released;
 
-    private GlibcProcess(Process process, int pid, ProcTree tree, Signals signals, LineSink sink) {
+    private GlibcProcess(Process process, int pid, Signals signals, LineSink sink) {
         this.process = process;
         this.pid = pid;
-        this.tree = tree;
         this.signals = signals;
         this.sink = sink;
     }
@@ -183,27 +183,24 @@ public final class GlibcProcess {
         for (Thread t : readers) {
             if (t.isAlive()) { emit("[GlibcProcess] 顶层已退出，仍有进程占着输出管道，不再等它的输出"); break; }
         }
-        synchronized (START_LOCK) { CLAIMED.remove(pid); }
+        synchronized (START_LOCK) { released = true; CLAIMED.remove(pid); }
         return rc;
     }
 
-    /** 取消：停住整棵进程树再全部杀掉；可重复调用。 */
+    /**
+     * 取消：对顶层的进程组先 SIGSTOP 再 SIGKILL（顶层已退出、组里还剩孙进程也照杀），再 destroyForcibly；可重复调用。
+     * waitFor 返回后进程号已释放，不再按它发信号。
+     */
     public void cancel() {
         synchronized (this) {
             if (cancelled) return;
             cancelled = true;
         }
-        if (pid > 0 && process.isAlive()) {
-            Set<Integer> stopped = new LinkedHashSet<>();
-            for (int round = 0; round < 16; round++) {
-                Set<Integer> now = new LinkedHashSet<>();
-                now.add(pid);
-                now.addAll(ProcTree.descendants(tree.parents(), pid));
-                now.removeAll(stopped);
-                if (now.isEmpty()) break;
-                for (int p : now) { signals.stop(p); stopped.add(p); }
+        synchronized (START_LOCK) {
+            if (pid > 0 && !released) {
+                signals.stopGroup(pid);
+                signals.killGroup(pid);
             }
-            for (int p : stopped) signals.kill(p);
         }
         process.destroyForcibly();
     }

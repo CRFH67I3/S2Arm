@@ -192,7 +192,7 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeVerdictTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeStoreTest
 # 设备端出包的 glibc 执行层（宿主 JDK，无设备）：PackEnv 路径 / 变量 / 缺文件报全；GlibcProcess 的跳板 argv、继承 LD_* 清理、
-#   假 linker 脚本真起进程（逐行回调、退出码），假 /proc 认顶层并按「先停整棵树再全杀」取消。AndroidSignals 用 android.system，不在这里编
+#   假 linker 脚本真起进程（逐行回调、退出码），假 /proc 认顶层并按进程组（跳板 setsid）先停再杀。AndroidSignals 用 android.system，不在这里编
 s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/PackEnv.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/ProcTree.java" \

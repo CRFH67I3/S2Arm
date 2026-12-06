@@ -15,6 +15,10 @@
  * links this program, so they must not name glibc libraries until ld.so takes over (libs2a_execld.c renames them
  * on the way in; vivo 12-06 T9: "libc.so has bad ELF magic"). Any real LD_PRELOAD / LD_LIBRARY_PATH reaching here
  * belonged to linker64 and is dropped.
+ * S2A_GLD_SETSID=1 (set by the app only on the top process it starts, pack/GlibcProcess.java): call setsid() before
+ * the jump, so the whole guest tree shares one process group whose id is this pid and the app can cancel it with
+ * kill(-pid). The variable is consumed here, never passed on: children re-enter this trampoline through the execve
+ * shim and must stay in the group.
  * Exit codes before the jump: 127 = cannot open / map ld.so, 126 = not a loadable AArch64 ELF.
  */
 #include <elf.h>
@@ -116,9 +120,10 @@ int main(int argc, char **argv) {
     uint8_t *sp = top;
 #define PUSH_STR(dst, s) do { size_t n_ = strlen(s) + 1; sp -= n_; memcpy(sp, (s), n_); (dst) = (char *)sp; } while (0)
     for (int i = 1; i < argc; i++) PUSH_STR(sargv[i - 1], argv[i]);
-    int ne = 0;
+    int ne = 0, new_session = 0;
     for (int i = 0; i < nenv; i++) {
         const char *e = environ[i], *val = NULL, *key = NULL;
+        if (!strncmp(e, "S2A_GLD_SETSID=", 15)) { new_session = !strcmp(e + 15, "1"); continue; }
         if (!strncmp(e, "LD_PRELOAD=", 11) || !strncmp(e, "LD_LIBRARY_PATH=", 16)) continue;
         if (!strncmp(e, "S2A_GLD_PRELOAD=", 16)) { key = "LD_PRELOAD="; val = e + 16; }
         else if (!strncmp(e, "S2A_GLD_LIBPATH=", 16)) { key = "LD_LIBRARY_PATH="; val = e + 16; }
@@ -154,6 +159,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nenv; i++) *w++ = (uint64_t)(uintptr_t)senv[i];
     *w++ = 0;
     memcpy(w, aux, sizeof aux);
+
+    if (new_session && setsid() < 0) dprintf(2, "s2a_gldboot: setsid: %s\n", strerror(errno));
 
     uintptr_t entry = base + eh.e_entry;
     /* AArch64 process entry: sp → argc, x0 = 0 (no rtld_fini). Never returns. */

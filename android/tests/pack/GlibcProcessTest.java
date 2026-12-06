@@ -14,12 +14,14 @@ import java.util.Map;
 /**
  * GlibcProcess（宿主 JDK 真跑；期望按约定手写）：
  *   ① argv = linker64 跳板 ld.so --argv0 argv0 程序 参数…；argv0 可改
- *   ② 环境：继承来的 LD_* 与旧 S2A_LDSO* / S2A_GLD_* / S2A_SELF_EXE 清掉，其余保留；放 PackEnv 变量 + S2A_SELF_EXE=程序；额外变量最后放
+ *   ② 环境：继承来的 LD_* 与旧 S2A_LDSO* / S2A_GLD_* / S2A_SELF_EXE 清掉，其余保留；放 PackEnv 变量 + S2A_SELF_EXE=程序
+ *      + S2A_GLD_SETSID=1（跳板据此 setsid）；额外变量最后放
  *   ③ 额外变量不收 LD_* 与跳板约定的 S2A_*；程序必须绝对路径
  *   ④ 真起进程（假 linker = sh 脚本，打印收到的 argv 与环境）：逐行回调、合并 / 分开 stderr、退出码、工作目录、子进程看不到 LD_PRELOAD
- *   ⑤ 取消：假 /proc 里认出顶层（父 = 本进程、cmdline = argv），停住整棵树（顶层→子→孙）再全部杀，旁支不动；同 argv 第二个进程不重认已认领的号
+ *   ⑤ 取消：假 /proc 里认出顶层（父 = 本进程、cmdline = argv），对它的进程组先 SIGSTOP 再 SIGKILL，旁支不动；同 argv 第二个进程不重认
+ *      已认领的号；waitFor 之后再取消不按旧号发信号
  *   ⑥ 没有 /proc：取消只结束顶层，waitFor 立刻返回
- *   ⑦ /proc/&lt;pid&gt;/stat 的 comm 带空格和括号时父进程号仍读对；子孙按层序
+ *   ⑦ /proc/&lt;pid&gt;/stat 的 comm 带空格和括号时父进程号仍读对
  */
 public final class GlibcProcessTest {
     private static int failures, checks;
@@ -43,9 +45,9 @@ public final class GlibcProcessTest {
     static final class Rec implements GlibcProcess.Signals {
         final List<String> sent = Collections.synchronizedList(new ArrayList<>());
 
-        @Override public void stop(int pid) { sent.add("STOP " + pid); }
+        @Override public void stopGroup(int pgid) { sent.add("STOP -" + pgid); }
 
-        @Override public void kill(int pid) { sent.add("KILL " + pid); }
+        @Override public void killGroup(int pgid) { sent.add("KILL -" + pgid); }
     }
 
     public static void main(String[] args) throws Exception {
@@ -60,7 +62,7 @@ public final class GlibcProcessTest {
             "for a in \"$@\"; do echo \"arg=$a\"; done",
             "echo \"LD_PRELOAD=${LD_PRELOAD-unset} LD_LIBRARY_PATH=${LD_LIBRARY_PATH-unset} LD_DEBUG=${LD_DEBUG-unset}\"",
             "echo \"S2A_GLD_PRELOAD=$S2A_GLD_PRELOAD\"",
-            "echo \"S2A_SELF_EXE=$S2A_SELF_EXE KEEP=$KEEP\"",
+            "echo \"S2A_SELF_EXE=$S2A_SELF_EXE KEEP=$KEEP S2A_GLD_SETSID=$S2A_GLD_SETSID\"",
             "echo \"pwd=$(pwd -P)\"",
             "echo err-line >&2",
             "[ -n \"$SLEEP\" ] && exec /bin/sleep \"$SLEEP\"",
@@ -88,6 +90,7 @@ public final class GlibcProcessTest {
         inh.put("S2A_LDSO", "/stale/ld.so");
         inh.put("S2A_LDSO_BOOT", "/stale\tboot");
         inh.put("S2A_SELF_EXE", "/stale/exe");
+        inh.put("S2A_GLD_SETSID", "0");
         inh.put("PATH", "/system/bin");
         inh.put("ANDROID_DATA", "/data");
         inh.put("KEEP", "kept");
@@ -104,11 +107,12 @@ public final class GlibcProcessTest {
         want.put("S2A_GLD_PRELOAD", t + "/rootfs/usr/lib/s2a/libs2a_execld.so");
         want.put("S2A_GLD_LIBPATH", t + "/rootfs/usr/lib/aarch64-linux-gnu:" + t + "/rootfs/lib/aarch64-linux-gnu");
         want.put("S2A_SELF_EXE", bash);
+        want.put("S2A_GLD_SETSID", "1");
         want.put("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1");
         eq(new LinkedHashMap<>(c.environment()), want, "环境：清 LD_* 与旧 S2A_*，放约定变量");
 
         // ③
-        for (String k : new String[] {"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_BIND_NOW", "S2A_LDSO", "S2A_GLD_PRELOAD", "S2A_SELF_EXE"}) {
+        for (String k : new String[] {"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_BIND_NOW", "S2A_LDSO", "S2A_GLD_PRELOAD", "S2A_SELF_EXE", "S2A_GLD_SETSID"}) {
             boolean threw = false;
             try {
                 GlibcProcess.command(env, bash).env(k, "x");
@@ -138,7 +142,7 @@ public final class GlibcProcessTest {
             "O arg=" + boot, "O arg=" + ld, "O arg=--argv0", "O arg=" + bash, "O arg=" + bash, "O arg=-c", "O arg=two words",
             "O LD_PRELOAD=unset LD_LIBRARY_PATH=unset LD_DEBUG=unset",
             "O S2A_GLD_PRELOAD=" + t + "/rootfs/usr/lib/s2a/libs2a_execld.so",
-            "O S2A_SELF_EXE=" + bash + " KEEP=kept",
+            "O S2A_SELF_EXE=" + bash + " KEEP=kept S2A_GLD_SETSID=1",
             "O pwd=" + t + "/home",
             "O err-line");
         eq(out.all, wantLines, "合并输出逐行、子进程看不到 LD_*、工作目录缺省 HOME");
@@ -151,7 +155,7 @@ public final class GlibcProcessTest {
         check(out2.all.contains("E err-line") && !out2.all.contains("O err-line"), "stderr 分开读、标成 E");
         check(out2.all.contains("O pwd=" + t + "/tmp"), "工作目录可改");
 
-        // ⑤ 假 /proc：self → 100；顶层 200（父 100，cmdline = argv）→ 201 → 202；旁支 300（父 100）
+        // ⑤ 假 /proc：self → 100；顶层 200（父 100，cmdline = argv）；它的子进程 201；旁支 300（父 100）
         File fake = new File(tmp, "proc");
         GlibcProcess.Command slow = GlibcProcess.command(env, bash, "-c", "long").env("SLEEP", "30");
         slow.inherited = inh;
@@ -160,7 +164,6 @@ public final class GlibcProcessTest {
         Files.createSymbolicLink(new File(fake, "self").toPath(), Paths.get("100"));
         proc(fake, 200, 100, "glibc top", slow.argv());
         proc(fake, 201, 200, "we ird) (x", List.of("bash", "-c", "x"));
-        proc(fake, 202, 201, "sleep", List.of("sleep", "9"));
         proc(fake, 300, 100, "other", slow.argv().subList(0, 3));
         Rec sig = new Rec();
         Lines out3 = new Lines();
@@ -176,7 +179,7 @@ public final class GlibcProcessTest {
         top.cancel();
         int rc3 = top.waitFor();
         long ms = (System.nanoTime() - t0) / 1_000_000;
-        eq(sig.sent, List.of("STOP 200", "STOP 201", "STOP 202", "KILL 200", "KILL 201", "KILL 202"), "先停整棵树再全杀、旁支 300 不动、重复取消只做一次");
+        eq(sig.sent, List.of("STOP -200", "KILL -200"), "对顶层进程组先停再杀、旁支 300 不动、重复取消只做一次");
         check(top.cancelled() && rc3 != 0 && ms < GlibcProcess.DRAIN_MS, "取消后很快返回（" + ms + " ms，rc=" + rc3 + "）");
         second.cancel();
         second.waitFor();
@@ -184,6 +187,17 @@ public final class GlibcProcessTest {
         eq(third.pid(), 200, "waitFor 后释放认领");
         third.cancel();
         third.waitFor();
+        // waitFor 之后取消：进程号已释放，不发信号
+        GlibcProcess.Command quick = GlibcProcess.command(env, bash, "-c", "quick");
+        quick.inherited = inh;
+        quick.proc = fake;
+        proc(fake, 400, 100, "quick", quick.argv());
+        Rec sig5 = new Rec();
+        GlibcProcess done = quick.start(new Lines(), sig5);
+        eq(done.pid(), 400, "认出顶层 400");
+        eq(done.waitFor(), 0, "正常退出");
+        done.cancel();
+        check(sig5.sent.isEmpty(), "waitFor 之后取消不按旧号发信号：" + sig5.sent);
 
         // ⑥ 没有 /proc
         GlibcProcess.Command bare = GlibcProcess.command(env, bash).env("SLEEP", "30");
@@ -200,13 +214,6 @@ public final class GlibcProcessTest {
         // ⑦
         eq(ProcTree.ppidOf("201 (we ird) (x) S 200 201 0 0"), 200, "comm 带空格括号");
         eq(ProcTree.ppidOf("garbage"), -1, "读不懂的 stat");
-        Map<Integer, Integer> tree = new LinkedHashMap<>();
-        tree.put(2, 1);
-        tree.put(3, 1);
-        tree.put(4, 2);
-        tree.put(5, 4);
-        tree.put(9, 8);
-        eq(new ArrayList<>(ProcTree.descendants(tree, 1)), List.of(2, 3, 4, 5), "子孙层序、旁支不进");
 
         System.out.println((failures == 0 ? "PASS" : "FAIL") + " GlibcProcessTest: " + checks + " checks, " + failures + " failed");
         if (failures != 0) System.exit(1);
