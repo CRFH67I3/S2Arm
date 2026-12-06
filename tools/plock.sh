@@ -12,6 +12,9 @@ PLOCK_PY=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/flock_hold.py
 PLOCK_PID=
 plock_take() {
   local f=${1:?锁文件} max=${2:-0} t0=$SECONDS p rc me=${BASHPID:-$$}
+  # Windows（Git Bash / MSYS / Cygwin）没有内核文件锁：tools/flock_hold.py 要 fcntl，Windows 原生 Python 没有。12-05 核过 Windows 玩家路径一处都不调本锁
+  #   （出包 / 更新 / 安卓都走 pack/orch/oneclick_win.py 原生 Python）；以后谁在 Windows 路径上新加调用，这里第一次就响亮报出来，不在 import fcntl 时才不明不白地失败
+  case ${PLOCK_OS:-$(uname -s)} in MINGW*|MSYS*|CYGWIN*) echo "【红】进程锁：本平台（${PLOCK_OS:-$(uname -s)}）没有内核文件锁，tools/plock.sh 只支持 macOS / Linux（锁文件 ${f}）" >&2; return 2 ;; esac
   mkdir -p "$(dirname "$f")" || return 2
   while :; do
     p=$(python3 "$PLOCK_PY" "$f" "$me" take plock_hold 2> /dev/null); rc=$?
