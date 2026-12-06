@@ -141,7 +141,7 @@ typedef Result (*f_psize)(uint64_t *, uint64_t *, const uint32_t *, uint32_t);
 typedef Result (*f_pinit)(void *, void *, uint64_t, const uint32_t *, uint32_t);
 typedef void (*f_pfini)(void *);
 typedef uint32_t (*f_phandle)(const void *, uint32_t);
-typedef Result (*f_init_tm)(void *, void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t, uint64_t);
+typedef Result (*f_init_tm)(void *, void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t, uint64_t, const void *, uint64_t);   // 末两个 = H.264 的参数集（指针、长度），别的编解码不读
 typedef Result (*f_t)(void *);
 typedef void (*f_v)(void *);
 typedef void *(*f_ev)(void *);
@@ -210,7 +210,7 @@ static const uint8_t av1c_want[] = {0x81, 0x00, 0x0c, 0x00, 0x0a, 0x0b, 0x02, 0x
 
 // 一个解码器 + 2 张图像（各一个池，同火纹 subsdk2+0xf7a8 每池 1 张），偏好 = 图块模式 2、输出格式 2（布局码 kind：5 = RGBA，10–13 = HDR，cv_kind）
 typedef struct { _Alignas(16) uint8_t obj[0x400]; _Alignas(16) uint8_t pool[2][0x20]; uint8_t *mem[2]; uint64_t size; } rig;
-static void rig_up_kind(rig *r, const struct codec *c, uint32_t w, uint32_t h, uint32_t kind) {
+static void rig_up_ps(rig *r, const struct codec *c, uint32_t w, uint32_t h, uint32_t kind, const void *ps, uint64_t pn) {
     memset(r, 0, sizeof *r);
     uint32_t pref[16] = {0, kind, (w - 1) | (h - 1) << 16};
     uint64_t align = 0;
@@ -219,12 +219,13 @@ static void rig_up_kind(rig *r, const struct codec *c, uint32_t w, uint32_t h, u
         CHECK(!posix_memalign((void **)&r->mem[i], (size_t)align, (size_t)r->size)); memset(r->mem[i], 0xcd, (size_t)r->size);
         CHECK(((f_pinit)E(POOL_INIT))(r->pool[i], r->mem[i], r->size, pref, 1) == 0);
     }
-    CHECK(((f_init_tm)E(c->init))(r->obj, NULL, 0, 0, w, h, 0, 0, 2, 0) == 0);
+    CHECK(((f_init_tm)E(c->init))(r->obj, NULL, 0, 0, w, h, 0, 0, 2, 0, ps, pn) == 0);
     for (uint32_t i = 0; i < 2; i++) CHECK(((f_reg)E(c->reg))(r->obj, i, r->pool[i], 0) == 0);
     CHECK(((f_reg)E(c->reg))(r->obj, 0, r->pool[0], 0) != 0);
     CHECK(((f_t)E(c->start))(r->obj) == 0);
     CHECK(((f_ev)E(c->ready))(r->obj) == r->obj + 8);
 }
+static void rig_up_kind(rig *r, const struct codec *c, uint32_t w, uint32_t h, uint32_t kind) { rig_up_ps(r, c, w, h, kind, NULL, 0); }
 static void rig_up(rig *r, const struct codec *c, uint32_t w, uint32_t h) { rig_up_kind(r, c, w, h, 5); }
 static void rig_down(rig *r, const struct codec *c) {
     int d0 = g_destroys;
@@ -400,13 +401,10 @@ int main(int argc, char **argv) {
              "_ZN2nn5codec36InitializeVp8DecoderByTransferMemoryEPNS0_14Vp8DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeE"},
             {"_ZN2nn5codec20InitializeAv1DecoderEPNS0_14Av1DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatE",
              "_ZN2nn5codec34InitializeAv1DecoderByRemoteMemoryEPNS0_14Av1DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeE"},
-            {"_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatEPKvm",
-             "_ZN2nn5codec37InitializeH264DecoderByTransferMemoryEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm"},
-            {"_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatEPKvm",
-             "_ZN2nn5codec35InitializeH264DecoderByRemoteMemoryEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm"},
             {"_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKNS0_27VideoDecoderImagePreferenceEjNS0_9CodecModeE",
              "_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKNS0_27VideoDecoderImagePreferenceEj"},
         };
+        // H.264 有无输出模式两种写法参数集在栈上的位置不同，各是一个函数（#351），不在这张同名表里；位置由下面「参数集只在初始化里给」五个变体逐个解码核
         for (unsigned i = 0; i < sizeof pairs / sizeof *pairs; i++) { void *o = s2a_codec_entry(pairs[i][0]); CHECK(o && o == s2a_codec_entry(pairs[i][1])); }
         // 旧版可提交事件：出参写回对象 +8（新版返回值同一处）；工作缓冲大小 4 KB / 4 KB 对齐
         _Alignas(16) uint8_t obj[64]; void *ev = NULL;
@@ -485,7 +483,7 @@ int main(int argc, char **argv) {
         uint64_t id = 0;
         CHECK(((f_sub)E(VP9.sub))(&id, r.obj, red_vp9_0, sizeof red_vp9_0, 33333000, 0) == 0 && id == 1);   // 旧解码器里留一包没取
         int d0 = g_destroys;
-        CHECK(((f_init_tm)E(VP9.init))(r.obj, NULL, 0, 0, 64, 64, 0, 0, 2, 0) == 0);
+        CHECK(((f_init_tm)E(VP9.init))(r.obj, NULL, 0, 0, 64, 64, 0, 0, 2, 0, NULL, 0) == 0);
         CHECK(g_destroys == d0 && !((fake_sev *)(r.obj + 8))->destroyed);
         for (uint32_t i = 0; i < 2; i++) CHECK(((f_reg)E(VP9.reg))(r.obj, i, r.pool[i], 0) == 0);
         CHECK(((f_t)E(VP9.start))(r.obj) == 0);
@@ -777,6 +775,66 @@ int main(int argc, char **argv) {
             uint8_t p[4];
             for (uint32_t i = 0; i < 2; i++) { px(&r, i, p); printf("H.264（%s）第 %u 帧像素 (%u,%u,%u,%u)\n", v ? "长度前缀" : "起始码", i, p[0], p[1], p[2], p[3]);
                 CHECK(p[0] >= 251 && p[1] <= 3 && p[2] <= 3 && p[3] == 255); }
+            rig_down(&r, &H264);
+        }
+    }
+
+    // ---------- H.264 参数集只在初始化里给（#351：码流里从不带 SPS / PPS 的片头）----------
+    //   期望：同一对红帧去掉 SPS / PPS 只送片数据，参数集改由初始化末尾的 (指针, 长度) 给，三种写法（avcC / 起始码 / 长度前缀）都解出 (254,0,0,255)±3。
+    //   avcC 按 ISO 14496-15 手拼：01、profile 0x64、兼容 0x00、level 0x0a（= SPS 第 1–3 字节）、0xff（4 字节长度）、0xe1（1 个 SPS）、长度 23、SPS、01、长度 6、PPS。
+    //   h264_f0_avcc 的布局（.inc 头注释）：[0,4) 长度 23、[4,27) SPS、[27,31) 长度 6、[31,37) PPS、[37,…) 长度前缀的 IDR。
+    //   另外五个初始化变体（参数集在 x7 / 栈上不同位置）各走一遍 avcC：解出同像素即位置对；负对照是撤掉宿主读参数集的改动，这几项等 30 秒后红。
+    {
+        CHECK(h264_f0_avcc[3] == 23 && h264_f0_avcc[30] == 6 && (h264_f0_avcc[4] & 0x1f) == 7 && (h264_f0_avcc[31] & 0x1f) == 8 && (h264_f0_avcc[41] & 0x1f) == 5);
+        const uint8_t *sps = h264_f0_avcc + 4, *pps = h264_f0_avcc + 31;
+        uint8_t avcc[64]; size_t an = 0;
+        avcc[an++] = 1; avcc[an++] = sps[1]; avcc[an++] = sps[2]; avcc[an++] = sps[3]; avcc[an++] = 0xff; avcc[an++] = 0xe1; avcc[an++] = 0; avcc[an++] = 23;
+        memcpy(avcc + an, sps, 23); an += 23; avcc[an++] = 1; avcc[an++] = 0; avcc[an++] = 6; memcpy(avcc + an, pps, 6); an += 6;
+        uint8_t ab[64]; size_t bn = 0;
+        static const uint8_t sc[4] = {0, 0, 0, 1};
+        memcpy(ab + bn, sc, 4); bn += 4; memcpy(ab + bn, sps, 23); bn += 23; memcpy(ab + bn, sc, 4); bn += 4; memcpy(ab + bn, pps, 6); bn += 6;
+        const uint8_t *idr = h264_f0_avcc + 37; size_t idrn = sizeof h264_f0_avcc - 37;
+        const uint8_t *pss[3] = {avcc, ab, h264_f0_avcc}; size_t psn[3] = {an, bn, 37}; const char *psname[3] = {"avcC", "起始码", "长度前缀"};
+        for (int v = 0; v < 3; v++) {
+            rig r; rig_up_ps(&r, &H264, 64, 64, 5, pss[v], psn[v]);
+            uint64_t id;
+            CHECK(((f_sub)E(H264.sub))(&id, r.obj, idr, idrn, 0, 0) == 0);
+            CHECK(((f_sub)E(H264.sub))(&id, r.obj, h264_f1_avcc, sizeof h264_f1_avcc, 33333000, 0) == 0);
+            sync_h a, b; take(&r, &H264, &spev, &a); take(&r, &H264, &spev, &b);
+            uint8_t p[4];
+            for (uint32_t i = 0; i < 2; i++) { px(&r, i, p); printf("H.264 参数集在初始化里（%s）第 %u 帧像素 (%u,%u,%u,%u)\n", psname[v], i, p[0], p[1], p[2], p[3]);
+                CHECK(p[0] >= 251 && p[1] <= 3 && p[2] <= 3 && p[3] == 255); }
+            rig_down(&r, &H264);
+        }
+        // 另五个变体：只换初始化，其余同 rig_up_ps（池、登记、开始）
+        typedef Result (*f_tm11)(void *, void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t, const void *, uint64_t);
+        typedef Result (*f_rm9)(void *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint64_t);
+        typedef Result (*f_rm10)(void *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint64_t);
+        typedef Result (*f_mm10)(void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint64_t);
+        static const char *const vn[5] = {
+            "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatEPKvm",
+            "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm",
+            "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatEPKvm",
+            "_ZN2nn5codec35InitializeH264DecoderByRemoteMemoryEPNS0_15H264DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeEPKvm",
+            "_ZN2nn5codec21InitializeH264DecoderEPNS0_15H264DecoderTypeEmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatEPKvm" };
+        for (int v = 0; v < 5; v++) {
+            rig r; memset(&r, 0, sizeof r);
+            uint32_t pref[16] = {0, 5, 63 | 63 << 16}; uint64_t align = 0;
+            CHECK(((f_psize)E(POOL_SIZE))(&r.size, &align, pref, 1) == 0);
+            for (int i = 0; i < 2; i++) { CHECK(!posix_memalign((void **)&r.mem[i], (size_t)align, (size_t)r.size)); CHECK(((f_pinit)E(POOL_INIT))(r.pool[i], r.mem[i], r.size, pref, 1) == 0); }
+            void *fn = s2a_codec_entry(vn[v]); CHECK(fn != NULL);
+            Result rr = v == 0 ? ((f_tm11)fn)(r.obj, NULL, 0, 0, 64, 64, 0, 0, 2, avcc, an)
+                      : v == 1 ? ((f_init_tm)fn)(r.obj, NULL, 0, 0, 64, 64, 0, 0, 2, 0, avcc, an)
+                      : v == 2 ? ((f_rm9)fn)(r.obj, 0, 64, 64, 0, 0, 2, avcc, an)
+                      : v == 3 ? ((f_rm10)fn)(r.obj, 0, 64, 64, 0, 0, 2, 0, avcc, an)
+                      : ((f_mm10)fn)(r.obj, 0, 0, 64, 64, 0, 0, 2, avcc, an);
+            CHECK(rr == 0);
+            for (uint32_t i = 0; i < 2; i++) CHECK(((f_reg)E(H264.reg))(r.obj, i, r.pool[i], 0) == 0);
+            CHECK(((f_t)E(H264.start))(r.obj) == 0);
+            uint64_t id; CHECK(((f_sub)E(H264.sub))(&id, r.obj, idr, idrn, 0, 0) == 0);
+            sync_h a; uint32_t di = take(&r, &H264, &spev, &a); uint8_t p[4]; px(&r, di, p);
+            printf("H.264 初始化变体 %d（参数集 avcC）像素 (%u,%u,%u,%u)\n", v, p[0], p[1], p[2], p[3]);
+            CHECK(p[0] >= 251 && p[1] <= 3 && p[2] <= 3 && p[3] == 255);
             rig_down(&r, &H264);
         }
     }
