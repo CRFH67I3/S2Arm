@@ -129,9 +129,12 @@ static void write_text(const char *path, const char *text) {
 }
 
 int main(void) {
-    char dir[PATH_MAX];   /* TMPDIR 优先（手机 adb shell 下没有 /tmp：/data/local/tmp 上直接跑交叉编的本测试） */
+    /* TMPDIR 优先（手机 adb shell 下没有 /tmp：/data/local/tmp 上直接跑交叉编的本测试）。
+     * 比 PATH_MAX 短 64：下面各路径 = dir + 不超过 16 字节的后缀，gcc -Werror=format-truncation 据此能证不截断 */
+    char dir[PATH_MAX - 64];
     const char *tmp = getenv("TMPDIR");
-    snprintf(dir, sizeof dir, "%s/s2a-execld-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    int n = snprintf(dir, sizeof dir, "%s/s2a-execld-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (n < 0 || (size_t)n >= sizeof dir) { fprintf(stderr, "TMPDIR 太长\n"); return 2; }
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 2; }
     char bionic[PATH_MAX], glibc[PATH_MAX], stat_elf[PATH_MAX], bsh[PATH_MAX], gsh[PATH_MAX], text[PATH_MAX + 32];
     snprintf(bionic, sizeof bionic, "%s/bionic.elf", dir);
