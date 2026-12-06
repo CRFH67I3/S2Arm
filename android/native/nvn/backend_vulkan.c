@@ -393,7 +393,13 @@ enum { DESC_MEMO_N = 2048 };
 struct desc_memo { uint64_t h1, h2; VkDescriptorSetLayout dsl; VkDescriptorSet set; };
 struct dset_bin;
 struct dset_use { struct dset_bin *bin; VkDescriptorSet set; VkDescriptorPool pool; };   // 本段从按布局回收的表项里取的一组（见「描述符组按布局回收」）；bin = 取用时的表项，放回时直接放回它
-struct bc_temp { VkImage image; VkDeviceMemory memory; struct nvn_vk_bcdec_rec rec; struct bc_temp *next; };   // rec：缓冲 → BC 贴图录进段里的解码资源（#697）
+struct bc_temp { VkImage image; VkDeviceMemory memory; VkDeviceSize mem_off, mem_len; void *mem_blk; struct nvn_vk_bcdec_rec rec; struct bc_temp *next;   // rec：缓冲 → BC 贴图录进段里的解码资源（#697）
+                 uint32_t k_fmt, k_nvn, k_w, k_h; uint64_t k_bytes; };   // k_*：复用池的键（见 bc_pool_take）与这一套占的显存
+static uint64_t bc_pool_cap(void); static void bc_pool_put(struct bc_temp *b); static void bc_pool_drain(void);
+static void bc_pool_stats(uint64_t *hit, uint64_t *miss, uint64_t *bytes, int *n);
+static void bc_sub_stats(uint64_t *subs, uint64_t *reals, uint64_t *bytes, int *nblk); static void bc_sub_drain(void);
+static int bc_sub_alloc(uint32_t type, const VkMemoryRequirements *mr, VkDeviceMemory *mem, VkDeviceSize *off, void **blk);
+static void bc_sub_free(VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize len, void *blk);   // 复用池与显存子分配，定义在 bc_temp_image 前
 enum { TS_PASS_MAX = 250 };   // 调试读数：一段里逐个计时的通道数上限
 enum { OCC_CHUNK = 256, OCC_QUERY_SPARE_MAX = 65536 };   // 遮挡查询的续段槽按块给：一块 = 一个 OCC_CHUNK 槽的查询池，用到哪块才要哪块；OCC_QUERY_SPARE_MAX = 一个声明槽名下最多几个续段槽（保险丝：防失控，不是预期用量）
 
@@ -2316,12 +2322,21 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
     // 段内解码资源在 nvn_vk_bcdec.c 里销毁，那边的 vkDestroy* 不走两级回放的包装（不先清空录制队列）：
     // 放弃的段里录制线程可能还没录到用它们的命令，先清空再销毁（开关关着时只是一次比较）。
     if (c->bc_temps) vk_dq_drain();
-    while (c->bc_temps) {
+    {   // 一段攒下的 BC 解码临时资源 ≥ 64 MiB 时报一行（临时图 + 输入块图，随段释放）
+        uint64_t nb = 0, bytes = 0;
+        for (struct bc_temp *b = c->bc_temps; b; b = b->next) { nb++; bytes += b->mem_len + b->rec.in_len; }
+        if (bytes >= (64ull << 20)) {
+            uint64_t ph, pm, pb; int pn; bc_pool_stats(&ph, &pm, &pb, &pn);
+            uint64_t sn, sr, sb; int sk; bc_sub_stats(&sn, &sr, &sb, &sk);
+            char line[420]; snprintf(line, sizeof line, "memacct seg-bc: 段释放 BC 解码临时 %llu 份共 %.1f MiB；复用池累计命中 %llu、新建 %llu，池里现有 %d 套 %.1f MiB（上限 %llu MiB）；显存子分配累计 %llu 次、真分配显存 %llu 次（大块与临时图独占；大输入块图独占不计），大块 %d 个 %.1f MiB",
+                                     (unsigned long long)nb, (double)bytes / 1048576.0, (unsigned long long)ph, (unsigned long long)pm, pn, (double)pb / 1048576.0, (unsigned long long)(bc_pool_cap() >> 20),
+                                     (unsigned long long)sn, (unsigned long long)sr, sk, (double)sb / 1048576.0);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "mem", line);
+        }
+    }
+    while (c->bc_temps) {   // 放回复用池（见 bc_pool_take）；池关着或超上限时照旧销毁
         struct bc_temp *b = c->bc_temps; c->bc_temps = b->next;
-        nvn_vk_bcdec_rec_free(g.dev, &b->rec);
-        if (b->image) vkDestroyImage(g.d, b->image, NULL);
-        if (b->memory) vkFreeMemory(g.d, b->memory, NULL);
-        free(b);
+        bc_pool_put(b);
     }
     clr_cmd_free(c);   // 先解除旧命令的管线依赖，再把命令池交给另一线程复用
     dtx_cmd_free(c);
@@ -3474,6 +3489,8 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     }
     texmem_drain(g.d);
     seg_drain();
+    bc_pool_drain();   // 复用池里的 BC 解码临时资源：在解码器（管线 / 布局）之前拆
+    bc_sub_drain();    // 再拆它们切自的显存大块（此时已没有切片在用）
     if (g.bc) nvn_vk_bcdec_destroy(g.dev, g.bc);
     deswizzle_close();
     d24_readback_close();
@@ -10182,6 +10199,141 @@ static int bc_src_check(struct nvn_gpu_cmd_s *c, struct nvn_gpu_tex_s *t, uint32
 
 #include "backend_vulkan_bc1_astc.inc"
 
+// BC 段内解码临时资源复用池（开关 nvk_bc_pool_mb = 池上限 MiB，缺省 128；0 = 关，照旧每片现建现拆）。
+// 原先每个切片（每张贴图的每个 mip / 层）在回放线程上同步建一整套：临时图 + 输入块图各一次 vkCreateImage 和独立的
+//   vkAllocateMemory、两个视图、一个描述符池与集，段完成后全部销毁。进新场景时一帧首传几百张贴图，这套建拆就是上千次驱动调用
+//   （12-06 帧 955：一窗释放 1245 套，那一帧 802 毫秒，上屏处等回放跑空）。
+// 一套资源完全由（临时图格式、NVN 格式、宽、高）决定：描述符集只指向它自己的两个视图、管线按 NVN 格式选，
+//   所以整套原样复用。安全性：解码开头两张图都从 UNDEFINED 转（内容整张覆写）；只在段完成（或放弃并清空录制队列）后才放回，
+//   之后取用的段按队列顺序排在它后面。池里的套不被任何在途段引用，超上限时从最旧的直接销毁。
+// BC 段内解码临时图的显存子分配（开关 nvk_bc_sub，缺省开；0 = 每张图独占一次 vkAllocateMemory，旧行为）。
+// 原先每个切片两次独立分配（临时图 + 输入块图），进新场景一帧首传几百张就是上千次 vkAllocateMemory；复用池只救得了重复尺寸，
+//   首次进场景的贴图尺寸各异，根上要去掉「每片一次分配」。做法：按内存类型开 16 MiB 大块，块内按空闲区间表首次适配切，
+//   释放时把区间还回并与左右相邻空闲区间合并。切片随段释放 / 进复用池 / 从池里逐出时还回；块空了留着复用，
+//   空块合计超过 nvk_bc_sub_keep_mb（缺省 64）才真释放。大于块四分之一的请求不切，照旧独占分配。
+//   安全性：区间只在持有它的图销毁后才还回（段完成或放弃并清空录制队列之后），之后切到同一区间的图从 UNDEFINED 转、整张覆写。
+enum { BCSUB_BLK = 16u << 20, BCSUB_FREE_MAX = 4096 };
+struct bcsub_blk { VkDeviceMemory mem; uint32_t type, nfr, live; struct { VkDeviceSize off, len; } fr[BCSUB_FREE_MAX]; struct bcsub_blk *next; };
+static pthread_mutex_t g_bcsub_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct bcsub_blk *g_bcsub; static int g_bcsub_nblk; static uint64_t g_bcsub_n, g_bcsub_real;
+static int bc_sub_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_bc_sub", 1) != 0; return v; }
+static uint64_t bc_sub_keep(void) { static int64_t v = -1; if (v < 0) v = (int64_t)nvn_plat_flag("nvk_bc_sub_keep_mb", 64) << 20; return (uint64_t)v; }
+static int bcsub_cut(struct bcsub_blk *b, const VkMemoryRequirements *mr, VkDeviceSize *off) {   // 持 g_bcsub_mu：首次适配
+    const VkDeviceSize al = mr->alignment ? mr->alignment : 1;
+    for (uint32_t i = 0; i < b->nfr; i++) {
+        const VkDeviceSize lo = b->fr[i].off, hi = lo + b->fr[i].len, st = (lo + al - 1) / al * al;
+        if (st + mr->size > hi) continue;
+        const VkDeviceSize tail_off = st + mr->size, tail_len = hi - tail_off;
+        if (st > lo && tail_len) {   // 两头都剩：拆成两段
+            if (b->nfr >= BCSUB_FREE_MAX) continue;
+            memmove(&b->fr[i + 2], &b->fr[i + 1], (size_t)(b->nfr - i - 1) * sizeof b->fr[0]); b->nfr++;
+            b->fr[i].len = st - lo; b->fr[i + 1].off = tail_off; b->fr[i + 1].len = tail_len;
+        } else if (st > lo) b->fr[i].len = st - lo;
+        else if (tail_len) { b->fr[i].off = tail_off; b->fr[i].len = tail_len; }
+        else { memmove(&b->fr[i], &b->fr[i + 1], (size_t)(b->nfr - i - 1) * sizeof b->fr[0]); b->nfr--; }
+        *off = st; b->live++; return 1;
+    }
+    return 0;
+}
+static int bc_sub_alloc(uint32_t type, const VkMemoryRequirements *mr, VkDeviceMemory *mem, VkDeviceSize *off, void **blk) {
+    if (!bc_sub_on() || !mr->size || mr->size > BCSUB_BLK / 4 || !(mr->memoryTypeBits & (1u << type))) return -1;
+    pthread_mutex_lock(&g_bcsub_mu);
+    struct bcsub_blk *b = g_bcsub;
+    for (; b; b = b->next) if (b->type == type && bcsub_cut(b, mr, off)) break;
+    if (!b) {
+        b = calloc(1, sizeof *b);
+        VkMemoryAllocateInfo ai = {0}; ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO; ai.allocationSize = BCSUB_BLK; ai.memoryTypeIndex = type;
+        if (!b || vkAllocateMemory(g.d, &ai, NULL, &b->mem) != VK_SUCCESS) { free(b); pthread_mutex_unlock(&g_bcsub_mu); return -1; }
+        b->type = type; b->nfr = 1; b->fr[0].off = 0; b->fr[0].len = BCSUB_BLK; b->next = g_bcsub; g_bcsub = b; g_bcsub_nblk++; __atomic_fetch_add(&g_bcsub_real, 1, __ATOMIC_RELAXED);
+        bcsub_cut(b, mr, off);
+    }
+    g_bcsub_n++;
+    pthread_mutex_unlock(&g_bcsub_mu);
+    *mem = b->mem; *blk = b; return 0;
+}
+static void bc_sub_free(VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize len, void *blk) {
+    (void)mem; struct bcsub_blk *b = blk; VkDeviceMemory drop = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_bcsub_mu);
+    uint32_t i = 0; while (i < b->nfr && b->fr[i].off < off) i++;   // 按偏移有序插入，再并左右
+    const int left = i > 0 && b->fr[i - 1].off + b->fr[i - 1].len == off, right = i < b->nfr && off + len == b->fr[i].off;
+    if (left && right) { b->fr[i - 1].len += len + b->fr[i].len; memmove(&b->fr[i], &b->fr[i + 1], (size_t)(b->nfr - i - 1) * sizeof b->fr[0]); b->nfr--; }
+    else if (left) b->fr[i - 1].len += len;
+    else if (right) { b->fr[i].off = off; b->fr[i].len += len; }
+    else if (b->nfr < BCSUB_FREE_MAX) { memmove(&b->fr[i + 1], &b->fr[i], (size_t)(b->nfr - i) * sizeof b->fr[0]); b->fr[i].off = off; b->fr[i].len = len; b->nfr++; }
+    // 区间表满（极端碎片）时这一小段不再回收，直到整块随设备拆除；live 照减，块空的判断以 live 为准
+    b->live--;
+    if (!b->live) {   // 块空了：空块合计超过保留上限才真释放
+        b->nfr = 1; b->fr[0].off = 0; b->fr[0].len = BCSUB_BLK;
+        uint64_t idle = 0; for (struct bcsub_blk *x = g_bcsub; x; x = x->next) if (!x->live) idle += BCSUB_BLK;
+        if (idle > bc_sub_keep()) {
+            for (struct bcsub_blk **pp = &g_bcsub; *pp; pp = &(*pp)->next) if (*pp == b) { *pp = b->next; break; }
+            g_bcsub_nblk--; drop = b->mem;
+        } else b = NULL;
+    } else b = NULL;
+    pthread_mutex_unlock(&g_bcsub_mu);
+    if (drop) { vkFreeMemory(g.d, drop, NULL); free(blk); }
+}
+static void bc_sub_stats(uint64_t *subs, uint64_t *reals, uint64_t *bytes, int *nblk) {
+    pthread_mutex_lock(&g_bcsub_mu); *subs = g_bcsub_n; *reals = __atomic_load_n(&g_bcsub_real, __ATOMIC_RELAXED); *nblk = g_bcsub_nblk; *bytes = (uint64_t)g_bcsub_nblk * BCSUB_BLK; pthread_mutex_unlock(&g_bcsub_mu);
+}
+static void bc_sub_drain(void) {   // 设备拆除前（复用池已清空、没有段在用切片）
+    pthread_mutex_lock(&g_bcsub_mu);
+    while (g_bcsub) { struct bcsub_blk *b = g_bcsub; g_bcsub = b->next; vkFreeMemory(g.d, b->mem, NULL); free(b); }
+    g_bcsub_nblk = 0;
+    pthread_mutex_unlock(&g_bcsub_mu);
+}
+static void bc_temp_mem_free(struct bc_temp *b) {
+    if (!b->memory) return;
+    if (b->mem_blk) bc_sub_free(b->memory, b->mem_off, b->mem_len, b->mem_blk); else vkFreeMemory(g.d, b->memory, NULL);
+    b->memory = VK_NULL_HANDLE;
+}
+enum { BC_POOL_N = 512 };
+static pthread_mutex_t g_bcpool_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct bc_temp *g_bcpool[BC_POOL_N]; static int g_bcpool_n; static uint64_t g_bcpool_bytes, g_bcpool_hit, g_bcpool_miss;
+static uint64_t bc_pool_cap(void) { static int64_t v = -1; if (v < 0) v = (int64_t)nvn_plat_flag("nvk_bc_pool_mb", 128) << 20; return (uint64_t)v; }
+static void bc_temp_destroy(struct bc_temp *b) {
+    nvn_vk_bcdec_rec_free(g.dev, &b->rec);
+    if (b->image) vkDestroyImage(g.d, b->image, NULL);
+    bc_temp_mem_free(b);
+    free(b);
+}
+static struct bc_temp *bc_pool_take(const struct nvn_gpu_tex_s *t, VkExtent3D ext) {   // 回放线程：命中就整套拿走
+    if (!bc_pool_cap()) return NULL;
+    const uint32_t fmt = (uint32_t)t->format;
+    struct bc_temp *r = NULL;
+    pthread_mutex_lock(&g_bcpool_mu);
+    for (int i = g_bcpool_n - 1; i >= 0; i--) {
+        struct bc_temp *b = g_bcpool[i];
+        if (b->k_fmt == fmt && b->k_nvn == t->nvn_format && b->k_w == ext.width && b->k_h == ext.height) {
+            r = b; g_bcpool_bytes -= b->k_bytes; memmove(&g_bcpool[i], &g_bcpool[i + 1], (size_t)(g_bcpool_n - 1 - i) * sizeof *g_bcpool); g_bcpool_n--; break;
+        }
+    }
+    if (r) g_bcpool_hit++; else g_bcpool_miss++;
+    pthread_mutex_unlock(&g_bcpool_mu);
+    if (r) r->next = NULL;
+    return r;
+}
+static void bc_pool_put(struct bc_temp *b) {   // 段释放时：放回池尾（最新），超上限从池头（最旧）销毁
+    const uint64_t cap = bc_pool_cap();
+    if (!cap || !b->k_bytes || b->k_bytes > cap) { bc_temp_destroy(b); return; }
+    struct bc_temp *ev[BC_POOL_N]; int nev = 0;
+    pthread_mutex_lock(&g_bcpool_mu);
+    while (g_bcpool_n && (g_bcpool_n >= BC_POOL_N || g_bcpool_bytes + b->k_bytes > cap)) {
+        ev[nev++] = g_bcpool[0]; g_bcpool_bytes -= g_bcpool[0]->k_bytes; memmove(&g_bcpool[0], &g_bcpool[1], (size_t)(g_bcpool_n - 1) * sizeof *g_bcpool); g_bcpool_n--;
+    }
+    g_bcpool[g_bcpool_n++] = b; g_bcpool_bytes += b->k_bytes;
+    pthread_mutex_unlock(&g_bcpool_mu);
+    for (int i = 0; i < nev; i++) bc_temp_destroy(ev[i]);
+}
+static void bc_pool_drain(void) {   // 设备拆除前
+    pthread_mutex_lock(&g_bcpool_mu);
+    while (g_bcpool_n) bc_temp_destroy(g_bcpool[--g_bcpool_n]);
+    g_bcpool_bytes = 0;
+    pthread_mutex_unlock(&g_bcpool_mu);
+}
+static void bc_pool_stats(uint64_t *hit, uint64_t *miss, uint64_t *bytes, int *n) {
+    pthread_mutex_lock(&g_bcpool_mu); *hit = g_bcpool_hit; *miss = g_bcpool_miss; *bytes = g_bcpool_bytes; *n = g_bcpool_n; pthread_mutex_unlock(&g_bcpool_mu);
+}
 // 解码用的临时图：解出来的像素先落在这里（带 STORAGE 的可变格式），再按区域拷进目标贴图（bc_upload 与缓冲 → BC 贴图共用）。
 static struct bc_temp *bc_temp_image(const struct nvn_gpu_tex_s *t, VkExtent3D ext) {
     struct bc_temp *tmp = calloc(1, sizeof *tmp);
@@ -10194,12 +10346,18 @@ static struct bc_temp *bc_temp_image(const struct nvn_gpu_tex_s *t, VkExtent3D e
     if (vkCreateImage(g.d, &ci, NULL, &tmp->image) != VK_SUCCESS) goto fail;
     vkGetImageMemoryRequirements(g.d, tmp->image, &mr);
     ai.allocationSize = mr.size; ai.memoryTypeIndex = s2a_vk_memory_type(g.dev, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, NULL);
-    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.d, &ai, NULL, &tmp->memory) != VK_SUCCESS ||
-        vkBindImageMemory(g.d, tmp->image, tmp->memory, 0) != VK_SUCCESS) goto fail;
+    if (ai.memoryTypeIndex == UINT32_MAX) goto fail;
+    tmp->mem_len = mr.size;
+    if (bc_sub_alloc(ai.memoryTypeIndex, &mr, &tmp->memory, &tmp->mem_off, &tmp->mem_blk) != 0) {   // 切不出来：独占一次分配
+        tmp->mem_off = 0; tmp->mem_blk = NULL;
+        if (vkAllocateMemory(g.d, &ai, NULL, &tmp->memory) != VK_SUCCESS) { tmp->memory = VK_NULL_HANDLE; goto fail; }
+        __atomic_fetch_add(&g_bcsub_real, 1, __ATOMIC_RELAXED);
+    }
+    if (vkBindImageMemory(g.d, tmp->image, tmp->memory, tmp->mem_off) != VK_SUCCESS) goto fail;
     return tmp;
 fail:
     if (tmp->image) vkDestroyImage(g.d, tmp->image, NULL);
-    if (tmp->memory) vkFreeMemory(g.d, tmp->memory, NULL);
+    bc_temp_mem_free(tmp);
     free(tmp);
     return NULL;
 }
@@ -10271,11 +10429,16 @@ static int bc_record_slice(struct nvn_gpu_cmd_s *c, struct nvn_gpu_tex_s *t, VkB
     c->xfer_dirty = 1;   // 缓冲作目标的传输：下一次计算派发前要补全屏障（见 nvn_gpu_dispatch）
     free(rg);
     if (bc1_astc_image(t)) return bc1_astc_encode(c, t, sb, soff, bh * (packed_row / 8), level, layer, off, ext);
-    struct bc_temp *tmp = bc_temp_image(t, ext);
-    if (!tmp) { set_sticky(c, NVN_GPU_E_OOM, "BC 上传：临时图分配失败"); return 0; }
-    if (nvn_vk_bcdec_prepare(g.bc, g.dev, tmp->image, t->nvn_format, ext.width, ext.height, 0, 0, &tmp->rec, why, sizeof why) != 0) {
-        vkDestroyImage(g.d, tmp->image, NULL); vkFreeMemory(g.d, tmp->memory, NULL); free(tmp);
-        set_sticky(c, NVN_GPU_E_DEVICE, "BC 解码失败：%s", why); return 0;
+    struct bc_temp *tmp = bc_pool_take(t, ext);   // 复用池命中：整套资源（两张图、显存、视图、描述符）原样再用
+    if (!tmp) {
+        tmp = bc_temp_image(t, ext);
+        if (!tmp) { set_sticky(c, NVN_GPU_E_OOM, "BC 上传：临时图分配失败"); return 0; }
+        if (nvn_vk_bcdec_prepare(g.bc, g.dev, tmp->image, t->nvn_format, ext.width, ext.height, 0, 0, &tmp->rec, why, sizeof why) != 0) {
+            vkDestroyImage(g.d, tmp->image, NULL); bc_temp_mem_free(tmp); free(tmp);
+            set_sticky(c, NVN_GPU_E_DEVICE, "BC 解码失败：%s", why); return 0;
+        }
+        tmp->k_fmt = (uint32_t)t->format; tmp->k_nvn = t->nvn_format; tmp->k_w = ext.width; tmp->k_h = ext.height;
+        tmp->k_bytes = tmp->mem_len + tmp->rec.in_len;
     }
     bc_record_decode(c, &tmp->rec, tmp->image, sb, soff, ext.width, ext.height, t->nvn_format);
     c->desc_layout = VK_NULL_HANDLE;   // 计算绑定点被解码占过：下一次派发重绑描述符组
@@ -10289,6 +10452,7 @@ static int bc_decoder_ready(struct nvn_gpu_cmd_s *c) {
     char why[192] = {0};
     pthread_mutex_lock(&g_submit_mu);
     int ready = g.bc || nvn_vk_bcdec_create(g.dev, &g.bc, why, sizeof why) == 0;
+    if (ready) nvn_vk_bcdec_set_suballoc(g.bc, bc_sub_alloc, bc_sub_free);
     pthread_mutex_unlock(&g_submit_mu);
     if (!ready) set_sticky(c, NVN_GPU_E_DEVICE, "BC 解码初始化失败：%s", why);
     return ready;
