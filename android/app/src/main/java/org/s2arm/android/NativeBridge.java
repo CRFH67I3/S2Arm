@@ -111,6 +111,8 @@ final class NativeBridge {
     static native int configureHighQuality(boolean on);
     /** 金手指（同 iOS 面板）：宿主创建前登记金手指宿主、设这款的金手指目录 S2A_CHEATS_DIR（绝对路径）。0 / errno；诊断包 ENOSYS。 */
     static native int configureCheats(String dir);
+    /** 游戏音量（同 iOS 局中「声音」，0–100，超范围按 0 / 100 截）：当场生效，AAudio 会话下次写环就按它乘（runtime/src/game_volume.c S2A_AudioSetVolume）。 */
+    static native void setGameVolume(int percent);
     /** 本局主程序构建号（十六进制；装载前、诊断包是空串）：金手指面板页脚与版本对照。 */
     static native String mainBuildId();
     /** 游戏宿主只提供 lease；不会启动诊断 presenter 或执行诊断自测。 */

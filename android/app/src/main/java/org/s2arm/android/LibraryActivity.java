@@ -84,6 +84,9 @@ public final class LibraryActivity extends Activity {
     private TextView languageNote;
     private String languageTitle;
     private java.util.List<String> languageSupported = java.util.Collections.emptyList();
+    // 游戏音量（GameVolumeSettings，同 iOS 按款 0–100）：面板对准哪款就调哪款，按钮上写当前值
+    private Button volumeButton;
+    private String volumeTitle;
     private Button importSaveButton;
     // A caller opts in to consuming one direct child of files/import/.
     public static final String EXTRA_IMPORT_STAGING = "org.s2arm.android.IMPORT_STAGING";
@@ -227,6 +230,13 @@ public final class LibraryActivity extends Activity {
         languageNote.setTextColor(0xFFB0B0B0);
         languageNote.setVisibility(android.view.View.GONE);
         gameSection.addView(languageNote);
+        volumeButton = new Button(this);
+        volumeButton.setVisibility(android.view.View.GONE);
+        volumeButton.setOnClickListener(v -> {
+            String titleId = volumeTitle;
+            if (titleId != null) GameVolumeSettings.showLibrary(this, titleId, () -> showVolume(titleId));
+        });
+        gameSection.addView(volumeButton);
         // 资源替换类 mod（口径同 pack/jobs/mods.py）：按游戏放，落到这款起局用的 state 目录 mods/（GameMods.modsDir），下次起局叠上
         TextView modsHeader = new TextView(this); modsHeader.setText(R.string.mods_title); modsHeader.setTextColor(0xFFFFFFFF);
         gameSection.addView(modsHeader);
@@ -439,6 +449,8 @@ public final class LibraryActivity extends Activity {
             languageTitle = null;
             languageButton.setVisibility(android.view.View.GONE);
             languageNote.setVisibility(android.view.View.GONE);
+            volumeTitle = null;
+            volumeButton.setVisibility(android.view.View.GONE);
             modsGame.setText(getString(R.string.mods_no_game));
             setModsEnabled(false);
             return;
@@ -446,6 +458,7 @@ public final class LibraryActivity extends Activity {
         modsGame.setText(getString(R.string.mods_for_game, label(titleId)));
         loadPatches(titleId);
         loadLanguages(titleId);
+        showVolume(titleId);
         setModsEnabled(!modsBusy);
         if (!modsBusy) mods(null);
     }
@@ -499,6 +512,13 @@ public final class LibraryActivity extends Activity {
                 showLanguageNote(titleId);
             });
         }, "s2a-game-languages").start();
+    }
+
+    /** 「声音：75%」：对准这款、读它现在的值（局内菜单在 :game 进程改的也读得到：值在文件里，每次现读）。 */
+    private void showVolume(String titleId) {
+        volumeTitle = titleId;
+        volumeButton.setText(GameVolumeSettings.item(this, titleId));
+        volumeButton.setVisibility(android.view.View.VISIBLE);
     }
 
     /** 想要的语言这款不支持时显示「这款不支持 X，起局用 Y」（同 iOS 设置页那一行），否则收起。 */

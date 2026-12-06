@@ -270,6 +270,11 @@
     <string name="game_language_restart">次回このゲームを開いたときに有効になります。</string>
     <string name="game_language_fallback">このゲームには%1$sがありません。%2$sで起動します。</string>
     <string name="game_language_got_it">了解</string>
+    <!-- 游戏音量（GameVolumeSettings，文案同 iOS vpad.menu.volume / vpad.volume.mute） -->
+    <string name="game_volume">サウンド</string>
+    <string name="game_volume_item">サウンド：%1$s</string>
+    <string name="game_volume_mute">ミュート</string>
+    <string name="game_volume_save_failed">このゲームのサウンド設定を保存できませんでした。</string>
     <string name="cheats_title">チート</string>
     <string name="cheats_import">txt をインポート</string>
     <string name="cheats_footer">項目を一つずつ有効化します。約1秒で反映され、再起動は不要です。チートはセーブデータに影響する可能性があるため、事前にバックアップしてください。</string>
