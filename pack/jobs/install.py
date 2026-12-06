@@ -185,12 +185,12 @@ A10000000000000000000014 = {isa = XCBuildConfiguration; buildSettings = {IPHONEO
 A10000000000000000000015 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; PRODUCT_BUNDLE_IDENTIFIER = "@BUNDLE@"; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
 }; rootObject = A10000000000000000000011; }
 """
-SIGNING_APP = """import SwiftUI  # 非玩家句
+SIGNING_APP = """import SwiftUI
 
 @main struct S2ArmSigningApp: App {
     var body: some Scene { WindowGroup { Text("S2Arm 签名已就绪，可以回到电脑继续") } }
 }
-"""
+"""  # 非玩家句（标记写在字符串外：写进去会原样进 App.swift，Xcode 编译失败）
 
 
 def signing_project(c):
