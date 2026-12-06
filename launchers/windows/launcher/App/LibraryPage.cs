@@ -231,14 +231,18 @@ public sealed partial class EnvironmentWindow
     {
         var heroActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 6, 0, 0) };
         heroActions.Children.Add(LiveSlot(() => UpdateButton(hero)));   // 更新中只换这一格（进度事件）
+        if (AndroidFirstPackButton(hero) is { } firstPack) heroActions.Children.Add(firstPack);   // 0.7.3：没出过安卓包的款，「出安卓包」和 iPhone「更新这款」并排
         var upgrading = SGradeUpgrading(hero);   // 这款在升 S 级优化：按钮上直接写进度、不可点（11-18 维护者）
-        var exportEnabled = !PhoneBlockedFor(hero) && !upgrading && hero.LocationState is not ("missing" or "offline");   // 出包 / 手机作业在跑也能去（导出那一单自己排队）
+        // 原判据 !PhoneBlockedFor && !upgrading && 位置在：出包 / 手机作业在跑也能去（导出那一单自己排队）；灰时悬停说原因（0.7.3）
+        var exportBlock = ExportChoice.BlockReasonKey(hero.LocationState, upgrading, BlockingJob(hero, j => j.Kind is not (JobKind.Pack or JobKind.Phone or JobKind.Update)), PhoneQueued(hero.Id));
+        var exportEnabled = exportBlock is null;
         var exportText = upgrading ? SGradeUpgradingTitle(hero) : T("library.hero.export");
         // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮（安卓建议更新同样，0.7.2）
         var export = UpdateStateOf(hero) == ExportChoice.Update.Suggested || ExportChoice.AndroidUpdateState(androidEnabled, hero.AndroidReady, hero.AndroidUpdate) == ExportChoice.Update.Suggested
             ? Action("library.hero.export", () => OpenExportOrBuild(hero), exportEnabled)
             : Primary(exportText, () => OpenExportOrBuild(hero), exportEnabled);
         if (upgrading) export.Content = exportText;
+        BlockHint(export, exportBlock);
         export.VerticalAlignment = VerticalAlignment.Center;
         AutomationId(export, "library.hero.export");
         heroActions.Children.Add(export);
@@ -481,28 +485,32 @@ public sealed partial class EnvironmentWindow
     /// 位置未连接 / 找不到时出包、移动、清缓存不可用。</summary>
     private ContextMenu CardMenu(LibraryGame game)
     {
-        var idle = !BusyFor(game);
+        // 0.7.3：灰的原因（entry.blocked.*）悬停可见。busy = 原判据 idle（没有作业挡着这款）的反面，where = 原判据 idle && Reachable 的反面
+        var job = BlockingJob(game);
+        var busy = ExportChoice.BlockReasonKey(null, job: job);
+        var where = ExportChoice.BlockReasonKey(game.LocationState, job: job);
         var menu = new ContextMenu();
-        void Add(string text, string id, Action action, bool enabled)
+        void Add(string text, string id, Action action, bool enabled, string? block = null)
         {
-            var item = new MenuItem { Header = text, IsEnabled = enabled };
+            var item = new MenuItem { Header = text, IsEnabled = enabled && block is null };
             item.Click += (_, _) => action();
             AutomationId(item, "library.card." + id);
+            BlockHint(item, block);
             menu.Items.Add(item);
         }
-        Add(T("nav.build"), "export", () => { libraryFolder = libraryFolderBox.Text ?? ""; selectedGame = game.Id; OpenBuild(); }, idle && game.Reachable);
-        Add(T("cheats.page.menu"), "cheats", () => OpenCheats(game), idle);
-        Add(T("mods.page.menu"), "mods", () => OpenMods(game), idle);   // 资源替换 mod：看 / 导入 / 删除（ModsPage.cs，同 Mac 启动设置里的「资源 Mod」）   // 金手指：看 / 导入（CheatsPage.cs，同 Mac 启动设置里的金手指）
+        Add(T("nav.build"), "export", () => { libraryFolder = libraryFolderBox.Text ?? ""; selectedGame = game.Id; OpenBuild(); }, true, where);
+        Add(T("cheats.page.menu"), "cheats", () => OpenCheats(game), true, busy);
+        Add(T("mods.page.menu"), "mods", () => OpenMods(game), true, busy);   // 资源替换 mod：看 / 导入 / 删除（ModsPage.cs，同 Mac 启动设置里的「资源 Mod」）   // 金手指：看 / 导入（CheatsPage.cs，同 Mac 启动设置里的金手指）
         menu.Items.Add(new Separator());
         Add(T("library.menu.revealWindows"), "reveal", () => RevealGame(game), (game.Location?.Path ?? "").Length > 0 && game.LocationState != "offline");
-        Add(T("library.menu.move"), "move", () => BeginPicker(() => MoveGameAsync(game)), idle && game.Reachable && game.LocationState != "none");
-        Add(T("library.menu.clearCache"), "clearCache", () => BeginGameJob("clean", game, new() { ["kind"] = "cache" }), idle && game.Reachable && !PackHoldsAll);
+        Add(T("library.menu.move"), "move", () => BeginPicker(() => MoveGameAsync(game)), game.LocationState != "none", where);
+        Add(T("library.menu.clearCache"), "clearCache", () => BeginGameJob("clean", game, new() { ["kind"] = "cache" }), !PackHoldsAll, where);
         menu.Items.Add(new Separator());
         Add(T("install.remove_game"), "remove", () => { libraryFolder = libraryFolderBox.Text ?? ""; selectedGame = game.Id; Navigate("install"); _ = ConfirmRemoveAsync(game); },
             !libraryBusy && !PhoneQueued(game.Id));
         // 上传诊断只读日志：出包这款时照样能传（不看出包作业）
         Add(T("game.diag"), "diag", () => _ = UploadDiagnosticsAsync(game.Id, null, () => ""), !jobs.Any(j => j.Kind != JobKind.Pack && j.Blocks(game.Id)));   // 同 Mac「更多 → 上传给开发者」；上传没成在弹窗里退回导出
-        Add(T("game.delete"), "delete", () => _ = ConfirmDeleteAsync(game), idle);
+        Add(T("game.delete"), "delete", () => _ = ConfirmDeleteAsync(game), true, busy);
         return menu;
     }
 

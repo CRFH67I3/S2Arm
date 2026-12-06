@@ -27,6 +27,25 @@ internal static class ExportChoiceCases
             check(ExportChoice.AndroidReasonKey(code) == "android.update.reason." + code, "android update: " + code + " reason line");
         }
         check(ExportChoice.AndroidReasonKey("banner") is null, "android update: unknown code → no sentence");
+        // 游戏页「出安卓包」（0.7.3）：没出过 → 出这颗（三态不出）；出过 → 不出这颗（三态接手）；安卓出包关着 → 都不出
+        check(ExportChoice.AndroidFirstPack(true, false) && ExportChoice.AndroidUpdateState(true, false, null) == ExportChoice.Update.Hidden, "android first pack: never packed → Build for Android, no update button");
+        check(!ExportChoice.AndroidFirstPack(true, true) && ExportChoice.AndroidUpdateState(true, true, ["game"]) == ExportChoice.Update.Suggested, "android first pack: packed → no first-pack button, update states take over");
+        check(!ExportChoice.AndroidFirstPack(true, true) && ExportChoice.AndroidUpdateState(true, true, []) == ExportChoice.Update.UpToDate, "android first pack: packed, up to date → grey up to date");
+        check(!ExportChoice.AndroidFirstPack(false, false) && !ExportChoice.AndroidFirstPack(false, true), "android first pack: Android export off → nothing");
+        // 置灰原因（0.7.3）：每个入口只传自己判据里的项；什么都没有 → null（可点）
+        check(ExportChoice.BlockReasonKey("ok") is null && ExportChoice.BlockReasonKey(null) is null && ExportChoice.BlockReasonKey("none") is null, "block reason: nothing in the way → enabled");
+        check(ExportChoice.BlockReasonKey("offline") == "entry.blocked.offline", "block reason: storage offline");
+        check(ExportChoice.BlockReasonKey("missing") == "entry.blocked.missing", "block reason: game files missing");
+        check(ExportChoice.BlockReasonKey("ok", sgradeUpgrading: true) == "entry.blocked.sgrade", "block reason: S-grade upgrade running");
+        check(ExportChoice.BlockReasonKey("ok", job: "update") == "entry.blocked.updating", "block reason: updating this game");
+        check(ExportChoice.BlockReasonKey("ok", job: "pack") == "entry.blocked.packing", "block reason: building this game");
+        check(ExportChoice.BlockReasonKey("ok", job: "phone") == "entry.blocked.phone", "block reason: phone job on this game");
+        check(ExportChoice.BlockReasonKey("ok", job: "import") == "entry.blocked.import", "block reason: importing games");
+        check(ExportChoice.BlockReasonKey("ok", job: "space") == "entry.blocked.space", "block reason: freeing space");
+        check(ExportChoice.BlockReasonKey("ok", job: "library") == "entry.blocked.busy", "block reason: library job → generic busy");
+        check(ExportChoice.BlockReasonKey("ok", phoneQueued: true) == "entry.blocked.phone", "block reason: phone job queued for this game");
+        check(ExportChoice.BlockReasonKey("ok", androidChecking: true) == "entry.blocked.androidCheck", "block reason: reading Android phones");
+        check(ExportChoice.BlockReasonKey("offline", job: "update") == "entry.blocked.offline", "block reason: storage comes first");
 
         // 缺省签名：设置里的签名方式；external → 自签；选了证书但没导入 → Apple ID
         check(ExportChoice.DefaultSign("appleId", true) == "appleId", "sign default: Apple ID");

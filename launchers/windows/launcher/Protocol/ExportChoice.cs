@@ -20,6 +20,28 @@ public static class ExportChoice
     public static Update AndroidUpdateState(bool androidEnabled, bool androidReady, IReadOnlyCollection<string>? update) =>
         !androidEnabled || !androidReady ? Update.Hidden : (update?.Count ?? 0) == 0 ? Update.UpToDate : Update.Suggested;
 
+    /// <summary>游戏页「出安卓包」（0.7.3，同 Mac androidFirstPack）：安卓出包开着、这款还没出过安卓包 → 和 iPhone「更新这款」并排出一颗；出过以后换成 AndroidUpdateState 三态</summary>
+    public static bool AndroidFirstPack(bool androidEnabled, bool androidReady) => androidEnabled && !androidReady;
+
+    /// <summary>游戏页按钮 / 右键入口为什么灰（0.7.3，同 Mac entryBlockKey）：共享文案键 entry.blocked.*，null = 不灰。
+    /// 每个入口只传它自己置灰判据里的那几项（入口的可点 = 这里返回 null），所以说的一定是真原因。顺序：存放位置 → S 级优化升级 → 挡着这款的作业 → 手机任务排队 → 现读安卓手机。
+    /// job = 挡着这款的作业种类（JobKind 小写：pack / update / phone / import / space / library…），没有为 null</summary>
+    public static string? BlockReasonKey(string? locationState, bool sgradeUpgrading = false, string? job = null, bool phoneQueued = false, bool androidChecking = false) =>
+        locationState switch { "offline" => "entry.blocked.offline", "missing" => "entry.blocked.missing", _ => null }
+        ?? (sgradeUpgrading ? "entry.blocked.sgrade" : null)
+        ?? job switch
+        {
+            null => null,
+            "pack" => "entry.blocked.packing",
+            "update" => "entry.blocked.updating",
+            "phone" => "entry.blocked.phone",
+            "import" => "entry.blocked.import",
+            "space" => "entry.blocked.space",
+            _ => "entry.blocked.busy",
+        }
+        ?? (phoneQueued ? "entry.blocked.phone" : null)
+        ?? (androidChecking ? "entry.blocked.androidCheck" : null);
+
     /// <summary>android.update 的原因码 → 共享文案键（六种语言）；不认识的码不写句子（按钮照样主色：作业层说要重出就是要重出）</summary>
     public static string? AndroidReasonKey(string code) => code is "game" or "launcher" or "engine" ? "android.update.reason." + code : null;
 
