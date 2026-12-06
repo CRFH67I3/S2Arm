@@ -108,6 +108,8 @@ extension LauncherView {
                     .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger)
                 // 0.6.4 维护者：iPhone 这一侧只有「更新」「导出」两件事。更新只在电脑上做（没做过 iPhone 版不出这颗）；导出 = 导出确认页（签名 → 出法 → 设备多选）
                 HeroUpdateButton(model: model, game: game)
+                // 0.7.3：还没出过安卓包的款，「出安卓包」和 iPhone「更新这款」并排（出过以后换成下面一行的安卓「更新这款」三态）
+                HeroAndroidFirstPackButton(model: model, game: game)
                 if Self.homePrimaryID(game) != "hero.exportSheet" {   // 主按钮已经是「导出…」/「续签」的款不重复出
                     Button { model.openExportSheet(game.id) } label: {
                         fitLabel(txt("exportsheet.open"), "square.and.arrow.up")

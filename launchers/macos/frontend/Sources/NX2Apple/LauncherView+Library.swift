@@ -112,16 +112,19 @@ extension LauncherView {
 
     /// 游戏卡片右键菜单（游戏库结构 v3）：开始游戏、出包、启动设置、在访达中显示、移动到其他位置、清除缓存、删除
     @ViewBuilder func cardMenu(_ game: GameSummary) -> some View {
-        let reachable = game.location.state != "offline" && game.location.state != "missing"
+        let unreachable = S2ArmLauncherModel.locationBlockKey(game)   // 0.7.3：灰的原因写在菜单里（右键菜单项收不到悬停）
+        let reachable = unreachable == nil
         if game.playable && reachable {
             Button { model.play(game, uiLanguage: uiLanguage) } label: { Label(loc.t("library.play"), systemImage: "play.fill") }
         }
         Button { model.exportFor = game.id } label: { Label(loc.t("s2arm.export.action"), systemImage: "shippingbox") }.disabled(!reachable)
         Button { displayFor = game.id } label: { Label(txt("library.menu.launchSettings"), systemImage: "gearshape") }.disabled(!reachable)
+        if let unreachable { Text(txt(unreachable)) }   // 出包、启动设置（及下面的移动、清除缓存）为什么灰：一行不可点的说明
         Divider()
         Button { model.reveal(game) } label: { Label(txt("library.menu.reveal"), systemImage: "folder") }.disabled(game.location.path.isEmpty)
         Button { moveGame(game) } label: { Label(txt("library.menu.move"), systemImage: "arrow.right.doc.on.clipboard") }.disabled(!reachable || game.location.state == "none" || model.gameJobHeld(game.id))   // 这款被占着才灰（出别的款照常搬）
         Button { model.clearCache(game) } label: { Label(txt("library.menu.clearCache"), systemImage: "sparkles") }.disabled(!reachable || model.busy)   // 整库口径（clearCache 注释）
+        if reachable, model.gameJobHeld(game.id) || model.busy, let hint = model.busyHint(loc) { Text(hint) }   // 移动、清除缓存因有作业在跑而灰：说在等谁（同 busyHint）
         Divider()
         Button(role: .destructive) { deleteFor = game } label: { Label(txt("game.delete"), systemImage: "trash") }
     }
@@ -327,7 +330,8 @@ struct HeroUpdateButton: View {
                 .controllerID("hero.update").accessibilityIdentifier("hero.update.running")
             } else if case .update = state {
                 Button { model.updateGame(game) } label: { Label(txt("update.hint.button"), systemImage: "arrow.triangle.2.circlepath") }
-                    .controllerButtonStyle(ConsolePlayButtonStyle()).disabled(model.mainHolds(game.id) || model.phoneHolds(game.id))
+                    .controllerButtonStyle(ConsolePlayButtonStyle()).disabled(model.entryBlockKey(game) != nil)
+                    .blockHint(model.entryBlockKey(game).map(txt))   // 0.7.3：灰时悬停说为什么（在玩 / 在出这款 / 在推这款）
                     .controllerID("hero.update").accessibilityIdentifier("hero.update")
                     .launcherTooltip(txt("update.hint.tail"), placement: .above)
             } else {
@@ -432,15 +436,43 @@ struct HeroAndroidUpdateButton: View {
     @ViewBuilder var body: some View {
         let state = model.androidUpdateButton(game)
         let android = txt("batch.android")
+        let block = model.entryBlockKey(game, queue: true, androidCheck: true)
         if case .update = state {
             Button { Task { await model.exportAndroid(game.id) } } label: { Label(txt("update.hint.button") + " · " + android, systemImage: "arrow.triangle.2.circlepath").lineLimit(1).fixedSize() }
                 .controllerButtonStyle(ConsolePlayButtonStyle())
-                .disabled(model.mainHolds(game.id) || model.phoneHolds(game.id) || model.exportQueue.contains { $0.game.id == game.id } || model.androidUpdating.contains(game.id))
+                .disabled(block != nil).blockHint(block.map(txt))
                 .controllerID("hero.androidUpdate").accessibilityIdentifier("hero.androidUpdate")
         } else if state == .upToDate {
             Button {} label: { Label(txt("update.hint.upToDate") + " · " + android, systemImage: "checkmark.circle").lineLimit(1).fixedSize() }
                 .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true)
                 .controllerID("hero.androidUpdate").accessibilityIdentifier("hero.androidUpdate.upToDate")
+        }
+    }
+}
+
+/// 游戏页「出安卓包」（0.7.3）：这款还没出过安卓包、安卓出包开着时，和 iPhone「更新这款」并排的一颗次按钮；点了同安卓「更新这款」走 exportAndroid
+///   （点下时现读手机列表，连着唯一一台就接着推）。出过以后这颗不出，换成下面一行 HeroAndroidUpdateButton 的三态。置灰判据同安卓「更新这款」，灰时悬停说原因
+struct HeroAndroidFirstPackButton: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    let game: GameSummary
+    private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
+
+    @ViewBuilder var body: some View {
+        if model.androidFirstPack(game) {
+            let block = model.entryBlockKey(game, queue: true, androidCheck: true)
+            let title = txt("exportgame.android.start")
+            // 窄窗 / 长译文放不下整句：同「导出…」收成图标、不截成半句（说明在悬停里）；让位优先级最低，先保开始游戏、「更新这款」两颗整句
+            Button { Task { await model.exportAndroid(game.id) } } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label(title, systemImage: "shippingbox").lineLimit(1).fixedSize()
+                    Image(systemName: "shippingbox")
+                }
+            }
+            .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(-1)
+            .disabled(block != nil).blockHint(block.map(txt))
+            .launcherTooltip(title, placement: .above).accessibilityLabel(title)
+            .controllerID("hero.androidFirstPack").accessibilityIdentifier("hero.androidFirstPack")
         }
     }
 }

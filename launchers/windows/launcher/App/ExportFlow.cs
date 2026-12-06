@@ -160,8 +160,12 @@ public sealed partial class EnvironmentWindow
             }
         }
         else if (state == ExportChoice.Update.Suggested)
-            button = Primary(T("update.hint.button"), () => _ = UpdateGameAsync(game),
-                !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game));
+        {
+            // 原判据 !BusyFor && 位置在 && !SGradeUpgrading；灰时悬停说原因（0.7.3）
+            var block = ExportChoice.BlockReasonKey(game.LocationState, SGradeUpgrading(game), BlockingJob(game));
+            button = Primary(T("update.hint.button"), () => _ = UpdateGameAsync(game), block is null);
+            BlockHint(button, block);
+        }
         else
         {
             button = Action("update.button.upToDate", () => { }, enabled: false);
@@ -181,8 +185,11 @@ public sealed partial class EnvironmentWindow
         var box = new StackPanel { Spacing = 4, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
         Button button;
         if (state == ExportChoice.Update.Suggested)
-            button = Primary(T("update.hint.button") + " · " + android, () => _ = ExportAndroidAsync(game),
-                !PhoneBlockedFor(game) && !BusyFor(game) && game.LocationState is not ("missing" or "offline") && !SGradeUpgrading(game) && !androidUpdating.Contains(game.Id));
+        {
+            var block = AndroidBlock(game);
+            button = Primary(T("update.hint.button") + " · " + android, () => _ = ExportAndroidAsync(game), block is null);
+            BlockHint(button, block);
+        }
         else
         {
             button = Action("update.button.upToDate", () => { }, enabled: false);   // 灰色同 iPhone「无需更新」
@@ -196,6 +203,24 @@ public sealed partial class EnvironmentWindow
                 box.Children.Add(new TextBlock { Text = "↻ " + T(key), Foreground = Brush.Parse("#FF9F0A"), FontSize = 13, TextWrapping = TextWrapping.Wrap });
         AutomationId(box, "android.update");
         return box;
+    }
+
+    /// <summary>安卓两颗按钮（「出安卓包」/ 安卓「更新这款」）为什么灰（0.7.3）：原判据 !PhoneBlockedFor && !BusyFor && 位置在 && !SGradeUpgrading && 没在现读手机；
+    /// BusyFor 的作业包含 PhoneBlockedFor 的作业，所以 job 看全部挡着这款的作业。null = 可点</summary>
+    private string? AndroidBlock(LibraryGame game) =>
+        ExportChoice.BlockReasonKey(game.LocationState, SGradeUpgrading(game), BlockingJob(game), PhoneQueued(game.Id), androidUpdating.Contains(game.Id));
+
+    /// <summary>游戏页「出安卓包」（0.7.3，同 Mac HeroAndroidFirstPackButton）：这款还没出过安卓包、安卓出包开着 → 和 iPhone「更新这款」并排的次按钮，
+    /// 点了同安卓「更新这款」走 ExportAndroidAsync（点下时现读手机列表，连着唯一一台就接着推）；出过以后不出，换下面一行 AndroidUpdateBlock 的三态</summary>
+    private Button? AndroidFirstPackButton(LibraryGame game)
+    {
+        if (!ExportChoice.AndroidFirstPack(androidEnabled, game.AndroidReady)) return null;
+        var block = AndroidBlock(game);
+        var button = Action("exportgame.android.start", () => _ = ExportAndroidAsync(game), block is null);
+        button.VerticalAlignment = VerticalAlignment.Center;
+        AutomationId(button, "library.hero.androidFirstPack");
+        BlockHint(button, block);
+        return button;
     }
 
     /// <summary>更新中这一段的计数：「3214 / 8191 MB · 1.2 MB/s · 还剩约 68 分钟」；没有计数 → 空</summary>
