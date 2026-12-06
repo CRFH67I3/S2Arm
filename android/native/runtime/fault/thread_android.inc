@@ -746,6 +746,56 @@ void s2a_android_guest_host_wait_end(void) {
     android_host_wait_core = 0;
 }
 
+// 托管阻塞等待（NativeAOT CoreLib：WaitHandle.WaitOne / Monitor.Wait / 锁竞争信号量都落到 LowLevelMonitor 这两个入口，
+//   再进 pthread_cond_*wait）。客体线程在宿主回调里调到托管代码、在这里阻塞时不碰客体内存，登记安全等待，
+//   停世界不必等它（实测：一条回调线程卡在 WaitOne 上，0x2D 全体停稳 2 s × 4 轮到期中止整局）。
+//   安卓构建（链了托管代码的那份）用 -Wl,--wrap 把两个入口接到这里；没链托管代码时 __real_ 是弱引用、永远不会被调。
+//   醒来时手里拿着监视器锁：先在 G 下撤销安全等待、再看有没有进行中的全体停稳事务（census 也在 G 下读，二者不会错过）；
+//   要停驻或要拿回核时先放监视器锁、停驻 / 拿核、再取回锁——等价于醒来后抢锁晚了一步，条件变量语义允许；
+//   拿着锁停驻会让要这把锁的线程（可能就是停世界发起方）卡死。已在安全等待里（外层登记过）的嵌套等待不重复登记。
+struct s2a_managed_monitor;
+void __real_SystemNative_LowLevelMonitor_Wait(struct s2a_managed_monitor *monitor) __attribute__((weak));
+int32_t __real_SystemNative_LowLevelMonitor_TimedWait(struct s2a_managed_monitor *monitor, int32_t timeout_ms) __attribute__((weak));
+void SystemNative_LowLevelMonitor_Acquire(struct s2a_managed_monitor *monitor) __attribute__((weak));
+void SystemNative_LowLevelMonitor_Release(struct s2a_managed_monitor *monitor) __attribute__((weak));
+static _Thread_local int android_managed_wait_core;
+static thr_t *android_managed_wait_begin(void) {
+    thr_t *thread = pthread_getspecific(g_keythr);
+    if (!thread) return NULL;
+    glock();
+    int nested = thread->vm_wait_safe;
+    if (!nested) thread->vm_wait_safe = 1;
+    pthread_mutex_unlock(&G);
+    if (nested) return NULL;
+    android_managed_wait_core = atomic_load(&thread->held_core) != 0;
+    if (android_managed_wait_core) core_release(thread);
+    return thread;
+}
+static void android_managed_wait_end(thr_t *thread, struct s2a_managed_monitor *monitor) {
+    if (!thread) return;
+    glock();
+    thread->vm_wait_safe = 0;
+    int stop = atomic_load(&android_vm_epoch) && atomic_load(&android_vm_owner) != thread
+        && !atomic_load(&android_vm_current_serial_only);
+    pthread_mutex_unlock(&G);
+    if (!stop && !android_managed_wait_core) return;
+    SystemNative_LowLevelMonitor_Release(monitor);
+    if (android_managed_wait_core) core_acquire(thread);   // 含 android_vm_barrier
+    else android_vm_barrier(thread);
+    android_managed_wait_core = 0;
+    SystemNative_LowLevelMonitor_Acquire(monitor);
+}
+void __wrap_SystemNative_LowLevelMonitor_Wait(struct s2a_managed_monitor *monitor) {
+    thr_t *thread = android_managed_wait_begin();
+    __real_SystemNative_LowLevelMonitor_Wait(monitor);
+    android_managed_wait_end(thread, monitor);
+}
+int32_t __wrap_SystemNative_LowLevelMonitor_TimedWait(struct s2a_managed_monitor *monitor, int32_t timeout_ms) {
+    thr_t *thread = android_managed_wait_begin();
+    int32_t signaled = __real_SystemNative_LowLevelMonitor_TimedWait(monitor, timeout_ms);
+    android_managed_wait_end(thread, monitor);
+    return signaled;
+}
 // 宿主长活（同步回放 NVN 命令：读盘装程序、建管线可连续数秒）在包边界自查停世界 epoch：
 // 调用方不持 G / VM / GPU 后端锁。有进行中的 epoch 就在这里停车确认，结束后返回、再碰客体内存。
 void s2a_android_guest_host_poll(void) {

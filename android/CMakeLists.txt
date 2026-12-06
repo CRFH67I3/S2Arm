@@ -252,6 +252,13 @@ if(ANDROID)
         target_compile_definitions(s2arm_android PRIVATE S2A_CS_STATIC=1)
         # Archive symbols (managed code, runtime) stay inside this library.
         target_link_libraries(s2arm_android PRIVATE "${cs_static}/libs2a_cs.a" ${cs_link_inputs} -Wl,--exclude-libs,ALL)
+        if(S2A_ANDROID_NATIVE_MODE STREQUAL "game")
+            # 托管阻塞等待登记安全等待（thread_android.inc __wrap_SystemNative_LowLevelMonitor_*）：
+            # 客体线程在宿主回调里卡在 WaitHandle.WaitOne 上时，停世界不必等它。
+            target_link_options(s2arm_android PRIVATE
+                -Wl,--wrap=SystemNative_LowLevelMonitor_Wait
+                -Wl,--wrap=SystemNative_LowLevelMonitor_TimedWait)
+        endif()
         # NativeAOT 的模块注册段用 __start_/__stop___modules 这种封装符号。较新的 lld（NDK r29）
         # 默认按 start-stop-gc 语义把这类符号连同段一起丢掉，链接就报 undefined symbol __stop___modules；
         # 老版本 lld 没这个开关，所以先探测再用，不假设工具链版本。
