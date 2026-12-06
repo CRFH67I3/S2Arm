@@ -10,6 +10,7 @@
 #   ⑧ 等待上限「-」= 不设上限：持有者 2 秒后正常退出，等待者等到并拿到（返回 0）
 #   ⑨ 持锁者持锁时起一个后台子进程（sleep 30），随后持锁者退出 / 显式放锁：子进程还活着，等待者 1 秒内拿到（锁的描述符只在持锁小进程里，
 #      调用方 shell 和它起的子进程都不持有）。负对照：在 shell 里 exec 9> 开描述符再 flock，后台子进程继承 9 号，父 shell 退出后等待者 1 秒拿不到
+#   ⑩ Windows（uname 为 MINGW / MSYS / CYGWIN，PLOCK_OS 注入）：plock_take 返回 2、报「本平台没有内核文件锁」；本机照常取到
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 source "$H/tools/plock.sh"
@@ -124,4 +125,10 @@ ec=$(cat "$T/e.child" 2> /dev/null); r9n=$(bash -c "source '$H/tools/plock.sh'; 
 ck "⑨ 负对照：shell 自己持描述符加 flock，后台子进程继承后父 shell 退出，等待者 1 秒拿不到（真 返回 ${r9n}）" '[ "$r9n" = 1 ]'
 kill "$ec" 2> /dev/null
 echo "【负对照结束】"
+for os_ in MINGW64_NT-10.0-26100 MSYS_NT-10.0 CYGWIN_NT-10.0; do
+  o10=$(PLOCK_OS=$os_ bash -c "source '$H/tools/plock.sh'; plock_take '$T/w.flock' 0; echo rc=\$?" 2>&1)
+  ck "⑩ Windows（${os_}）：取锁返回 2、报「没有内核文件锁」（真 $(echo "$o10" | tail -1)）" '[[ "$o10" == *"rc=2"* ]] && [[ "$o10" == *"没有内核文件锁"* ]]'
+done
+o10m=$(bash -c "source '$H/tools/plock.sh'; plock_take '$T/w2.flock' 0; echo rc=\$?; plock_release \$PLOCK_PID" 2>&1)
+ck "⑩ 本机（$(uname -s)）照常取到（真 $(echo "$o10m" | grep -o 'rc=[0-9]*')）" '[[ "$o10m" == *"rc=0"* ]] && [[ "$o10m" != *"没有内核文件锁"* ]]'
 [ $bad = 0 ] && echo "plock 单测全过" || { echo "plock 单测有不通"; exit 1; }
