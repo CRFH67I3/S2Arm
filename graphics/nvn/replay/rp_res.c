@@ -2350,7 +2350,7 @@ static uint32_t g_vf_seen[VF_N];       // 本轮取用记号：等于 g_pin_toke
 static uint32_t g_pin_token;
 // 窗口内取用数超过环容量时的溢出视图（生产上界：8 颜色 + 深度 + 影子 ≤ 12；这里只是防御）。
 // 不进环、由窗口结束时统一放：后端在 pass_begin 里已 cmd_ref，窗口之后不再需要核心持有。
-static struct { nvn_gpu_view view; } g_pin_tmp[4096];
+static struct { nvn_gpu_view view; pthread_t tid; } g_pin_tmp[4096];   // tid：建这个临时视图的线程（诊断：被别的线程的窗口收尾放掉时报红）
 static int g_npin_tmp;
 // 进出取视图窗口不拿锁（开关 nvk_pin_lockfree，缺省 0，每 256 次重读、局内可切）：深度原子加减；深度降到 0 且待放链里确实挂着东西时才拿锁去放。
 //   提前放不会发生：放视图的一方（treg_drop_view / vf_drop，持 g_rmu）先推作废代号、再读深度，取视图的一方先加深度、再立记号核代号，
@@ -2358,9 +2358,43 @@ static int g_npin_tmp;
 //   出窗口的一方减到 0 之后再读 g_pin_pend，赶上就放，没赶上（挂的一方读深度早于这次减）就留到下一个窗口结束放（rp_view_pin_pending 可核）。
 static int g_pin_lf = -1; static unsigned g_pin_lfk;
 static int pin_lf_on(void) { if (g_pin_lf < 0 || !(++g_pin_lfk & 255)) g_pin_lf = nvn_plat_flag("nvk_pin_lockfree", 0) != 0; return g_pin_lf; }
-static void pin_drain_locked(void) {   // 持 g_rmu、深度为 0：把待放链放空
-    for (int i = 0; i < g_npin_tmp; i++) if (g_pin_tmp[i].view) nvn_gpu_view_release(g_pin_tmp[i].view);
-    g_npin_tmp = 0;
+// 诊断（12-06 停帧：钉住临时视图在 pass_begin 登记引用之前被窗口收尾放掉）：每个线程记自己开着几层窗口。
+//   线程没开窗口却收窗口 = 多收了一次（会把别人开着的窗口提前收到 0、放掉人家还要用的视图）；临时视图被别的线程的收尾放掉 = 跨线程收尾。
+//   两种都报红（首 8 次与 2 的幂次），带收尾方调用点（相对 rp_view_pin_end 的偏移，按导出符号换算）与全局深度。
+static __thread int t_pin, t_ntmp;   // 本线程开着几层窗口、本线程建的临时视图还挂着几个
+void rp_view_pin_end(void);
+static void pin_red(const char *what, unsigned long k, const void *ra, const char *more) {
+    if (k > 8 && (k & (k - 1))) return;
+    char b[320]; snprintf(b, sizeof b, "【红】钉住窗口：%s（第 %lu 次；收尾方 rp_view_pin_end%+lld；全局深度 %u%s）", what, k,
+                          (long long)((intptr_t)ra - (intptr_t)(void *)&rp_view_pin_end), (unsigned)PIN_DEPTH(), more ? more : "");
+    nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", b);
+}
+static void pin_note_end(const void *ra) {   // 收窗口入口（改深度之前）
+    if (t_pin > 0) { t_pin--; return; }
+    static unsigned long n; pin_red("本线程没开窗口却收窗口（多收一次）", __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED), ra, NULL);
+}
+// 钉住临时视图归建它的线程：那个线程自己的窗口收到 0 层时放（t_pin），不看全局深度。全局深度是所有线程共用的一个数，
+//   任何一条路径多收一次、或别的线程先收尾，都会在本线程窗口还开着、pass_begin 还没登记引用时把它放掉。
+//   放出路径只放本线程的项，别的线程的项原样留在表里（压紧）。持 g_rmu。
+static void pin_drain_own_tmp_locked(void) {
+    const pthread_t me = pthread_self(); int w = 0, rel = 0;
+    for (int i = 0; i < g_npin_tmp; i++) {
+        if (g_pin_tmp[i].view && pthread_equal(g_pin_tmp[i].tid, me)) { nvn_gpu_view_release(g_pin_tmp[i].view); rel++; }
+        else if (g_pin_tmp[i].view) g_pin_tmp[w++] = g_pin_tmp[i];
+    }
+    g_npin_tmp = w; t_ntmp = 0;
+    if (rel) __atomic_sub_fetch(&g_pin_pend, rel, __ATOMIC_SEQ_CST);
+}
+static void pin_own_tmp_end(void) {   // 收窗口出口（不持 g_rmu）：本线程窗口收到 0 层且挂着自己的临时视图就放
+    if (t_pin || !t_ntmp) return;
+    pthread_mutex_lock(&g_rmu); pin_drain_own_tmp_locked(); pthread_mutex_unlock(&g_rmu);
+}
+static void pin_drain_locked(const void *ra) {   // 持 g_rmu、深度为 0：把待放链放空（别的线程的临时视图留给它自己收尾时放）
+    pin_drain_own_tmp_locked();
+    if (g_npin_tmp) {   // 全局深度到 0 时别的线程还挂着临时视图：它的窗口还开着，说明有人多收了一次（诊断）
+        static unsigned long n; char m[64]; snprintf(m, sizeof m, "；别的线程还挂着 %d 个", g_npin_tmp);
+        pin_red("全局深度到 0 时别的线程还挂着临时视图（留给它自己收尾时放）", __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED), ra, m);
+    }
     while (g_pinned_registered_views) {
         struct registered_view *pin = g_pinned_registered_views;
         g_pinned_registered_views = pin->next;
@@ -2370,20 +2404,22 @@ static void pin_drain_locked(void) {   // 持 g_rmu、深度为 0：把待放链
         struct pinned_samp *pin = g_pinned_samps; g_pinned_samps = pin->next;
         nvn_gpu_samp_release(pin->samp); free(pin);
     }
-    __atomic_store_n(&g_pin_pend, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_pin_pend, g_npin_tmp, __ATOMIC_SEQ_CST);
 }
 static void view_pin_begin_locked(void) {   // 持 g_rmu（rp_sample_pin_begin：进窗口与取核对戳在同一次持锁里）
+    t_pin++;
     if (__atomic_fetch_add(&g_pin_depth, 1, __ATOMIC_SEQ_CST) == 0) __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);
 }
-static void view_pin_end_locked(void) {   // 持 g_rmu
+static void view_pin_end_locked(const void *ra) {   // 持 g_rmu
     uint32_t d = PIN_DEPTH();
     if (d > 0 && __atomic_sub_fetch(&g_pin_depth, 1, __ATOMIC_SEQ_CST) == 0) {
         __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);
-        pin_drain_locked();
+        pin_drain_locked(ra);
     }
 }
 void rp_view_pin_begin(void) {
     if (pin_lf_on()) {
+        t_pin++;
         if (__atomic_fetch_add(&g_pin_depth, 1, __ATOMIC_SEQ_CST) == 0) __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);
         // 之后取视图时核作废代号的读（备忘命中的 acquire / 沿用的 rev_*）要看得到「放视图的一方在读到深度为 0 之前推过的代号」：
         //   原来进窗口持锁、靠锁保证；不拿锁时靠这道栅栏（C11：顺序一致的修改先于栅栏，栅栏之后的读一定看得到它）
@@ -2394,21 +2430,26 @@ void rp_view_pin_begin(void) {
 }
 static void census_maybe(void);
 void rp_view_pin_end(void) {
+    const void *ra = __builtin_return_address(0);
     census_maybe();
+    pin_note_end(ra);
     if (pin_lf_on()) {
         uint32_t d = PIN_DEPTH();
-        do { if (!d) return; } while (!__atomic_compare_exchange_n(&g_pin_depth, &d, d - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
-        if (d != 1) return;
+        do { if (!d) goto own; } while (!__atomic_compare_exchange_n(&g_pin_depth, &d, d - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+        if (d != 1) goto own;
         __atomic_fetch_add(&g_pin_token, 1, __ATOMIC_SEQ_CST);
-        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) return;
+        if (!__atomic_load_n(&g_pin_pend, __ATOMIC_SEQ_CST)) goto own;
         pthread_mutex_lock(&g_rmu);
-        if (!PIN_DEPTH()) pin_drain_locked();   // 别的窗口又开了：留给它结束时放
+        if (!PIN_DEPTH()) pin_drain_locked(ra);   // 别的窗口又开了：留给它结束时放
         pthread_mutex_unlock(&g_rmu);
+    own:
+        pin_own_tmp_end();
         return;
     }
     pthread_mutex_lock(&g_rmu);
-    view_pin_end_locked();
+    view_pin_end_locked(ra);
     pthread_mutex_unlock(&g_rmu);
+    pin_own_tmp_end();
 }
 
 // 核对和 pin 在同一把锁下：登记覆写、销毁或换存储要么已经反映在代际里，
@@ -2428,6 +2469,8 @@ void rp_sample_pin_begin(struct rp_sample_stamp *stamp) {
     pthread_mutex_unlock(&g_rmu);
 }
 int rp_sample_pin_end(const struct rp_sample_stamp *stamp, struct rp_sample_slot *const *slots, size_t count) {
+    const void *ra = __builtin_return_address(0);
+    pin_note_end(ra);
     pthread_mutex_lock(&g_rmu);
     const struct rp_sample_stamp now = sample_stamp_locked();
     const int valid = PIN_DEPTH() && !now.blocked && !memcmp(stamp, &now, sizeof now);
@@ -2447,8 +2490,9 @@ int rp_sample_pin_end(const struct rp_sample_stamp *stamp, struct rp_sample_slot
         slot->cpu = x->cpu && !x->gpu_written;   // 同 tex_resolve_locked 记备忘的 g_res_cpu 口径
         slot->serial = r->t.serial;
     }
-    view_pin_end_locked();
+    view_pin_end_locked(ra);
     pthread_mutex_unlock(&g_rmu);
+    pin_own_tmp_end();
     return valid;
 }
 int rp_view_pin_pending(void) { pthread_mutex_lock(&g_rmu); int n = g_npin_tmp; for (struct registered_view *p = g_pinned_registered_views; p; p = p->next) n++; for (struct pinned_samp *p = g_pinned_samps; p; p = p->next) n++; pthread_mutex_unlock(&g_rmu); return n; }   // 读数 / 用例：待放链里还挂着几项
@@ -2536,7 +2580,7 @@ static nvn_gpu_view view_for(const tex_t *t, const view_t *v, nvn_gpu_cmd c, int
             //   否则下一个窗口命中拿回的是已放掉的视图（真机帧回放：句柄表对账逐槽一侧指到别的贴图 / 没有存储，每遍 74 次）
             g_res_volatile = 1;   // 负对照锚点：view-memo-tmp（nvn_replay.mk 撤掉这一行后 --view-memo-tmp 必须红）
             nvn_gpu_view tv = NULL;
-            if (nvn_gpu_ok(view_make(VTAG_PIN_TMP, x->g, v, &tv, &err)) && g_npin_tmp < (int)(sizeof g_pin_tmp / sizeof g_pin_tmp[0])) { g_pin_tmp[g_npin_tmp++].view = tv; __atomic_add_fetch(&g_pin_pend, 1, __ATOMIC_SEQ_CST); out = tv; }
+            if (nvn_gpu_ok(view_make(VTAG_PIN_TMP, x->g, v, &tv, &err)) && g_npin_tmp < (int)(sizeof g_pin_tmp / sizeof g_pin_tmp[0])) { g_pin_tmp[g_npin_tmp].tid = pthread_self(); g_pin_tmp[g_npin_tmp++].view = tv; t_ntmp++; __atomic_add_fetch(&g_pin_pend, 1, __ATOMIC_SEQ_CST); out = tv; }
             else { if (tv) nvn_gpu_view_release(tv); if (nvn_unimpl("gpu", "view_pin_overflow", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", err.why); }
         } else {
         vf_drop(slot);
