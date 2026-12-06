@@ -69,7 +69,7 @@ echo ">> dotnet: $DOTNET / ref: $REF"
 #   'obj/Release/net10.0/ref/Ryujinx.Common.dll' could not be found）；工程图很小，串行换确定性。
 rm -rf "$OUT/publish" "$OUT/dsx" && mkdir -p "$OUT/publish"
 env "${DN_ENV[@]}" "$DOTNET" publish "$SRC/graphics/tools/direct/vklib/S2A.DshVkLib.csproj" \
-    -c Release -r linux-arm64 --no-self-contained -m:1 -o "$OUT/publish" -nologo -v q \
+    -c Release -r linux-arm64 --no-self-contained -m:1 -o "$OUT/publish" -nologo -v q "-p:PathMap=$SRC=/_/" \
     || { echo "dsh_vklib publish 失败" >&2; exit 1; }
 for f in dsh_vklib dsh_vklib.dll dsh_vklib.runtimeconfig.json dsh_vklib.deps.json; do
     [[ -e $OUT/publish/$f ]] || { echo "publish 缺 $f" >&2; exit 1; }

@@ -43,7 +43,7 @@ bash "$SRC/services/systemdata/make_tzdata.sh" --bundle-to "$OUT/Tzdata.new"
 
 echo ">> romfs（services/romfs_index，framework-dependent linux-arm64 publish）"
 env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$DOTNET" publish "$SRC/services/romfs_index/romfs_index.csproj" \
-    -c Release -r linux-arm64 --no-self-contained -p:PublishAot=false -m:1 -nologo -v q -o "$OUT/romfs.new" \
+    -c Release -r linux-arm64 --no-self-contained -p:PublishAot=false -m:1 -nologo -v q -o "$OUT/romfs.new" "-p:PathMap=$SRC=/_/" \
     || { echo "【红】romfs_index publish 失败" >&2; exit 1; }
 rm -f "$OUT"/romfs.new/*.pdb
 for f in romfs_index romfs_index.dll romfs_index.runtimeconfig.json; do

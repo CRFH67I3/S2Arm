@@ -611,13 +611,13 @@ PY
 VK_DIR=$work/tool/s2a/Binaries/Prepare/dsh_vklib
 cp -R "$PREBUILT_VKLIB" "$VK_DIR"
 chmod 755 "$VK_DIR/dsh_vklib" "$VK_DIR/libdsx.so"
-VK_DIGEST=$(python3 -I "$work/tool/s2a/graphics/tools/direct/vklib/dsh_vklib.py" --src-digest) \
+VK_DIGEST=$(python3 -I -B "$work/tool/s2a/graphics/tools/direct/vklib/dsh_vklib.py" --src-digest) \
     || { echo "暂存树算不出 dsh_vklib 源摘要" >&2; exit 1; }
 [[ $VK_DIGEST == $(cat "$VK_DIR/.src_digest") ]] \
     || { echo "dsh_vklib 内置件与载荷源树不符（树 $VK_DIGEST vs 预编 $(cat "$VK_DIR/.src_digest")）：重跑 android/builder/prebuilt_vklib.sh" >&2; exit 1; }
 VKFPV=$(cat "$VK_DIR/.vkfpv")
 [[ $VKFPV =~ ^[0-9a-f]{16}$ ]] || { echo "dsh_vklib .vkfpv 不是 16 hex: '$VKFPV'" >&2; exit 1; }
-S2A_PREBUILT_TOOLS=$work/tool/s2a/Binaries/Prepare python3 -I - "$work/tool/s2a" "$VKFPV" <<'PY'
+S2A_PREBUILT_TOOLS=$work/tool/s2a/Binaries/Prepare python3 -I -B - "$work/tool/s2a" "$VKFPV" <<'PY'
 import importlib.util, sys
 root, want = sys.argv[1], sys.argv[2]
 spec = importlib.util.spec_from_file_location("s2a_dsh_vklib", root + "/graphics/tools/direct/vklib/dsh_vklib.py")

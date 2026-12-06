@@ -209,7 +209,7 @@ DOTNET=${S2A_DOTNET:-$(command -v dotnet || true)}
 [[ -n ${DOTNET:-} && -x ${DOTNET:-/nonexistent} ]] || { echo "找不到 dotnet（S2A_DOTNET 可指定；publish 要 .NET 10 SDK）" >&2; exit 1; }
 env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
     "$DOTNET" publish "$SRC/pack/nx_unpack/nx_unpack.csproj" \
-    -c Release -r linux-arm64 --no-self-contained -m:1 -o "$OUT/nx_unpack" -nologo -v q
+    -c Release -r linux-arm64 --no-self-contained -m:1 -o "$OUT/nx_unpack" -nologo -v q "-p:PathMap=$SRC=/_/"
 
 echo ">> 自检（架构 / 动态依赖 / 完整性）"
 fail=0
