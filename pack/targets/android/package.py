@@ -216,6 +216,11 @@ BUILD_ENV_ALLOWED = frozenset({
     'S2A_PREBUILT_TOOLS', 'CC', 'CMAKE_GENERATOR',
     # 出包进度文件（tools/progress.py）：make_pack 拷资源的字节计数要写进同一份（启动器整单进度读它）
     'S2A_PROGRESS',
+    # 设备端出包（安卓 App 内的 glibc 环境，没有 chroot）：rootfs 里的 python 没有 LD_LIBRARY_PATH 起不来，shasum 要 PERL5LIB，
+    #   出包用的工具路径、内存读数、精简根管理（pack/roots.sh 的 S2A_ROOTS_LEAN）、直连着色器翻译库（DSX_LIB：stage_direct / direct_lib 用现成的，不在设备上编 graphics/dsx）
+    'LD_LIBRARY_PATH', 'PERL5LIB', 'PYTHONPATH', 'S2A_PY', 'S2A_PYTHON',
+    'S2A_NX_UNPACK', 'S2A_ANDROID_ENGINE', 'S2A_MEM_TOTAL_GB', 'S2A_MEM_AVAIL_MB',
+    'S2A_ANDROID_DEBUG_BUILD', 'S2A_ROOTS_LEAN', 'DSX_LIB',
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
     'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
