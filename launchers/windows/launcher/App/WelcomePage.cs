@@ -283,7 +283,8 @@ public sealed partial class EnvironmentWindow
         catch (UnauthorizedAccessException error)   // 写不进去：不甩英文原文，说清是哪个文件夹、怎么办（原文进诊断）
         { librarySummary = "library.failed"; libraryDiagnostics += "\n" + error.Message; importError = libraryFailure = LibraryFailed(folder, NoWrite(error, folder)); }
         catch (Exception error)   // 玩家输入驱动的连接 / 创建：任何异常都报出来、不逃出去（玩家反馈：点「连接或创建游戏库」闪退）
-        { librarySummary = "library.failed"; libraryDiagnostics += "\n" + error.Message; importError = libraryFailure = LibraryFailed(folder, error.Message); }
+        { librarySummary = "library.failed"; libraryDiagnostics += "\n" + error.Message;
+          importError = libraryFailure = error is BundleIncompleteException ? ErrorText(error) : LibraryFailed(folder, error.Message); }   // 没解压完整不是游戏库的事（#2591）
         finally { EndJob(front); Render(); }
     }
 
