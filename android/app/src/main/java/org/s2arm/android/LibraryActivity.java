@@ -158,6 +158,7 @@ public final class LibraryActivity extends Activity {
         appSection.addView(importButton);
         // 在手机上出包（Beta）：原件 + prod.keys 放进「放这里出包」，出好的两件套进「放这里导入」由上面的导入接手（PackActivity / PackService）
         Button packButton = new Button(this); packButton.setText(R.string.odpack_entry);
+        packButton.setAllCaps(false);   // 按钮缺省全大写会把「Beta」显示成「BETA」（库页卡片上那颗同样关了）
         packButton.setOnClickListener(v -> openPack());
         appSection.addView(packButton);
         TextView packNote = new TextView(this); packNote.setText(R.string.odpack_beta_note);
