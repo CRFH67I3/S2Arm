@@ -57,6 +57,11 @@ void rp_pass_force_feedback(void) {
 }
 void rp_pass_barrier(uint32_t bits){pending|=bits;}
 uint32_t rp_pass_take_barrier(void){uint32_t b=pending;pending=0;return b;}
+// 首遇推演（rp_pass.c rp_pass_peek_*，rp_draw.c rp_peek.inc 调）：本用例不链 rp_pass.c，推演不出任何目标，首遇管线照真绘制现建
+void rp_pass_peek_init(struct rp_pass_peek *k){memset(k,0,sizeof *k);}
+int rp_pass_peek_set_rt(struct rp_pass_peek *k,const p_set_rt *r){(void)k;(void)r;return 0;}
+void rp_pass_peek_end(struct rp_pass_peek *k,int ds_cleared){(void)k;(void)ds_cleared;}
+int rp_pass_peek_draw(struct rp_pass_peek *k,uint32_t color_write_mask,int uses_ds,const void *rec,uint32_t chmask,uint8_t *colors,int *ds_att){(void)k;(void)color_write_mask;(void)uses_ds;(void)rec;(void)chmask;*colors=0;*ds_att=0;return 0;}
 int rp_pass_sb_hit(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; return 0; } void rp_pass_sb_note(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; } int rp_pass_has_draws(void) { return 0; } void rp_pass_order_split(nvn_gpu_cmd c) { (void)c; }   // 前光栅写同址的通道账：本用例不测，不相交、不拆
 uint64_t nvn_ga2ca(uint64_t a){return a;}
 int nvn_dpool_base(const void *p,int t){(void)p;(void)t;return 0;}
