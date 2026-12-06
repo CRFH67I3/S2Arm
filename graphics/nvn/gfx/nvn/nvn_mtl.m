@@ -6690,6 +6690,7 @@ static void gpu_land(const tex_t *t) { gpu_land_x(t, 0); }   // 上传前落回�
 //   A texture is landed again at most once per 30 frames (a render target the GPU rewrites every frame would otherwise be read back every frame); its first completed write
 //   lands at once. DM_NVN_LAND_EAGER=0 turns this off (A/B only); DM_NVN_GPU_LAND=0 turns off both.
 static nvn_hmap g_eager_at = {.klen = sizeof(alias_key)};   // key → 1 + the frame it was last landed eagerly (under g_smu)
+static nvn_hmap g_eager_wf = {.klen = sizeof(alias_key)};   // key → last g_alias_wrote fence landed eagerly (under g_smu)
 static uint64_t g_eager_frames, g_eager_tex, g_eager_b0;
 static int g_eager_off = -1;   // DM_NVN_LAND_EAGER=0 (read once); a test may set it around a negative control
 enum { EAGER_EVERY = 30, EAGER_PRUNE = 600 };
@@ -6701,12 +6702,15 @@ static void gpu_land_eager(void) {
     alias_key *ks = NULL; uint32_t n = 0, cap = 0;
     pthread_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
-        void *v = g_alias_wrote.vals[i]; if (!v || (uint64_t)(uintptr_t)v > done) continue;   // never written / last write not completed yet
+        void *v = g_alias_wrote.vals[i]; uint64_t wf = (uint64_t)(uintptr_t)v;
+        if (!wf || wf > done) continue;   // never written / last write not completed yet
         const alias_key *k = (const alias_key *)(g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen);
+        uint64_t lwf = (uint64_t)(uintptr_t)nvn_hm_get(&g_eager_wf, k);
+        if (lwf >= wf) continue;   // no new completed GPU write since last eager land: do not re-check or burn cooldown
         uint64_t at = (uint64_t)(uintptr_t)nvn_hm_get(&g_eager_at, k);
         if (at && f + 1 - at < EAGER_EVERY) continue;
         if (n == cap) { uint32_t nc = cap ? 2 * cap : 64; alias_key *q = realloc(ks, nc * sizeof *q); if (!q) break; ks = q; cap = nc; }
-        ks[n++] = *k; nvn_hm_put(&g_eager_at, k, (void *)(uintptr_t)(f + 1));
+        ks[n++] = *k; nvn_hm_put(&g_eager_at, k, (void *)(uintptr_t)(f + 1)); nvn_hm_put(&g_eager_wf, k, (void *)(uintptr_t)wf);
     }
     if (!(g_eager_frames % EAGER_PRUNE)) {   // keys whose texture is gone (no longer in g_alias_wrote)
         alias_key *dk = NULL; uint32_t dn = 0, dc = 0;
@@ -6714,7 +6718,7 @@ static void gpu_land_eager(void) {
             if (nvn_hm_get(&g_alias_wrote, k)) continue;
             if (dn == dc) { uint32_t nc = dc ? 2 * dc : 64; alias_key *q = realloc(dk, nc * sizeof *q); if (!q) break; dk = q; dc = nc; }
             dk[dn++] = *k; }
-        for (uint32_t i = 0; i < dn; i++) nvn_hm_del(&g_eager_at, &dk[i]);
+        for (uint32_t i = 0; i < dn; i++) { nvn_hm_del(&g_eager_at, &dk[i]); nvn_hm_del(&g_eager_wf, &dk[i]); }
         free(dk);
     }
     pthread_mutex_unlock(&g_smu);
@@ -7572,6 +7576,20 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
         if (g_snap_newtex_log > 0) { g_snap_newtex_log--; MLOG("即时存档诊断：新建预排布贴图 ser=%llu %ux%u 级 %u 格式 %#x 池 %p+%#llx 稀疏 %d 从显卡贴图带过来的格 %d", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.levels, t->d.format, (void *)t->pool, (unsigned long long)t->off, pk->sparse, gn); }
         if (g_snap_ghost_pend.n) snap_ghost_apply(t->serial, pk);
         if (gn) carry_gpu(t, pk->tex, gfrom, gr, gn, gb);   // after tex_put: pkg_gpu_wrote notes the pages on this NvPkg
+        if (gfrom && !pk->sparse) {   // promoted from a shared GPU texture to NvPkg: remove stale gfrom from g_alias so later GPU writes register pk->tex and gpu_land reads the new content
+            alias_key ak; alias_key_of(&ak, t);
+            pthread_mutex_lock(&g_smu);
+            if (hm_get_id(&g_alias, &ak) == gfrom) {
+                void *ao = alias_del_locked(&ak);
+                if (ao) {
+                    id o = CFBridgingRelease(ao);
+                    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o);
+                    else defer_obj_release(o);
+                }
+                g_ser_gen++;
+            }
+            pthread_mutex_unlock(&g_smu);
+        }
         free(gr);
         return pk->view ? pk->view : pk->tex;
     }
