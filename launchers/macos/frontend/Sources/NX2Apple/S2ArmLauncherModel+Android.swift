@@ -93,9 +93,20 @@ extension S2ArmLauncherModel {
         return game.androidUpdate.isEmpty ? .upToDate : .update(game.androidUpdate)
     }
 
-    /// 游戏页「出安卓包」（0.7.3）：安卓出包开着、这款还没出过安卓包 → 和 iPhone 那排按钮并排出一颗（点了同「更新这款」走 exportAndroid）；
-    ///   出过以后这颗不出，换成上面 androidUpdateButton 的三态
+    /// 游戏页「出安卓包」（0.7.3）：安卓出包开着、这款还没出过安卓包 → 安卓那一格出「出安卓包」（点了同「更新这款」走 exportAndroid）；
+    ///   出过以后同一格换成上面 androidUpdateButton 的三态（androidEntry）
     func androidFirstPack(_ game: GameSummary) -> Bool { androidEnabled && !game.androidReady }
+
+    /// 游戏页安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」占同一个固定位置（iPhone 那排下面单独一行），出过包以后只换文字和状态、不跳行
+    enum AndroidEntry: Equatable { case hidden, firstPack, update([String]), upToDate }
+    func androidEntry(_ game: GameSummary) -> AndroidEntry {
+        if androidFirstPack(game) { return .firstPack }
+        switch androidUpdateButton(game) {
+        case .hidden: return .hidden
+        case .upToDate: return .upToDate
+        case .update(let codes): return .update(codes)
+        }
+    }
 
     /// android.update 的原因码 → 共享文案键（六种语言）；不认识的码不写句子（按钮照样主色：作业层说要重出就是要重出）
     static func androidUpdateReasonKey(_ code: String) -> String? {

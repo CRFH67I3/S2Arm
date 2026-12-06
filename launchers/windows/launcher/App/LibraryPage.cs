@@ -231,16 +231,16 @@ public sealed partial class EnvironmentWindow
     {
         var heroActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 6, 0, 0) };
         heroActions.Children.Add(LiveSlot(() => UpdateButton(hero)));   // 更新中只换这一格（进度事件）
-        if (AndroidFirstPackButton(hero) is { } firstPack) heroActions.Children.Add(firstPack);   // 0.7.3：没出过安卓包的款，「出安卓包」和 iPhone「更新这款」并排
         var upgrading = SGradeUpgrading(hero);   // 这款在升 S 级优化：按钮上直接写进度、不可点（11-18 维护者）
         // 原判据 !PhoneBlockedFor && !upgrading && 位置在：出包 / 手机作业在跑也能去（导出那一单自己排队）；灰时悬停说原因（0.7.3）
         var exportBlock = ExportChoice.BlockReasonKey(hero.LocationState, upgrading, BlockingJob(hero, j => j.Kind is not (JobKind.Pack or JobKind.Phone or JobKind.Update)), PhoneQueued(hero.Id));
         var exportEnabled = exportBlock is null;
         var exportText = upgrading ? SGradeUpgradingTitle(hero) : T("library.hero.export");
-        // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮（安卓建议更新同样，0.7.2）
-        var export = UpdateStateOf(hero) == ExportChoice.Update.Suggested || ExportChoice.AndroidUpdateState(androidEnabled, hero.AndroidReady, hero.AndroidUpdate) == ExportChoice.Update.Suggested
-            ? Action("library.hero.export", () => OpenExportOrBuild(hero), exportEnabled)
-            : Primary(exportText, () => OpenExportOrBuild(hero), exportEnabled);
+        // 一次只一颗主色：建议更新时更新是主色、导出退成次按钮（安卓建议更新同样，0.7.2）。
+        //   退成次按钮只换颜色、不换尺寸（0.7.3）：原先换成 Action 会矮 9 像素，安卓建议更新一出现，这一排和下面安卓那一格就跟着上移
+        var export = Primary(exportText, () => OpenExportOrBuild(hero), exportEnabled);
+        if (UpdateStateOf(hero) == ExportChoice.Update.Suggested || ExportChoice.AndroidUpdateState(androidEnabled, hero.AndroidReady, hero.AndroidUpdate) == ExportChoice.Update.Suggested)
+        { export.Background = Brush.Parse("#29292D"); export.Foreground = Ink; }
         if (upgrading) export.Content = exportText;
         BlockHint(export, exportBlock);
         export.VerticalAlignment = VerticalAlignment.Center;
@@ -301,7 +301,7 @@ public sealed partial class EnvironmentWindow
             overlay.Children.Add(HeroActions(hero));   // 有横图时按钮也叠在底部渐变上（v0.4.5 修：说明写着「常驻」，之前只画了大图）
             if (UpdateRepackNote(hero) is { } heroRepack) overlay.Children.Add(heroRepack);   // #1961：按钮下一行「要整款重新出包」
             if (UpdateOutcomeLines(hero) is { } heroDone) overlay.Children.Add(heroDone);
-            if (AndroidUpdateBlock(hero) is { } heroAndroid) overlay.Children.Add(heroAndroid);   // 0.7.2：安卓这一份的「更新这款」+ 原因，单独一行（同 Mac）
+            if (AndroidUpdateBlock(hero) is { } heroAndroid) overlay.Children.Add(heroAndroid);   // 安卓那一格（「出安卓包」/「更新这款」/「无需更新」同一位置）+ 原因，单独一行（同 Mac）
             art.Children.Add(overlay);
             body.Children.Add(new Border { CornerRadius = new CornerRadius(16), ClipToBounds = true, Child = art });
         }
@@ -319,7 +319,7 @@ public sealed partial class EnvironmentWindow
             title.Children.Add(HeroActions(hero));
             if (UpdateRepackNote(hero) is { } heroRepack) title.Children.Add(heroRepack);   // #1961：按钮下一行「要整款重新出包」
             if (UpdateOutcomeLines(hero) is { } heroDone) title.Children.Add(heroDone);
-            if (AndroidUpdateBlock(hero) is { } heroAndroid) title.Children.Add(heroAndroid);   // 0.7.2：安卓这一份的「更新这款」+ 原因，单独一行（同 Mac）
+            if (AndroidUpdateBlock(hero) is { } heroAndroid) title.Children.Add(heroAndroid);   // 安卓那一格（「出安卓包」/「更新这款」/「无需更新」同一位置）+ 原因，单独一行（同 Mac）
             Grid.SetColumn(title, 1); banner.Children.Add(title); body.Children.Add(Card(banner, 20));
         }
 
@@ -503,8 +503,11 @@ public sealed partial class EnvironmentWindow
         Add(T("mods.page.menu"), "mods", () => OpenMods(game), true, busy);   // 资源替换 mod：看 / 导入 / 删除（ModsPage.cs，同 Mac 启动设置里的「资源 Mod」）   // 金手指：看 / 导入（CheatsPage.cs，同 Mac 启动设置里的金手指）
         menu.Items.Add(new Separator());
         Add(T("library.menu.revealWindows"), "reveal", () => RevealGame(game), (game.Location?.Path ?? "").Length > 0 && game.LocationState != "offline");
-        Add(T("library.menu.move"), "move", () => BeginPicker(() => MoveGameAsync(game)), game.LocationState != "none", where);
-        Add(T("library.menu.clearCache"), "clearCache", () => BeginGameJob("clean", game, new() { ["kind"] = "cache" }), !PackHoldsAll, where);
+        // 移动：原判据 idle && Reachable && 状态不是 none；清缓存：原判据 idle && Reachable && !PackHoldsAll（出包在跑时对所有款都挡）
+        Add(T("library.menu.move"), "move", () => BeginPicker(() => MoveGameAsync(game)), true,
+            ExportChoice.BlockReasonKey(game.LocationState, job: job, noFolder: game.LocationState == "none"));
+        Add(T("library.menu.clearCache"), "clearCache", () => BeginGameJob("clean", game, new() { ["kind"] = "cache" }), true,
+            ExportChoice.BlockReasonKey(game.LocationState, job: job, packingOther: PackHoldsAll));
         menu.Items.Add(new Separator());
         Add(T("install.remove_game"), "remove", () => { libraryFolder = libraryFolderBox.Text ?? ""; selectedGame = game.Id; Navigate("install"); _ = ConfirmRemoveAsync(game); },
             !libraryBusy && !PhoneQueued(game.Id));

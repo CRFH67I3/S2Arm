@@ -575,6 +575,8 @@
   "entry.blocked.import": "ゲームを読み込み中です。完了すると使えます",
   "entry.blocked.space": "空き容量を確保しています。完了すると使えます",
   "entry.blocked.busy": "別の作業を処理中です。完了すると使えます",
+  "entry.blocked.noFolder": "このゲームにはまだ専用のフォルダがないため、移動するものがありません",
+  "entry.blocked.packingOther": "別のゲームのパッケージを作成中で、共有キャッシュを使っています。完了すると使えます",
   "update.hint.failed": "更新が完了しませんでした：{0}",
   "exportsheet.open": "書き出し…",
   "exportsheet.title": "{0} を書き出す",

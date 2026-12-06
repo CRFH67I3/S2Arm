@@ -1519,6 +1519,8 @@
       {"id": "entry.blocked.import", "zh-Hans": "正在导入游戏，完成后可用", "en": "Games are being imported; available once it finishes"},
       {"id": "entry.blocked.space", "zh-Hans": "正在释放空间，完成后可用", "en": "Space is being freed up; available once it finishes"},
       {"id": "entry.blocked.busy", "zh-Hans": "正在处理别的任务，完成后可用", "en": "Another task is in progress; available once it finishes"},
+      {"id": "entry.blocked.noFolder", "zh-Hans": "这款还没有自己的游戏文件夹，没有东西可移动", "en": "This game doesn't have its own folder yet, so there's nothing to move"},
+      {"id": "entry.blocked.packingOther", "zh-Hans": "正在出别的游戏的包（出包要用共用的缓存），出完后可用", "en": "Another game is being built and is using the shared cache; available once it finishes"},
       {"id": "update.hint.failed", "zh-Hans": "更新没完成：{0}", "en": "The update didn't finish: {0}"},
       {"id": "exportsheet.open", "zh-Hans": "导出…", "en": "Export…"},
       {"id": "exportsheet.title", "zh-Hans": "导出 {0}", "en": "Export {0}"},

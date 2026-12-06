@@ -46,6 +46,11 @@ internal static class ExportChoiceCases
         check(ExportChoice.BlockReasonKey("ok", phoneQueued: true) == "entry.blocked.phone", "block reason: phone job queued for this game");
         check(ExportChoice.BlockReasonKey("ok", androidChecking: true) == "entry.blocked.androidCheck", "block reason: reading Android phones");
         check(ExportChoice.BlockReasonKey("offline", job: "update") == "entry.blocked.offline", "block reason: storage comes first");
+        // 右键「移动」没有游戏文件夹、「清除缓存」在出别的款（0.7.3 第二支）
+        check(ExportChoice.BlockReasonKey("none", noFolder: true) == "entry.blocked.noFolder", "block reason: move with no game folder yet");
+        check(ExportChoice.BlockReasonKey("ok", packingOther: true) == "entry.blocked.packingOther", "block reason: clear cache while another game is built");
+        check(ExportChoice.BlockReasonKey("ok", job: "pack", packingOther: true) == "entry.blocked.packing", "block reason: clear cache while this very game is built");
+        check(ExportChoice.BlockReasonKey("offline", noFolder: true) == "entry.blocked.offline", "block reason: storage before folder");
 
         // 缺省签名：设置里的签名方式；external → 自签；选了证书但没导入 → Apple ID
         check(ExportChoice.DefaultSign("appleId", true) == "appleId", "sign default: Apple ID");

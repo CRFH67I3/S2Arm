@@ -575,6 +575,8 @@
   "entry.blocked.import": "Import de jeux en cours ; disponible une fois terminé",
   "entry.blocked.space": "Libération d’espace en cours ; disponible une fois terminé",
   "entry.blocked.busy": "Une autre tâche est en cours ; disponible une fois terminée",
+  "entry.blocked.noFolder": "Ce jeu n’a pas encore son propre dossier ; il n’y a rien à déplacer",
+  "entry.blocked.packingOther": "Le paquet d’un autre jeu est en cours de création et utilise le cache partagé ; disponible une fois terminé",
   "update.hint.failed": "La mise à jour n'a pas abouti : {0}",
   "exportsheet.open": "Exporter…",
   "exportsheet.title": "Exporter {0}",
