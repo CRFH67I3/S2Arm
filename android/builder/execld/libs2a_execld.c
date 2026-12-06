@@ -9,8 +9,10 @@
  *   execve(path, argv, envp) → execve(S2A_LDSO, [S2A_LDSO, "--argv0", argv[0], path, argv[1..]], envp')
  * when path is a dynamically linked ELF whose PT_INTERP is a glibc loader (ld-linux*), or a
  * "#!" script whose interpreter is one (the interpreter becomes the program, as the kernel
- * would do). Anything else — Android's own /system binaries (bionic, linker64), static ELF —
- * goes to the kernel unchanged. envp' = envp with S2A_SELF_EXE=<path>, so the child's
+ * would do). A bionic program (PT_INTERP /system/bin/linker*, e.g. /system/bin/sh, or a "#!" script run by one)
+ * is exec'd as is but without LD_PRELOAD / LD_LIBRARY_PATH: those name this glibc shim and the rootfs's glibc
+ * libraries, which Android's linker would try to load into the bionic process. Anything else (static ELF, other
+ * loaders) goes to the kernel unchanged. envp' = envp with S2A_SELF_EXE=<path>, so the child's
  * readlink / realpath of /proc/self/exe (which names the loader) answer the program instead:
  * the dotnet muxer locates hostfxr from its own path this way.
  *
@@ -44,7 +46,14 @@
 #define MAX_ENVS 4096
 #define SELF_KEY "S2A_SELF_EXE="
 
+#ifdef S2A_EXECLD_TEST   /* android/tests/execld_shim_test.c includes this file and records the final exec / spawn */
+long s2a_test_execve(const char *p, char *const a[], char *const e[]);
+int s2a_test_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
+                   char *const argv[], char *const envp[]);
+static long raw_execve(const char *p, char *const a[], char *const e[]) { return s2a_test_execve(p, a, e); }
+#else
 static long raw_execve(const char *p, char *const a[], char *const e[]) { return syscall(SYS_execve, p, a, e); }
+#endif
 
 static const char *env_get(char *const envp[], const char *key) {   /* key includes '=' */
     size_t n = strlen(key);
@@ -101,21 +110,38 @@ static int child_env(char *const envp[], char **ne, char *self, int boot, char *
     return m;
 }
 
-/* glibc loader as PT_INTERP?  1 = yes, 0 = no (bionic / static / not ELF), -1 = unreadable */
-static int elf_glibc(int fd) {
+/* What PT_INTERP names: a glibc loader (ld-linux*), Android's linker (/system/bin/linker*), or neither
+ * (static / not ELF / unreadable). */
+enum { KIND_OTHER = 0, KIND_GLIBC = 1, KIND_BIONIC = 2 };
+static int elf_kind(int fd) {
     Elf64_Ehdr h;
-    if (pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h) return 0;
-    if (memcmp(h.e_ident, ELFMAG, SELFMAG) || h.e_ident[EI_CLASS] != ELFCLASS64 || h.e_phentsize != sizeof(Elf64_Phdr)) return 0;
+    if (pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h) return KIND_OTHER;
+    if (memcmp(h.e_ident, ELFMAG, SELFMAG) || h.e_ident[EI_CLASS] != ELFCLASS64 || h.e_phentsize != sizeof(Elf64_Phdr)) return KIND_OTHER;
     for (unsigned i = 0; i < h.e_phnum && i < 64; i++) {
         Elf64_Phdr ph;
-        if (pread(fd, &ph, sizeof ph, (off_t)(h.e_phoff + (Elf64_Off)i * sizeof ph)) != (ssize_t)sizeof ph) return 0;
+        if (pread(fd, &ph, sizeof ph, (off_t)(h.e_phoff + (Elf64_Off)i * sizeof ph)) != (ssize_t)sizeof ph) return KIND_OTHER;
         if (ph.p_type != PT_INTERP) continue;
         char in[256] = {0};
         size_t len = ph.p_filesz < sizeof in - 1 ? ph.p_filesz : sizeof in - 1;
-        if (pread(fd, in, len, (off_t)ph.p_offset) <= 0) return 0;
-        return strstr(in, "/ld-linux") != NULL;
+        if (pread(fd, in, len, (off_t)ph.p_offset) <= 0) return KIND_OTHER;
+        if (strstr(in, "/ld-linux")) return KIND_GLIBC;
+        if (!strncmp(in, "/system/bin/linker", 18)) return KIND_BIONIC;
+        return KIND_OTHER;
     }
-    return 0;
+    return KIND_OTHER;
+}
+
+/* envp for a bionic target: without LD_PRELOAD / LD_LIBRARY_PATH (they name glibc objects). Returns the count,
+ * -1 with errno set. Stack only: may run between vfork() and exec. */
+static int bionic_env(char *const envp[], char **ne) {
+    int m = 0;
+    for (char *const *e = envp; e && *e; e++) {
+        if (!strncmp(*e, "LD_PRELOAD=", 11) || !strncmp(*e, "LD_LIBRARY_PATH=", 16)) continue;
+        if (m >= MAX_ENVS - 1) { errno = E2BIG; return -1; }
+        ne[m++] = *e;
+    }
+    ne[m] = NULL;
+    return m;
 }
 
 /* Rewrite and exec; returns only on failure (errno set) or when the target is not ours (returns 1). */
@@ -125,7 +151,7 @@ static int try_rewrite(const char *path, char *const argv[], char *const envp[],
     if (fd < 0) return 1;                                   /* let the kernel report it */
     char head[256];
     ssize_t n = pread(fd, head, sizeof head - 1, 0);
-    int glibc = n > 0 ? elf_glibc(fd) : 0;
+    int kind = n > 0 ? elf_kind(fd) : KIND_OTHER;
     syscall(SYS_close, fd);
     if (n <= 0) return 1;
     head[n] = 0;
@@ -150,7 +176,13 @@ static int try_rewrite(const char *path, char *const argv[], char *const envp[],
         na[k] = NULL;
         return try_rewrite(interp, na, envp, depth + 1);    /* interpreter is ELF (or another script) */
     }
-    if (!glibc) return 1;
+    if (kind == KIND_BIONIC) {                              /* bionic: as is, minus the glibc preload */
+        char *be[MAX_ENVS];
+        if (bionic_env(envp, be) < 0) return -1;
+        raw_execve(path, argv, be);
+        return -1;
+    }
+    if (kind != KIND_GLIBC) return 1;
 
     char *ne[MAX_ENVS];
     char self[PATH_MAX + sizeof SELF_KEY];
@@ -228,15 +260,52 @@ int execle(const char *path, const char *arg, ...) {
     return execve(path, a, e);
 }
 
-/* posix_spawn(p): glibc spawns through the internal __execve, so a glibc-guest target is spawned as the loader. */
+/* The real posix_spawn (glibc runs the file actions and attributes). */
+static int next_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
+                      char *const argv[], char *const envp[]) {
+#ifdef S2A_EXECLD_TEST
+    return s2a_test_spawn(pid, path, fa, at, argv, envp);
+#else
+    static int (*real)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
+    if (!real) real = dlsym(RTLD_NEXT, "posix_spawn");
+    return real(pid, path, fa, at, argv, envp);
+#endif
+}
+
+/* "#!" line of path: interp / arg point into line (arg NULL when absent). 0 = ok, -1 = not a script / unreadable. */
+static int read_shebang(const char *path, char *line, size_t sz, char **interp, char **arg) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, line, sz - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 2 || line[0] != '#' || line[1] != '!') return -1;
+    line[n] = 0;
+    char *s = line + 2, *eol = strchr(s, '\n');
+    if (!eol) return -1;
+    *eol = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    *interp = s;
+    while (*s && *s != ' ' && *s != '\t') s++;
+    *arg = NULL;
+    if (*s) { *s++ = 0; while (*s == ' ' || *s == '\t') s++; if (*s) *arg = s; }
+    return 0;
+}
+
+static int path_kind(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return KIND_OTHER;
+    int k = elf_kind(fd);
+    close(fd);
+    return k;
+}
+
+/* posix_spawn(p): glibc spawns through the internal __execve, so a glibc-guest target is spawned as the loader;
+ * a bionic target (or a script whose interpreter is bionic) is spawned as is without the glibc preload. */
 static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                       char *const argv[], char *const envp[], int use_path) {
-    static int (*real_spawn)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
     static int (*real_spawnp)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
     if (!env_get(envp, "S2A_LDSO=")) {
         if (use_path) { if (!real_spawnp) real_spawnp = dlsym(RTLD_NEXT, "posix_spawnp"); return real_spawnp(pid, path, fa, at, argv, envp); }
-        if (!real_spawn) real_spawn = dlsym(RTLD_NEXT, "posix_spawn");
-        return real_spawn(pid, path, fa, at, argv, envp);
+        return next_spawn(pid, path, fa, at, argv, envp);
     }
     /* glibc still runs the file actions and attributes; it spawns the loader (which is executable from
      * the native library directory) with the rewritten argv instead of the guest file. */
@@ -260,32 +329,25 @@ static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actio
         if (!target) return ENOENT;
     }
     int fd = open(target, O_RDONLY | O_CLOEXEC);
-    int glibc = fd >= 0 ? elf_glibc(fd) : 0;
+    int kind = fd >= 0 ? elf_kind(fd) : KIND_OTHER;
     char head[2] = {0};
     if (fd >= 0) { if (pread(fd, head, 2, 0) != 2) head[0] = 0; close(fd); }
-    if (!real_spawn) real_spawn = dlsym(RTLD_NEXT, "posix_spawn");
-    if (!glibc && !(head[0] == '#' && head[1] == '!')) return real_spawn(pid, target, fa, at, argv, envp);
+    int script = head[0] == '#' && head[1] == '!';
+    char line[256], *interp = NULL, *arg = NULL;
+    if (script && read_shebang(target, line, sizeof line, &interp, &arg) < 0) return ENOEXEC;
+    if (kind == KIND_BIONIC || (script && path_kind(interp) == KIND_BIONIC)) {
+        char *be[MAX_ENVS];
+        if (bionic_env(envp, be) < 0) return errno;
+        return next_spawn(pid, target, fa, at, argv, be);
+    }
+    if (kind != KIND_GLIBC && !script) return next_spawn(pid, target, fa, at, argv, envp);
     int argc = 0;
     while (argv && argv[argc] && argc < MAX_ARGS - 8) argc++;
     char bootbuf[2 * PATH_MAX];
     int k = loader_cmd(envp, na, bootbuf, sizeof bootbuf);
     int boot = k > 1;   /* k grows below as arguments are appended */
     const char *self_target = target;
-    char line[256];
-    if (!glibc) {   /* "#!" script */
-        int sfd = open(target, O_RDONLY | O_CLOEXEC);
-        ssize_t n = sfd >= 0 ? read(sfd, line, sizeof line - 1) : -1;
-        if (sfd >= 0) close(sfd);
-        if (n <= 2) return ENOEXEC;
-        line[n] = 0;
-        char *s = line + 2, *eol = strchr(s, '\n');
-        if (!eol) return ENOEXEC;
-        *eol = 0;
-        while (*s == ' ' || *s == '\t') s++;
-        char *interp = s;
-        while (*s && *s != ' ' && *s != '\t') s++;
-        char *arg = NULL;
-        if (*s) { *s++ = 0; while (*s == ' ' || *s == '\t') s++; if (*s) arg = s; }
+    if (kind != KIND_GLIBC) {   /* "#!" script */
         na[k++] = "--argv0"; na[k++] = interp; na[k++] = interp; self_target = interp;
         if (arg) na[k++] = arg;
         na[k++] = (char *)target;
@@ -299,7 +361,7 @@ static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actio
     snprintf(self, sizeof self, "%s%s", SELF_KEY, self_target);
     char pre[2 * PATH_MAX], lib[2 * PATH_MAX];
     if (child_env(envp, ne, self, boot, pre, lib) < 0) return errno;
-    return real_spawn(pid, na[0], fa, at, na, ne);
+    return next_spawn(pid, na[0], fa, at, na, ne);
 }
 
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,

@@ -201,6 +201,12 @@ s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
     "$android_dir/tests/pack/GlibcProcessTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackEnvTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.GlibcProcessTest
+# 出包 execve 垫片的改写判定（include 垫片源码，最终 exec / spawn 换成记录桩）：bionic 目标剥掉 glibc 预载原样 exec，
+#   glibc 目标照旧走跳板，静态 ELF / 没设 S2A_LDSO 不动。垫片只在 glibc 上编得过：只在 Linux 跑，macOS 由 Linux 门禁执行
+if [ "$(uname -s)" = Linux ]; then
+    s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror "$android_dir/tests/execld_shim_test.c" -o "$out/execld-shim-test" -ldl
+    s2a_gate_step "$out/execld-shim-test"
+fi
 # #1456 capprobe 进程模型（宿主，无设备）：父进程另一线程持锁跑探测，posix_spawn
 # 经系统 linker 起的助手仍在限时内出合同行；同场景下 fork 出的子进程拿不到锁
 # 必卡死（负对照，对应门检反馈）。fake linker 断言 exec 目标=linker、argv[1]
