@@ -206,8 +206,7 @@ static int try_rewrite(const char *path, char *const argv[], char *const envp[],
 int execve(const char *path, char *const argv[], char *const envp[]) {
     int r = try_rewrite(path, argv, envp, 0);
     if (r < 0) return -1;
-    long rc = raw_execve(path, argv, envp);
-    if (rc < 0) { errno = (int)-rc; }   /* syscall() already sets errno; keep it */
+    raw_execve(path, argv, envp);   /* syscall() returns -1 with errno set (ENOENT keeps execvpe's PATH walk going) */
     return -1;
 }
 

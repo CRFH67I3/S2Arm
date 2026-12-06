@@ -11,10 +11,13 @@
  *   ④ 解释器是 bionic 的脚本：exec 解释器，环境剥掉预载；⑤ 负对照 解释器是 glibc 的脚本：走跳板
  *   ⑥ 负对照 S2A_LDSO 没设（桌面）：bionic 目标也不动环境
  *   ⑦ posix_spawn / posix_spawnp（按 PATH 找）：bionic 程序与 bionic 脚本原样 spawn、剥预载；glibc 程序走跳板
+ *   ⑧ execvp 按 PATH 找：第一个目录没有、第二个目录有 → 走到第二个目录 exec 成功（桩按内核语义：文件不在返回 -1 / ENOENT，
+ *      在就记录并 longjmp 回来当作 exec 成功不返回）；垫片若把 errno 改坏，PATH 走查停在第一个目录，这条红
  */
 #define S2A_EXECLD_TEST 1
 #include "../builder/execld/libs2a_execld.c"
 
+#include <setjmp.h>
 #include <stdint.h>
 #include <sys/stat.h>
 
@@ -31,7 +34,15 @@ static void record(const char *p, char *const a[], char *const e[]) {
     for (rec_envc = 0; e && e[rec_envc] && rec_envc < 64; rec_envc++) snprintf(rec_env[rec_envc], sizeof rec_env[0], "%s", e[rec_envc]);
 }
 
+static int kernel_mode;        /* ⑧：桩按内核语义答 */
+static jmp_buf exec_ok;
+
 long s2a_test_execve(const char *p, char *const a[], char *const e[]) {
+    if (kernel_mode) {
+        if (access(p, F_OK)) { errno = ENOENT; return -1; }   /* 同 syscall()：返回 -1、errno = ENOENT */
+        record(p, a, e);
+        longjmp(exec_ok, 1);                                  /* exec 成功不返回 */
+    }
     record(p, a, e);
     errno = ENOEXEC;
     return -1;
@@ -193,6 +204,34 @@ int main(void) {
            boot_env_gsh);
     posix_spawnp(&pid, "bionic.elf", NULL, NULL, a1, env);
     expect("⑦ posix_spawnp 按 PATH 找到 bionic 程序", bionic, (const char *[]){"sh", "-c", "id", NULL}, stripped);
+
+    /* ⑧ PATH = <dir>/miss:<dir>/hit，程序只在 hit 里（静态 ELF：垫片不改写，直接交内核） */
+    char miss[PATH_MAX], hit[PATH_MAX], prog[PATH_MAX], path2[2 * PATH_MAX + 8];
+    snprintf(miss, sizeof miss, "%s/miss", dir);
+    snprintf(hit, sizeof hit, "%s/hit", dir);
+    snprintf(prog, sizeof prog, "%s/hit/tool8", dir);
+    mkdir(miss, 0755);
+    mkdir(hit, 0755);
+    write_elf(prog, NULL);
+    snprintf(path2, sizeof path2, "PATH=%s:%s", miss, hit);
+    char *env8[] = {"S2A_LDSO=/r/ld.so", path2, NULL};
+    char *a8[] = {"tool8", "y", NULL};
+    char **saved = environ;
+    environ = env8;
+    kernel_mode = 1;
+    if (!setjmp(exec_ok)) {
+        execvp("tool8", a8);
+        environ = saved;
+        kernel_mode = 0;
+        printf("   execvp 返回了：errno=%d（%s）\n", errno, strerror(errno));
+        check(0, "⑧ execvp 第一个目录没有、第二个目录有：exec 成功");
+    } else {
+        environ = saved;
+        kernel_mode = 0;
+        check(1, "⑧ execvp 第一个目录没有、第二个目录有：exec 成功");
+        expect("⑧ execvp 走到第二个目录", prog, (const char *[]){"tool8", "y", NULL}, (const char *[]){"S2A_LDSO=/r/ld.so", path2, NULL});
+    }
+    unlink(prog); rmdir(hit); rmdir(miss);
 
     unlink(bionic); unlink(glibc); unlink(stat_elf); unlink(bsh); unlink(gsh); rmdir(dir);
     printf("%s execld_shim_test: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);
