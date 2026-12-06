@@ -337,9 +337,9 @@ def clip(text, limit):
     return text[:h] + ' … ' + text[-(limit - h - 3):]
 
 
-def nx_unpack_id():   # 源码身份（现编目录名与预编件 .src_digest 共用）
+def nx_unpack_id():   # 源码身份（现编目录名与预编件 .src_digest 共用）：pack/nx_unpack 的源码 + 仓根共用编译属性 Directory.Build.props（编法在那里，改了要换件）
     import hashlib
-    src = b''.join(Path(f).read_bytes() for f in sorted(glob.glob(os.path.join(glob.escape(str(R / 'pack/nx_unpack')), '*.cs')) + glob.glob(os.path.join(glob.escape(str(R / 'pack/nx_unpack')), '*.csproj'))))
+    src = b''.join(Path(f).read_bytes() for f in sorted(glob.glob(os.path.join(glob.escape(str(R / 'pack/nx_unpack')), '*.cs')) + glob.glob(os.path.join(glob.escape(str(R / 'pack/nx_unpack')), '*.csproj'))) + [str(R / 'Directory.Build.props')])
     return hashlib.sha256(src).hexdigest()[:12]
 
 
@@ -449,6 +449,7 @@ def gamedec_id():   # 源码身份：gamedec 与它引用的 Ryujinx 工程按�
         if not base.is_dir(): raise Fail(f'游戏解码器源码不全：缺 {d}', 75)
         for p in sorted(q for q in base.rglob('*') if q.is_file() and not {'bin', 'obj'} & set(q.relative_to(base).parts)):
             h.update(p.relative_to(R).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
+    h.update(b'Directory.Build.props\0' + (R / 'Directory.Build.props').read_bytes() + b'\0')   # 仓根共用编译属性（编法在那里，改了要换件；同 nx_unpack_id）
     return h.hexdigest()[:12]
 
 

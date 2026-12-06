@@ -94,6 +94,7 @@ Makefile	工具与测试	顶层构建	工具与文档
 ruff.toml	工具与测试	格式	工具与文档
 nuget.config	工具与测试	格式	工具与文档
 Directory.Build.rsp	工具与测试	构建开关	工具与文档
+Directory.Build.props	工具与测试	构建开关（全仓 .NET 工程共用 MSBuild 属性）	工具与文档
 AGENTS.md	文档与约定	总说明	工具与文档
 README.md	文档与约定	总说明	工具与文档
 README.zh-CN.md	文档与约定	总说明	工具与文档

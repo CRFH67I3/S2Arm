@@ -30,8 +30,8 @@ def exe(p, body='#!/bin/sh\nexit 0\n'):
     p = Path(p); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(body); p.chmod(0o755); return p
 
 
-def nx_unpack_ident():   # 规则另算：pack/nx_unpack 下 *.cs、*.csproj 按路径排序拼接，sha256 前 12 位
-    fs = sorted(glob.glob(str(R / 'pack/nx_unpack/*.cs')) + glob.glob(str(R / 'pack/nx_unpack/*.csproj')))
+def nx_unpack_ident():   # 规则另算：pack/nx_unpack 下 *.cs、*.csproj 按路径排序拼接，再接仓根 Directory.Build.props，sha256 前 12 位
+    fs = sorted(glob.glob(str(R / 'pack/nx_unpack/*.cs')) + glob.glob(str(R / 'pack/nx_unpack/*.csproj'))) + [str(R / 'Directory.Build.props')]
     return hashlib.sha256(b''.join(Path(f).read_bytes() for f in fs)).hexdigest()[:12]
 
 
