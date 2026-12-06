@@ -3,7 +3,7 @@
 #   其余小节（H.264 两帧红、参数集在初始化里、逐帧对拍 FFmpeg 参考）原样核安卓路径。
 # libavc 源码包按 android/codecs/build.sh 的固定内容 SHA 取本机缓存 ${S2A_BUILD_CACHE:-~/.cache/s2arm-build}/codecs/sources/<sha>.tar.gz（门禁不联网），
 #   先按 avc_source.py 核内容 SHA；宿主静态库按 SHA 缓存在 $(BUILD)/avc-host-<sha>。没有源码包直接红（rc≠0）：跳过会让安卓 H.264 路径绿着失效。
-#   门禁机 m4 不设 S2A_BUILD_CACHE、HOME=/Users/jhz，默认路径 ~/.cache/s2arm-build/codecs/sources/ 下已有这个包（与私有工具 shared_paths.tsv 的共享缓存同一根）
+#   门禁机不设 S2A_BUILD_CACHE，默认路径 ~/.cache/s2arm-build/codecs/sources/ 下已有这个包（与共享构建缓存同一根）
 NATIVE_TEST_OWN += nvn2_codec_avc
 ifeq ($(S2A_UNAME),Darwin)
 .PHONY: native-test-nvn2_codec_avc
