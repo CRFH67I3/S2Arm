@@ -73,6 +73,28 @@ class CheatsTests(unittest.TestCase):
         self.assertNotIn("\ufeff", merged)
         self.assertEqual(cheats.parse(merged)[1], [("A", False, 1, False), ("Master", True, 2, False)])   # 去 BOM 前 Master 那行认不成条目头、三行全算进 [A]
 
+    def test_unified_checks_each_source_before_merging(self):
+        import patches
+
+        def row(text, path):
+            return BID, text, cheats.PLAYER_REPO, "", "", path
+
+        matching = row(f"[Breeze TID: {GID[:13]}800 BID: {BID}]\n[Matching]\n04000000 00000010 00000001\n", "matching")
+        no_header = row("\ufeff{Master}\r\n04000000 00000020 00000002\r\n", "legacy")
+        wrong_title = row(f"[Breeze TID: 010013C00E930000 BID: {BID}]\n[Wrong title]\n04000000 00000030 00000003\n", "wrong-title")
+        wrong_build = row(f"[Breeze TID: {GID} BID: 1111111111111111]\n[Wrong build]\n04000000 00000040 00000004\n", "wrong-build")
+        output = self.d / f"{BID}.player.txt"
+        for rows in ([wrong_title, matching, no_header, wrong_build],
+                     [wrong_build, matching, no_header, wrong_title],
+                     [matching, no_header, wrong_title, wrong_build]):
+            with self.subTest(order=[r[-1] for r in rows]):
+                output.unlink(missing_ok=True)
+                with mock.patch.object(patches, "cheat_rows", return_value=rows):
+                    self.assertEqual(cheats.fetch(self.c, self.game), [cheats.PLAYER_REPO])
+                merged = output.read_text(encoding="utf-8")
+                self.assertEqual(cheats.parse(merged), (BID, [("Matching", False, 1, False), ("Master", True, 1, False)]))
+                self.assertNotIn("\ufeff", merged)
+
     def test_unknown_build_fetches_all_versions_list_hides_others(self):
         self.bid = ""                                                                  # 还没解过包：各版本都取
         seen = []
