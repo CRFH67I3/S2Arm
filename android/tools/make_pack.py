@@ -475,7 +475,7 @@ def recaps(root, table, out_dir):
     if widen(content) != before:
         sys.exit(f'【红】能力清单按社区补丁表重判后满屏值 {before} → {widen(content)}：宽屏点已按旧值改写，不出包')
     out = os.path.join(out_dir, 's2a_caps.tsv')
-    with open(out, 'w', encoding='utf-8') as f:
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:   # 进包：Windows 上也写 LF，同 caps_policy 出的那份
         f.write(content)
     print('能力清单：按进包的社区补丁表重判 ' + ' / '.join(l for l in content.splitlines() if l.startswith(('widen\t', 'fps60\t'))))
     return out

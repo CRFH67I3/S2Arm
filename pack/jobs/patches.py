@@ -339,7 +339,7 @@ def index_dirs(c, game, exefs, target="mac"):
         lines = ["\t".join(head)]
         for it, local in got:
             src = it.get("source") or {}
-            vals = ["", gid, os.path.relpath(local, d), it["kind"], src.get("repo", ""), it.get("license", ""), "yes", it["sha256"]] + ([it.get(col, "")] if col else []) \
+            vals = ["", gid, Path(os.path.relpath(local, d)).as_posix(), it["kind"], src.get("repo", ""), it.get("license", ""), "yes", it["sha256"]] + ([it.get(col, "")] if col else []) \
                 + [src.get("repo", "") + "/" + src.get("path", "") + ("/" + src["member"] if src.get("member") else "")]
             lines.append("\t".join(str(v).replace("\t", " ") for v in vals))
         (d / "INDEX.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
