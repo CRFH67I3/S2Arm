@@ -355,6 +355,7 @@ static void pages_invalidate_locked(struct shadow *s, uint64_t off, uint64_t len
     }
 }
 #include "rp_buf_alias.inc"
+int rp_buf_has_aliases(void) { return __atomic_load_n(&aliases_live, __ATOMIC_ACQUIRE) != 0; }
 
 // 回放在 CPU 上改了游戏内存 [addr, addr + n)（rp_write_note 调）：落在不受写跟踪的池里就作废镜像里的对应页。
 // 受跟踪的池靠写跟踪发现这些写，不需要；没有任何不受跟踪的池时（原子读）一步都不走。

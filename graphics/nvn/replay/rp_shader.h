@@ -95,8 +95,20 @@ struct rp_shader_req {
 // 窄化后的结果（同 iOS bind_stages：VS/FS 不能被关，GS/TCS/TES 程序没有就解绑）；着色器来源只消费这份结果。
 uint32_t rp_shader_graphics_stages(void);
 int rp_shader_stage_key(unsigned st, uint8_t key[8]);   // 1 = 该阶段已绑定且有键；0 = 没绑定 / 键缺失
-// 取当前回放状态（rp_S）下这笔绘制的程序。0 = 得到；-1 = 取不到（已记账）。线程：[提交]。
+struct rp_state;
+uint32_t rp_shader_graphics_stages_of(const struct rp_state *S);               // 同上两条，取给定的那份状态（推演用自己那份）
+int rp_shader_stage_key_of(const struct rp_state *S, unsigned st, uint8_t key[8]);
+// 取当前回放状态（rp_S）下这笔绘制的程序。0 = 得到；1 = 还没好，跳过这笔；-1 = 取不到（已记账）。线程：[提交]。
 int rp_shader_resolve(const struct rp_shader_req *q, const struct rp_prog **out);
+// 推演（rp_draw.c 首遇管线预读）：状态 S（调用方自己那份，不是 rp_S）下这笔绘制会取到的程序，只认已经在手的：
+//   快表命中、已发布、事实复用别名、已采用的非窗口种子。不现编、不读盘、不取离线库、不认领在途、不记预热清单 / 采用 / 读数、不打日志，
+//   也不读写回放状态的摘要备忘（那些备忘按代号对回放状态，换一份状态会配错）。0 = 得到；1 = 不在手（推演跳过这笔）；-1 = 取不到。线程：[提交]
+int rp_shader_peek(const struct rp_state *S, const struct rp_shader_req *q, const struct rp_prog **out);
+// 推演遇到「程序不在手」（rp_shader_peek 返回 1）：提交线程捕获快照，交后台线程按回放同一先后取结果字节（离线库 → 跨局缓存 → 出包预编库，
+//   不现编），建好按身份发布，再在那条后台线程上调 done(ctx, 程序)（取不到 / 换代给 NULL）。done 期间程序有借用，回调返回后不许再用它。
+//   0 = 已交后台（done 一定会被调且只调一次）；非 0 = 没交（已发布 / 在途 / 算不出身份 / 队列满），done 不会被调。线程：[提交]
+int rp_shader_peek_fetch(const struct rp_state *S, const struct rp_shader_req *q, void (*done)(void *ctx, const struct rp_prog *p), void *ctx);
+void rp_shader_peek_fetch_stats(uint64_t *got, uint64_t *miss, uint64_t *full);   // 读数：后台取到 / 取不到 / 队列满没交的次数（累计）
 // 取当前回放状态下计算阶段（NVN 阶段 5）绑着的程序。返回值同上。
 int rp_shader_resolve_compute(const struct rp_prog **out);
 uint64_t rp_shader_compiled_programs(void);   // 前台解析取得的设备现编程序；每份程序一笔

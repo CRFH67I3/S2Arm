@@ -27,6 +27,7 @@ nvn_gpu_buf rp_buf_for_null_storage(void);
 int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off);
 uint64_t rp_buf_epoch(void);       // 同一段地址解析出的结果可能变了就加一（rp_buf.c）
 int rp_buf_reuse_ok(void);
+int rp_buf_has_aliases(void);      // 当前是否存在活跃的虚拟池连续物理别名（rp_buf.c）
 int rp_buf_resolve_multi(int n, const uint64_t *addr, const uint64_t *len, nvn_gpu_buf *buf, uint64_t *off, unsigned char *ok);   // 一次抢锁解析多段
 // 回放窗口 = 一次提交的回放（nvn_be_sub_begin → nvn_be_sub_commit，开窗口的线程是回放线程）。窗口开着时别的线程销毁池（MapVirtual 改 run、MemoryPoolFinalize），
 // 镜像缓冲不当场放（回放线程手里可能已有 rp_buf_resolve 取到、后端还没 cmd_ref 的句柄），推迟到窗口收尾；窗口外或同线程销毁照旧当场放。
@@ -150,6 +151,8 @@ void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *
 //   rp_draw 只在 rec == rp_draw_stream 时才从这里往后前瞻（别的调用方传进来的 rec 不一定在命令流里）。
 // rp_gpu_wr_gen：主段里录了写镜像的 GPU 传输就加一（rp_xfer_cmd 落主段、rp_buf 的按 GPU 顺序改写）；前移拷贝读的间接记录可能被它改过，批量表随之作废。
 extern const void *rp_draw_stream;
+// 首遇推演（rp_draw.c rp_peek.inc）往后看命令流的起点（rp_exec.c）：命令循环此刻的这一条、各层 OP_CALL 的返回点（返回值 = 层数）、本次提交剩下的命令列表
+int rp_exec_cursor(const uint8_t **at, const uint8_t *const **conts, const uint64_t **rest, int *nrest);
 extern uint64_t rp_gpu_wr_gen;
 void rp_multi_draw(nvn_gpu_cmd c, const p_multi_draw *m, const void *rec);   // OP_MULTI_DRAW：整段间接计数多绘一次交后端
 void rp_draw_stats(uint64_t *draws, uint64_t *skips);
@@ -225,6 +228,8 @@ unsigned rp_tm_stride(void);   // 当前抽样间隔（帧）；1 = 每帧都计
 void rp_tm_frame_end(void);    // 一帧结束（上屏）：刚结束的是采样帧就记一帧，再定下一帧
 void rp_tm_reset(void);        // 会话重开：重读开关（rp_draw_reset 里调）
 void rp_exec_dump_ops(char *b, size_t n);   // 逐命令类型耗时前几名（开关 nvk_exec_tm；窗口末尾取一次即清零）
+void rp_lrw_note(uint64_t addr, uint64_t len);   // 回写读时等（开关 nvk_lwb_readwait，缺省关）：线性回写已编进这次提交时调（提交线程，rp_res.c）
+void rp_lrw_present(void);   // 回写读时等：上屏之后调，每 600 帧一行读数（开关关时直接返回）
 void rp_sync_lag_present(void);   // 上屏之后调：给「每帧只放行一次同步等待」补一次额度（开关 nvk_sync_lag=3）
 void rp_bind_tm_take(uint64_t *tot, uint64_t *backend, uint64_t *n);   // 绑定重建：总时间 / 其中交后端 / 次数（纳秒，取即清零）
 void rp_bind_tm_take2(uint64_t *drv, uint64_t *buf, uint64_t *rest);
@@ -241,6 +246,7 @@ int rp_fence_done(uint64_t f);       // 栅栏值 f 及之前交出去的活显�
 extern int rp_split_draws;       // 中途交段：每段的笔数（见 rp_exec.c）
 extern int rp_split_pass_draws, rp_split_pass_max;   // 超长通道中途先交：每段笔数、每次提交最多切几次（见 rp_exec.c pass_split）
 uint64_t rp_seg_serial(void);   // 第几个后端段：段里的暂存内容（arena 切片）只在同一段里能复用
+uint64_t rp_present_draw_count(void);   // 进程累计绘制笔数（帧级账同源）：[上屏] 交给后端回写暂存自动选择（nvn_gpu_land_auto_present）
 void rp_exec_totals(uint64_t *exec_ns, uint64_t *subs);   // 进程累计：最外层回放用时 / 提交次数（与帧级账同源，只读）
 void rp_pool_stats_frame(void);   // [上屏] 帧边界：读一次开关；开着时每 1024 帧打一行 S2A_POOLSTATS
 void rp_pool_stats_end(void);     // 会话收尾：开着就再打一行（why=end）并关掉
@@ -312,6 +318,15 @@ void rp_pass_ds_next(nvn_gpu_cmd c, int uses_ds);   // 下一次开通道的那�
 int rp_pass_ds_attached(void);   // 当前通道挂着逻辑目标里的深度模板（nvk_ds_none 摘掉时为 0）：取管线的深度 / 模板格式跟着它
 void rp_pass_fs_next(int cand, uint32_t color_write_mask);   // 诊断 nvk_diag_fs_dontcare：下一次开通道的那一笔像全屏一笔
 int rp_pass_slot_attached(int i);   // 当前目标的颜色槽 i 真的挂了附件（有图，且不是重复挂的同一张）：管线描述按它给格式
+// 首遇推演（rp_draw.c rp_peek.inc）的通道推演态：目标与开着的通道都是推出来的，不碰回放的通道（rp_pass.c 末尾）。
+struct rp_pass_peek { p_set_rt rt_buf; const p_set_rt *rt; int open; uint8_t colors, ds_none, pk_ds, shape_ok; uint32_t shape_c[8], shape_d, shape_s, shape_smp; };
+void rp_pass_peek_init(struct rp_pass_peek *k);                           // 从回放此刻的目标与通道起
+int rp_pass_peek_set_rt(struct rp_pass_peek *k, const p_set_rt *r);       // OP_SET_RT（同一组目标续接开着的通道）；1 = 槽数 / 格式变了（回放立 rp_pso_dirty）
+void rp_pass_peek_end(struct rp_pass_peek *k, int ds_cleared);            // 一定收通道的命令；ds_cleared：整屏清过深度模板（挂起到下一次开通道，那时深度照挂）
+// 这一笔（rec = 它的记录，往后规划超集挂法；chmask = 此刻的状态写掩码）开通道挂哪些颜色槽、挂不挂深度。
+//   返回位：RP_PEEK_OPENED = 这一笔开了新通道；RP_PEEK_SHAPE = 新通道的管线形状（附件格式 / 采样数）和上一个通道不同（回放此时重取管线）
+enum { RP_PEEK_OPENED = 1, RP_PEEK_SHAPE = 2 };
+int rp_pass_peek_draw(struct rp_pass_peek *k, uint32_t color_write_mask, int uses_ds, const void *rec, uint32_t chmask, uint8_t *colors, int *ds_att);
 // 超集通道：rp_pass_superset_extra 给出「这笔写掩码之外、可以一起挂上」的颜色槽；
 // 调用方判过这笔不读那些槽的图后 rp_pass_superset_allow(1)，紧接着的 rp_pass_prepare_draw 就挂全部槽、不因写掩码变化收通道。
 uint8_t rp_pass_superset_extra(uint32_t color_write_mask, const void *rec);   // rec：本笔记录头（是命令流当前这条才往后规划）

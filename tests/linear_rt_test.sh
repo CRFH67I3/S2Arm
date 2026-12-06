@@ -50,7 +50,7 @@ _res = open(RES, encoding='utf-8').read(); _i = _res.find(LRT_IF1); _j = _res.fi
 if _i < 0 or _j < 0 or _res.count(LRT_IF1) != 1: die('负对照锚点变了：首用不按 CPU 内容（cpu_content 线性目标判断）')
 LRT_CPU = _res[_i:_j + len(LRT_IF2)]   # 从开头那次判断到原 S2Arm 那次判断（含两者之间的 WriteTexels / 稀疏 / 随包三句）
 MUT = [# ① 回写
-       ('GPU 写不登记回写', RES, '    if (g_nlinear_wb || linear_wb_on()) linear_wb_note(t, x);', ''),
+       ('GPU 写不登记回写', RES, '    if (lwb_on) linear_wb_note(t, x);', ''),
        ('回写缺省关', RES, 'nvn_plat_flag("nvk_linear_wb", 1)', 'nvn_plat_flag("nvk_linear_wb", 0)'),
        ('提交末尾不回写', EXEC, FLUSH, ''),
        ('登记 GPU 写时没有 g_sub', EXEC, FLUSH, '    { __typeof__(g_sub) s_ = g_sub; g_sub = NULL; rp_tex_flush_linear_writes(g_cmd); g_sub = s_; }'),   # 合并后回写时 g_sub 本来就在：变异改成回写期间临时置空
