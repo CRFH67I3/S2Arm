@@ -92,6 +92,13 @@ def other_game(text, gid):
     return tid if tid and tid[:13] != gid.upper()[:13] else ""
 
 
+def source_matches(text, gid, bid):
+    """逐份核对正文；未声明的沿用统一包索引。"""
+    ids = declared(text)
+    gid = gid.upper()
+    return ids.get("TID", gid)[:13] == gid[:13] and ids.get("BID", bid) == bid
+
+
 def parse(text):
     """→ (文件头 BID 或 '', [(条目名, 是主代码, 行数, 写死地址)])，同 Cheats.cs Parse / pack/cpatch.py parse_cheats 的切段口径"""
     text = clean(text)
@@ -122,6 +129,10 @@ def _unified(c):
     def get(gid, bids):
         by = {}
         for bid, text, repo, author, lic, path in patches.cheat_rows(c, gid, bids):
+            # 旧快照可能同时包含正确和错版的文件，合并后只看首行会漏判，或把整组丢掉。
+            if not source_matches(text, gid, bid):
+                print(f"金手指：{repo} {path} 正文声明的程序号或构建号与索引不符，跳过", file=sys.stderr)
+                continue
             text = clean(text)   # 逐份去 BOM 再拼（#2601）
             t = by.setdefault((repo, bid), dict(text="", path=path, author=author, license=lic, repo=repo, short=SHORT.get(repo, "patchlibs")))
             if text.strip() not in t["text"]:
