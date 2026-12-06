@@ -193,14 +193,19 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeVerdictTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CapProbeStoreTest
 # 设备端出包的 glibc 执行层（宿主 JDK，无设备）：PackEnv 路径 / 变量 / 缺文件报全；GlibcProcess 的跳板 argv、继承 LD_* 清理、
 #   假 linker 脚本真起进程（逐行回调、退出码），假 /proc 认顶层并按进程组（跳板 setsid）先停再杀。AndroidSignals 用 android.system，不在这里编
+#   PackPayload / Tar：宿主 tar 两种格式的环境包解包、越界负对照、戳记与重建（修补按序、出错不写戳记）、guest 变量
 s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/PackEnv.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/ProcTree.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/GlibcProcess.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/pack/Tar.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/pack/PackPayload.java" \
     "$android_dir/tests/pack/PackEnvTest.java" \
-    "$android_dir/tests/pack/GlibcProcessTest.java"
+    "$android_dir/tests/pack/GlibcProcessTest.java" \
+    "$android_dir/tests/pack/PackPayloadTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackEnvTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.GlibcProcessTest
+s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackPayloadTest
 # 出包 execve 垫片的改写判定（include 垫片源码，最终 exec / spawn 换成记录桩）：bionic 目标剥掉 glibc 预载原样 exec，
 #   glibc 目标照旧走跳板，静态 ELF / 没设 S2A_LDSO 不动。垫片只在 glibc 上编得过：只在 Linux 跑，macOS 由 Linux 门禁执行
 if [ "$(uname -s)" = Linux ]; then
