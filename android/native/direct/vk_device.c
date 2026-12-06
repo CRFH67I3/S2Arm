@@ -481,7 +481,9 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
             query.pNext = &border;
         }
         if (descriptor_query) { descriptor_supported.pNext = query.pNext; query.pNext = &descriptor_supported; }
-        if (out->device_fault_ext_state == 1) { fault.pNext = query.pNext; query.pNext = &fault; }
+        if (out->device_fault_ext_state == 1 && out->properties.apiVersion >= VK_API_VERSION_1_1) {   // 依赖 properties2，同上按 1.1 判
+            fault.pNext = query.pNext; query.pNext = &fault;
+        }
         vkGetPhysicalDeviceFeatures2(out->physical, &query);
         if (descriptor_query) {
             out->descriptor_indexing_runtime = descriptor_supported.runtimeDescriptorArray == VK_TRUE;
