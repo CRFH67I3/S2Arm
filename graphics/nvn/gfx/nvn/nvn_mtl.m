@@ -359,6 +359,12 @@ static pthread_mutex_t g_res_mu = PTHREAD_MUTEX_INITIALIZER;   // Dedicated lock
 #include "../../../../runtime/include/s2a_docs.h"  // 文档根唯一取法（S2A_DOCS，否则 $HOME/Documents）
 #include "nvn_rec.h"   // deferred encoding (DM_NVN_ENC_THREAD)
 #include "nvn_warm.h"   // the prewarm's progress for the host's loading page (s2a_warm_progress)
+// 首遇在编（#502：局内菜单「后台预热 a/b + 首遇 n」，s2a_warm_progress 的 pending_first）：派到后台的首遇编译每派一支 +1，后台块任一出口 −1（FIRST_PEND_SCOPE，
+//   块里提前 return 也减）。计入：pso_pend_kick、归约 / 顶点补齐 / 高级混合变体、云端种子按需建（cloud_od_bump）。只读计数，不改行为
+static _Atomic long g_first_pend;
+static inline void first_pend_end(int *unused) { (void)unused; atomic_fetch_sub_explicit(&g_first_pend, 1, memory_order_relaxed); }
+#define FIRST_PEND_IN() atomic_fetch_add_explicit(&g_first_pend, 1, memory_order_relaxed)
+#define FIRST_PEND_SCOPE int s2a_first_pend_ __attribute__((cleanup(first_pend_end), unused)) = 0
 #include "nvn_be.h"
 // Commit feedback on both backends: fb_new makes the MTL4CommitOptions on Metal 4 and a list on Metal 3, fb_add adds a handler to either. On Metal 3 m3_commit makes each handler a
 // completed handler and passes it the command buffer, which answers error / GPUStartTime / GPUEndTime as the commit feedback does (the only things the handlers read)
@@ -12599,7 +12605,7 @@ static void se_kick(const prog_t *p, NvShader *sh, int sync) {   // sync: made h
     if (sync || se_sync()) { char why[300] = ""; id<MTLFunction> f = se_build(sh, md, at < 0 ? 0 : p->sd[at].data, at < 0 ? NULL : p->sd[at].control, why, sizeof why); se_done(sh, f, why, t0, "同步现编"); return; }
     uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(p->sd[at].data, p->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
     fprintf(stderr, "[s2a] 归约变体：程序号 %s 着色器 %.16s 首遇，后台编，编好前这支照常用 main0 画（取平均）\n", s2a_nvn_game_id(), sh->key);
-    dispatch_async(se_queue(), ^{ @autoreleasepool {
+    FIRST_PEND_IN(); dispatch_async(se_queue(), ^{ @autoreleasepool { FIRST_PEND_SCOPE;
         if (dm_gfx_session_stopping()) { free(snap); return; }
         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
         id<MTLFunction> f = se_build(sh, m, code, ctl, why, sizeof why); free(snap);
@@ -12751,7 +12757,7 @@ static int vp_ask(const prog_t *p, NvShader *vs, uint32_t miss) {
     fprintf(stderr, "[s2a] 顶点补齐变体：程序号 %s 顶点 %.16s 首遇缺 user(locn) 掩码 %#x，后台编，编好前这对的绘制照旧跳过\n", s2a_nvn_game_id(), vs->key, want);
     static dispatch_queue_t q; static dispatch_once_t once;
     dispatch_once(&once, ^{ q = dispatch_queue_create("dm.nvn.vp", s2a_qos_queue_attr(DISPATCH_QUEUE_SERIAL, S2A_QOS_SHADER_VARIANT)); });
-    dispatch_async(q, ^{ @autoreleasepool {
+    FIRST_PEND_IN(); dispatch_async(q, ^{ @autoreleasepool { FIRST_PEND_SCOPE;
         if (dm_gfx_session_stopping()) { free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st = SE_NONE; pthread_mutex_unlock(&g_vp_mu); return; }
         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
         id<MTLFunction> f = vp_build(vs, m, code, ctl, want, why, sizeof why); free(snap);
@@ -13038,7 +13044,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs) {   // C
     // The descriptor is made in the block, off the submit thread: picking the fragment entry can specialize it (fs_atms_fn: output types, alpha test; #427), and the draw's wait
     //   (pso_pend_take, fu_take) then counts that time instead of the submit thread spending it before the wait starts (the first-use split showed "built here 0.6 ms" for 90–157 ms)
     dispatch_semaphore_t hold = g_pp_test_hold;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    FIRST_PEND_IN(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ FIRST_PEND_SCOPE;
         if (hold) { dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); dispatch_semaphore_signal(hold); }
         MTLRenderPipelineDescriptor *d = pso_desc(&kc, vs, fs, nil, 0);
         if (spec_probe_on()) spec_probe(d, vs, fs);   // #1001 diagnostic, off by default
@@ -13364,7 +13370,7 @@ static void advb_kick(const prog_t *p, NvShader *sh, uint32_t mode, int sync) { 
     if (sync) { char why[300] = ""; NSArray *v = advb_build(sh, md, at < 0 ? 0 : p->sd[at].data, at < 0 ? NULL : p->sd[at].control, mode, why, sizeof why); advb_done(sh, mode, v, why, t0, "同步现编"); return; }
     uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(p->sd[at].data, p->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
     fprintf(stderr, "[s2a] 高级混合变体：程序号 %s 着色器 %.16s 模式 %#x 首遇，后台编，编好前这一支先跳过\n", s2a_nvn_game_id(), sh->key, mode);
-    dispatch_async(se_queue(), ^{ @autoreleasepool {
+    FIRST_PEND_IN(); dispatch_async(se_queue(), ^{ @autoreleasepool { FIRST_PEND_SCOPE;
         if (dm_gfx_session_stopping()) { free(snap); return; }
         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
         NSArray *v = advb_build(sh, m, code, ctl, mode, why, sizeof why); free(snap);
@@ -14131,6 +14137,7 @@ __attribute__((visibility("default"))) int s2a_warm_progress(s2a_warm_state *o) 
     uint64_t now = bp_now(), t0 = atomic_load(&g_wp_t0); long done = atomic_load(&g_warm_done);
     *o = (s2a_warm_state){atomic_load(&g_wp_phase), atomic_load(&g_wp_why), atomic_load(&g_wp_total), done, 0, t0 ? (now - t0) / 1e9 : 0};
     if (o->phase == WARM_FRONT || o->phase == WARM_BG) o->rate = wp_sample(now, done);
+    o->pending_first = atomic_load_explicit(&g_first_pend, memory_order_relaxed);
     return 1;
 }
 __attribute__((visibility("default"))) void s2a_warm_play_now(void) { atomic_store(&g_wp_play, 1); }
@@ -14335,7 +14342,7 @@ static void cloud_od_bump(const char *vk, const char *fk) {
     if (n <= 0) return;
     uint64_t total = atomic_fetch_add(&g_cd_built, (uint64_t)n) + (uint64_t)n, before = total - (uint64_t)n;
     if (!before || (before ^ total) > before) MLOG("pipeline prewarm: cloud seed on demand: %llu lines handed to the background so far (the game registered their shader pairs)", (unsigned long long)total);
-    for (long k = 0; k < n; k++) { WarmTask *t = ts[(NSUInteger)rows[k]]; dispatch_async(cloud_od_queue(), ^{ @autoreleasepool { if (!dm_gfx_session_stopping()) warm_task(t); } }); }
+    for (long k = 0; k < n; k++) { WarmTask *t = ts[(NSUInteger)rows[k]]; FIRST_PEND_IN(); dispatch_async(cloud_od_queue(), ^{ @autoreleasepool { FIRST_PEND_SCOPE; if (!dm_gfx_session_stopping()) warm_task(t); } }); }
 }
 // ios/cloud_seed.m：云端种子写好时调（多款容器别的款不算）。开局前到的 warm_start 自己读；起局后才到的在这里读成按需表
 __attribute__((visibility("default"))) void s2a_warm_cloud_arrived(const char *path) {
