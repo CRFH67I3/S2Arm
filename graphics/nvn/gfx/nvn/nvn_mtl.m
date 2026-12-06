@@ -20414,7 +20414,15 @@ static id<MTLComputePipelineState> tess_hull_pso(NvShader *hs, uint32_t dom, NSD
     id<MTLFunction> fn = nil; NSError *e = nil;
     if ([lib isEqualToString:@(hs->key)]) fn = hs->fn;
     else {
-        id<MTLLibrary> l = lib_from_pack(lib.UTF8String, &e); NSString *entry = hs->ventry ?: @"main0";
+        id<MTLLibrary> l = nil; NSString *entry = hs->ventry ?: @"main0";
+        if (hs->pkg_lib) l = lib_from_pack(lib.UTF8String, &e);
+        else {   // 外壳是设备首遇现编的（D-KZH5）：其余域的核与它同在兜底目录 DM_MSL_FALLBACK（<lib>.metallib 或源码 <lib>.metal，同 shader_build 的兜底），不在包的库容器里
+            const char *fb = getenv("DM_MSL_FALLBACK"); NSString *fd = fb && *fb ? @(fb) : nil, *lp = [NSString stringWithFormat:@"%@/%@.metallib", fd, lib];
+            if (fd && [NSFileManager.defaultManager fileExistsAtPath:lp]) l = lib_from_file(lp, &e);
+            else if (fd) { NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%@/%@.metal", fd, lib] encoding:NSUTF8StringEncoding error:&e];
+                if (src) { uint64_t t0 = stl_now(); l = [g_dev newLibraryWithSource:src options:dm_msl_opts() error:&e]; fb_compile_note(stl_now() - t0, lib); } }
+            else e = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:@{NSLocalizedDescriptionKey: @"DM_MSL_FALLBACK is not set"}];
+        }
         fn = [l newFunctionWithName:entry];
         if (fn.functionConstantsDictionary.count) fn = [l newFunctionWithName:entry constantValues:[MTLFunctionConstantValues new] error:&e];   // 同 shader_load：声明了函数常量的要先特化
         if (!fn) { MLOG("【红】 hull shader %s: its %s-domain kernel library %s did not load (%s); tessellation draws of this pair skipped", hs->key, dn.UTF8String, lib.UTF8String,

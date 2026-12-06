@@ -31547,3 +31547,4 @@ key	2c3410a7a1557d60	e2ee2d9d120d99bc
 key	2c3410a7a1557d60	e852d7a14854fbc4
 key	2c3410a7a1557d60	ecdfde23bbfdefc5
 key	2c3410a7a1557d60	fe63de81af690743
+step	2c3410a7a1557d60	039b3c547f44ea1d	0	Switch 1 外壳 / 域着色器（SPH 类型 2 / 3）设备首遇现编（D-KZH5）：dsh_stage 加 6 hs / 7 ds，设备端现编不再只在出包时收 hs/ds、输出名多认 _b_t0..2；出包（PackOut）路径的翻译产物不变，所以不登记 key 行，免得给带曲面着色器的包误标「建议更新」
