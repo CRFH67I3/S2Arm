@@ -50,3 +50,5 @@ void nvn_vk_bcdec_set_suballoc(struct nvn_vk_bcdec *bc, nvn_vk_bc_suballoc_fn al
 int nvn_vk_bcdec_prepare(struct nvn_vk_bcdec *bc, struct s2a_vk_device *d, VkImage dst, uint32_t nvn_format,
                          uint32_t w, uint32_t h, uint32_t mip, uint32_t layer, struct nvn_vk_bcdec_rec *rec, char *why, size_t why_size);
 void nvn_vk_bcdec_rec_free(struct s2a_vk_device *d, struct nvn_vk_bcdec_rec *rec);
+// 后端（backend_vulkan.c）：销毁 BC 段内解码临时资源复用池里闲着的项（池里的项不被任何段引用）。单测核「段放弃 / 失败 / 完成后没有悬空资源」前先清池。
+void nvn_vk_bc_pool_trim(void);

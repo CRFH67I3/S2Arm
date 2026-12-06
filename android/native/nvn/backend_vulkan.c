@@ -10336,6 +10336,7 @@ static void bc_pool_drain(void) {   // 设备拆除前
     g_bcpool_bytes = 0;
     pthread_mutex_unlock(&g_bcpool_mu);
 }
+void nvn_vk_bc_pool_trim(void) { bc_pool_drain(); }
 static void bc_pool_stats(uint64_t *hit, uint64_t *miss, uint64_t *bytes, int *n) {
     pthread_mutex_lock(&g_bcpool_mu); *hit = g_bcpool_hit; *miss = g_bcpool_miss; *bytes = g_bcpool_bytes; *n = g_bcpool_n; pthread_mutex_unlock(&g_bcpool_mu);
 }
