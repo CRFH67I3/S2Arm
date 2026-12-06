@@ -149,6 +149,10 @@ if(ANDROID)
             # Switch 2：宿主触发的 SystemEvent 与 nn::vi::GetDisplayVsyncEvent 的宿主实现（构造函数登记进 nvn2.c 的接管表；不链则游戏走 sdk 原路径要 nn::gs，
             #   起局后崩，D-3XCK）。要装载器的 guest_sym（game 模式才有），所以同 nvn_drvinfo_android.c 放这里，不进共用前端源列表
             target_sources(s2arm_android PRIVATE ../graphics/nvn/gfx/nvn/nvn2_vi.c)
+            # Switch 2：nn::codec 视频解码 / nn::syncpt / nn::gs / NVN2 原生图像的宿主实现（s2a_codec_entry，direct_session.c ns2_sdk_entry 最后问）。
+            #   不链则游戏进视频走 sdk 原路径要 gsv 会话、锁空指针崩（D-EVGS、D-MY45）。VP9 / VP8 用上面 S2A_ANDROID_CODEC_LIBS 的 libs2a_vpx.a，
+            #   H.264 用其中的 libs2a_avc.a（libavc）；没有对应后端的部分（AV1 没链 dav1d、H.264 编码）在文件里按 CV_VT 关掉。要 guest_sym（game 模式才有），同 nvn2_vi.c 放这里
+            target_sources(s2arm_android PRIVATE ../graphics/nvn/gfx/nvn/nvn2_codec.c)
             set_source_files_properties(native/nvn/nvn_drvinfo_android.c PROPERTIES COMPILE_OPTIONS "-Wno-error")
         endif()
         # Bionic exposes process_vm_readv (used by crash.c's safe frame read)

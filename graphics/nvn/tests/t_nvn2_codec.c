@@ -35,6 +35,7 @@
 #include "nvn_obj.h"
 #include "t_nvn2_codec_av1.inc"
 #include "t_nvn2_codec_h264.inc"
+#include "t_nvn2_codec_avc.inc"
 int nvn2_h264_nals(const uint8_t *p, size_t n, size_t (*nal)[2], int cap);
 
 static unsigned checks;
@@ -133,6 +134,7 @@ static void md5_420(uint8_t **pl, const int32_t *st, int w, int h, int bps, char
     for (int p = 0; p < 3; p++) { int pw = p ? (w + 1) / 2 : w, ph = p ? (h + 1) / 2 : h; for (int r = 0; r < ph; r++) CC_MD5_Update(&x, pl[p] + (size_t)r * st[p], (CC_LONG)(pw * bps)); }
     uint8_t md[16]; CC_MD5_Final(md, &x); for (int i = 0; i < 16; i++) snprintf(out + 2 * i, 3, "%02x", md[i]);
 }
+static void sha256_hex(const void *p, size_t n, char out[65]) { uint8_t md[32]; CC_SHA256(p, (CC_LONG)n, md); for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", md[i]); }
 static void *E(const char *n) { void *f = s2a_codec_entry(n); if (!f) { fprintf(stderr, "t_nvn2_codec：入口没有 %s\n", n); exit(1); } return f; }
 
 typedef uint32_t Result;
@@ -195,6 +197,7 @@ static const struct codec H264 = { "_ZN2nn5codec37InitializeH264DecoderByTransfe
 #define POOL_HANDLE "_ZN2nn5codec36GetDecoderImagePoolNativeImageHandleEPKNS0_25VideoDecoderImagePoolTypeEj"
 #define READ_RGBA "_ZN2nn5codec26ReadDecoderOutputImageRgbaEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm"
 #define READ_RGBA_HDR "_ZN2nn5codec29ReadDecoderOutputImageRgbaHdrEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm"
+#define READ_NV12 "_ZN2nn5codec26ReadDecoderOutputImageNv12EPKNS0_25VideoDecoderImagePoolTypeEjttttPvmmS4_mm"
 #define READ_RGBA_HDR_FLOAT "_ZN2nn5codec34ReadDecoderOutputImageRgbaHdrFloatEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm"
 #define SP_CREATE "_ZN2nn6syncpt3sdk20CreateSyncPointEventEPNS1_18SyncPointEventTypeE"
 #define SP_DESTROY "_ZN2nn6syncpt3sdk21DestroySyncPointEventEPNS1_18SyncPointEventTypeE"
@@ -214,7 +217,7 @@ static void rig_up_ps(rig *r, const struct codec *c, uint32_t w, uint32_t h, uin
     memset(r, 0, sizeof *r);
     uint32_t pref[16] = {0, kind, (w - 1) | (h - 1) << 16};
     uint64_t align = 0;
-    CHECK(((f_psize)E(POOL_SIZE))(&r->size, &align, pref, 1) == 0 && align >= 0x1000 && r->size >= (uint64_t)w * h * 4);
+    CHECK(((f_psize)E(POOL_SIZE))(&r->size, &align, pref, 1) == 0 && align >= 0x1000 && r->size >= (uint64_t)w * h * (kind == 1 ? 3 : 8) / 2);   // NV12（布局码 1）每像素 1.5 字节，RGBA 4 字节
     for (int i = 0; i < 2; i++) {
         CHECK(!posix_memalign((void **)&r->mem[i], (size_t)align, (size_t)r->size)); memset(r->mem[i], 0xcd, (size_t)r->size);
         CHECK(((f_pinit)E(POOL_INIT))(r->pool[i], r->mem[i], r->size, pref, 1) == 0);
@@ -245,7 +248,9 @@ static uint32_t take(rig *r, const struct codec *c, uint32_t *spev, sync_h *hout
     return idx;
 }
 static void px(rig *r, uint32_t img, uint8_t out[4]) { CHECK(((f_rgba)E(READ_RGBA))(r->pool[img], 0, 3, 5, 1, 1, out, 4, 4) == 0); }
+#ifndef S2A_CV_NO_VT   // 只有 H.264 编码小节用（安卓档跳过）
 static int enc_wait(void *sev) { for (int t = 0; t < 30000; t++) { if (g_trywait(sev)) return 1; usleep(1000); } return 0; }
+#endif
 
 // ---------- 合成码流逐帧对拍（tests/data/vp9_synth/*.ivf，与 #313 同一批码流）：libvpx 与系统后端整幅 RGBA MD5 逐帧相同 ----------
 typedef struct { uint8_t *p; size_t n, off; uint32_t count, w, h; } ivf_s;
@@ -616,6 +621,7 @@ int main(int argc, char **argv) {
         CHECK(a == &A && f == &F && rr == &R && na == &A && nu == &U);
         ((void (*)(void))E("_ZN2nn2gs8FinalizeEv"))(); CHECK(!nvn2_gs_booted());
     }
+#ifndef S2A_CV_NO_VT   // 安卓档（runtime/tests/mk/nvn2_codec_avc.mk）：H.264 编码器没有后端，入口不接管
     // ---------- H.264 编码（VideoToolbox）：SDK 20 真实导入名、0x140 字节客体、图像池 → 输入同步句柄 → 输出事件 → AVCC → 解码往返 ----------
     {
         static const char *const pool_size = "_ZN2nn5codec31CalculateEncoderImagePoolBufferEPmS1_RKNS0_27VideoEncoderImagePreferenceEj";
@@ -724,6 +730,9 @@ int main(int argc, char **argv) {
         free(encoded); free(rgba[0]); free(rgba[1]);
         for (int i = 0; i < 2; i++) { ((f_pfini)E(pool_fini))(pool[i]); free(mem[i]); }
     }
+#else
+    printf("H.264 编码：安卓档没有编码后端（入口不接管），跳过\n");
+#endif
 
     // ---------- 族内宿主做不到的：红桩（装载打红行，调用即中止点名）；族内纯函数 / 数据符号 / 族外：照原路径 ----------
     {
@@ -836,6 +845,48 @@ int main(int argc, char **argv) {
             printf("H.264 初始化变体 %d（参数集 avcC）像素 (%u,%u,%u,%u)\n", v, p[0], p[1], p[2], p[3]);
             CHECK(p[0] >= 251 && p[1] <= 3 && p[2] <= 3 && p[3] == 255);
             rig_down(&r, &H264);
+        }
+    }
+
+    // ---------- H.264 逐帧对拍（android/codecs/tests/vectors，常量照抄夹具 json，见 t_nvn2_codec_avc.inc）----------
+    //   cavlc：320x240、8 帧、每帧 3 片、CAVLC、只有 I / P；b-1080-crop：编码 1920x1088、SPS 裁成 1080、带 B 帧、CABAC（裁剪由宿主取图时做）。
+    //   每个访问单元走整条接管路径出 NV12（布局码 1），ReadDecoderOutputImageNv12 读回、色度拆成 U / V，逐平面 SHA-256 对 FFmpeg 参考（期望值来自另一个解码器，不跑被测实现）；
+    //   帧属性宽高 = 显示尺寸（json display_width / display_height）。
+    //   显示次序：每包按显示时间戳提交（显示序号 × 33.333 ms，同容器给的 PTS），最后一包带流结束；出图必须按显示次序——第 k 帧 = 显示序号 k 的那一帧
+    //   （json 的 presentation_index，FFmpeg 给的），帧属性时间戳 = k × 33.333 ms，之后再出一帧带结束标记。b-1080-crop 解码次序的显示序号是 0 4 2 1 3 8 6 5 7 11 9 10，
+    //   按解码次序出图就红
+    {
+        typedef Result (*f_nv12)(const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *, uint64_t, uint64_t, void *, uint64_t, uint64_t);
+        for (size_t si = 0; si < sizeof avc_refs / sizeof avc_refs[0]; si++) {
+            const avc_ref *R = &avc_refs[si];
+            FILE *fp = fopen(R->file, "rb"); CHECK(fp != NULL);
+            CHECK(!fseek(fp, 0, SEEK_END)); long fl = ftell(fp); CHECK(fl > 0 && !fseek(fp, 0, SEEK_SET));
+            uint8_t *data = malloc((size_t)fl); CHECK(data && fread(data, 1, (size_t)fl, fp) == (size_t)fl); fclose(fp);
+            char hex[65]; sha256_hex(data, (size_t)fl, hex); CHECK(!strcmp(hex, R->sha));
+            rig r; rig_up_kind(&r, &H264, R->dw, R->dh, 1);
+            size_t ys = (size_t)R->dw * R->dh, cs = ys / 4; uint8_t *y = malloc(ys), *uv = malloc(cs * 2), *u = malloc(cs), *v = malloc(cs);
+            CHECK(y && uv && u && v);
+            int same = 0, cnt = 0;
+            for (int i = 0; i < R->n; i++) { uint64_t id; CHECK(((f_sub)E(H264.sub))(&id, r.obj, data + R->f[i].off, R->f[i].len, (int64_t)R->f[i].pi * 33333000, i == R->n - 1) == 0); }
+            for (int k = 0; k <= R->n; k++) {
+                sync_h h; uint32_t bi = take(&r, &H264, &spev, &h);
+                uint16_t w, hh, w2, h2; int64_t pts; uint8_t eos;
+                CHECK(((f_props)E(H264.props))(&w, &hh, &w2, &h2, &pts, &eos, r.obj, bi) == 0 && w == R->dw && hh == R->dh);
+                if (k == R->n) { CHECK(eos); ((f_rel)E(H264.rel))(r.obj, bi, 0, 0); break; }   // 结束标记那一帧
+                CHECK(!eos); cnt++;
+                const avc_ref_frame *F = NULL; for (int i = 0; i < R->n; i++) if (R->f[i].pi == (uint32_t)k) F = &R->f[i];
+                CHECK(F != NULL);
+                CHECK(((f_nv12)E(READ_NV12))(r.pool[bi], 0, 0, 0, R->dw, R->dh, y, R->dw, ys, uv, R->dw, cs * 2) == 0);
+                for (size_t j = 0; j < cs; j++) { u[j] = uv[2 * j]; v[j] = uv[2 * j + 1]; }
+                const uint8_t *pl[3] = { y, u, v }; size_t pn[3] = { ys, cs, cs }; int ok = pts == (int64_t)k * 33333000;
+                if (!ok) printf("H.264 对拍 %s 显示第 %d 帧：时间戳 %lld ≠ %lld\n", R->file, k, (long long)pts, (long long)k * 33333000);
+                for (int pi = 0; pi < 3; pi++) { sha256_hex(pl[pi], pn[pi], hex); if (strcmp(hex, F->sha[pi])) { ok = 0; printf("H.264 对拍 %s 显示第 %d 帧平面 %d：%s ≠ 参考 %s\n", R->file, k, pi, hex, F->sha[pi]); } }
+                same += ok;
+                ((f_rel)E(H264.rel))(r.obj, bi, 0, 0);
+            }
+            printf("H.264 对拍 %s：按显示次序 %d / %d 帧三平面与时间戳与 FFmpeg 参考相同（出图 %d 帧 + 结束标记；编码 %ux%u、显示 %ux%u）\n", R->file, same, R->n, cnt, R->w, R->h, R->dw, R->dh);
+            CHECK(same == R->n && cnt == R->n);
+            free(y); free(uv); free(u); free(v); free(data); rig_down(&r, &H264);
         }
     }
 
@@ -966,6 +1017,7 @@ int main(int argc, char **argv) {
         unsetenv("S2A_AV1_SOFT");
     } else printf("AV1 强制软解 / 整条路径：宿主没链 dav1d 垫片（本机走 AV1 硬解路线），两段跳过\n");
 
+#ifndef S2A_CV_NO_VT   // 安卓档：没有 VideoToolbox
     // ---------- AV1（VideoToolbox 硬件解码；没有 AV1 硬件解码的机器上这段跳过并说明）----------
     if (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) {
         rig r; rig_up(&r, &AV1, 64, 64);
@@ -985,6 +1037,9 @@ int main(int argc, char **argv) {
         for (uint32_t k = 0; k < 2; k++) { px(&r, k, p); printf("AV1 第 %u 帧像素 (%u,%u,%u,%u)\n", k, p[0], p[1], p[2], p[3]); CHECK(p[0] >= 230 && p[1] <= 25 && p[2] <= 25 && p[3] == 255); }
         rig_down(&r, &AV1);
     } else printf("AV1：本机没有 AV1 硬件解码（VTIsHardwareDecodeSupported = 否），跳过这段\n");
+#else
+    printf("AV1 硬件解码：安卓档没有 VideoToolbox，跳过\n");
+#endif
 
     // ---------- NVN2 原生图像 → 线性纹理（零拷贝在解码图像内存上）----------
     {
