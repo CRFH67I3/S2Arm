@@ -37,19 +37,27 @@
 #include <time.h>
 #include <unistd.h>
 #include <arm_neon.h>
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(S2A_CV_NO_VT)
 #include <VideoToolbox/VideoToolbox.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <TargetConditionals.h>
 #define CV_VT 1
-#define cv_thread_name(n) pthread_setname_np(n)
 #else
 // 安卓（android/CMakeLists.txt game 模式 + VK 引擎）：没有 VideoToolbox。VP9 / VP8 照走 libvpx（安卓 libs2a_vpx.a 同一份垫片）；
-//   H.264 没有解码后端；AV1 链了 dav1d 才软解，没链同 H.264：每包照出一帧不写像素的图（cv_skip），片子按时间走完、不崩。H.264 编码器不接
+//   H.264 走 libavc（android/codecs/s2a_avc.c，安卓 libs2a_avc.a，与托管侧 AvcH264Decoder 同一份垫片），解码框架与图像格式转换同苹果，只换后端（cv_avc_decode）；
+//   AV1 链了 dav1d 才软解（安卓构建清单没有 dav1d），没链：每包照出一帧不写像素的图（cv_skip），片子按时间走完、不崩。H.264 编码器不接。
+//   S2A_CV_NO_VT：在苹果宿主上编这一档，只给单测核安卓路径（runtime/tests/mk/nvn2_codec_avc.mk）
+#include "../../../../android/codecs/s2a_avc.h"
 #define CV_VT 0
+#undef TARGET_OS_OSX
+#undef TARGET_OS_IPHONE
 #define TARGET_OS_OSX 0
 #define TARGET_OS_IPHONE 0
+#endif
+#if defined(__APPLE__)
+#define cv_thread_name(n) pthread_setname_np(n)
+#else
 #define cv_thread_name(n) pthread_setname_np(pthread_self(), n)
 #endif
 
@@ -637,6 +645,8 @@ typedef struct cvdec {
     int dgen; void *vpx;
 #if CV_VT
     VTDecompressionSessionRef vt; CMVideoFormatDescriptionRef vtfmt;
+#else
+    s2a_avc *avc; uint32_t avc_tok;   // 安卓 H.264 后端（libavc）的句柄 / 每包的令牌
 #endif
     int vt_nv12;
     // VP9 系统后端（S2A_VP9_SYSTEM=1，仅 macOS）：vpcC 的范围 / VT 输出解交织缓冲（420v/420f → I420）
@@ -819,12 +829,19 @@ static void cv_vt_drop(cvdec *d) {
     for (int i = 0; i < d->nvtout; i++) CVPixelBufferRelease(d->vtout[i].pb);
     d->nvtout = 0;
 }
+#else
+// 安卓 H.264 后端（libavc）收掉：换代 / 结束 / 解码出错（垫片出错后句柄作废）；下一个 IDR 重建
+static void cv_avc_drop(cvdec *d) {
+    if (d->avc) { s2a_avc_diag g = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof g }; s2a_avc_destroy(d->avc, &g); d->avc = NULL; }
+}
 #endif
 static void cv_reset_codec(cvdec *d) {
     if (d->vpx) { if (d->codec == CV_VP9) s2a_vp9_close(d->vpx); else s2a_vp8_close(d->vpx); d->vpx = NULL; }
     if (d->av1) { s2a_av1_close(d->av1); d->av1 = NULL; }
 #if CV_VT
     cv_vt_drop(d);
+#else
+    cv_avc_drop(d);
 #endif
 }
 #if CV_VT
@@ -926,12 +943,85 @@ int nvn2_h264_nals(const uint8_t *p, size_t n, size_t (*nal)[2], int cap) {
     }
     return k;
 }
-#if CV_VT
-// H.264 一包：记 SPS / PPS（变了就重建会话），其余 NAL 按 AVCC（4 字节长度）拼成样本送 VideoToolbox；访问单元分隔符不送
+#if !CV_VT
+// ---------- 安卓 H.264 后端：libavc（android/codecs/s2a_avc.c，只调它已有的接口）----------
+// SPS（NAL，不带起始码）→ 编码尺寸（整宏块）、显示裁剪、色彩范围 / 矩阵；并改写出一份去掉裁剪的 SPS（起始码 + NAL）给 libavc：
+//   垫片要求 libavc 出图尺寸 = SPS 编码尺寸，带裁剪的 SPS（1080p 片子几乎都是 1088 裁 8 行）原样送会被它判契约不符、整个句柄作废；裁剪改由这里取图时做。
+//   只收垫片能解的：8 位 4:2:0、逐行（frame_mbs_only）、POC 0 / 2 型、SPS 里不带缩放矩阵（其余回 -1，垫片本身也拒）
+typedef struct { uint32_t cw, ch, x, y, w, h; int full, mx; uint8_t out[4 + 1 + 2 * 256]; size_t nout; } avc_sps;
+static uint32_t br_ue(br_t *b) { int lz = 0; while (!b->bad && !br_f(b, 1)) if (++lz > 31) { b->bad = 1; return 0; } return lz ? (uint32_t)((1u << lz) - 1 + br_f(b, lz)) : 0; }
+static int avc_sps_parse(const uint8_t *nal, size_t n, avc_sps *o) {
+    uint8_t rb[256]; size_t m = 0; int z = 0;
+    if (n < 2) return -1;
+    for (size_t i = 1; i < n; i++) { if (z >= 2 && nal[i] == 3) { z = 0; continue; } if (m == sizeof rb) return -1; rb[m++] = nal[i]; z = nal[i] ? 0 : z + 1; }   // 去掉防竞争字节
+    br_t b = { rb, m, 0, 0 };
+    uint32_t prof = br_f(&b, 8); br_f(&b, 16); br_ue(&b);
+    if (prof == 100 || prof == 110 || prof == 122 || prof == 244 || prof == 44 || prof == 83 || prof == 86 || prof == 118 || prof == 128 || prof == 138 || prof == 139 || prof == 134 || prof == 135) {
+        if (br_ue(&b) != 1 || br_ue(&b) || br_ue(&b)) return -1;
+        br_f(&b, 1); if (br_f(&b, 1)) return -1;
+    }
+    br_ue(&b); uint32_t poc = br_ue(&b);
+    if (poc == 0) br_ue(&b); else if (poc != 2) return -1;
+    br_ue(&b); br_f(&b, 1);
+    uint32_t wm = br_ue(&b), hm = br_ue(&b);
+    if (!br_f(&b, 1) || wm >= 512 || hm >= 512) return -1;
+    br_f(&b, 1);
+    size_t c0 = b.bit; uint32_t cr[4] = { 0, 0, 0, 0 };   // 裁剪：左、右、上、下（4:2:0 逐行按 2 像素一单位）
+    if (br_f(&b, 1)) for (int i = 0; i < 4; i++) cr[i] = 2 * br_ue(&b);
+    size_t c1 = b.bit;
+    o->cw = (wm + 1) * 16; o->ch = (hm + 1) * 16;
+    if (b.bad || cr[0] + cr[1] >= o->cw || cr[2] + cr[3] >= o->ch) return -1;
+    o->x = cr[0]; o->y = cr[2]; o->w = o->cw - cr[0] - cr[1]; o->h = o->ch - cr[2] - cr[3]; o->full = 0; o->mx = 2;
+    if (br_f(&b, 1)) {   // VUI：只读色彩（视频格式、全 / 窄范围、矩阵）
+        if (br_f(&b, 1) && br_f(&b, 8) == 255) br_f(&b, 32);
+        if (br_f(&b, 1)) br_f(&b, 1);
+        if (br_f(&b, 1)) { br_f(&b, 3); o->full = (int)br_f(&b, 1); if (br_f(&b, 1)) { br_f(&b, 16); o->mx = (int)br_f(&b, 8); } }
+    }
+    if (b.bad) return -1;
+    // 去掉裁剪：frame_cropping_flag 写 0、跳过四个偏移，其余位（VUI、停止位）原样接上，再补字节对齐与防竞争字节
+    size_t stop = m * 8; while (stop && !(rb[(stop - 1) >> 3] >> (7 - ((stop - 1) & 7)) & 1)) stop--;
+    if (stop <= c1) return -1;
+    uint8_t nb[256]; size_t nbit = 0; memset(nb, 0, sizeof nb);
+    for (size_t i = 0; i < stop; i++) {
+        if (i >= c0 && i < c1) { if (i == c0) nbit++; continue; }   // 标志位写 0（nb 已清零），偏移不写
+        if (rb[i >> 3] >> (7 - (i & 7)) & 1) nb[nbit >> 3] |= (uint8_t)(0x80 >> (nbit & 7));
+        nbit++;
+    }
+    size_t k = 0; o->out[k++] = 0; o->out[k++] = 0; o->out[k++] = 0; o->out[k++] = 1; o->out[k++] = nal[0]; z = 0;
+    for (size_t i = 0; i < (nbit + 7) / 8; i++) { if (z >= 2 && nb[i] <= 3) { o->out[k++] = 3; z = 0; } o->out[k++] = nb[i]; z = nb[i] ? 0 : z + 1; }
+    o->nout = k;
+    return 0;
+}
+// 一个访问单元（Annex B，不带参数集）送 libavc、出一帧：解码次序出图（同 VideoToolbox 这里的用法），I420 三平面按显示裁剪交给共用的 pic_to_img（RGBA / NV12）。
+//   垫片的句柄只能从 IDR 开始建；出错后句柄作废：收掉、等下一个 IDR 重建（中间的包没有画面）
+static void cv_avc_decode(cvdec *d, const uint8_t *au, size_t n, int idr, int64_t pts, int gen) {
+    avc_sps sp; s2a_avc_diag g = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof g };
+    if (avc_sps_parse(d->sps, d->nsps, &sp)) { CV_RED(avcsps, "Switch 2 视频：H.264 SPS（%zu 字节）不是 libavc 能解的 8 位 4:2:0 逐行（或带缩放矩阵 / POC 1 型）：这一包没有画面", d->nsps); return; }
+    if (!d->avc) {
+        if (!idr) { CV_RED(avcidr, "Switch 2 视频：H.264 解码器还没建（片头 / 上次出错后），等下一个 IDR 关键帧（这一包没有画面）"); return; }
+        s2a_avc_config cfg = { S2A_AVC_ABI, sizeof cfg, sp.cw, sp.ch };
+        if (s2a_avc_create(&cfg, &d->avc, &g)) { d->avc = NULL; CV_RED(avcnew, "Switch 2 视频：H.264 的 libavc 解码器建不出（码 %d，%ux%u）：这一包没有画面", g.code, sp.cw, sp.ch); return; }
+        LOG("Switch 2 视频：H.264 %dx%d 走 libavc 软件解码（编码 %ux%u、显示 %ux%u 起于 %u,%u，SPS %zu、PPS %zu 字节，%s）", d->w, d->h, sp.cw, sp.ch, sp.w, sp.h, sp.x, sp.y, d->nsps, d->npps, s2a_avc_provenance());
+    }
+    uint8_t pps[4 + sizeof d->pps] = { 0, 0, 0, 1 }; memcpy(pps + 4, d->pps, d->npps);
+    uint32_t tok = ++d->avc_tok; uint64_t t0 = now_ns();
+    int32_t r = s2a_avc_decode(d->avc, au, (uint32_t)n, sp.out, (uint32_t)sp.nout, pps, (uint32_t)(4 + d->npps), tok, &g);
+    dec_time(d, t0);
+    s2a_avc_planes_v1 v = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof v };
+    if (!r) r = s2a_avc_planes(d->avc, tok, &v, &g);
+    if (r) { CV_RED(avcdec, "Switch 2 视频：H.264 libavc 解码失败（码 %d、阶段 %u、libavc 错误 0x%x，%zu 字节）：这一包没有画面，解码器收掉、等下一个 IDR 重建", r, g.stage, g.ivd_error, n); cv_avc_drop(d); return; }
+    const s2a_avc_plane *P = v.plane;
+    cv_pic pic = { { P[0].data + (size_t)sp.y * P[0].stride + sp.x, P[1].data + (size_t)(sp.y / 2) * P[1].stride + sp.x / 2, P[2].data + (size_t)(sp.y / 2) * P[2].stride + sp.x / 2 },
+                   { (int)P[0].stride, (int)P[1].stride, (int)P[2].stride }, (int)sp.w, (int)sp.h, sp.full, sp.mx == 1 || (sp.mx != 5 && sp.mx != 6 && d->h >= 720), 8, 1, 1, 0 };
+    cv_emit(d, wr_pic, &pic, (uint16_t)sp.w, (uint16_t)sp.h, pts, 0, gen);
+}
+#endif
+// H.264 一包：记 SPS / PPS，其余 NAL 拼成一个访问单元送后端（访问单元分隔符不送）。两端共用这一段，后端只管建解码器、送包、取图：
+//   苹果：AVCC（4 字节长度前缀）样本送 VideoToolbox（参数集变了就重建会话）；安卓：Annex B（起始码）访问单元送 libavc（cv_avc_decode，参数集每包另传，变了由垫片处理）
 static void cv_h264_decode(cvdec *d, const cv_in *in, int64_t pts, int gen) {
     size_t nal[64][2]; int nn = nvn2_h264_nals(in->p, in->n, nal, 64);
     if (nn < 0) { CV_RED(h264bad, "Switch 2 视频：H.264 包既不是起始码分隔、长度前缀也对不上（%zu 字节）：这一包没有画面", in->n); return; }
-    uint8_t *s = malloc(in->n + 4 * (size_t)nn + 4); size_t sn = 0; int changed = 0;
+    uint8_t *s = malloc(in->n + 4 * (size_t)nn + 4); size_t sn = 0; int changed = 0, vcl = 0, idr = 0;
     if (!s) { CV_RED(h264mem, "Switch 2 视频：H.264 样本缓冲 %zu 字节分配不出（宿主地址 / 内存耗尽），这一包没有画面", in->n); return; }   // 兜底，根修见 cv_submit
     for (int i = 0; i < nn; i++) {
         const uint8_t *q = in->p + nal[i][0]; size_t l = nal[i][1] - nal[i][0]; int ty = q[0] & 0x1f;
@@ -942,9 +1032,16 @@ static void cv_h264_decode(cvdec *d, const cv_in *in, int64_t pts, int gen) {
             continue;
         }
         if (ty == 9) continue;
+        vcl |= ty == 1 || ty == 5; idr |= ty == 5;
+#if CV_VT
         s[sn++] = (uint8_t)(l >> 24); s[sn++] = (uint8_t)(l >> 16); s[sn++] = (uint8_t)(l >> 8); s[sn++] = (uint8_t)l;
+#else
+        s[sn++] = 0; s[sn++] = 0; s[sn++] = 0; s[sn++] = 1;
+#endif
         memcpy(s + sn, q, l); sn += l;
     }
+#if CV_VT
+    (void)vcl; (void)idr;
     if (changed && d->vt) { cv_vt_drop(d); LOG("Switch 2 视频：H.264 参数集变了，重建 VideoToolbox 会话"); }
     if (!d->vt) {
         if (!d->nsps || !d->npps) { free(s); CV_RED(h264nops, "Switch 2 视频：H.264 码流里还没见到 SPS / PPS，等下一包（这一包没有画面）"); return; }
@@ -954,13 +1051,23 @@ static void cv_h264_decode(cvdec *d, const cv_in *in, int64_t pts, int gen) {
         if (st) { free(s); cv_vt_drop(d); CV_RED(h264open, "Switch 2 视频：H.264 的 VideoToolbox 格式描述 / 会话建不出（%d）：这一包没有画面", (int)st); return; }
         LOG("Switch 2 视频：H.264 %dx%d 走 VideoToolbox 硬件解码（SPS %zu、PPS %zu 字节，输出 %s）", d->w, d->h, d->nsps, d->npps, d->vt_nv12 ? "NV12" : "BGRA→RGBA");
     }
+#else
+    (void)changed;
+    if (!d->nsps || !d->npps) { free(s); CV_RED(h264nops, "Switch 2 视频：H.264 码流里还没见到 SPS / PPS，等下一包（这一包没有画面）"); return; }
+#endif
     if (!sn) { free(s); return; }   // 只有参数集 / 分隔符：本来就没有画面
     if (d->h264_any && in->pts_ns < d->h264_pts) { static _Atomic int said; if (!atomic_exchange(&said, 1)) LOG("【黄】Switch 2 视频：H.264 时间戳倒退（%lld → %lld ns，带 B 帧）：宿主按解码次序出帧，显示次序会错", (long long)d->h264_pts, (long long)in->pts_ns); }
     d->h264_pts = in->pts_ns; d->h264_any = 1;
+#if CV_VT
     uint64_t t0 = now_ns(); OSStatus st = cv_vt_submit(d, s, sn, in->pts_ns); dec_time(d, t0);
     if (st) CV_RED(h264dec, "Switch 2 视频：H.264 VideoToolbox 解码失败（%d，首个 %zu 字节）：这一包没有画面", (int)st, in->n);
     cv_vt_emit(d, pts, gen);
+#else
+    if (vcl) cv_avc_decode(d, s, sn, idr, pts, gen);   // 只有 SEI 之类、没有片数据的包本来就没有画面（垫片要整幅图的访问单元）
+    free(s);
+#endif
 }
+#if CV_VT
 // 为 AV1 建 VideoToolbox 会话（第一个带序列头的包）；输出 BGRA（RGBA 图像）或 NV12
 static int cv_vt_open(cvdec *d, const uint8_t *p, size_t n) {
     uint8_t av1c[512]; size_t an = nvn2_av1c_from_tu(p, n, av1c, sizeof av1c);
@@ -1079,7 +1186,7 @@ static int av1_out(void *ctx, uint8_t **pl, int32_t *st, int32_t *info, int64_t 
     return cv_emit(d, wr_pic, &pic, (uint16_t)info[0], (uint16_t)info[1], ts, 0, c->gen);
 }
 #if !CV_VT
-// 这个平台没有解码后端的编码（安卓：H.264，以及没链 dav1d 时的 AV1）：每个有数据的包照出一帧、不写像素（图像保持原样 / 重复上一帧），
+// 这个平台没有解码后端的编码（安卓：没链 dav1d 时的 AV1）：每个有数据的包照出一帧、不写像素（图像保持原样 / 重复上一帧），
 //   时间戳照片源走——游戏的播放照常推进、声音照放，片子按时间放完；不出画面，但不卡在等帧，也不回 sdk 去要 gsv 会话
 static void cv_skip(cvdec *d, int64_t pts, int gen) {
     CV_RED(skip, "Switch 2 视频：这个平台没有 %s 解码后端（%dx%d），画面跳过：每包照出一帧不写像素的图，片子按时间放完", cv_name[d->codec], d->w, d->h);
@@ -1105,11 +1212,7 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
             cv_emit(d, wr_pic, &pic, (uint16_t)info[0], (uint16_t)info[1], pts, 0, gen);
         } else if (r < 0) CV_RED(vpxerr, "Switch 2 视频：%s 解码失败（%s，首个 %zu 字节）：这一包没有画面", cv_name[d->codec], r == -2 ? "不是 8 位 4:2:0" : "libvpx 报错", in->n);
     } else if (!vt_handled && in->n && d->codec == CV_H264) {
-#if CV_VT
         cv_h264_decode(d, in, pts, gen);
-#else
-        cv_skip(d, pts, gen);
-#endif
     } else if (!vt_handled && in->n && d->codec == CV_AV1) {
 #if CV_VT
         if (!d->vt && !d->av1) {
