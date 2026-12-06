@@ -236,7 +236,11 @@ def rewrite(exefs, staging):
         work = os.path.join(tmp, 'cpatch') if community else None
         if work:
             os.makedirs(work)
-            os.symlink(os.path.abspath(exefs), os.path.join(work, 'exefs'))
+            if os.name == 'nt':   # Windows 普通用户建符号链接要特权（WinError 1314）；目录联接不要，cpatch 只读这份 exefs（同 pack/orch/oneclick_win.py junction）
+                import _winapi
+                _winapi.CreateJunction(os.path.abspath(exefs), os.path.join(work, 'exefs'))
+            else:
+                os.symlink(os.path.abspath(exefs), os.path.join(work, 'exefs'))
             if fps_table.is_file():
                 shutil.copy2(fps_table, os.path.join(work, 'fps.tsv'))
             if sites:
