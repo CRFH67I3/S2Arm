@@ -24,8 +24,12 @@ GHX=${GATE_HARD_X:-4}   # 墙钟保底 = GT × GHX：只兜一直吃 CPU 的死�
 #   graphics_session / nvn_red / nvn_vppack 正常推进只是变慢，被当超时判红；这几条单测本身没有墙钟判据。判据只问输出对不对，负载不造成假红
 has_file() { [ -f "runtime/tests/t_$1.c" ] || [ -f "runtime/tests/t_$1.m" ] || [ -f "graphics/nvn/tests/t_$1.c" ] || [ -f "graphics/nvn/tests/t_$1.m" ]; }
 # 子项键也认只有构建分片、没有单测源文件的组（runtime/tests/mk/<键>.mk：touch_compat、ns2pro 这类打自己通过行的目标；11-14 新门禁按组拆步要能单跑它们）
-is_key() { has_file "$1" || [ -f "runtime/tests/mk/$1.mk" ]; }
-for k in ${GATE_SKIP:-} ${GATE_ONLY:-}; do is_key "$k" || { echo "原生层：子项键 $k 在 runtime/tests 或 graphics/nvn/tests 下没有对应的 C / Objective-C 单测 → 红"; exit 1; }; done
+# 还认 make 里有 native-test-<键> 目标、却没有同名源文件 / 分片的组（如 nvn_replay.mk 里的 nvn_rscale_vk：源文件 t_nvn_rscale.c 与 Metal 版同名，目标改了名）：
+#   全量跑本来就按 make 目标列组（下面的 TG），只跑 / 跳过时认键要同一口径，不然路由点名这类组就 0 秒判红（12-05 fix/snap-read-alias 两次退回）。
+#   先看文件（便宜），对不上才取一次 make 数据库
+is_target() { [ -n "${MPK:-}" ] || MPK=" $(make -pn 2> /dev/null | grep -oE '^native-test-[a-z_0-9]+' | sed 's/^native-test-//' | sort -u | tr '\n' ' ') "; case $MPK in *" $1 "*) return 0;; esac; return 1; }
+is_key() { has_file "$1" || [ -f "runtime/tests/mk/$1.mk" ] || is_target "$1"; }
+for k in ${GATE_SKIP:-} ${GATE_ONLY:-}; do is_key "$k" || { echo "原生层：子项键 $k 在 runtime/tests 或 graphics/nvn/tests 下没有对应的 C / Objective-C 单测，make 里也没有 native-test-$k 目标 → 红"; exit 1; }; done
 # 跑一组并判：绿 → G+1；红 → R+1、记「键 原因」进 WHY、把细节行攒进 DET
 G=0; R=0; WHY=; DET=; TM=; BON=0
 # 组并行（10-28 质量线门禁提速：100 组逐个跑本机 212 秒、gate-host 276 秒，单组最慢 13 秒，瓶颈是串行）：每组一个 make 进后台，同时至多 NATIVE_GATE_J 组
