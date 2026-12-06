@@ -181,7 +181,10 @@ set(CMAKE_CXX_FLAGS_INIT "$TFLAGS")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "$TFLAGS -fuse-ld=lld -L$SYSROOT/usr/lib/aarch64-linux-gnu")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "$TFLAGS -fuse-ld=lld -L$SYSROOT/usr/lib/aarch64-linux-gnu")
 EOF
-    export PATH="$CLANGBIN:$PATH"   # 链接阶段 clang 按名字找 lld
+    # Homebrew 新版 llvm 不再带 ld.lld（lld 单独成包：brew install lld）；-fuse-ld=lld 先找 clang 同目录再找 PATH
+    LLD_DIR=${S2A_LLD_DIR:-$([[ -x $CLANGBIN/ld.lld ]] && echo "$CLANGBIN" || echo /opt/homebrew/opt/lld/bin)}
+    [[ -x $LLD_DIR/ld.lld ]] || { echo "找不到 ld.lld（brew install lld，或设 S2A_LLD_DIR）" >&2; exit 1; }
+    export PATH="$LLD_DIR:$CLANGBIN:$PATH"
 else
     echo "找不到交叉编译器：装 gcc-aarch64-linux-gnu（CI），或 brew install llvm + arm64 sysroot（Debian 13 glibc）（S2A_REWRITE_CC 可显式指定）" >&2
     exit 1

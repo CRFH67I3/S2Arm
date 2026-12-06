@@ -62,6 +62,10 @@ HG=$(cd "$(dirname "$0")/hostguest" && pwd -P)
 MACRO=S2A_TOOL_HOST_LINUX
 CLANG=$CLANGDIR/clang
 BINDIR=$CLANGDIR   # llvm-strip / llvm-readelf
+# Homebrew 新版 llvm 不再带 ld.lld（lld 单独成包：brew install lld）；-fuse-ld=lld 先找 clang 同目录再找 PATH
+LLD_DIR=${S2A_LLD_DIR:-$([[ -x $CLANGDIR/ld.lld ]] && echo "$CLANGDIR" || echo /opt/homebrew/opt/lld/bin)}
+[[ -x $LLD_DIR/ld.lld ]] || { echo "找不到 ld.lld（brew install lld，或设 S2A_LLD_DIR）" >&2; exit 1; }
+export PATH="$LLD_DIR:$PATH"
 
 [[ -x $CLANG ]] || { echo "no clang at $CLANG （装 homebrew llvm 或设 S2A_DSX_CLANG）" >&2; exit 1; }
 [[ -d $SYSROOT/usr/include && -e $SYSROOT/usr/lib/gcc/aarch64-linux-gnu/14/crtbeginS.o ]] \

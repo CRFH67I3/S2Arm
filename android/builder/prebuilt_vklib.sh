@@ -41,6 +41,10 @@ REPO=${S2ARM_REPO:-$(cd "$(dirname "$0")/../.." && pwd -P)}
 SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
 CLANG=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}           # full LLVM (Apple clang has no linux target)
 OUT=${S2A_PREBUILT_VKLIB_OUT:-/tmp/s2a-vklib-prebuilt}
+# Homebrew 新版 llvm 不再带 ld.lld（lld 单独成包：brew install lld）；-fuse-ld=lld 先找 clang 同目录再找 PATH
+LLD_DIR=${S2A_LLD_DIR:-$([[ -x $CLANG/ld.lld ]] && echo "$CLANG" || echo /opt/homebrew/opt/lld/bin)}
+[[ -x $LLD_DIR/ld.lld ]] || { echo "找不到 ld.lld（brew install lld，或设 S2A_LLD_DIR）" >&2; exit 1; }
+export PATH="$LLD_DIR:$PATH"
 
 # ---- source snapshot -----------------------------------------------------------------------
 if [[ ! -d $SRC/.git ]] || [[ $(git -C "$SRC" rev-parse HEAD 2>/dev/null) != "$REF" ]]; then
