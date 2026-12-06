@@ -873,6 +873,8 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
         else if (b->slot == 1) e->src_kind = NVN_RB_C1;
         else if (b->slot == 2) e->src_kind = NVN_RB_DRV2;   // 驱动的贴图句柄表（着色器自己从表里读句柄时才会出现）
         else if (b->slot >= 3 && b->slot - 3 < 16) { e->src_kind = NVN_RB_CBUF; e->src_reg = (uint16_t)(b->slot - 3); }
+        // NVN2（Switch 2）推常量槽 k = 常量库 c[24 + k]（nvn2_cmd.h；图形各阶段与计算阶段同一口径，同 iOS nvn_refl.m NVN_RB_PUSH）：回放绑本笔之前最后推进来的 256 字节
+        else if (b->slot >= NVN2_PUSH_BANK && b->slot < NVN2_PUSH_BANK + NVN2_PUSH_SLOTS) { e->src_kind = NVN_RB_PUSH; e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }
         else return 0;
         return 1;
     }

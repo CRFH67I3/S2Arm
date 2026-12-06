@@ -475,6 +475,11 @@ def main():
              'UBO slot/offset storage maps to NVN_RB_UBOA'),
             ('build-ubop-slot-unmapped', 'shader', '        e->src_kind = NVN_RB_UBOP;', '        e->src_kind = NVN_RB_SBUFP;',
              'uboPtr storage maps to NVN_RB_UBOP'),
+            # NVN2 推常量槽：c[24 + k] 的映射撤掉 / 槽号错一位，push slot 用例必红
+            ('build-push-unmapped', 'shader', '{ e->src_kind = NVN_RB_PUSH; e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'return 0;',
+             'push slot 24 maps to NVN_RB_PUSH reg 0'),
+            ('build-push-reg-off', 'shader', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK + 1); }',
+             'push slot 24 maps to NVN_RB_PUSH reg 0'),
         ]
         for name, which, old, new, expected in cases:
             text = parse_text if which == 'parse' else shader_text

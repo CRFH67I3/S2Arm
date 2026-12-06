@@ -1141,6 +1141,22 @@ internal static unsafe class Program
                 Check(colors.All(consts.Contains), "NVN2 fs: the four MOV immediates reach the fragment SPIR-V as constants (" + string.Join(",", colors.Where(c => !consts.Contains(c)).Select(c => c.ToString("x"))) + " missing)");
             }
 
+            // 推常量：片元读 c[26][4]（NVN2 推常量槽 2 = 常量库 24 + 2，nvn2_cmd.h）→ 结果里片元要有一条 uniform 绑定、slot = 26（安卓布局按它映到 NVN_RB_PUSH 槽 2，nvk_shader.c layout_ent）
+            {
+                var fsPush = Nvn2(Sph(2u | 3u << 5 | 5u << 10, true), A(MovC(0, 26, 1), MovC(1, 26, 1), MovC(2, 26, 1), MovC(3, 26, 1), exit), 1);
+                byte[] pushReq = Patch(RequestJson(profile, "graphics", 1, 1, "nvn2-push", vs, fs), (0, vs2.code, vs2.ctl, vs2.c1), (1, fsPush.code, fsPush.ctl, fsPush.c1));
+                string pushFail = Fail(pushReq);
+                Check(pushFail == null, "NVN2 fs reading push slot 2 (c[26]) compiles" + (pushFail == null ? "" : ": " + pushFail));
+                if (pushFail == null)
+                {
+                    using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(pushReq));
+                    var slots = doc.RootElement.GetProperty("content").GetProperty("bindings").EnumerateArray()
+                        .Where(b => b.GetProperty("kind").GetString() == "uniform" && b.TryGetProperty("slot", out _))
+                        .Select(b => b.GetProperty("stage").GetString() + ":" + b.GetProperty("slot").GetInt32()).ToList();
+                    Check(slots.Contains("fs:26"), "NVN2 fs push read: a uniform binding with slot 26 (got " + string.Join(",", slots) + ")");
+                }
+            }
+
             // 计算：c[0][0x10] 读驱动常量 → 翻译器问 c0 布局。控制段 +0xb1/+0xb2/+0xb3 = 1/2/3、+0xba = 0x100、+0xa9 = 4（×4 = 16）、+0xb4/+0xb5 = 5/6、+0xaa = 2（×4 = 8）
             //   → 期望 "1,2,3,256,16,5,6,8"（Dsh.cs Nvn2Job nvn2_cs 的同一顺序）；线程组 +0x58 = 64、共享 +0x64 = 0x100
             Action<byte[]> csFacts = c =>
