@@ -13,6 +13,9 @@
  *   ⑦ posix_spawn / posix_spawnp（按 PATH 找）：bionic 程序与 bionic 脚本原样 spawn、剥预载；glibc 程序走跳板
  *   ⑧ execvp 按 PATH 找：第一个目录没有、第二个目录有 → 走到第二个目录 exec 成功（桩按内核语义：文件不在返回 -1 / ENOENT，
  *      在就记录并 longjmp 回来当作 exec 成功不返回）；垫片若把 errno 改坏，PATH 走查停在第一个目录，这条红
+ *   ⑨ 子环境被白名单洗掉了 S2A_LDSO / LD_*（vivo 12-06：package.py 起 python3 报 EACCES）：本进程是 guest（载入时记下了这四个变量）
+ *      → 只补回子环境缺的那几个，照旧走跳板；子环境自己带了的（LD_LIBRARY_PATH）不覆盖；execve 与 posix_spawn 同
+ *   ⑩ 负对照 本进程不是 guest（载入时没有 S2A_LDSO）：洗过的子环境原样交内核，一项不补
  */
 #define S2A_EXECLD_TEST 1
 #include "../builder/execld/libs2a_execld.c"
@@ -126,7 +129,9 @@ static void write_text(const char *path, const char *text) {
 }
 
 int main(void) {
-    char dir[] = "/tmp/s2a-execld-test.XXXXXX";
+    char dir[PATH_MAX];   /* TMPDIR 优先（手机 adb shell 下没有 /tmp：/data/local/tmp 上直接跑交叉编的本测试） */
+    const char *tmp = getenv("TMPDIR");
+    snprintf(dir, sizeof dir, "%s/s2a-execld-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 2; }
     char bionic[PATH_MAX], glibc[PATH_MAX], stat_elf[PATH_MAX], bsh[PATH_MAX], gsh[PATH_MAX], text[PATH_MAX + 32];
     snprintf(bionic, sizeof bionic, "%s/bionic.elf", dir);
@@ -232,6 +237,23 @@ int main(void) {
         expect("⑧ execvp 走到第二个目录", prog, (const char *[]){"tool8", "y", NULL}, (const char *[]){"S2A_LDSO=/r/ld.so", path2, NULL});
     }
     unlink(prog); rmdir(hit); rmdir(miss);
+
+    /* ⑨ 本进程是 guest：载入时记下的四个变量（同 env），子环境洗掉了 S2A_LDSO / S2A_LDSO_BOOT / LD_PRELOAD，自带一份 LD_LIBRARY_PATH */
+    capture_guest_env(env);
+    char *scrub[] = {"KEEP=1", "LD_LIBRARY_PATH=/own", path_env, NULL};
+    const char *want9[] = {"KEEP=1", "S2A_GLD_LIBPATH=/own", path_env, "S2A_LDSO=/r/ld.so",
+                           "S2A_LDSO_BOOT=/system/bin/linker64\t/apk!/lib/arm64-v8a/libs2a_gldboot.so",
+                           "S2A_GLD_PRELOAD=/r/usr/lib/s2a/libs2a_execld.so", self_glibc, NULL};
+    const char *argv9[] = {"/system/bin/linker64", "/apk!/lib/arm64-v8a/libs2a_gldboot.so", "/r/ld.so", "--argv0", "tool", glibc, "x", NULL};
+    execve(glibc, a2, scrub);
+    expect("⑨ 洗过的子环境：补回缺的 guest 变量、走跳板（execve）", "/system/bin/linker64", argv9, want9);
+    posix_spawn(&pid, glibc, NULL, NULL, a2, scrub);
+    expect("⑨ 洗过的子环境：补回缺的 guest 变量、走跳板（posix_spawn）", "/system/bin/linker64", argv9, want9);
+    /* ⑩ 负对照：本进程不是 guest */
+    char *no_guest[] = {"KEEP=1", NULL};
+    capture_guest_env(no_guest);
+    execve(glibc, a2, scrub);
+    expect("⑩ 负对照 本进程不是 guest：洗过的子环境原样交内核", glibc, (const char *[]){"tool", "x", NULL}, (const char *const *)scrub);
 
     unlink(bionic); unlink(glibc); unlink(stat_elf); unlink(bsh); unlink(gsh); rmdir(dir);
     printf("%s execld_shim_test: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);

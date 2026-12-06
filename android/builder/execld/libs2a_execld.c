@@ -26,6 +26,12 @@
  * and raw syscalls (no malloc, no locks, no stdio).
  * glibc's execv / execvp / execvpe / execl* / posix_spawn* call the internal __execve, which an
  * interposer cannot see, so those entry points are reimplemented here on top of execve.
+ * Scrubbed environments: guest tools that build a child environment from an allowlist (the Android packer's
+ * build_environment, the job layer's env() dropping S2A_*) would leave S2A_LDSO out, and the child exec would go
+ * to the kernel and fail with EACCES (vivo 12-06: python3 spawned by package.py). The guest variables this process
+ * started with (S2A_LDSO, S2A_LDSO_BOOT, LD_PRELOAD, LD_LIBRARY_PATH) are captured at load time; when a child
+ * environment lacks S2A_LDSO they are added back (only the keys it lacks). A process started without S2A_LDSO
+ * (desktop host) captures nothing and changes nothing.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -59,6 +65,35 @@ static const char *env_get(char *const envp[], const char *key) {   /* key inclu
     size_t n = strlen(key);
     for (char *const *e = envp; e && *e; e++) if (!strncmp(*e, key, n)) return *e + n;
     return NULL;
+}
+
+/* Guest variables of this process, captured at load (static storage: the rewrite may run between vfork() and exec). */
+static const char *const GUEST_KEYS[] = {"S2A_LDSO=", "S2A_LDSO_BOOT=", "LD_PRELOAD=", "LD_LIBRARY_PATH="};
+#define N_GUEST (sizeof GUEST_KEYS / sizeof GUEST_KEYS[0])
+static char guest_vars[N_GUEST][2 * PATH_MAX + 32];
+
+static void capture_guest_env(char *const envp[]) {
+    for (size_t i = 0; i < N_GUEST; i++) {
+        const char *v = env_get(envp, GUEST_KEYS[i]);
+        size_t kl = strlen(GUEST_KEYS[i]), vl = v ? strlen(v) : 0;
+        guest_vars[i][0] = 0;
+        if (v && *v && kl + vl < sizeof guest_vars[i]) { memcpy(guest_vars[i], GUEST_KEYS[i], kl); memcpy(guest_vars[i] + kl, v, vl + 1); }
+    }
+    if (!guest_vars[0][0]) guest_vars[0][0] = guest_vars[1][0] = guest_vars[2][0] = guest_vars[3][0] = 0;   /* no S2A_LDSO: not a guest */
+}
+
+#ifndef S2A_EXECLD_TEST
+__attribute__((constructor)) static void capture_at_load(void) { capture_guest_env(environ); }
+#endif
+
+/* envp, or (when it lacks S2A_LDSO and this process is a guest) envp plus the captured guest keys it lacks, in buf. */
+static char *const *with_guest_env(char *const envp[], char **buf) {
+    if (!guest_vars[0][0] || env_get(envp, "S2A_LDSO=")) return envp;
+    int m = 0;
+    for (char *const *e = envp; e && *e; e++) { if (m >= MAX_ENVS - (int)N_GUEST - 1) return envp; buf[m++] = *e; }
+    for (size_t i = 0; i < N_GUEST; i++) if (guest_vars[i][0] && !env_get(envp, GUEST_KEYS[i])) buf[m++] = guest_vars[i];
+    buf[m] = NULL;
+    return buf;
 }
 
 /* The command that starts the glibc loader: [S2A_LDSO] or, when S2A_LDSO_BOOT="<linker64>\t<boot>" is set,
@@ -203,7 +238,9 @@ static int try_rewrite(const char *path, char *const argv[], char *const envp[],
     return -1;
 }
 
-int execve(const char *path, char *const argv[], char *const envp[]) {
+int execve(const char *path, char *const argv[], char *const envp0[]) {
+    char *gbuf[MAX_ENVS];
+    char *const *envp = with_guest_env(envp0, gbuf);
     int r = try_rewrite(path, argv, envp, 0);
     if (r < 0) return -1;
     raw_execve(path, argv, envp);   /* syscall() returns -1 with errno set (ENOENT keeps execvpe's PATH walk going) */
@@ -300,7 +337,9 @@ static int path_kind(const char *path) {
 /* posix_spawn(p): glibc spawns through the internal __execve, so a glibc-guest target is spawned as the loader;
  * a bionic target (or a script whose interpreter is bionic) is spawned as is without the glibc preload. */
 static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
-                      char *const argv[], char *const envp[], int use_path) {
+                      char *const argv[], char *const envp0[], int use_path) {
+    char *gbuf[MAX_ENVS];
+    char *const *envp = with_guest_env(envp0, gbuf);
     static int (*real_spawnp)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
     if (!env_get(envp, "S2A_LDSO=")) {
         if (use_path) { if (!real_spawnp) real_spawnp = dlsym(RTLD_NEXT, "posix_spawnp"); return real_spawnp(pid, path, fa, at, argv, envp); }
