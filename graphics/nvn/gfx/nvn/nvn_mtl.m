@@ -10856,7 +10856,7 @@ static uint64_t g_stat_tex_null; static int g_tid0_reg;
 //   (pool_seen_scan). A handle read from game memory may name any registered texture and only the GPU knows which; without this every texture had to be made in case it is read
 //   (upstream reference implementation (MIT) the reference port b1d7c707: Ocarina of Time registers about 33,000 IDs and reads about 300, about 1 GB). Under g_rmu
 enum { POOL_SEEN_WORDS = (1u << 20) / 32 };
-static __strong id<MTLBuffer> g_seen_buf; static uint32_t g_seen_done[POOL_SEEN_WORDS], g_seen_todo[POOL_SEEN_WORDS]; static uint64_t g_seen_sub = ~0ull;
+static __strong id<MTLBuffer> g_seen_buf; static uint32_t *g_seen_ptr; static uint32_t g_seen_done[POOL_SEEN_WORDS], g_seen_todo[POOL_SEEN_WORDS]; static uint64_t g_seen_sub = ~0ull;
 static uint16_t g_seen_words[POOL_SEEN_WORDS]; static uint32_t g_seen_listed[POOL_SEEN_WORDS / 32], g_nseen_words;   // compact list of non-zero g_seen_done words for fast recheck scans
 static inline int pool_seen(int id_) { return id_ >= 0 && id_ < (int)(POOL_SEEN_WORDS * 32) && (g_seen_done[(unsigned)id_ >> 5] >> (id_ & 31) & 1); }
 static void pool_seen_clear_slices(int id_); static int pool_seen_any_slices(int id_);   // pool tables below
@@ -10864,14 +10864,14 @@ static int pool_seen_any(int id_) {
     if (id_ < 0 || id_ >= (int)(POOL_SEEN_WORDS * 32)) return 0;
     if (pool_seen(id_)) return 1;
     uint32_t b = 1u << (id_ & 31);
-    if (g_seen_buf && (atomic_load_explicit((_Atomic uint32_t *)g_seen_buf.contents + ((unsigned)id_ >> 5), memory_order_relaxed) & b)) return 1;
+    if (g_seen_ptr && (atomic_load_explicit((_Atomic uint32_t *)g_seen_ptr + ((unsigned)id_ >> 5), memory_order_relaxed) & b)) return 1;
     return pool_seen_any_slices(id_);
 }
 static void pool_seen_clear(int id_) {   // an ID given another texture has not been read as that texture
     if (id_ < 0 || id_ >= (int)(POOL_SEEN_WORDS * 32)) return;
     uint32_t b = 1u << (id_ & 31);
     g_seen_done[(unsigned)id_ >> 5] &= ~b; g_seen_todo[(unsigned)id_ >> 5] &= ~b;
-    if (g_seen_buf) { atomic_fetch_and((_Atomic uint32_t *)g_seen_buf.contents + ((unsigned)id_ >> 5), ~b); pool_seen_clear_slices(id_); }
+    if (g_seen_ptr) { atomic_fetch_and((_Atomic uint32_t *)g_seen_ptr + ((unsigned)id_ >> 5), ~b); pool_seen_clear_slices(id_); }
 }
 // 贴图池销毁时清它那段编号的登记（hle_nvn.c dpool_finalize）：只动已登记的项（不扩表），同 nvn_be_reg_tex(id, NULL, NULL) 的清法——丢缓存的视图、记登记代号
 void nvn_be_unreg_tex_range(int base, int n) {
@@ -14463,22 +14463,22 @@ static uint64_t dummy_buf_gpu(void) { static uint64_t gpu; if (!gpu) gpu = dummy
 // Caller holds g_rmu
 #define POOL_TABS 16
 typedef struct {
-    __strong id<MTLBuffer> buf; uint64_t gpu, dummy; uint32_t cap, n;   // n IDs from base (entry n the dummy); cap: entries the buffer has room for
+    __strong id<MTLBuffer> buf; uint64_t *slots; uint64_t gpu, dummy; uint32_t cap, n;   // n IDs from base (entry n the dummy); cap: entries the buffer has room for
     int used, samp, dtt, dpf, rw, base;   // rw: an image table (the shader writes through it, access::write / read_write): entries need the shader-write usage, the dummy is writable
     void **obj;   // per entry: the object it names, retained by the table; NULL: the dummy
     uint64_t wsub;   // rw: the submission whose GPU writes its textures were last marked for (pool_mark_writes)
     uint64_t bound_fence;   // g_fence + 1 when pool_gpu last handed buf to a draw/dispatch; > pin_done() means GPU may still read buf
 } pool_tab;
-static pool_tab g_ptab[POOL_TABS]; static unsigned g_ptab_next; static _Atomic int g_ptab_any;
+static pool_tab g_ptab[POOL_TABS]; static unsigned g_ptab_next; static int g_ptab_max; static _Atomic int g_ptab_any;
 static void pool_seen_clear_slices(int id_) {   // id_'s bit in the slices of tables at a non-zero base too (pool_seen_gpu)
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
-        uint32_t l = (uint32_t)(id_ - t->base); atomic_fetch_and((_Atomic uint32_t *)g_seen_buf.contents + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), ~(1u << (l & 31))); }
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
+        uint32_t l = (uint32_t)(id_ - t->base); atomic_fetch_and((_Atomic uint32_t *)g_seen_ptr + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), ~(1u << (l & 31))); }
 }
 static int pool_seen_any_slices(int id_) {
-    if (!g_seen_buf) return 0;
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
+    if (!g_seen_ptr) return 0;
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
         uint32_t l = (uint32_t)(id_ - t->base);
-        if (atomic_load_explicit((_Atomic uint32_t *)g_seen_buf.contents + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), memory_order_relaxed) & (1u << (l & 31))) return 1; }
+        if (atomic_load_explicit((_Atomic uint32_t *)g_seen_ptr + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), memory_order_relaxed) & (1u << (l & 31))) return 1; }
     return 0;
 }
 static uint64_t g_psnap_gen = 1;   // bumped when a table's address changes (made, grown, dropped): an argument block holding a pool address is not reused past it (encode_args_ ab_pgen)
@@ -14526,6 +14526,7 @@ static void pool_walk_frame(void) { uint64_t f = atomic_load(&g_cur_frame); if (
 // What may still be made up front this frame: gpu = GPU allocation without the zero-copy wraps (s2a_gpu_alloc_bytes), ws = recommendedMaxWorkingSetSize, spent = made this frame
 // floor: the headroom made-up-front textures must leave. Not below what idle-texture reclaim brings headroom back to (2 × tex_reclaim_low, see tex_idle_reclaim):
 //   those textures sit in pool tables, which reclaim skips (tex_pinned), so making them between reclaim's threshold and its target pinned memory it could then not take back
+static inline uint64_t pool_dev_ws(void) { static uint64_t ws; if (!ws && g_dev) ws = (uint64_t)g_dev.recommendedMaxWorkingSetSize; return ws; }
 static uint64_t pool_avail_floor(uint64_t margin, uint64_t reclaim_low) { return 2 * reclaim_low > margin ? 2 * reclaim_low : margin; }
 static uint64_t pool_room_calc(uint64_t gpu, uint64_t ws, uint64_t spent, int has_avail, uint64_t avail, uint64_t floor) {
     if (has_avail && avail <= floor) return 0;
@@ -14536,14 +14537,14 @@ static uint64_t pool_room_calc(uint64_t gpu, uint64_t ws, uint64_t spent, int ha
 static uint64_t pool_room(void) {
     pool_walk_frame();
     uint64_t avail = 0; int has = mem_avail(&avail);
-    return pool_room_calc(s2a_gpu_alloc_bytes(), (uint64_t)g_dev.recommendedMaxWorkingSetSize, g_walk_spent, has, avail, pool_avail_floor(mem_margin(), tex_reclaim_low()));
+    return pool_room_calc(s2a_gpu_alloc_bytes(), pool_dev_ws(), g_walk_spent, has, avail, pool_avail_floor(mem_margin(), tex_reclaim_low()));
 }
 // The registration batch's room: charged only with what registration batches made this frame, not what the budget queue made (pool_left_scan runs once a frame, often in its
 //   first pool_gpu; on the shared count it took the frame's 32 MB and the textures the game registered later that frame went to the queue and read the dummy, #2269 B)
 static uint64_t pool_room_live(void) {
     pool_walk_frame();
     uint64_t avail = 0; int has = mem_avail(&avail);
-    return pool_room_calc(s2a_gpu_alloc_bytes(), (uint64_t)g_dev.recommendedMaxWorkingSetSize, g_live_spent, has, avail, pool_avail_floor(mem_margin(), tex_reclaim_low()));
+    return pool_room_calc(s2a_gpu_alloc_bytes(), pool_dev_ws(), g_live_spent, has, avail, pool_avail_floor(mem_margin(), tex_reclaim_low()));
 }
 // A render target no pass has written holds nothing to read, and a pass makes its texture when it renders. Made for a read, one that only registers next frame's target took three times the
 // textures and 17 GB allocated on Ocarina of Time (upstream): the game re-registers its IDs with transient targets, whose IDs a shader read as the previous texture
@@ -14741,7 +14742,7 @@ static uint64_t ph_prewarm_limit(int id_, int rw) {
     // 低区门槛（#2020 一族：iPhone / iPad 上宿主低区地址耗尽而崩，Metal 贴图存储同样从低区拿地址）：同管线地址额度 ⑤ 的口径，空洞扣掉 PB_VA_RESERVE 放不下这张就不预建，
     //   首用时照旧按需建（预建只是免掉首帧的哑贴图闪一下，不值得拿低区去换）
     if (!pb_low_room(sz)) { if (atomic_fetch_add(&g_ph_low_skip, 1) == 0) MLOG("[poolhot] host low region too small to prewarm a hot pool texture (%llu KB; holes %llu MB, %llu MB kept for others): left to its first use", (unsigned long long)(sz >> 10), (unsigned long long)(pb_low_holes() >> 20), (unsigned long long)(PB_LOW_KEEP >> 20)); return 0; }
-    uint64_t cap = (uint64_t)g_dev.recommendedMaxWorkingSetSize / 2, gpu = s2a_gpu_alloc_bytes();
+    uint64_t cap = pool_dev_ws() / 2, gpu = s2a_gpu_alloc_bytes();
     if (gpu >= cap || gpu + sz > cap || g_ph_spent + sz > POOL_HOT_MAX_BYTES) return 0;
     uint64_t fp = ph_fp(&r->t); if (!fp) return 0;
     tp_kf k = mk; k.fp = fp;
@@ -14760,14 +14761,14 @@ static uint64_t ph_prewarm_limit(int id_, int rw) {
 //   base + index at each submission (pool_seen_fold). With one shared bitmap such a table's bits named the wrong IDs and the IDs it read were never made for the read —
 //   a table walk that made small textures up front hid it, and it walks none now (#2269)
 static uint64_t pool_seen_gpu(int base, int ti) {
-    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:(1 + POOL_TABS) * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; res_add(g_seen_buf); }
+    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:(1 + POOL_TABS) * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; g_seen_ptr = (uint32_t *)g_seen_buf.contents; res_add(g_seen_buf); }
     if (!base) return g_seen_buf.gpuAddress;
-    memset((uint32_t *)g_seen_buf.contents + (size_t)(1 + ti) * POOL_SEEN_WORDS, 0, POOL_SEEN_WORDS * 4);   // a new table in this slot: nothing it read yet
+    memset(g_seen_ptr + (size_t)(1 + ti) * POOL_SEEN_WORDS, 0, POOL_SEEN_WORDS * 4);   // a new table in this slot: nothing it read yet
     return g_seen_buf.gpuAddress + (uint64_t)(1 + ti) * POOL_SEEN_WORDS * 4;
 }
 static void pool_seen_fold(void) {   // the slices of tables at a non-zero base into the global bitmap, by ID (base + index)
-    uint32_t *g = (uint32_t *)g_seen_buf.contents;
-    for (int k = 0; k < POOL_TABS; k++) {
+    uint32_t *g = g_seen_ptr;
+    for (int k = 0; k < g_ptab_max; k++) {
         const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base) continue;
         const uint32_t *sl = g + (size_t)(1 + k) * POOL_SEEN_WORDS; unsigned words = MIN(t->n / 32 + 1, (unsigned)POOL_SEEN_WORDS);
         for (unsigned j = 0; j < words; j++) for (uint32_t v = atomic_load((_Atomic uint32_t *)&sl[j]); v; v &= v - 1) {
@@ -14850,7 +14851,7 @@ static struct { __strong id<MTLBuffer> buf; uint64_t fence; } g_pcow[PCOW_SLOTS]
 static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
     pool_tab *t = &g_ptab[ti]; void *old = t->obj[i];
     uint64_t val = o ? rid : t->dummy;
-    uint64_t *slot = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
+    uint64_t *slot = t->slots;
     if (slot[i] != val && old != NULL && t->bound_fence > pin_done()) {
         // GPU is still in-flight reading t->buf: copy-on-write a fresh buffer so in-flight draws keep their intact snapshot (#674)
         uint64_t done = pin_done();
@@ -14862,9 +14863,10 @@ static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
             if (b) res_add(b);
         }
         if (b) {
-            memcpy(b.contents, t->buf.contents, DMSH_POOL_HEAD + 8 * ((size_t)t->n + 1));
+            uint64_t *ns = (uint64_t *)((uint8_t *)b.contents + DMSH_POOL_HEAD);
+            memcpy((uint8_t *)ns - DMSH_POOL_HEAD, (const uint8_t *)slot - DMSH_POOL_HEAD, DMSH_POOL_HEAD + 8 * ((size_t)t->n + 1));
             id<MTLBuffer> prev = t->buf; uint64_t pf = t->bound_fence;
-            t->buf = b; t->gpu = b.gpuAddress; t->bound_fence = 0; g_psnap_gen++;
+            t->buf = b; t->slots = ns; t->gpu = b.gpuAddress; t->bound_fence = 0; g_psnap_gen++;
             if (reuse >= 0) {
                 g_pcow[reuse].buf = prev; g_pcow[reuse].fence = pf;
             } else {
@@ -14873,7 +14875,7 @@ static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
                 if (g_pcow[dst].buf) defer_obj_release(g_pcow[dst].buf);
                 g_pcow[dst].buf = prev; g_pcow[dst].fence = pf;
             }
-            slot = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
+            slot = t->slots;
         }
     }
     slot[i] = val;
@@ -14886,9 +14888,9 @@ static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
 }
 // ----- What an ID names
 static int pool_covers(const pool_tab *t, int id_) { return t->used && id_ >= t->base && (uint32_t)(id_ - t->base) < t->n; }
-static int pool_rw_covers(int id_) { for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].rw && !g_ptab[k].samp && pool_covers(&g_ptab[k], id_)) return 1; return 0; }   // an image table names id_
+static int pool_rw_covers(int id_) { for (int k = 0; k < g_ptab_max; k++) if (g_ptab[k].rw && !g_ptab[k].samp && pool_covers(&g_ptab[k], id_)) return 1; return 0; }   // an image table names id_
 static void pool_evict_id(int id_) {   // every table entry for texture ID id_ to the dummy (g_rmu held, submit thread): a pool-held texture reclaim let go (alias_dead_views)
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && !t->samp && pool_covers(t, id_)) pool_ent_put(k, (uint32_t)(id_ - t->base), NULL, 0); }
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && !t->samp && pool_covers(t, id_)) pool_ent_put(k, (uint32_t)(id_ - t->base), NULL, 0); }
 }
 // The texture ID id_ names, made if the budget allows (limit: the largest texture made up front; a texture a shader read is made up to POOL_REQ_BYTES a frame). NULL: the dummy;
 //   *left: registered and left out by the budget (pool_left_scan makes it later). write: for an image table, which writes it: a render target no pass has written yet is made too
@@ -15160,17 +15162,17 @@ static void pool_mark_writes(pool_tab *t) {
 // Looks texture ID id_ up again for every table it lies in. Returns 1 if it was left out by the budget
 static int pool_tex_update(int id_, uint64_t limit) {
     int any = 0, want = 0; uint8_t tt1 = id_ > 0 && id_ < g_ntreg && g_treg[id_].ok ? g_treg[id_].tt1 : 0;
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
     if (!any) return 0;
     int left = 0; uint64_t rid = 0, ridw = 0; void *o = want ? pool_tex_obj(id_, limit, &left, &rid, 0) : NULL, *ow = o; int gotw = o != NULL;   // an ID of a type no table holds: nothing to look up or make
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || !pool_covers(t, id_)) continue;
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || !pool_covers(t, id_)) continue;
         if (t->rw && !gotw) { int lw = 0; ow = want ? pool_tex_obj(id_, limit, &lw, &ridw, 1) : NULL; gotw = 1; }
         uint64_t r = t->rw ? (ow == o ? rid : ridw) : rid; void *f = pool_fit(t, id_, t->rw ? ow : o, &r); pool_ent_put(k, (uint32_t)(id_ - t->base), f, r); }
     return left;
 }
 static void pool_samp_update(int id_) {
     uint64_t rid = 0; void *o = NULL; int got = 0;
-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp || !pool_covers(t, id_)) continue;
+    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp || !pool_covers(t, id_)) continue;
         if (!got) { o = pool_samp_obj(id_, &rid); got = 1; } pool_ent_put(k, (uint32_t)(id_ - t->base), o, rid); }
 }
 // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
@@ -15204,15 +15206,14 @@ static inline int pool_seen_dg_due(uint64_t dg, uint64_t ep) {
 static inline int pool_tabs_match(int id_, void *tv, uint64_t tr) {
     if (!tv || !tr) return 0;
     uint8_t tt1 = g_treg[id_].tt1;
-    for (int k = 0; k < POOL_TABS; k++) {
+    for (int k = 0; k < g_ptab_max; k++) {
         const pool_tab *t = &g_ptab[k];
         if (t->samp || !pool_covers(t, id_)) continue;
         if (t->rw) return 0;
         if (tt1 && tt1 - 1 != t->dtt) continue;
         uint32_t idx = (uint32_t)(id_ - t->base);
         if (t->obj[idx] != tv) return 0;
-        const uint64_t *slot = (const uint64_t *)((const uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
-        if (slot[idx] != tr) return 0;
+        if (t->slots[idx] != tr) return 0;
     }
     return 1;
 }
@@ -15226,7 +15227,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uin
         g_seen_todo[i] &= ~(1u << b);
         int unmade = !g_treg[id_].view && !tex_get(g_treg[id_].t.serial);
         int dummy = 0;   // the case line says whether a table entry this ID reads held the dummy or still the texture it had (#2269 「made before (since dropped)」: not yet known which)
-        for (int k = 0; k < POOL_TABS && unmade && !dummy; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && !t->rw && pool_covers(t, id_) && !t->obj[id_ - t->base]) dummy = 1; }
+        for (int k = 0; k < g_ptab_max && unmade && !dummy; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && !t->rw && pool_covers(t, id_) && !t->obj[id_ - t->base]) dummy = 1; }
         int in_left = g_pleft.bits && (g_pleft.bits[(uint32_t)id_ >> 5] >> (id_ & 31) & 1);   // left out by the up-front budget (pool_left_scan's queue) vs never looked up since it registered
         uint64_t spent = g_walk_spent; int why = id_ < (1 << 20) ? g_pool_miss[id_] : PM_NEVER;
         static const char *const k_drop[] = {"not dropped in the last 4096", "dropped (other)", "dropped: stale sRGB / linear view", "dropped: the game finalized it",
@@ -15264,7 +15265,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uin
     }
 }
 static void pool_seen_scan(void) {
-    if (!g_seen_buf) return;
+    if (!g_seen_ptr) return;
     uint64_t dg = nvn_dirty_now(), sg = g_ser_gen, ep = g_pkg_epoch;
     int new_sub = (g_seen_sub != g_sub_serial);
     int dg_chg = pool_seen_dg_due(dg, ep), sg_chg = (sg != g_seen_ser);
@@ -15276,7 +15277,7 @@ static void pool_seen_scan(void) {
     if (new_sub) {
         pool_walk_frame();
         pool_seen_fold();
-        const uint32_t *w = (const uint32_t *)g_seen_buf.contents; unsigned words = MIN((unsigned)g_ntreg / 32 + 1, (unsigned)POOL_SEEN_WORDS);
+        const uint32_t *w = g_seen_ptr; unsigned words = MIN((unsigned)g_ntreg / 32 + 1, (unsigned)POOL_SEEN_WORDS);
         for (unsigned i = 0; i < words; i++) {
             uint32_t fresh = w[i] & ~g_seen_done[i];
             if (fresh) {
@@ -15304,7 +15305,7 @@ static void pool_left_scan(void) {
     uint64_t f = atomic_load(&g_cur_frame); if (!g_pleft.n || f == g_left_frame) return;
     g_left_frame = f;
     uint64_t room0 = pool_room(), spent0 = g_walk_spent; if (!room0) return;   // once a walk (system calls, as the registration batch); each make takes its bytes off
-    uint32_t *ids = malloc(g_pleft.n * sizeof *ids), m = g_pleft.n; if (!ids) return;
+    uint32_t stk[64], m = g_pleft.n; uint32_t *ids = m <= 64 ? stk : malloc(m * sizeof *ids); if (!ids) return;
     memcpy(ids, g_pleft.list, m * sizeof *ids); pool_dset_clear(&g_pleft);
     int full = 0;
     for (uint32_t j = 0; j < m; j++) {
@@ -15314,7 +15315,7 @@ static void pool_left_scan(void) {
         if (pool_unmade(id_) && pool_tex_size(&g_treg[id_].t) > room) { full = 1; pool_dset_add(&g_pleft, id_); continue; }
         g_pool_upd_left++; int lr = pool_tex_update(id_, room); if (lr == 1) pool_dset_add(&g_pleft, id_); pu_settle(id_, lr);
     }
-    free(ids);
+    if (ids != stk) free(ids);
 }
 // 进名单：这个 ID 等着被画（pool_unwritten_target 为真），按它现在的序列号与别名键挂下标，任一事件到了就进待判（caller holds g_rmu）
 static void pu_watch(int id_) {
@@ -15355,7 +15356,8 @@ static void pu_check(void) {
 // When a render pass creates/writes a target that was previously skipped by pool_unwritten_target, populate its pool entry immediately in the same submission (#674): only the IDs an event woke (g_pu_woken)
 static void pool_unwritten_scan(void) {
     if (!atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return;
-    pthread_mutex_lock(&g_smu); uint32_t m = atomic_load(&g_pu_nwoken); int *ids = malloc(m * sizeof *ids); if (ids) { memcpy(ids, g_pu_woken, m * sizeof *ids); atomic_store(&g_pu_nwoken, 0); } pthread_mutex_unlock(&g_smu);
+    int stk[64]; int *ids = NULL; uint32_t m = 0;
+    pthread_mutex_lock(&g_smu); m = atomic_load(&g_pu_nwoken); ids = m <= 64 ? stk : malloc(m * sizeof *ids); if (ids) { memcpy(ids, g_pu_woken, m * sizeof *ids); atomic_store(&g_pu_nwoken, 0); } pthread_mutex_unlock(&g_smu);
     if (!ids) return;
     for (uint32_t j = 0; j < m; j++) {
         int id_ = ids[j];
@@ -15367,11 +15369,11 @@ static void pool_unwritten_scan(void) {
         if (left == 1) pool_dset_add(&g_pleft, id_);
         else if (left == 2) pu_watch(id_);
         else if (o) {
-            for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || t->rw || !pool_covers(t, id_)) continue;
+            for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || t->rw || !pool_covers(t, id_)) continue;
                 uint64_t r = rid; void *f = pool_fit(t, id_, o, &r); pool_ent_put(k, (uint32_t)(id_ - t->base), f, r); }
         }
     }
-    free(ids);
+    if (ids != stk) free(ids);
 }
 // ----- Tables
 static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table covers grew to n (the registration table grew): new entries the dummy until their IDs are looked up
@@ -15381,21 +15383,24 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
         id<MTLBuffer> b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
         if (!b) { RED_ONCE(173, "cannot grow a %s pool table to %u IDs: IDs past %u read the dummy", t->samp ? "sampler" : "texture", n, t->n); return; }
         res_add(b); g_pool_made++;
-        memcpy(b.contents, t->buf.contents, DMSH_POOL_HEAD + 8 * (size_t)t->n);
+        uint8_t *bc = b.contents;
+        memcpy(bc, (const uint8_t *)t->slots - DMSH_POOL_HEAD, DMSH_POOL_HEAD + 8 * (size_t)t->n);
         cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8);   // obj holds as many entries as t->cap says (the buffer's room, rounded up to 64 KB), as pool_tab_new's calloc: sized to n + n/4 + 1 it
                                                         //   fell short of t->cap, a later growth within the room skipped the realloc and pool_ent_put read past it (11-06 第47版 SIGSEGV objc_retain 0x1f7)
         void **o = realloc(t->obj, (size_t)cap * sizeof *o); if (!o) MDIE("pool table: out of memory");
         memset(o + t->n, 0, (size_t)(cap - t->n) * sizeof *o); t->obj = o;
-        defer_obj_release(t->buf); t->buf = b; t->gpu = b.gpuAddress; t->cap = cap; t->bound_fence = 0; g_psnap_gen++;
+        defer_obj_release(t->buf); t->buf = b; t->slots = (uint64_t *)(bc + DMSH_POOL_HEAD); t->gpu = b.gpuAddress; t->cap = cap; t->bound_fence = 0; g_psnap_gen++;
     } else if (t->cap < n + 1) { void **o = realloc(t->obj, (size_t)(n + 1) * sizeof *o); if (!o) MDIE("pool table: out of memory"); memset(o + t->n, 0, (size_t)(n + 1 - t->n) * sizeof *o); t->obj = o; t->cap = n + 1; }
-    uint64_t *e = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
+    uint64_t *e = t->slots;
     for (uint32_t i = t->n; i <= n; i++) e[i] = t->dummy;
-    t->n = n; *(uint32_t *)t->buf.contents = n;   // the bound last: a draw in flight with the old bound reads only entries it had
+    t->n = n; *(uint32_t *)((uint8_t *)t->slots - DMSH_POOL_HEAD) = n;   // the bound last: a draw in flight with the old bound reads only entries it had
 }
 static void pool_tab_drop(int ti) {   // a key pushed out by a sixteenth other: its entries let go behind this submission
     pool_tab *t = &g_ptab[ti]; if (!t->used) return;
     for (uint32_t i = 0; i < t->n; i++) if (t->obj[i]) pool_ent_put(ti, i, NULL, 0);
-    defer_obj_release(t->buf); t->buf = nil; free(t->obj); t->obj = NULL; t->used = 0; g_psnap_gen++;
+    defer_obj_release(t->buf); t->buf = nil; t->slots = NULL; free(t->obj); t->obj = NULL; t->used = 0;
+    while (g_ptab_max > 0 && !g_ptab[g_ptab_max - 1].used) g_ptab_max--;
+    g_psnap_gen++;
 }
 static int pool_tab_new(int samp, int dtt, int dpf, int rw, int base) {   // the one whole walk a key gets. -1: no memory
     int ti = -1; for (int k = 0; k < POOL_TABS && ti < 0; k++) if (!g_ptab[k].used) ti = k;
@@ -15409,14 +15414,15 @@ static int pool_tab_new(int samp, int dtt, int dpf, int rw, int base) {   // the
     res_add(b); g_pool_made++; g_pool_walks++;
     atomic_store(&g_ptab_any, 1);
     pool_tab *t = &g_ptab[ti];
-    *t = (pool_tab){.buf = b, .gpu = b.gpuAddress, .cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8), .n = (uint32_t)n, .used = 1, .samp = samp, .dtt = dtt, .dpf = dpf, .rw = rw, .base = base, .obj = obj};
+    uint8_t *c = b.contents; uint64_t *e = (uint64_t *)(c + DMSH_POOL_HEAD);
+    *t = (pool_tab){.buf = b, .slots = e, .gpu = b.gpuAddress, .cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8), .n = (uint32_t)n, .used = 1, .samp = samp, .dtt = dtt, .dpf = dpf, .rw = rw, .base = base, .obj = obj};
+    if (ti + 1 > g_ptab_max) g_ptab_max = ti + 1;
     // the dummy: an image table's takes writes (D3D semantics drop a write to nothing: a dedicated texture, so the read dummies stay 0), a texture buffer table's is a buffer texture
     if (samp) t->dummy = dummy_samp_rid();
     else if (rw) { id<MTLTexture> di = dummy_img(dtt, dpf, 0); t->dummy = di ? di.gpuResourceID._impl : 0; }
     else if (dtt == (int)MTLTextureTypeTextureBuffer) t->dummy = dummy_tbuf(dpf) ? g_dummy_tbuf_rid[dpf & 3] : 0;
     else t->dummy = dummy_tex(dtt, dpf) ? g_dummy_tex_rid[dtt & 15][dpf & 3] : 0;
-    uint8_t *c = b.contents; memset(c, 0, DMSH_POOL_HEAD); *(uint32_t *)c = (uint32_t)n; if (!samp) *(uint64_t *)(c + 8) = pool_seen_gpu(base, ti);
-    uint64_t *e = (uint64_t *)(c + DMSH_POOL_HEAD);
+    memset(c, 0, DMSH_POOL_HEAD); *(uint32_t *)c = (uint32_t)n; if (!samp) *(uint64_t *)(c + 8) = pool_seen_gpu(base, ti);
     for (uint32_t i = 0; i <= (uint32_t)n; i++) e[i] = t->dummy;
     // Nothing made up front for the table (#2269): of the tens of thousands of IDs it covers shaders read a few hundred (made when read: pool_seen_word), and those it leaves out
     //   are not queued for later either — queued, pool_left_scan made every cold texture 32 MB a frame (0400486024DEC000: 50,244 textures / 26.9 GB in 3 minutes, 15.4 GB in all)
@@ -15449,7 +15455,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
     uint64_t t0 = mach_absolute_time(); g_pool_calls++;
     if (atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) {
         if (g_ntreg != g_pool_last_ntreg || g_nsreg != g_pool_last_nsreg) {
-            for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); }
+            for (int k = 0; k < g_ptab_max; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); }
             g_pool_last_ntreg = g_ntreg; g_pool_last_nsreg = g_nsreg;
         }
         // retired while pinned: their entries are looked up again (the lookup finds what replaced them), which unpins them
@@ -15465,18 +15471,18 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
             free(rs);
         }
         for (int s = 0; s < 2; s++) if (g_pdirty[s].n) {
-            uint32_t m = g_pdirty[s].n; uint32_t *ids = malloc(m * sizeof *ids); if (!ids) break;
+            uint32_t stk[64], m = g_pdirty[s].n; uint32_t *ids = m <= 64 ? stk : malloc(m * sizeof *ids); if (!ids) break;
             memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
             uint64_t room0 = s ? 0 : pool_room_live(), spent0 = g_walk_spent;   // once a batch (headroom and device size are system calls); each texture then takes what the batch made so far off it
             for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else { uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0; int lr = pool_tex_update((int)ids[j], room); if (lr == 1) pool_dset_add(&g_pleft, (int)ids[j]); pu_settle((int)ids[j], lr); } }
             if (!s) g_live_spent += g_walk_spent - spent0;   // this frame's registration batches so far (pool_room_live)
-            free(ids);
+            if (ids != stk) free(ids);
         }
         pool_unwritten_scan(); pu_check();
         pool_seen_scan();
         pool_left_scan();
     }
-    int ti = -1; for (int k = 0; k < POOL_TABS && ti < 0; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && t->samp == samp && t->dtt == dtt && t->dpf == dpf && t->rw == rw && t->base == base) ti = k; }
+    int ti = -1; for (int k = 0; k < g_ptab_max && ti < 0; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && t->samp == samp && t->dtt == dtt && t->dpf == dpf && t->rw == rw && t->base == base) ti = k; }
     if (ti < 0) ti = pool_tab_new(samp, dtt, dpf, rw, base);
     if (ti >= 0) pool_mark_writes(&g_ptab[ti]);
     g_pool_ms += (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6;
@@ -15510,7 +15516,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
 //   The same pass also means the same submission, so bound_fence (set when the block was encoded) still covers this draw
 static int pool_gpu_settled(void) {
     if (!atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) return 0;
-    for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used && (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base > (int)g_ptab[k].n) return 0;
+    for (int k = 0; k < g_ptab_max; k++) if (g_ptab[k].used && (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base > (int)g_ptab[k].n) return 0;
     if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
     if (g_pdirty[0].n || g_pdirty[1].n) return 0;
     if (atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return 0;   // pool_unwritten_scan
@@ -15523,6 +15529,7 @@ static void pool_session_reset(void) {
     for (int k = 0; k < POOL_TABS; k++) { pool_tab *t = &g_ptab[k]; if (!t->used) continue;
         for (uint32_t i = 0; i < t->n; i++) if (t->obj[i]) CFRelease(t->obj[i]);
         free(t->obj); res_remove(t->buf); *t = (pool_tab){0}; }
+    g_ptab_max = 0;
     pthread_mutex_lock(&g_pin_mu);
     for (uint32_t i = 0; i < g_pin.cap; i++) if (g_pin.vals[i]) free(g_pin.vals[i]);
     nvn_hm_clear(&g_pin, NULL); nvn_hm_clear(&g_pin_ret, NULL); nvn_hm_clear(&g_unpin, NULL); g_pin_nnew = 0; atomic_store_explicit(&g_pin_has_new, 0, memory_order_relaxed);
@@ -15532,7 +15539,7 @@ static void pool_session_reset(void) {
     pool_dset_clear(&g_pleft);
     pool_dset_clear(&g_punwritten); pthread_mutex_lock(&g_smu); pu_index_clear_locked(); pthread_mutex_unlock(&g_smu);
     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull; g_seen_dirty = ~0ull; g_seen_ser = ~0ull; g_seen_ep = ~0ull;
-    if (g_seen_buf) memset(g_seen_buf.contents, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
+    if (g_seen_ptr) memset(g_seen_ptr, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
     g_psnap_gen++;
 }
 // Snapshot substitution for same-pass feedback sampling (registered by fb_prepare, used by encode_args; see the notes before draw)

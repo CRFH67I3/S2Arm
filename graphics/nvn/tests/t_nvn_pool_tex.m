@@ -741,6 +741,58 @@ int main(void) { @autoreleasepool {
                    "㉕ 重登记热槽保留直建优先级：热395(非哑=%d/已建=%d/不在队=%d) 冷396(哑=%d/未建=%d/在队=%d)；未再读二次重登记回落哑=%d/未建=%d",
                    e395_1 != hdum, m395_1, !l395_1, e396_1 == hdum, !m396_1, l396_1, e395_2 == hdum, !m395_2);
         }
+        // ㉖ pool_tab.slots 与 g_seen_ptr 随新建/扩容/COW 同步、g_ptab_max 追踪最高活跃槽、以及 ≤64（栈）/ >64（堆）脏批正确入表
+        {
+            atomic_fetch_add(&g_cur_frame, 1); pool_walk_frame(); g_walk_spent = 0; g_live_spent = 0; g_walk_req = 0;
+            texture_ex(395, 16, 16, 0, 504.5f);
+            REQUIRE(table_entry(395, 0, NULL) != g_ptab[0].dummy);
+            os_unfair_lock_lock(&g_rmu);
+            pool_tab *t0 = &g_ptab[0];
+            REQUIRE(t0->used && t0->buf != nil && t0->n > 395);
+            int slots_init_ok = (t0->slots == (uint64_t *)((uint8_t *)t0->buf.contents + DMSH_POOL_HEAD));
+            int seen_ok = (g_seen_buf != nil && g_seen_ptr == (uint32_t *)g_seen_buf.contents);
+            // 强制扩容超过当前 buffer 长度，校验 t->slots 切换到新 buffer
+            id<MTLBuffer> old_buf = t0->buf;
+            uint32_t grow_n = (uint32_t)((old_buf.length - DMSH_POOL_HEAD) / 8) + 64;
+            pool_tab_put_n(t0, grow_n);
+            int slots_grow_ok = (t0->buf != old_buf && t0->slots == (uint64_t *)((uint8_t *)t0->buf.contents + DMSH_POOL_HEAD));
+            // 强制触发 COW，校验 t->slots 随新快照切换
+            void *oa = t0->obj[393], *ob = t0->obj[395];
+            REQUIRE(oa != NULL && ob != NULL && oa != ob);
+            uint64_t rida = ((__bridge id<MTLTexture>)oa).gpuResourceID._impl;
+            uint64_t ridb = ((__bridge id<MTLTexture>)ob).gpuResourceID._impl;
+            id<MTLBuffer> cow_old = t0->buf;
+            t0->bound_fence = pin_done() + 1;
+            pool_ent_put(0, 393, ob, ridb);
+            int slots_cow_ok = (t0->buf != cow_old && t0->slots == (uint64_t *)((uint8_t *)t0->buf.contents + DMSH_POOL_HEAD) && t0->slots[393] == ridb);
+            t0->bound_fence = 0;
+            pool_ent_put(0, 393, oa, rida);
+            // 校验 g_ptab_max 随 pool_tab_new / pool_tab_drop 升降精确对齐最高活跃下标 + 1
+            int high_before = 0;
+            for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) high_before = k + 1;
+            int max_before_ok = (g_ptab_max == high_before);
+            int extra = pool_tab_new(0, (int)MTLTextureType2D, (int)NVN_DPF_FLOAT, 0, 290);
+            REQUIRE(extra >= 0);
+            int high_mid = 0;
+            for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) high_mid = k + 1;
+            int max_new_ok = (g_ptab_max == high_mid && g_ptab[extra].slots == (uint64_t *)((uint8_t *)g_ptab[extra].buf.contents + DMSH_POOL_HEAD));
+            pool_tab_drop(extra);
+            int max_drop_ok = (g_ptab_max == high_before);
+            os_unfair_lock_unlock(&g_rmu);
+            // 栈上快路径（5 个脏 ID ≤ 64）与堆回退路径（80 个脏 ID > 64）均正确写表
+            atomic_fetch_add(&g_cur_frame, 1); pool_walk_frame(); g_walk_spent = 0; g_live_spent = 0; g_walk_req = 0;
+            for (int id = 500; id < 505; id++) nvn_be_reg_tex(id, &texs[395], NULL);
+            uint64_t es500 = table_entry(500, 0, NULL), es504 = table_entry(504, 0, NULL);
+            int stk_ok = (es500 == ridb && es504 == ridb);
+            for (int id = 510; id < 590; id++) nvn_be_reg_tex(id, &texs[395], NULL);
+            uint64_t eh510 = table_entry(510, 0, NULL), eh589 = table_entry(589, 0, NULL);
+            int heap_ok = (eh510 == ridb && eh589 == ridb);
+            nvn_be_unreg_tex_range(500, 95);
+            empty_sub();
+            VERIFY(slots_init_ok && seen_ok && slots_grow_ok && slots_cow_ok && max_before_ok && max_new_ok && max_drop_ok && stk_ok && heap_ok,
+                   "㉖ 池表热路径缓存：slots(初=%d/扩=%d/COW=%d) seen=%d ptmax(前=%d/增=%d/删=%d) 脏批(栈=%d/堆=%d)",
+                   slots_init_ok, slots_grow_ok, slots_cow_ok, seen_ok, max_before_ok, max_new_ok, max_drop_ok, stk_ok, heap_ok);
+        }
     printf("%s t_nvn_pool_tex：%u 项，%u 项失败（追不到槽的句柄按编号读池：池表 + 已读位图 + 未写渲染目标不建 + 小贴图预建 + 表复用）\n", fails ? "✗" : "✓", checks, fails);
     return fails != 0;
 } }
