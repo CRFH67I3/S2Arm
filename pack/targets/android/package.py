@@ -219,8 +219,8 @@ BUILD_ENV_ALLOWED = frozenset({
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
     'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
-    # 随包 Python 的模块路径（launchers/windows/bundle_runtime_win.py：嵌入版去了 ._pth，靠 s2arm_env.cmd 设这两个）。滤掉后子进程 Python
-    #   回去读注册表里机器另装的 Python（D-JSCG：另装 3.12.1 的 Lib / DLLs 混进随包 3.12.10，_ctypes.pyd 一载入就访问冲突 0xC0000005）
+    # 随包 Python：模块路径已由嵌入版 ._pth 定死、不读注册表（launchers/windows/bundle_runtime_win.py module_paths），PYTHONHOME 留着无害；
+    #   PYTHONNOUSERSITE 仍要（用户 site 只有它 / -s / -I 关得掉）。D-JSCG：当初滤掉 PYTHONHOME 的子进程读注册表混载玩家另装 3.12.1 的 _ctypes.pyd 崩
     'PYTHONHOME', 'PYTHONNOUSERSITE',
 })
 
