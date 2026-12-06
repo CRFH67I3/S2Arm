@@ -10780,6 +10780,22 @@
   "en": "Direct library · padded vertex variants {0}"
  },
  {
+  "source": "直连库·采样模拟变体改写 {0}",
+  "en": "Direct library · rewriting sampler emulation variants {0}"
+ },
+ {
+  "source": "直连库·顶点补齐变体改写 {0}",
+  "en": "Direct library · rewriting padded vertex variants {0}"
+ },
+ {
+  "source": "直连库·编批库准备·摘要 {0}",
+  "en": "Direct library · preparing batch libraries · digests {0}"
+ },
+ {
+  "source": "直连库·编批库准备·查缓存 {0}",
+  "en": "Direct library · preparing batch libraries · checking cache {0}"
+ },
+ {
   "source": "直连库·计算管线 {0}",
   "en": "Direct library · compute pipelines {0}"
  },
