@@ -1281,7 +1281,7 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
 }
 static void *cv_worker(void *arg) {
     cvdec *d = arg;
-    cv_thread_name("s2a video decoder");
+    cv_thread_name("s2a video dec");   // 不超过 15 字节（Linux / bionic 的线程名上限，超了设置失败、线程不带名字）
     pthread_mutex_lock(&d->mu);
     for (;;) {
         while (!d->quit && !(d->started && d->qn)) pthread_cond_wait(&d->cv, &d->mu);
