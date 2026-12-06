@@ -62,6 +62,7 @@ MP=; { [ -z "${GATE_ONLY:-}" ] || [ "${GATE_BUILD_ONLY:-}" = 1 ]; } && MP=$(make
 [ -n "${S2A_DEVELOPER_DIR:-}${DEVELOPER_DIR:-}" ] || [ -z "$MP" ] || { d=$(sed -n 's/^DEVELOPER_DIR := //p' <<< "$MP" | head -1); [ -n "$d" ] && export DEVELOPER_DIR=$d; }
 exec_group() {   # exec_group <键>：跑一组，输出 / 退出码 / 秒数写进 $OUT
   local k=$1 t0=$SECONDS rc
+  export GATE2_ITEM_TAG="rtgrp:$k"   # gate2 实读按组归（12-06 补学分组）：本组 make 及其子进程的 Python 读带组标签
   date +%s > "$OUT/$k.start"
   if [ "${GATE_BUILD_ONLY:-}" = 1 ]; then   # 只编：规则照常编 / 链，「运行单测程序」那一行由 tools/build_only_shell.sh 跳过（多数组在规则里才编，没有先决目标可单独构建）
     NVN_TEST_PREBUILT=${NVN_TEST_PREBUILT:-} timeout -k 15 "$((GT * GHX))" make -s "native-test-$k" SHELL="$PWD/tools/build_only_shell.sh" > "$OUT/$k.out" 2>&1; rc=$?
