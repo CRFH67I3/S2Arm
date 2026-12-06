@@ -149,7 +149,13 @@ rm -rf "$OUT/usr"
 chmod 755 "$OUT/zstd" "$OUT/xxd" "$OUT/xz" "$OUT/shasum"
 
 echo ">> s2a-rewrite（runtime/rewriter，交叉编 linux-arm64）"
-# 依赖钉版：prepare_deps.py 自带 PyPI 摘要校验（capstone 5.0.7 / lz4 4.4.5）
+# 依赖钉版：prepare_deps.py 自带 PyPI 摘要校验（capstone 5.0.7 / lz4 4.4.5）。
+# S2A_REWRITER_DEPS 给了本地源码包目录就先拷进来：prepare_deps 见包已在只核 sha256、不联网。
+mkdir -p "$work/rewrite-deps"
+if [[ -n ${S2A_REWRITER_DEPS:-} ]]; then
+    cp "$S2A_REWRITER_DEPS"/capstone-*.tar.gz "$S2A_REWRITER_DEPS"/lz4-*.tar.gz "$work/rewrite-deps/" \
+        || { echo "S2A_REWRITER_DEPS=${S2A_REWRITER_DEPS} 里缺 capstone / lz4 源码包" >&2; exit 1; }
+fi
 python3 "$SRC/runtime/rewriter/prepare_deps.py" "$work/rewrite-deps" > /dev/null
 CC_BIN=${S2A_REWRITE_CC:-$(command -v aarch64-linux-gnu-gcc || true)}
 TC=$work/cross.cmake
