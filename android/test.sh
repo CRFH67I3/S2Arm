@@ -576,6 +576,8 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/OnDevicePack.java" \
     "$android_dir/tests/OnDevicePackTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.OnDevicePackTest
+# 出包前问一次通知权限（NotifyAsk + PackActivity 接线）：只问一次、等回答才开始、答什么都开始、回答前重建不重复请求；负对照各红在对应用例
+s2a_gate_step "$PY" "$android_dir/tests/notify_ask_test.py"
 # 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportFolder.java" \

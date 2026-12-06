@@ -25,9 +25,26 @@ public final class PackActivity extends Activity {
     private ProgressBar bar;
     private Button start, cancel, export, back;
     private String pendingSave;
+    private static final String WAITING_ANSWER = "notifyAskWaiting", PREFS = "pack", ASKED = "notifyAsked";
+    /** 通知权限只问一次、等回答再开始、重建后接上（判定在 NotifyAsk，宿主单测 android/tests/notify_ask_test.py）。 */
+    private final NotifyAsk ask = new NotifyAsk(new NotifyAsk.Host() {
+        @Override public boolean granted() {
+            return checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        @Override public boolean deniedBefore() {
+            return shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS);
+        }
+        @Override public boolean asked() { return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(ASKED, false); }
+        @Override public void markAsked() { getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(ASKED, true).apply(); }
+        @Override public void request() {
+            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
+        }
+        @Override public void startPack() { PackService.start(PackActivity.this); }
+    });
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (saved != null) ask.restore(saved.getBoolean(WAITING_ANSWER, false));
         float density = getResources().getDisplayMetrics().density;
         int pad = Math.round(24 * density);
         LinearLayout col = new LinearLayout(this);
@@ -52,12 +69,8 @@ public final class PackActivity extends Activity {
         col.addView(how);
         start = new Button(this);
         start.setText(R.string.odpack_start);
-        start.setOnClickListener(v -> {
-            // 通知栏看进度要运行时授权：问一次，答不答都照常开始（出包页本身就显示进度）
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
-                requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
-            PackService.start(this);
-        });
+        // 通知栏看进度（切到别的 App 时）要运行时授权：只问一次，等回答再开始，答不答都照常开始（出包页本身就显示进度）
+        start.setOnClickListener(v -> ask.startClicked());
         col.addView(start);
         stepText = new TextView(this);
         stepText.setTextColor(0xFFFFFFFF);
@@ -95,6 +108,16 @@ public final class PackActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
         setContentView(scroll);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(WAITING_ANSWER, ask.waiting());
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ASK_NOTIFICATIONS) ask.answered();   // 允许 / 禁止 / 被取消（results 为空）都开始
     }
 
     @Override protected void onResume() {
