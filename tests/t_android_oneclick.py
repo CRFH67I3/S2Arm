@@ -309,6 +309,37 @@ class AndroidDeliveryTest(unittest.TestCase):
             mod.split_program(bad, self.base / 'program2')
         self.assertTrue((bad / 'modules').is_dir())
 
+    def test_split_program_survives_windows_held_module_files(self):
+        # #2651：Windows 上 modules/ 里刚读过的文件被杀软 / 索引开着时，整目录改名报 WinError 5，扫完放开。
+        #   在 Mac 上模拟：目录改名（os.replace / os.rename）前两次抛 PermissionError(winerror=5)，第三次放行。
+        #   期望（手写）：按 #361 退避重试后挪成 program/；一直不放 → 报出哪个目录被占、怎么办，modules/ 原样不动
+        import types
+        real_replace, real_rename = os.replace, os.rename
+        held = [2]
+        def refusing(real):
+            def move(src, dst, *a, **k):
+                if os.path.isdir(src) and held[0]:
+                    held[0] -= 1
+                    e = PermissionError(13, '拒绝访问。'); e.winerror = 5
+                    raise e
+                return real(src, dst, *a, **k)
+            return move
+        pack = self.base / 'made'; pack.mkdir(); self.fake_pack(pack)
+        with patch.object(os, 'replace', refusing(real_replace)), patch.object(os, 'rename', refusing(real_rename)), \
+             patch.object(mod.dirrename(), 'os', types.SimpleNamespace(name='nt')), patch.object(mod.dirrename().time, 'sleep', lambda s: None):
+            mod.split_program(pack, self.base / 'program')
+            self.assertEqual(held, [0])
+            self.assertEqual((self.base / 'program/main.patched.bin').read_bytes(), b'main-module')
+            self.assertFalse((pack / 'modules').exists())
+            # 负对照：占用一直不放 → 有界重试后报红，写明目录、不吞
+            print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+            self.addCleanup(print, '【负对照结束】', flush=True)
+            stuck = self.base / 'stuck'; stuck.mkdir(); self.fake_pack(stuck)
+            held[0] = 10 ** 6
+            with self.assertRaisesRegex(PermissionError, '杀毒软件'):
+                mod.split_program(stuck, self.base / 'program2')
+            self.assertTrue((stuck / 'modules/main.patched.bin').is_file())
+
     def vulkan_probe(self, mapping):
         """#48 P5：真的 android/tools/vulkan_modules.py，只把读 NSO 符号表换成给定的导入 / 导出（期望值按 vulkan_modules 的规则手写）。"""
         sys.path.insert(0, str(ROOT / 'graphics/nvn/tools'))
