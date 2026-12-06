@@ -340,7 +340,14 @@ static uint64_t present_impl_(const tex_t *t, double period_s, const int crop[4]
     if (!nvn_gpu_ok(r)) {
         on_shown(NULL, &drop); g_n_dropped++;
         pthread_mutex_unlock(&g_pmu);
-        if (r.code != NVN_GPU_E_TIMEOUT && nvn_unimpl("present", "acquire_failed", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "present", err.why);
+        if (r.code == NVN_GPU_E_DEVICE) {
+            // 设备丢失：之后每帧都取不到图。不能和「没空闲图」一样悄悄丢——首次与 2 的幂次报红、带累计帧数，计数进未接表（present / device_lost）
+            uint64_t k = nvn_unimpl("present", "device_lost", t);
+            if (k && !(k & (k - 1))) {
+                char b[320]; snprintf(b, sizeof b, "设备已丢失，本帧不上屏（累计第 %llu 帧）：%s", (unsigned long long)k, err.why);
+                nvn_plat_log(NVN_PLAT_LOG_RED, "present", b);
+            }
+        } else if (r.code != NVN_GPU_E_TIMEOUT && nvn_unimpl("present", "acquire_failed", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "present", err.why);
         return ticket;
     }
     { extern uint64_t g_rp_present_fence, g_rp_present_prev_fence; extern uint64_t nvn_be_last_fence(void);
