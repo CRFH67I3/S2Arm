@@ -7434,8 +7434,10 @@ uint64_t nvn_gpu_pass_area_saved(nvn_gpu_cmd c, unsigned *extra_cuts) {
     return (uint64_t)d->w * d->h - (uint64_t)d->area_w * d->area_h;
 }
 
-void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
-    struct nvn_gpu_cmd_s *c = ch;
+// held = 1：后端在同一个逻辑通道里拆物理通道后续开（feedback_restart 拿 c->pass_desc 重开）。描述里的附件视图本段在原 pass_begin
+//   已登记过引用、到整段完成才退役，调用方之后放掉句柄是合法的（录过的命令照样保活）；续开再按「新使用」登记会把合法的放出
+//   误报成「release 之后仍在使用」粘滞 E_ARG，整段作废（真机：钉住临时视图随建它的窗口收尾放出，逻辑通道还开着，下一笔反馈拆通道就红）。
+static void pass_begin_held(struct nvn_gpu_cmd_s *c, const nvn_gpu_pass_desc *d, int held) {
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
     c->fb_pass_serial++;   // 读数：借用是否跨了通道（通道边界不是 NVN 的可见性点，不作废快照）
     if (c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_begin 时已在通道里"); return; }
@@ -7535,11 +7537,11 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
         c->pass_desc.area_w = bi.renderArea.extent.width;
         c->pass_desc.area_h = bi.renderArea.extent.height;
     }
-    for (uint32_t i = 0; i < d->ncolor && i < 8; i++) {
+    for (uint32_t i = 0; i < d->ncolor && i < 8 && !held; i++) {
         if (!d->color[i].view) continue;
         cmd_ref(c, d->color[i].view, REF_VIEW);   // 附件 view（连带贴图）保活到本段完成
     }
-    if (d->depth.view || d->stencil.view) {
+    if ((d->depth.view || d->stencil.view) && !held) {
         struct nvn_gpu_view_s *dsv = d->depth.view ? d->depth.view : d->stencil.view;
         cmd_ref(c, dsv, REF_VIEW);
     }
@@ -7550,6 +7552,7 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     if (!pass_rec_add(c, g_pc_use ? VK_NULL_HANDLE : pass, fb_cached ? VK_NULL_HANDLE : fb)) { set_sticky(c, NVN_GPU_E_OOM, "通道列表分配失败"); return; }
 #undef PBP_STEP
 }
+void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) { pass_begin_held(ch, d, 0); }
 
 void nvn_gpu_pass_end(nvn_gpu_cmd ch) {
     struct nvn_gpu_cmd_s *c = ch;
