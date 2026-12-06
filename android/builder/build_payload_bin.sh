@@ -164,6 +164,8 @@ elif [[ -x ${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}/clang ]]; then
     # macOS 本机口径：brew llvm clang + arm64 sysroot（Debian 13 glibc）（Debian 13 glibc/gcc-14），与
     # android/builder/prebuilt_vklib.sh 编 libdsx.so / libshmredirect.so 同一套参数
     CLANGBIN=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}
+    # 缺省 sysroot 按 inputs.lock 取（nixport-sysroot-arm64，纯 Debian 13 原版）；显式给 S2A_DSX_SYSROOT 就用给的
+    [ -n "${S2A_DSX_SYSROOT:-}" ] || bash "$(dirname -- "${BASH_SOURCE[0]}")/fetch_inputs.sh" nixport-sysroot-arm64
     SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
     [[ -d $SYSROOT/usr/include/c++/14 && -e $SYSROOT/usr/lib/gcc/aarch64-linux-gnu/14/crtbeginS.o ]] \
         || { echo "sysroot 缺 Debian C++ 头 / GCC-14 安装：${SYSROOT}（S2A_DSX_SYSROOT 可覆盖）" >&2; exit 1; }

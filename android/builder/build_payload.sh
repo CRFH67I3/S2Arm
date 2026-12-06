@@ -33,17 +33,9 @@ ROOT=$PWD
 
 # 出包环境的输入缓存：nixport 的 rootfs（payload-arm64.tar.gz）+ .NET SDK 压缩包
 BUILDER_CACHE=${S2A_BUILDER_CACHE:-${HOME}/.s2arm/android/builder-cache}
-# rootfs 钉版：NixPort/nixport-rootfs（zFitness）发布页 payload-latest 的这一份——Debian 13 trixie（libc6 2.41-12+deb13u4）
-#   + 该仓 patches/ 的补丁，构建提交 5efb22099a5b（GPL / LGPL 部件的对应源码即该仓与 Debian 源）。发布名会变，按 sha256 钉。
-ROOTFS_SHA256=0650013a14bf47aef8d3da75ac0d863cca07fec6eab55dbfef463bf10d1d6650
-mkdir -p "$BUILDER_CACHE"
-if [[ ! -s $BUILDER_CACHE/payload-arm64.tar.gz ]]; then
-    echo ">> 下载 rootfs（NixPort/nixport-rootfs payload-latest）"
-    gh release download payload-latest -R NixPort/nixport-rootfs -p payload-arm64.tar.gz -D "$BUILDER_CACHE" \
-        || { echo "rootfs 下载失败（gh release download payload-latest -R NixPort/nixport-rootfs）" >&2; exit 1; }
-fi
-got=$(shasum -a 256 "$BUILDER_CACHE/payload-arm64.tar.gz" | awk '{print $1}')
-[[ $got = "$ROOTFS_SHA256" ]] || { echo "rootfs sha256 不符：要 $ROOTFS_SHA256，缓存里是 $got（发布页换了版本就核对后改钉值）" >&2; exit 1; }
+# rootfs（NixPort/nixport-rootfs 的 payload-arm64，Debian 13 trixie + 安卓用 glibc 补丁）与 .NET SDK 压缩包：
+#   出处 / 哈希 / 许可都在 android/builder/inputs.lock，fetch_inputs.sh 按它下载并核对，不用缓存里别的版本。
+bash "$ROOT/android/builder/fetch_inputs.sh" nixport-payload-arm64 dotnet-sdk-10.0.403-linux-arm64
 S2ARM_REPO=$ROOT
 # 载荷里的 S2Arm 源码 = 本仓当前提交（S2ARM_REF 缺省 HEAD）：环境包跟每一版一起出，出包脚本与 App 同一版本，
 #   不再另钉版本、不再给副本打补丁。工作区有未提交改动不影响（只读提交里的东西）。

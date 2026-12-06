@@ -36,6 +36,8 @@ set -euo pipefail
 REF=${S2ARM_REF:-HEAD}   # 与 build_payload.sh 同一口径：本仓当前提交
 SRC=${S2A_SRC:-/tmp/s2a-070-src}                             # read-only working copy (shared clone)
 REPO=${S2ARM_REPO:-$(cd "$(dirname "$0")/../.." && pwd -P)}
+# 缺省 sysroot 按 inputs.lock 取（nixport-sysroot-arm64，纯 Debian 13 原版）；显式给 S2A_DSX_SYSROOT 就用给的
+[ -n "${S2A_DSX_SYSROOT:-}" ] || bash "$(dirname -- "${BASH_SOURCE[0]}")/fetch_inputs.sh" nixport-sysroot-arm64
 SYSROOT=${S2A_DSX_SYSROOT:-${HOME}/.s2arm/android/builder-cache/arm64-sysroot}
 CLANG=${S2A_DSX_CLANG:-/opt/homebrew/opt/llvm/bin}           # full LLVM (Apple clang has no linux target)
 OUT=${S2A_PREBUILT_VKLIB_OUT:-/tmp/s2a-vklib-prebuilt}
