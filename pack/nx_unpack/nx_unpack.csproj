@@ -7,6 +7,11 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
     <ServerGarbageCollector>false</ServerGarbageCollector>
+    <!-- Windows 不用系统线程池，用 .NET 自带的线程池。NativeAOT 在 Windows 上缺省用系统线程池，.NET 10 那一侧的重叠 I/O 结构空闲链表有 ABA 竞态
+         （dotnet/runtime#137737，修复 #137800 只进 .NET 12）：同一块结构同时发给两个 I/O，完成回调报「'overlapped' has already been freed」，进程 0xC0000409 退出。
+         Hfs0.cs 的 SourceSlice 在 Windows 上用重叠句柄做 32 路并发读，每次读都分配、释放一块，12-05 Windows 出包机解包写到 60% 时撞上一次。
+         .NET 自带线程池每次读单独分配结构，不经那个空闲链表；Mac / Linux 本来就用它，Windows 上改成一样 -->
+    <UseWindowsThreadPool>false</UseWindowsThreadPool>
     <!-- 中间目录挪到别处编时（pack/jobs/toolchain.py 准备引擎：BaseIntermediateOutputPath=<私有根>/tools/<键>/obj），默认通配会把项目目录里残留的 obj/ bin/（就地编过一次留下的）生成的 .cs 也收进来，
          同一组程序集属性编两遍 → CS0579 重复属性、准备引擎失败（11-01 #1104 验收）。排除它们，任何编法都不受残留影响 -->
     <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
