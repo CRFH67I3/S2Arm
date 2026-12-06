@@ -48,6 +48,9 @@ S2ARM_REPO=$ROOT
 # 载荷里的 S2Arm 源码 = 本仓当前提交（S2ARM_REF 缺省 HEAD）：环境包跟每一版一起出，出包脚本与 App 同一版本，
 #   不再另钉版本、不再给副本打补丁。工作区有未提交改动不影响（只读提交里的东西）。
 S2ARM_REF=${S2ARM_REF:-HEAD}
+# 可复现：同一提交、同一组输入出的 payload.pkg 逐字节相同（末尾打包见「payload.pkg」一节）。
+#   不在工作树里留 .pyc（宿主 Python 版本与设备的 3.13 不一定相同，留了也用不上，还让产物随宿主变）。
+export PYTHONDONTWRITEBYTECODE=1
 S2A_ENGINE=${S2A_ENGINE:-/tmp/s2a-engine}
 S2A_FONTS=${S2A_FONTS:-/tmp/s2a-fonts}
 PAYLOAD_BIN=${PAYLOAD_BIN:-/tmp/s2a-payload-bin}
@@ -527,7 +530,7 @@ du -sm "$DOTNET_DIR" | awk '{print "   裁后 dotnet: "$1" MB"}'
 
 echo ">> python libs (aarch64 / cp313 wheels)"
 # shellcheck disable=SC2086
-python3 -m pip install -q --target "$work/tool/pylibs" \
+python3 -m pip install -q --no-compile --target "$work/tool/pylibs" \
     --platform manylinux_2_28_aarch64 --platform manylinux_2_27_aarch64 \
     --platform manylinux_2_17_aarch64 --platform manylinux2014_aarch64 \
     --python-version 3.13 --implementation cp --abi cp313 --only-binary=:all: \
@@ -785,9 +788,39 @@ cp "$S2A_FONTS"/*.bfttf "$work/s2a-fonts/"
 echo ">> payload.pkg"
 mkdir -p "$ASSETS"
 rm -f "$ASSETS/payload.pkg"
-COPYFILE_DISABLE=1 tar czf "$ASSETS/payload.pkg" -C "$work" rootfs tool s2a-fonts
+# 可复现打包：条目按路径排序、mtime 统一成 S2ARM_REF 的提交时间、属主归 0、权限只留「可执行与否」（0755 / 0644，
+#   目录 0755、链接 0777，不随构建机 umask 变）、gzip 头不写文件名和时间。payload_bytes = 普通文件字节合计
+#   （App 解包进度按同一口径数；原先 du -sk 按文件系统块数，换机器就变）。
+SOURCE_DATE_EPOCH=$(git -C "$REFREPO" log -1 --format=%ct HEAD)
+bytes=$(python3 -I - "$work" "$ASSETS/payload.pkg" "$SOURCE_DATE_EPOCH" <<'PY'
+import gzip, os, sys, tarfile
+work, out, epoch = sys.argv[1], sys.argv[2], int(sys.argv[3])
+total = 0
+with open(out, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=6) as gz, \
+        tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    def add(rel):
+        global total
+        p = os.path.join(work, rel)
+        ti = tar.gettarinfo(p, rel)
+        if ti is None:   # 套接字之类，tar 放不了
+            return
+        ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = epoch, 0, 0, "", ""
+        ti.mode = 0o755 if ti.isdir() else 0o777 if ti.issym() else (0o755 if ti.mode & 0o111 else 0o644)
+        if ti.isreg():
+            with open(p, "rb") as f:
+                tar.addfile(ti, f)
+            total += ti.size
+        else:
+            tar.addfile(ti)
+        if ti.isdir():
+            for n in sorted(os.listdir(p)):
+                add(rel + "/" + n)
+    for top in ("rootfs", "tool", "s2a-fonts"):
+        add(top)
+print(total)
+PY
+)
 shasum -a 256 "$ASSETS/payload.pkg" | awk '{print $1}' > "$ASSETS/payload-stamp"
-bytes=$(du -sk "$work" | awk '{print $1 * 1024}')
 # sha256：载荷里 App 直接依赖路径的文件（execve 垫片），解包后可逐个核
 printf '{"payload_bytes": %s, "sha256": {"rootfs/usr/lib/s2a/libs2a_execld.so": "%s"}}\n' "$bytes" "$EXECLD_SHA256" > "$ASSETS/manifest.json"
 echo "payload: $(du -m "$ASSETS/payload.pkg" | cut -f1) MB, unpacked $((bytes / 1048576)) MB, stamp $(cat "$ASSETS/payload-stamp")"
