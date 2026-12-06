@@ -90,6 +90,8 @@ class NotifyAskTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
     def test_decision_negative_controls(self):
+        print('【负对照开始】', flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
         src = ASK.read_text(encoding='utf-8')
         cases = [
             ('host.request();\n', 'host.request();\n        host.startPack();\n', '请求后等回答、回答前不开始'),
@@ -108,6 +110,8 @@ class NotifyAskTest(unittest.TestCase):
         self.assertEqual(wiring_problems(ACTIVITY.read_text(encoding='utf-8')), [])
 
     def test_wiring_negative_controls(self):
+        print('【负对照开始】', flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
         src = ACTIVITY.read_text(encoding='utf-8')
         cases = [
             ('start.setOnClickListener(v -> ask.startClicked());',
