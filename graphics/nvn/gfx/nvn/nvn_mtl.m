@@ -6506,8 +6506,73 @@ typedef struct { alias_key k; void *o; uint64_t wf; size_t sz; int scaled, bad; 
 static int land_cmp(const void *a, const void *b) { uint64_t x = ((const land_e *)a)->wf, y = ((const land_e *)b)->wf; return x < y ? 1 : x > y ? -1 : 0; }   // latest write first
 static uint64_t g_land_scaled, g_land_scaled_bad;   // read-only counters (t_nvn_rscale group 37): textures landed from a storage at another size / whose draw back failed
 static id<MTLBuffer> rs_read_down(id<MTLTexture> mt, unsigned level, unsigned layer0, const NVNcopyRegion *r, int nz, double scx, double scy, size_t bpb);
+static int rs_read_down_enc(id<MTLCommandBuffer> cb, id<MTLTexture> mt, unsigned level, unsigned layer0, const NVNcopyRegion *r, int z, double scx, double scy, size_t bpb, id<MTLBuffer> out, size_t off, size_t row);
 static const char *g_land_why = "before an upload";   // the log line's reason: before an upload (gpu_land's callers) / after its writes completed (gpu_land_eager)
-static void gpu_land(const tex_t *t) {
+// 一次落回的读回结果 → 游戏内存（gpu_land 的写段）。同步：提交线程上 cb_run 之后直接调；异步（主动回写）：读回的命令缓冲做完后在后台串行队列上调。
+//   异步时多一道核对：读回之后这张贴图又被 GPU 写过（g_alias_wrote 的围栏变了）就不落、不清过期标记，留给下一轮——否则旧内容会盖进过期段并被当成已落回
+typedef struct { land_e *L; uint32_t n; void *buf; uint64_t gen0, t0, t1, serial; uint32_t w, h, fmt; uint8_t *mem; uint64_t size; const char *why; int async; } land_job;
+static uint64_t g_land_async_n, g_land_async_ns, g_land_stale_skip;
+static dispatch_queue_t land_queue(void) { static dispatch_queue_t q; static dispatch_once_t o; dispatch_once(&o, ^{ q = dispatch_queue_create("s2a.gpu_land", DISPATCH_QUEUE_SERIAL); }); return q; }
+static dispatch_group_t land_group(void) { static dispatch_group_t g; static dispatch_once_t o; dispatch_once(&o, ^{ g = dispatch_group_create(); }); return g; }
+void nvn_be_land_drain(void) { dispatch_group_wait(land_group(), DISPATCH_TIME_FOREVER); }   // 等在途的异步落回都写完（单测、收局前用）
+static void land_finish(land_job *j, int ok) {
+    land_e *L = j->L; uint32_t n = j->n; id<MTLBuffer> buf = j->buf ? CFBridgingRelease(j->buf) : nil; uint64_t gen0 = j->gen0, t0 = j->t0, t1 = j->t1;
+    uint64_t t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    size_t o2 = 0; uint64_t landed = 0, skipped = 0;
+    uint64_t w_rd = 0, w_swz = 0, w_chk = 0, w_prep = 0, w_cpy = 0, w_clr = 0, w_runs = 0;   // 写段分步（#2583）：读游戏内存 / 重排 / 可读判定 / 写跟踪准备 / 拷贝 / 清过期标记，过期段数
+    for (uint32_t i = 0; i < n; i++) {
+        alias_key k = L[i].k; id mt = CFBridgingRelease(L[i].o); (void)mt;
+        if (L[i].bad) { __atomic_fetch_add(&g_land_scaled_bad, 1, __ATOMIC_RELAXED);
+            RED_ONCE(217, "GPU content to land: texture at internal resolution over ser=%llu (%ux%u format %#x) could not be drawn back to the game's size: its window stays as before", (unsigned long long)j->serial, k.d.width, k.d.height, k.d.format); }
+        else if (L[i].scaled && ok && buf) __atomic_fetch_add(&g_land_scaled, 1, __ATOMIC_RELAXED);
+        if (ok && buf && !L[i].bad) {
+            nvn_texlayout TL; nvn_tex_layout(&k.d, &TL); unsigned nl = k.d.levels ? k.d.levels : 1, layers = TL.layers ? TL.layers : 1;
+            pthread_mutex_lock(&g_wb_mu);
+            if (j->async) { pthread_mutex_lock(&g_smu); uint64_t cur = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_wrote, &k); pthread_mutex_unlock(&g_smu);
+                if (cur != L[i].wf) { skipped++; pthread_mutex_unlock(&g_wb_mu); o2 += L[i].sz; continue; } }   // 读回之后又被 GPU 写过：这份是旧的，不落
+            const pool_t *p = (const pool_t *)(uintptr_t)k.pool;
+            uint8_t *tmp = g_alias_pool_drop_gen == gen0 && p && p->mem && (uint64_t)k.off + TL.size <= p->size ? malloc(TL.size) : NULL;
+            if (tmp) {
+                uint8_t *dst = p->mem + k.off; uint64_t *runs = NULL, sb = 0; int nr = gpw_stale(dst, TL.size, &runs, &sb), swz = 1;
+                // 读游戏内存走安全拷、写回只落整段可读的过期字节（12-05 D-G6MA 电车 GO iPad：游戏把窗口里一页改成不可访问（--- / 最大 rwx，这款一局解除物理映射 7.9 万次），
+                //   原先整段 memcpy 读它，提交线程 SIGBUS 在 gpu_land_eager。同 tex_src 一族 #b5a081 / #a4a895 / #f83b30：宿主读客体存储前先按当前权限判可读）
+                if (nr) { uint64_t q0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); safe_copy(tmp, dst, TL.size); size_t o3 = o2; uint64_t q1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_rd += q1 - q0;
+                    for (unsigned ly = 0; ly < layers && swz; ly++) for (unsigned lv = 0; lv < nl && swz; lv++) {
+                        uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
+                        nvn_deswizzle_geom(&k.d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
+                        if (nvn_swizzle(&k.d, lv, ly, (const uint8_t *)buf.contents + o3, rb, tmp)) swz = 0;
+                        o3 += (size_t)rb * rows * slices; }
+                    uint64_t q2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_swz += q2 - q1; w_runs += (uint64_t)nr;
+                    for (int r = 0; swz && r < nr; r++) { uint64_t a = runs[2 * r], e = runs[2 * r + 1];
+                        uint64_t q3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int rd_ok = span_readable(dst + a, e - a); uint64_t q4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_chk += q4 - q3;
+                        if (!rd_ok) {   // 游戏已不让访问的那段：不落（落了也没人读），记数、首次报红
+                            __atomic_fetch_add(&g_land_unreadable_b, e - a, __ATOMIC_RELAXED); static int once; if (!once++) MLOG("【红】 GPU content to land: guest bytes %p +%llu of ser=%llu are not accessible now (the game unmapped or protected them): not landed there", (void *)(dst + a), (unsigned long long)(e - a), (unsigned long long)j->serial);
+                            continue; }
+                        dm_guest_write_prepare(dst + a, e - a); uint64_t q5 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); memcpy(dst + a, tmp + a, e - a); uint64_t q6 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                        gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); uint64_t q7 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_prep += q5 - q4; w_cpy += q6 - q5; w_clr += q7 - q6; landed += e - a; } }
+                free(runs); free(tmp);
+            }
+            pthread_mutex_unlock(&g_wb_mu);
+        }
+        o2 += L[i].sz;
+    }
+    free(L);
+    if (landed) { __atomic_fetch_add(&g_land_tex, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_land_b, landed, __ATOMIC_RELAXED); }
+    if (skipped) __atomic_fetch_add(&g_land_stale_skip, skipped, __ATOMIC_RELAXED);
+    uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (j->async) { __atomic_fetch_add(&g_land_async_n, 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_land_async_ns, t3 - t0, __ATOMIC_RELAXED); }
+    else __atomic_fetch_add(&g_land_ns, t3 - t0, __ATOMIC_RELAXED);   // 提交线程上花的时间只算同步那一路
+    uint64_t *r1 = NULL, left = 0; gpw_stale(j->mem, j->size, &r1, &left); free(r1); __atomic_fetch_add(&g_land_left_b, left, __ATOMIC_RELAXED);   // stale bytes no known GPU texture covered (or a write still being recorded)
+    // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
+    //   异步那一路（主动回写）不占提交线程：行里写「off the submit thread」，合计时间另记（g_land_async_ns）
+    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory %s: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, %llu skipped as rewritten since the read back, frame %llu, "
+        "%.2f ms %s (wait %.2f, read back %.2f, write %.2f = guest read %.2f + swizzle %.2f + readable check %.2f + write prepare %.2f + copy %.2f + stale clear %.2f over %llu runs) (%llu calls, %llu MB, %.1f ms on the submit thread, %llu off it %.1f ms so far; %llu textures drawn back from internal resolution, %llu could not be)",
+        j->why, (unsigned long long)j->serial, j->w, j->h, j->fmt, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)skipped, (unsigned long long)atomic_load(&g_cur_frame),
+        (t3 - t0) / 1e6, j->async ? "off the submit thread" : "on the submit thread", (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, w_rd / 1e6, w_swz / 1e6, w_chk / 1e6, w_prep / 1e6, w_cpy / 1e6, w_clr / 1e6, (unsigned long long)w_runs,
+        (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6, (unsigned long long)g_land_async_n, g_land_async_ns / 1e6, (unsigned long long)g_land_scaled, (unsigned long long)g_land_scaled_bad);
+    free(j);
+}
+static void gpu_land_x(const tex_t *t, int async) {
     if (g_land_off < 0) { const char *e = getenv("DM_NVN_GPU_LAND"); g_land_off = e && atoi(e) == 0; }
     int off = g_land_off;
     // CPU-accessible pools only (the shared criterion): in a CPU_NO_ACCESS pool a render target's bytes on the Switch may be a compressed layout, not plain texels, and
@@ -6537,10 +6602,14 @@ static void gpu_land(const tex_t *t) {
         return; }
     g_land_calls++;
     qsort(L, n, sizeof *L, land_cmp);
-    int ok = wmax <= done || nvn_be_wait(wmax, 2000000000ull);
-    uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), t2 = t1;
+    int ok = wmax <= done || (!async && nvn_be_wait(wmax, 2000000000ull));   // 异步（主动回写）只收已完成的写，不在提交线程上等
+    uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    land_job *j = calloc(1, sizeof *j);
+    if (!j) MDIE("GPU content landing job: out of memory");
+    *j = (land_job){L, n, NULL, gen0, t0, t1, t->serial, t->d.width, t->d.height, t->d.format, t->mem, t->L.size, g_land_why, async};
     id<MTLBuffer> buf = ok ? [g_dev newBufferWithLength:tot options:MTLResourceStorageModeShared] : nil;
     if (buf) {
+        j->buf = (void *)CFBridgingRetain(buf);
         id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = enc_b_begin(cb); size_t o2 = 0;
         for (uint32_t i = 0; i < n; i++) {
             alias_key *k = &L[i].k; id<MTLTexture> mt = (__bridge id<MTLTexture>)L[i].o;
@@ -6557,12 +6626,13 @@ static void gpu_land(const tex_t *t) {
                 o2 += img * slices;
             }
         }
-        [b endEncoding]; DM_BLOCK_BEGIN(); ok = cb_run(cb); DM_BLOCK_END();
+        [b endEncoding];
         // D-AE6B / #2560 (1.5x: colour bars from the boot notice on): a render target at internal resolution has storage = game size × scale, so the blit above cannot read it
         //   at the game's layout; it used to be left out (alias_wb_eligible), its window stayed stale ("no GPU texture known over them": 856x480 targets in the 1.5x run, landed in
-        //   the 1x run of the same game) and an upload over it took the bytes from before the rendering. Each level / layer is drawn back linearly to the game's size, as ReadTexels does
+        //   the 1x run of the same game) and an upload over it took the bytes from before the rendering. Each level / layer is drawn back linearly to the game's size, as ReadTexels does.
+        //   #2583: the draw back is encoded into this same command buffer (rs_read_down_enc, straight into the staging rows), so the eager landing lands these off the submit thread too
         size_t o5 = 0;
-        for (uint32_t i = 0; ok && i < n; o5 += L[i].sz, i++) {
+        for (uint32_t i = 0; i < n; o5 += L[i].sz, i++) {
             if (!L[i].scaled) continue;
             alias_key *k = &L[i].k; id<MTLTexture> mt = (__bridge id<MTLTexture>)L[i].o;
             nvn_texlayout TL; nvn_tex_layout(&k->d, &TL);
@@ -6572,59 +6642,23 @@ static void gpu_land(const tex_t *t) {
                 nvn_deswizzle_geom(&k->d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
                 uint32_t lw = MAX(k->d.width >> lv, 1u), lh = (k->d.target == 0 || k->d.target == 3) ? 1u : MAX(k->d.height >> lv, 1u); NSUInteger cw = 0, ch = 0; rs_canvas(mt, lv, &cw, &ch);
                 NVNcopyRegion r = {0, 0, 0, (int)lw, (int)lh, 1};
-                id<MTLBuffer> lb = cw && ch && rows >= lh && rb >= (size_t)lw * bpb ? rs_read_down(mt, lv, ly, &r, 1, (double)MAX(mt.width >> lv, 1u) / (double)cw, (double)MAX(mt.height >> lv, 1u) / (double)ch, bpb) : nil;
-                if (!lb) { L[i].bad = 1; break; }
-                for (uint32_t y = 0; y < lh; y++) memcpy((uint8_t *)buf.contents + o6 + (size_t)y * rb, (const uint8_t *)lb.contents + (size_t)y * lw * bpb, (size_t)lw * bpb);
+                if (!(cw && ch && rows >= lh && rb >= (size_t)lw * bpb) ||
+                    !rs_read_down_enc(cb, mt, lv, ly, &r, 0, (double)MAX(mt.width >> lv, 1u) / (double)cw, (double)MAX(mt.height >> lv, 1u) / (double)ch, bpb, buf, o6, rb)) { L[i].bad = 1; break; }
                 o6 += (size_t)rb * rows * slices;
             }
-            if (L[i].bad) { g_land_scaled_bad++; RED_ONCE(217, "GPU content to land: texture at internal resolution over ser=%llu (%ux%u format %#x) could not be drawn back to the game's size: its window stays as before", (unsigned long long)t->serial, k->d.width, k->d.height, k->d.format); }
-            else g_land_scaled++;
         }
+        if (async) {   // #2583：读回之后的重排与写回不在提交线程上做（01007EF00011E000 iPad 每 30 帧一张 1024×1024，提交线程上 20–28 ms，每秒顿一下）
+            dispatch_group_enter(land_group());
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> c) { int done_ok = c.status == MTLCommandBufferStatusCompleted;
+                dispatch_async(land_queue(), ^{ land_finish(j, done_ok); dispatch_group_leave(land_group()); }); }];
+            if (!cb_put(cb)) { dispatch_async(land_queue(), ^{ land_finish(j, 0); dispatch_group_leave(land_group()); }); }
+            return;
+        }
+        DM_BLOCK_BEGIN(); ok = cb_run(cb); DM_BLOCK_END();
     } else ok = 0;
-    t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    size_t o2 = 0; uint64_t landed = 0;
-    uint64_t w_rd = 0, w_swz = 0, w_chk = 0, w_prep = 0, w_cpy = 0, w_clr = 0, w_runs = 0;   // 写段分步（#2583：写段 20–25 ms 慢在哪）：读游戏内存 / 重排 / 可读判定 / 写跟踪准备 / 拷贝 / 清过期标记，过期段数
-    for (uint32_t i = 0; i < n; i++) {
-        alias_key k = L[i].k; id mt = CFBridgingRelease(L[i].o); (void)mt;
-        if (ok && !L[i].bad) {
-            nvn_texlayout TL; nvn_tex_layout(&k.d, &TL); unsigned nl = k.d.levels ? k.d.levels : 1, layers = TL.layers ? TL.layers : 1;
-            pthread_mutex_lock(&g_wb_mu);
-            const pool_t *p = (const pool_t *)(uintptr_t)k.pool;
-            uint8_t *tmp = g_alias_pool_drop_gen == gen0 && p && p->mem && (uint64_t)k.off + TL.size <= p->size ? malloc(TL.size) : NULL;
-            if (tmp) {
-                uint8_t *dst = p->mem + k.off; uint64_t *runs = NULL, sb = 0; int nr = gpw_stale(dst, TL.size, &runs, &sb), swz = 1;
-                // 读游戏内存走安全拷、写回只落整段可读的过期字节（12-05 D-G6MA 电车 GO iPad：游戏把窗口里一页改成不可访问（--- / 最大 rwx，这款一局解除物理映射 7.9 万次），
-                //   原先整段 memcpy 读它，提交线程 SIGBUS 在 gpu_land_eager。同 tex_src 一族 #b5a081 / #a4a895 / #f83b30：宿主读客体存储前先按当前权限判可读）
-                if (nr) { uint64_t q0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); safe_copy(tmp, dst, TL.size); size_t o3 = o2; uint64_t q1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_rd += q1 - q0;
-                    for (unsigned ly = 0; ly < layers && swz; ly++) for (unsigned lv = 0; lv < nl && swz; lv++) {
-                        uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
-                        nvn_deswizzle_geom(&k.d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
-                        if (nvn_swizzle(&k.d, lv, ly, (const uint8_t *)buf.contents + o3, rb, tmp)) swz = 0;
-                        o3 += (size_t)rb * rows * slices; }
-                    uint64_t q2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_swz += q2 - q1; w_runs += (uint64_t)nr;
-                    for (int r = 0; swz && r < nr; r++) { uint64_t a = runs[2 * r], e = runs[2 * r + 1];
-                        uint64_t q3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int rd_ok = span_readable(dst + a, e - a); uint64_t q4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_chk += q4 - q3;
-                        if (!rd_ok) {   // 游戏已不让访问的那段：不落（落了也没人读），记数、首次报红
-                            g_land_unreadable_b += e - a; static int once; if (!once++) MLOG("【红】 GPU content to land: guest bytes %p +%llu of ser=%llu are not accessible now (the game unmapped or protected them): not landed there", (void *)(dst + a), (unsigned long long)(e - a), (unsigned long long)t->serial);
-                            continue; }
-                        dm_guest_write_prepare(dst + a, e - a); uint64_t q5 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); memcpy(dst + a, tmp + a, e - a); uint64_t q6 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-                        gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); uint64_t q7 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); w_prep += q5 - q4; w_cpy += q6 - q5; w_clr += q7 - q6; landed += e - a; } }
-                free(runs); free(tmp);
-            }
-            pthread_mutex_unlock(&g_wb_mu);
-        }
-        o2 += L[i].sz;
-    }
-    free(L);
-    if (landed) { g_land_tex++; g_land_b += landed; }
-    uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_land_ns += t3 - t0;
-    uint64_t *r1 = NULL, left = 0; gpw_stale(t->mem, t->L.size, &r1, &left); free(r1); g_land_left_b += left;   // stale bytes no known GPU texture covered (or a write still being recorded)
-    // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
-    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory %s: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
-        "%.2f ms (wait %.2f, read back %.2f, write %.2f = guest read %.2f + swizzle %.2f + readable check %.2f + write prepare %.2f + copy %.2f + stale clear %.2f over %llu runs) (%llu calls, %llu MB, %.1f ms on the submit thread so far; %llu textures drawn back from internal resolution, %llu could not be)",
-        g_land_why, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
-        (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, w_rd / 1e6, w_swz / 1e6, w_chk / 1e6, w_prep / 1e6, w_cpy / 1e6, w_clr / 1e6, (unsigned long long)w_runs, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6, (unsigned long long)g_land_scaled, (unsigned long long)g_land_scaled_bad);
+    land_finish(j, ok);
 }
+static void gpu_land(const tex_t *t) { gpu_land_x(t, 0); }   // 上传前落回：同步（紧接着就要从这段内存上传）
 // GPU-written content the game reads with the CPU, no texture uploading from that memory (12-02 0100F2C0115B6000 grass, D-8D8D, after gpu_land): on the Switch the GPU's
 //   rendering is in the memory as soon as the work is done, and the game reads it with the CPU (the grass streaming copies tiles out of rendered storage); gpu_land only
 //   lands it when a texture is about to upload from that memory, so a CPU read before that (or with no such texture at all) got the bytes from before the rendering, and the
@@ -6668,7 +6702,7 @@ static void gpu_land_eager(void) {
         pool_t *p = (pool_t *)(uintptr_t)ks[i].pool; if (!p || !p->mem) continue;
         tex_t t; memset(&t, 0, sizeof t); t.d = ks[i].d; t.pool = p; t.off = ks[i].off; nvn_tex_layout(&t.d, &t.L); t.mem = p->mem + ks[i].off;
         if (!t.L.size || t.off < 0 || (uint64_t)t.off + t.L.size > p->size) continue;
-        gpu_land(&t); g_eager_tex++;
+        gpu_land_x(&t, 1); g_eager_tex++;   // 主动回写异步：读回排进 GPU 队列、重排与写回在后台串行队列（#2583）
     }
     g_land_why = "before an upload"; free(ks);
     g_eager_b0 += g_land_b - b0;
@@ -21540,10 +21574,12 @@ static void copy_t2b(const p_copy_b2t *c) {
 //   Taking one storage texel would return one of s² samples. ReadTexels runs on the caller's thread, so the copy draw of the submit thread (copy_t2t_draw) cannot be used: a small pass on the old
 //   queue's command buffer, into a scratch texture of the region's size, then a blit into a shared buffer (returned, tightly packed, one image per layer). nil = not done
 //   (the caller falls back to the nearest texel and reports it). Colour formats a render pass can write only (rs_eligible admits no integer formats; depth is read nearest)
-static id<MTLBuffer> rs_read_down(id<MTLTexture> mt, unsigned level, unsigned layer0, const NVNcopyRegion *r, int nz, double scx, double scy, size_t bpb) {
+// 只编码、不等待（#2583：主动回写把放大存储的画回编进自己的读回命令缓冲，随它异步完成）：把 mt 的 level、层 layer0 + r->zoffset + z 上 r 那一块画回游戏尺寸，
+//   拷进 out 的 off 处（每行 row 字节）。0 = 做不了（格式 / 管线 / 分配 / 对齐），调用方按画回失败处理
+static int rs_read_down_enc(id<MTLCommandBuffer> cb, id<MTLTexture> mt, unsigned level, unsigned layer0, const NVNcopyRegion *r, int z, double scx, double scy, size_t bpb, id<MTLBuffer> out, size_t off, size_t row) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static id<MTLFunction> vf, ff; static id<MTLSamplerState> samp; static NSMutableDictionary<NSNumber *, id> *pso; static int failed;
     MTLPixelFormat pf = mt.pixelFormat;
-    if (fmt_int_or_ds(pf) || mtl_fmt_block(pf) || !(mt.usage & MTLTextureUsageShaderRead) || r->width <= 0 || r->height <= 0) return nil;
+    if (fmt_int_or_ds(pf) || mtl_fmt_block(pf) || !(mt.usage & MTLTextureUsageShaderRead) || r->width <= 0 || r->height <= 0) return 0;
     id<MTLRenderPipelineState> ps = nil;
     pthread_mutex_lock(&mu);
     if (!pso && !failed) {
@@ -21563,27 +21599,32 @@ static id<MTLBuffer> rs_read_down(id<MTLTexture> mt, unsigned level, unsigned la
             NSError *e = nil; o = [g_dev newRenderPipelineStateWithDescriptor:pd error:&e]; pso[@(pf)] = o ? o : (id)NSNull.null; }   // a failure is remembered too
         if (o != (id)NSNull.null) ps = o; }
     pthread_mutex_unlock(&mu);
-    if (!ps) return nil;
+    if (!ps) return 0;
+    if (!bpb || off % bpb || row % bpb || row < (size_t)r->width * bpb || off + row * (size_t)r->height > out.length) return 0;   // blit 到缓冲：偏移 / 行宽须是像素字节的整数倍
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:(NSUInteger)r->width height:(NSUInteger)r->height mipmapped:NO];
     td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> tmp = [g_dev newTextureWithDescriptor:td];
+    id<MTLTexture> sv = tmp ? mtl_view(mt, pf, MTLTextureType2D, NSMakeRange(level, 1), NSMakeRange(layer0 + (unsigned)r->zoffset + (unsigned)z, 1)) : nil;
+    if (!sv) return 0;
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
+    rp.colorAttachments[0].texture = tmp; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    float p[4] = {(float)(r->xoffset * scx), (float)(r->yoffset * scy), (float)scx, (float)scy};
+    [en setRenderPipelineState:ps]; [en setFragmentTexture:sv atIndex:0]; [en setFragmentSamplerState:samp atIndex:0]; [en setFragmentBytes:p length:sizeof p atIndex:0];
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [en endEncoding];
+    id<MTLBlitCommandEncoder> b = enc_b_begin(cb);
+    [b copyFromTexture:tmp sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake((NSUInteger)r->width, (NSUInteger)r->height, 1)
+              toBuffer:out destinationOffset:off destinationBytesPerRow:row destinationBytesPerImage:row * (size_t)r->height];
+    [b endEncoding];
+    return 1;
+}
+static id<MTLBuffer> rs_read_down(id<MTLTexture> mt, unsigned level, unsigned layer0, const NVNcopyRegion *r, int nz, double scx, double scy, size_t bpb) {
+    if (r->width <= 0 || r->height <= 0) return nil;
     size_t wb = (size_t)r->width * bpb, ib = wb * (size_t)r->height;
-    id<MTLTexture> tmp = [g_dev newTextureWithDescriptor:td]; id<MTLBuffer> out = [g_dev newBufferWithLength:ib * (size_t)nz options:MTLResourceStorageModeShared];
-    if (!tmp || !out) return nil;
+    id<MTLBuffer> out = [g_dev newBufferWithLength:ib * (size_t)nz options:MTLResourceStorageModeShared];
+    if (!out) return nil;
     id<MTLCommandBuffer> cb = q_cb();
-    for (int z = 0; z < nz; z++) {
-        id<MTLTexture> sv = mtl_view(mt, pf, MTLTextureType2D, NSMakeRange(level, 1), NSMakeRange(layer0 + (unsigned)r->zoffset + (unsigned)z, 1));
-        if (!sv) return nil;
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
-        rp.colorAttachments[0].texture = tmp; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
-        float p[4] = {(float)(r->xoffset * scx), (float)(r->yoffset * scy), (float)scx, (float)scy};
-        [en setRenderPipelineState:ps]; [en setFragmentTexture:sv atIndex:0]; [en setFragmentSamplerState:samp atIndex:0]; [en setFragmentBytes:p length:sizeof p atIndex:0];
-        [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [en endEncoding];
-        id<MTLBlitCommandEncoder> b = enc_b_begin(cb);
-        [b copyFromTexture:tmp sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake((NSUInteger)r->width, (NSUInteger)r->height, 1)
-                  toBuffer:out destinationOffset:(NSUInteger)z * ib destinationBytesPerRow:wb destinationBytesPerImage:ib];
-        [b endEncoding];
-    }
+    for (int z = 0; z < nz; z++) if (!rs_read_down_enc(cb, mt, level, layer0, r, z, scx, scy, bpb, out, (size_t)z * ib, wb)) return nil;
     DM_BLOCK_BEGIN(); int ok = cb_run(cb); DM_BLOCK_END();
     return ok ? out : nil;
 }
