@@ -506,11 +506,26 @@ namespace S2A.DirectCompiler
         }
 
         // ---------- Switch 2（Ampere / NVN2）----------
-        // 只在 TranslationFlags.Ampere 的程序里调（DecoderAmpere / InstEmitAmpere）；本编译器只收 Switch 1 NVN 程序、从不开 Ampere，
-        // 走到这里就是收了不支持的程序：报红，不按接口缺省静默返回 0 / null。
-        public int QueryConstantBuffer1Size() => throw Missing("QueryConstantBuffer1Size", "ampere-not-supported");
-        public int[] QueryAmpereComputeC0Layout() => throw Missing("QueryAmpereComputeC0Layout", "ampere-not-supported");
-        public int[] QueryAmpereStageMemory() => throw Missing("QueryAmpereStageMemory", "ampere-not-supported");
+        // 只在 TranslationFlags.Ampere 的程序里调（DecoderAmpere / InstEmitAmpere）；本编译器在阶段控制段是 NVN2 的时候开 Ampere（DirectStage.Ampere），
+        //   答案与出库链（Dsh.cs Nvn2Job → translator/dmsh_xlate）同口径，事实只来自本阶段的控制段 / c1。Switch 1 程序走到这里就是翻译器出了岔：照旧报缺事实
+        public int QueryConstantBuffer1Size() =>
+            _stage.Ampere ? Record("QueryConstantBuffer1Size", "", _stage.C1.Length, _stage.C1Source)   // 跳转表最晚止于 c1 末（DecoderAmpere FindBrxTargetsAmpere）
+                : throw Missing("QueryConstantBuffer1Size", "not an NVN2 program");
+        public int[] QueryAmpereComputeC0Layout()
+        {
+            if (!_stage.Ampere) throw Missing("QueryAmpereComputeC0Layout", "not an NVN2 program");
+            // 只有计算阶段的 c[0] 按程序排驱动常量（出库链只给 cs 带 nvn2_cs）；图形阶段回 null = 翻译器按固定的 NVN 表读 c[0]
+            int[] layout = _stage.IsCompute ? S2A.Direct.Nvn2Control.ComputeC0Layout(_stage.Control) : null;
+            Record("QueryAmpereComputeC0Layout", "stage=" + _stage.Stage, layout == null ? "null" : string.Join(",", layout), _stage.ControlSource);
+            return layout;
+        }
+        // 任务 / 网格阶段的阶段内存（ISBERD / 0x927 按它寻址）：本编译器不收任务 / 网格阶段（DirectProgram 只认 vs/fs/gs/tcs/tes/cs），回 null = 不是任务 / 网格，
+        //   翻译器对 ISBERD 照普通拷贝、对 0x927 报不支持（InstEmitAmpereMem.cs AIsberd / AStageOut）
+        public int[] QueryAmpereStageMemory()
+        {
+            if (!_stage.Ampere) throw Missing("QueryAmpereStageMemory", "not an NVN2 program");
+            return Record<int[]>("QueryAmpereStageMemory", "stage=" + _stage.Stage, null, "direct-v1:no task/mesh stages");
+        }
 
         // ---------- telemetry ----------
         public void RegisterTexture(int handle, int cbufSlot)
