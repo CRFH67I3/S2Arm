@@ -5541,10 +5541,14 @@ void nvn_vk_dbg_pipe_test_mode(int m) { g_pipe_ht_test = m; }
 static _Thread_local int t_warm_scope, t_demand_worker;
 static _Atomic uint64_t g_sync_pipelines;
 void nvk_pipe_demand_worker_enter(void) { t_demand_worker = 1; }   // 专用后台线程，退出时 TLS 一并释放
+static _Atomic uint64_t g_sync_pipe_ns;   // 同一批（前台成功建出的）管线各自从进建造函数到建成的墙钟合计，长帧行「现编毫秒」的管线那份
 uint64_t rp_sync_pipelines_created(void) { return atomic_load_explicit(&g_sync_pipelines, memory_order_relaxed); }
-static void note_sync_pipeline(void) {
-    if (!t_warm_scope && !t_demand_worker)
+uint64_t rp_sync_pipelines_ns(void) { return atomic_load_explicit(&g_sync_pipe_ns, memory_order_relaxed); }
+static void note_sync_pipeline(uint64_t t0) {
+    if (!t_warm_scope && !t_demand_worker) {
         atomic_fetch_add_explicit(&g_sync_pipelines, 1, memory_order_relaxed);
+        const uint64_t t1 = now_ns(); if (t1 > t0) atomic_fetch_add_explicit(&g_sync_pipe_ns, t1 - t0, memory_order_relaxed);
+    }
 }
 static uint64_t g_warm_hits, g_warm_created, g_pipe_dup;
 static uint64_t g_pipe_cache_probe_hit, g_pipe_cache_probe_miss, g_pipe_cache_probe_fail;
@@ -5892,6 +5896,7 @@ static void pipe_ring_note(const nvn_gpu_stage_desc *st, int compute) {
 }
 static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreateFlags extra_flags,
                                      struct nvn_gpu_pipe_s **out, nvn_gpu_err *err, int *compile_required) {
+    const uint64_t t_build0 = now_ns();   // 长帧行：建成才记（note_sync_pipeline）
     *out = NULL;
     if (compile_required) *compile_required = 0;
     const nvn_gpu_pipe_desc *requested = d;
@@ -6424,7 +6429,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
             if (wr) p->pd_store = 1;
         }
     p->key = *requested;   // 以原请求查找：预热、在途表与缓存使用同一身份。
-    if (!cache_probe) note_sync_pipeline();
+    if (!cache_probe) note_sync_pipeline(t_build0);
     *out = p;
     return rc(NVN_GPU_OK);
 }
@@ -6690,7 +6695,7 @@ static VkResult cpipe_create_handle(VkShaderModule module, const char *entry,
 }
 
 static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pipe *out, nvn_gpu_err *err) {
-    (void)mode;
+    (void)mode; const uint64_t t_build0 = now_ns();
     if (!out) return fail(err, NVN_GPU_E_ARG, "out 为空");
     *out = NULL;
     if (!cs || !cs->sh) return fail(err, NVN_GPU_E_ARG, "计算阶段为空");
@@ -6805,7 +6810,7 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
             memcpy(p->stage_reflection[NVN_GPU_SH_CS], sh->reflection, (size_t)sh->nent * sizeof *sh->reflection);
         }
     }
-    note_sync_pipeline();
+    note_sync_pipeline(t_build0);
     *out = p;
     return rc(NVN_GPU_OK);
 }

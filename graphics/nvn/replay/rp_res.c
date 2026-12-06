@@ -578,6 +578,12 @@ void nvn_be_pkg_stats(uint64_t *uploads, uint64_t *reuploads) {
     if (uploads) *uploads = atomic_load_explicit(&g_first_uploads, memory_order_relaxed);
     if (reuploads) *reuploads = atomic_load_explicit(&g_reuploads, memory_order_relaxed);
 }
+// 长帧行「上传 MB / 毫秒」：贴图内容交给后端的字节（进程累计）与提交线程花在贴图上传上的墙钟（读取清零）
+static _Atomic uint64_t g_up_bytes, g_up_ns;
+uint64_t nvn_be_upload_bytes(void) { return atomic_load_explicit(&g_up_bytes, memory_order_relaxed); }
+uint64_t nvn_be_upload_ns_take(void) { return atomic_exchange_explicit(&g_up_ns, 0, memory_order_relaxed); }
+static void up_bytes_add(size_t n) { atomic_fetch_add_explicit(&g_up_bytes, n, memory_order_relaxed); }
+static void up_ns_add(uint64_t ns) { atomic_fetch_add_explicit(&g_up_ns, ns, memory_order_relaxed); }
 static void note_tex_upload(struct rp_tex *x) {
     atomic_fetch_add_explicit(x->ever_uploaded ? &g_reuploads : &g_first_uploads, 1, memory_order_relaxed);
     x->ever_uploaded = 1;
@@ -1543,7 +1549,7 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
         // 后端校验 / 暂存失败不粘滞命令缓冲、报 rc：具名记一笔，本张照原样走下面 CPU 上传；x->uploaded 只在 rc==0 时设。
         nvn_gpu_rc grc = { .code = NVN_GPU_OK };
         for (uint32_t l = 0; l < levels && nvn_gpu_ok(grc); l++) for (uint32_t y = 0; y < layers && nvn_gpu_ok(grc); y++)
-            grc = nvn_gpu_tex_upload_blocklinear(c, x->g, l, y, &t->L, src, t->L.size);
+            { grc = nvn_gpu_tex_upload_blocklinear(c, x->g, l, y, &t->L, src, t->L.size); if (nvn_gpu_ok(grc)) up_bytes_add(t->L.size); }
         if (nvn_gpu_ok(grc)) goto done;
         nvn_unimpl("tex", "gpu_deswizzle_backend_fail", t);
     }
@@ -1557,7 +1563,7 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
         for (uint32_t y = 0; y < layers; y++) {
             if (nvn_deswizzle(&t->d, l, y, src, tmp, pitch)) { nvn_unimpl("tex", "deswizzle_failed", t); rc = -1; break; }
             NVNcopyRegion r = {0, 0, 0, (int)w, (int)h, (int)dp};
-            nvn_gpu_tex_upload(c, x->g, l, y, &r, tmp, pitch, img);
+            nvn_gpu_tex_upload(c, x->g, l, y, &r, tmp, pitch, img); up_bytes_add(img);
         }
     }
 done:
@@ -1641,7 +1647,7 @@ static int upload_linear_dirty(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c) 
         if (img > tcap) { uint8_t *nt = realloc(tmp, img); if (!nt) { rc = 1; break; } tmp = nt; tcap = img; }
         for (uint32_t y = 0; y < nr; y++) memcpy(tmp + (size_t)y * row_bytes, (const uint8_t *)t->mem + (uint64_t)(r0 + y) * sp, row_bytes);
         NVNcopyRegion r = {0, (int)r0, 0, (int)w, (int)nr, 1};
-        nvn_gpu_tex_upload(c, x->g, 0, 0, &r, tmp, row_bytes, img);
+        nvn_gpu_tex_upload(c, x->g, 0, 0, &r, tmp, row_bytes, img); up_bytes_add(img);
         rp_perf_add(RP_PERF_TEX_UP_ROWS, nr);
     }
     free(tmp); free(run);
@@ -1741,7 +1747,7 @@ static int upload_bl_dirty(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c) {
         if (img > tcap) { uint8_t *nt = realloc(tmp, img); if (!nt) { rc = 1; break; } tmp = nt; tcap = img; }
         if (nvn_deswizzle_rect(&t->d, r->level, r->layer, t->mem, xb * (uint32_t)bpb, yb, (uint32_t)pitch, hb, tmp, pitch)) { nvn_unimpl("tex", "deswizzle_rect_failed", t); rc = 1; break; }
         NVNcopyRegion cr = {(int)r->x, (int)r->y, 0, (int)r->w, (int)r->h, 1};
-        nvn_gpu_tex_upload(c, x->g, r->level, r->layer, &cr, tmp, pitch, img);
+        nvn_gpu_tex_upload(c, x->g, r->level, r->layer, &cr, tmp, pitch, img); up_bytes_add(img);
     }
     const uint32_t nrect = L.n;
     free(tmp); free(L.r);
@@ -2154,7 +2160,7 @@ static struct rp_tex *tex_resolve_locked(const tex_t *t, nvn_gpu_cmd c, int plai
             if (xc) {   // 三段分别计时：扫存储定来源 / 整张上传 / 整张填零
                 uint64_t i0_ = res_now(); int from = init_from_storage(t); uint64_t i1_ = res_now(); rp_perf_add(RP_PERF_RES_SCAN, i1_ - i0_);
                 int zero = !from;
-                if (from) { zero = upload_all(t, x, xc, 0); uint64_t i2_ = res_now(); rp_perf_add(RP_PERF_RES_UP, i2_ - i1_); rp_perf_add(RP_PERF_RES_UPN, 1); i1_ = i2_;
+                if (from) { zero = upload_all(t, x, xc, 0); uint64_t i2_ = res_now(); rp_perf_add(RP_PERF_RES_UP, i2_ - i1_); up_ns_add(i2_ - i1_); rp_perf_add(RP_PERF_RES_UPN, 1); i1_ = i2_;
                     if (zero == -2) { x->need_init = 1; x->up_sub = up_sub0; return deferred_first_use(t, c, plain); } }
                 if (zero && g_attach_intent && zero_deferrable(t)) { zero_pend_set(x, 1); rp_perf_add(RP_PERF_RES_ZDEFER, 1); }
                 else if (zero) { zero_fill(t, x, xc); rp_perf_add(RP_PERF_RES_ZERO, res_now() - i1_); rp_perf_add(RP_PERF_RES_ZERON, 1); }
@@ -2204,9 +2210,11 @@ static struct rp_tex *tex_resolve_locked(const tex_t *t, nvn_gpu_cmd c, int plai
                 const int diag = xc && g_texdiag_on, first = !x->uploaded;
                 const char *trigger = NULL; texdiag_sample sample = {0};
                 if (diag) { trigger = first ? "first" : x->check_dirty ? "retry" : !x->span ? "untracked" : nvn_dirty_tracking_unreliable() ? "unreliable" : "dirty"; sample = texdiag_begin(t); }
+                const uint64_t u0_ = xc ? res_now() : 0;
                 int pr = xc ? upload_linear_dirty(t, x, xc) : 1;   // 线性单级二维：只传脏行（不适用返回 -1 再整张传）
                 if (xc && pr < 0) pr = upload_bl_dirty(t, x, xc);   // 块线性：只传脏页装的纹素矩形（不适用返回 -1 再整张传）
                 int ur = xc && pr < 0 ? upload_all(t, x, xc, 1) : 0;
+                if (xc) up_ns_add(res_now() - u0_);
                 int success = xc && (pr == 0 || (pr < 0 && ur == 0));
                 if (diag) texdiag_end(&sample, t, x, first, trigger, success);   // 先收尾：回收快照、记事件（-2 延迟也按 unknown_upload 记）
                 // 推迟（GPU 写还没落回游戏内存 / 池里有在途的缓冲写，-2 在动存储之前返回）：这次不传，下次取用必重查重传（check_dirty）。
