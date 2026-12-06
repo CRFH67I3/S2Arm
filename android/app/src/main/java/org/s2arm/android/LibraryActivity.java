@@ -133,6 +133,7 @@ public final class LibraryActivity extends Activity {
             @Override public void openSettings() { togglePanel(PANEL_APP); }
             @Override public void refreshImports() { LibraryActivity.this.refreshImports(); }
             @Override public void importHelp() { showImportHelp(); }
+            @Override public void packOnPhone() { openPack(); }
         });
         // 封面流（连同浮在它底部的状态行）占满余下的高度；「上一局异常结束」提示排在它下面，没有提示时高度为 0，封面流照旧满屏。
         //   状态行照旧浮在卡片上（#1230 维护者选的做法：不为导入进度让卡片一缩一放）
@@ -155,6 +156,13 @@ public final class LibraryActivity extends Activity {
         Button importButton = new Button(this); importButton.setText(R.string.import_games);
         importButton.setOnClickListener(v -> showImportHelp());
         appSection.addView(importButton);
+        // 在手机上出包（Beta）：原件 + prod.keys 放进「放这里出包」，出好的两件套进「放这里导入」由上面的导入接手（PackActivity / PackService）
+        Button packButton = new Button(this); packButton.setText(R.string.odpack_entry);
+        packButton.setOnClickListener(v -> openPack());
+        appSection.addView(packButton);
+        TextView packNote = new TextView(this); packNote.setText(R.string.odpack_beta_note);
+        packNote.setTextColor(0xFFB0B0B0); packNote.setTextSize(12);
+        appSection.addView(packNote);
         android.content.SharedPreferences display = getSharedPreferences("display", MODE_PRIVATE);
         fpsOverlay = new CheckBox(this);
         fpsOverlay.setText(R.string.fps_overlay_show);
@@ -359,6 +367,10 @@ public final class LibraryActivity extends Activity {
         TwoFileImport.clearFailures();   // 点刷新就是要再试一次：失败记录清空再扫（腾出空间 / 退出游戏以后照常重导）
         library.scanImports();
         showImports();
+    }
+
+    private void openPack() {
+        startActivity(new android.content.Intent(this, PackActivity.class));
     }
 
     /** 导入说明（空库「怎么拷进来」、App 设置「导入游戏…」、过场里的「怎么拷进来」同一页）：位置 + 几种拷法，附「刷新」。 */

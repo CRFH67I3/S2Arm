@@ -357,4 +357,20 @@
     <string name="guide_next">Siguiente</string>
     <string name="guide_start">Empezar a jugar</string>
     <string name="guide_art_code_hint">Pega este código en el chat del grupo o en un issue de GitHub</string>
+    <string name="odpack_entry">Empaquetar en este teléfono (Beta)</string>
+    <string name="odpack_beta_note">Beta: mejor que lo prueben primero los desarrolladores. Se agradecen comentarios para mejorarlo juntos.</string>
+    <string name="odpack_how">Pon los archivos del juego (NSP / XCI: juego base, actualización y DLC) y tu prod.keys en esta carpeta del teléfono:\n%1$s\nLuego toca Empezar. Tarda decenas de minutos y sigue en segundo plano. El juego terminado se importa a la biblioteca automáticamente.</string>
+    <string name="odpack_start">Empezar</string>
+    <string name="odpack_cancel">Cancelar</string>
+    <string name="odpack_back">Volver</string>
+    <string name="odpack_step_download">Descargando el entorno de empaquetado</string>
+    <string name="odpack_step_prepare">Preparando el entorno de empaquetado</string>
+    <string name="odpack_step_pack">Empaquetando: extraer, reescribir, datos del sistema, shaders</string>
+    <string name="odpack_step_assemble">Creando los dos archivos</string>
+    <string name="odpack_step_deliver">Moviéndolos a la carpeta de importación</string>
+    <string name="odpack_done">Listo: %1$s se está importando a la biblioteca</string>
+    <string name="odpack_failed">Error al empaquetar: %1$s</string>
+    <string name="odpack_cancelled">Cancelado</string>
+    <string name="odpack_notification">Empaquetando un juego</string>
+    <string name="odpack_channel">Empaquetado</string>
 </resources>

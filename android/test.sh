@@ -569,6 +569,13 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.GamePackTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameInstallTest
 # 两件套导入（.s2arm + .img）App 侧：扫导入文件夹、配对、.img 同卷改名、版本目录 game.img 链接、起局按头核资源包号
 s2a_gate_step java -cp "$out/java" org.s2arm.android.TwoFileImportTest
+# 在手机上出包（OnDevicePack，宿主，无设备）：prod.keys 查找、全新出包目录、oneclick / two_piece 参数、桩 guest 走整条流程进「放这里导入」、
+#   失败不放半个包、断点续传下载（本机 HttpServer）、R2 → GitHub 顺序；TwoFileImport 不扫「放这里出包」（负对照：放进导入文件夹就扫到）
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Json.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/OnDevicePack.java" \
+    "$android_dir/tests/OnDevicePackTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.OnDevicePackTest
 # 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportFolder.java" \

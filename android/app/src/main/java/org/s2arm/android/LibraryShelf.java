@@ -51,6 +51,8 @@ final class LibraryShelf extends FrameLayout {
         void refreshImports();
         /** 空库时的「怎么拷进来」：导入说明（同 App 设置里的「导入游戏…」）。 */
         void importHelp();
+        /** 空库卡片上的「在手机上出包（Beta）」。 */
+        void packOnPhone();
     }
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
@@ -147,6 +149,11 @@ final class LibraryShelf extends FrameLayout {
         importHelp.setAllCaps(false);
         importHelp.setOnClickListener(v -> listener.importHelp());
         actions.addView(importHelp);
+        android.widget.Button packOnPhone = new android.widget.Button(context);
+        packOnPhone.setText(R.string.odpack_entry);
+        packOnPhone.setAllCaps(false);
+        packOnPhone.setOnClickListener(v -> listener.packOnPhone());
+        actions.addView(packOnPhone);
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2); under.topMargin = (int) (16 * dp);
         emptyBox.addView(actions, under);
         int side = (int) (32 * dp);
