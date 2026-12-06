@@ -88,7 +88,7 @@ STUBS = {
  public static final String ACTION_VIEW="android.intent.action.VIEW"; public String getAction(){return null;}
  public <T> T getParcelableExtra(String k,Class<T> c){return null;}
  public static final int FLAG_GRANT_READ_URI_PERMISSION=1; private final Map<String,String> values=new HashMap<>();
- public Intent(){} public Intent(String s){} public Intent(String s,Uri u){} public Intent(Intent i){values.putAll(i.values);}
+ public Intent(){} public Intent(Context c,Class<?> k){} public Intent(String s){} public Intent(String s,Uri u){} public Intent(Intent i){values.putAll(i.values);}
  public Intent putExtra(String k,String v){values.put(k,v);return this;} public Intent putExtra(String k,boolean v){values.put(k,String.valueOf(v));return this;} public void removeExtra(String k){values.remove(k);}
  public String getStringExtra(String k){return values.get(k);} public boolean hasExtra(String k){return values.containsKey(k);} public Uri getData(){return null;}
  public Intent setType(String type){throw new AssertionError("diagnostic share unexpectedly called");}
@@ -104,7 +104,7 @@ STUBS = {
  public class TextView extends View { public static final BlockingQueue<String> messages=new LinkedBlockingQueue<>();
  public volatile String text; public int textId; public TextView(Context c){} public void setText(String s){text=s;messages.add(s);} public void setText(int i){textId=i;} public void setTextSize(float f){} public void setTextColor(int c){} }''',
 'android/widget/Button.java': '''package android.widget; import android.content.Context; import android.view.View;
- public class Button extends TextView { public Button(Context c){super(c);} public void setOnClickListener(View.OnClickListener l){}
+ public class Button extends TextView { public Button(Context c){super(c);} public void setAllCaps(boolean b){} public void setOnClickListener(View.OnClickListener l){}
  public boolean performClick(){throw new AssertionError("button click unexpectedly performed");} }''',   # 上局提示的「故障报修…」转点 App 设置那颗钮；导入用例里不该点到
 'android/widget/CompoundButton.java': '''package android.widget; import android.content.Context;
  public class CompoundButton extends Button { public interface OnCheckedChangeListener {void onCheckedChanged(CompoundButton button,boolean checked);}
@@ -127,7 +127,7 @@ STUBS = {
  public static class LayoutParams { public LayoutParams(int w,int h){} public LayoutParams(int w,int h,int g){} }
  public FrameLayout(Context c){} public final java.util.List<View> children=new java.util.ArrayList<>(); public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);} }''',
 'org/s2arm/android/LibraryShelf.java': '''package org.s2arm.android; import android.content.Context; import android.view.View; import java.io.File;
- final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); void refreshImports(); void importHelp(); }
+ final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); void refreshImports(); void importHelp(); void packOnPhone(); }
  static final java.util.List<String> added=new java.util.ArrayList<>();
  LibraryShelf(Context c,Listener l){} void addGame(String titleId,String name,File art){added.add(titleId);} void setReady(String titleId,boolean ready){} String selectedId(){return null;} void refreshPlaytime(){}
  void select(String titleId){} }''',
@@ -177,7 +177,7 @@ STUBS = {
  mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203,
  import_games=204, import_refresh=205, import_how=206, import_how_title=207, import_how_text=208, import_dismiss=209, import_running=210, import_opening=211,
  import_missing_img=212, import_missing_s2arm=213, import_pair_mismatch=214, import_format_unsupported=215, import_abi_mismatch=216, import_app_too_old=217,
- import_no_space=218, import_bad_file=219, import_failed_other=220, import_pack_too_old=221, import_no_space_need=222, import_game_running=223, import_version_mismatch=224, library_image_missing_title=225, library_image_missing_text=226, library_unusable_title=227, library_unusable_app_text=228, library_unusable_broken_text=229; } }''',
+ import_no_space=218, import_bad_file=219, import_failed_other=220, import_pack_too_old=221, import_no_space_need=222, import_game_running=223, import_version_mismatch=224, library_image_missing_title=225, library_image_missing_text=226, library_unusable_title=227, library_unusable_app_text=228, library_unusable_broken_text=229, odpack_entry=230, odpack_beta_note=231; } }''',
 'org/s2arm/android/NativeBridge.java': '''package org.s2arm.android; final class NativeBridge {
  static RuntimeLibrary loaded(){throw new AssertionError("save import unexpectedly called");}
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {
@@ -212,6 +212,8 @@ STUBS = {
  public class LastSessionNotice { static String text(Context context,long markedAt){throw new AssertionError("last-session notice unexpectedly called");} }''',
 'org/s2arm/android/GameResume.java': '''package org.s2arm.android; import java.io.File; import java.io.IOException; public class GameResume { static String activeTitle(File c){return null;}
  public static final String EXTRA="resume"; public static String requireSame(File f,int p,String t,File g) throws IOException,BootContract.BadGame{return t;} }''',
+# 在手机上出包（Beta）页：库页只拿它的类开页面；真类连着前台服务与 android.system，这里不编
+'org/s2arm/android/PackActivity.java': '''package org.s2arm.android; public class PackActivity {}''',
 'org/s2arm/android/GameActivity.java': '''package org.s2arm.android; import android.content.*; public class GameActivity { static final String SWITCH_EXTRA="org.s2arm.android.SWITCH_GAME", NAME_EXTRA="s2arm.game_name";
  public static int runningPid(Context c){return 0;} public static Intent launch(Context c,Intent i,String t){return i;} }''',
 'org/s2arm/android/BootSpecSource.java': '''package org.s2arm.android; import java.io.*; import android.content.Context;
