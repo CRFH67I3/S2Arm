@@ -124,7 +124,7 @@ public final class PackPayload {
 
     /**
      * 出包 guest 进程的变量（PackEnv 给的 PATH / HOME / TMPDIR / 跳板变量之外）。每个都有本仓的读取点：
-     * pack/targets/android/package.py 的设备端白名单（PYTHONPATH / PERL5LIB / S2A_PY / S2A_PYTHON / S2A_NX_UNPACK /
+     * pack/targets/android/package.py 的设备端白名单（PERL5LIB / S2A_PY / S2A_PYTHON / S2A_NX_UNPACK /
      * S2A_ANDROID_ENGINE / S2A_MEM_* / S2A_ROOTS_LEAN / DSX_LIB / S2A_PREBUILT_TOOLS）、pack/oneclick/oneclick.sh（S2A_PY、
      * 读取器 apphost 要 DOTNET_ROOT、有 S2A_PREBUILT_TOOLS + S2A_NX_UNPACK 就不找 SDK）、pack/roots.sh（设备端设 S2A_ROOTS_LEAN=1）、
      * tools/cores.sh 与 dsh Build.cs（S2A_MEM_TOTAL_GB / S2A_MEM_AVAIL_MB 覆盖）、payload-tools/fix_globalization.py
@@ -139,7 +139,7 @@ public final class PackPayload {
     public Map<String, String> guestVariables(long memTotalGb, long memAvailMb, int cores) {
         Map<String, String> v = new LinkedHashMap<>();
         File rf = rootfs(), tool = tool();
-        v.put("PYTHONPATH", new File(tool, "pylibs").getPath());
+        // tool/pylibs 不经 PYTHONPATH：环境包 rootfs/usr/lib/python3/dist-packages/s2a-pylibs.pth 指过去（build_payload.sh）
         // rootfs 里只有这两处 perl 模块目录；tool/perl5 带 shasum 要的 Digest::SHA
         v.put("PERL5LIB", String.join(":", new File(tool, "perl5").getPath(),
             new File(rf, "usr/lib/aarch64-linux-gnu/perl-base").getPath(), new File(rf, "usr/share/perl5").getPath()));

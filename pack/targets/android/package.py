@@ -218,7 +218,8 @@ BUILD_ENV_ALLOWED = frozenset({
     'S2A_PROGRESS',
     # 设备端出包（安卓 App 内的 glibc 环境，没有 chroot）：rootfs 里的 python 没有 LD_LIBRARY_PATH 起不来，shasum 要 PERL5LIB，
     #   出包用的工具路径、内存读数、精简根管理（pack/roots.sh 的 S2A_ROOTS_LEAN）、直连着色器翻译库（DSX_LIB：stage_direct / direct_lib 用现成的，不在设备上编 graphics/dsx）
-    'LD_LIBRARY_PATH', 'PERL5LIB', 'PYTHONPATH', 'S2A_PY', 'S2A_PYTHON',
+    #   （pylibs 不靠 PYTHONPATH：环境包里 rootfs 的 dist-packages 放 .pth，android/builder/build_payload.sh；宿主的 PYTHONPATH 照旧挡住）
+    'LD_LIBRARY_PATH', 'PERL5LIB', 'S2A_PY', 'S2A_PYTHON',
     'S2A_NX_UNPACK', 'S2A_ANDROID_ENGINE', 'S2A_MEM_TOTAL_GB', 'S2A_MEM_AVAIL_MB',
     'S2A_ANDROID_DEBUG_BUILD', 'S2A_ROOTS_LEAN', 'DSX_LIB',
     #   App 按手机核数与进程数上限给的核数（PackPayload.MAX_LANES；tools/cores.sh 与 tools/pool_workers.py 的唯一核数覆盖）：

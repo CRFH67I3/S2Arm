@@ -532,6 +532,13 @@ python3 -m pip install -q --no-compile --target "$work/tool/pylibs" \
     --platform manylinux_2_17_aarch64 --platform manylinux2014_aarch64 \
     --python-version 3.13 --implementation cp --abi cp313 --only-binary=:all: \
     $PY_DEPS
+# guest 的 python 自己找到 tool/pylibs：Debian site.py 把 <prefix>/lib/python3/dist-packages 当站点目录，.pth 里的相对行
+#   按站点目录拼（rootfs/usr/lib/python3/dist-packages 上五层 = 环境包根）。不靠 PYTHONPATH：出包的构建环境白名单
+#   （pack/targets/android/package.py）不放行它，宿主带进来的 PYTHONPATH 不许流进 make_pack
+mkdir -p "$work/rootfs/usr/lib/python3/dist-packages"
+printf '%s\n' ../../../../../tool/pylibs > "$work/rootfs/usr/lib/python3/dist-packages/s2a-pylibs.pth"
+[[ -d $work/rootfs/usr/lib/python3/dist-packages/../../../../../tool/pylibs/capstone ]] \
+    || { echo "s2a-pylibs.pth 指不到 tool/pylibs/capstone" >&2; exit 1; }
 
 echo ">> S2Arm source (no compat/tree, no build)"
 git -C "$REFREPO" archive HEAD pack runtime android tools launchers graphics translator services \

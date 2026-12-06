@@ -300,7 +300,6 @@ public final class PackPayloadTest {
         PackPayload pp = new PackPayload(files);
         String f = files.getPath();
         Map<String, String> want = new LinkedHashMap<>();
-        want.put("PYTHONPATH", f + "/tool/pylibs");
         want.put("PERL5LIB", f + "/tool/perl5:" + f + "/rootfs/usr/lib/aarch64-linux-gnu/perl-base:" + f + "/rootfs/usr/share/perl5");
         want.put("PYTHONUNBUFFERED", "1");
         want.put("S2A_PY", f + "/rootfs/usr/bin/python3");
