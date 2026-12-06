@@ -1135,7 +1135,10 @@ static int linear_class(const tex_t *t, const char **why, int initial) {
     if (t->L.layers > 1) { *why = "linear_layers_unsupported"; return -1; }
     if (t->d.samples > 1) { *why = "linear_multisample_unsupported"; return -1; }
     { int bw = 1, bh = 1; if (!nvn_fmt_bpb(t->d.format, &bw, &bh) || bw != 1 || bh != 1) { *why = "linear_compressed_format_unsupported"; return -1; } }
-    if (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) { *why = "linear_pool_not_cpu_accessible"; return -1; }
+    // 客体 CPU 不可访问的池：线性贴图的内容由前端拷入 / 驱动写进同一段存储，宿主侧仍按线性族收；
+    //   虚拟池是映射出来的保留页，宿主也读不到，照旧拒。
+    if ((t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR)) { *why = "linear_pool_not_cpu_accessible"; return -1; }
+    if (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) { *why = "linear_pool_not_cpu_accessible"; return -1; }
     if (!t->d.width || !t->d.height) { *why = "linear_empty_shape"; return -1; }
     { uint64_t lo, hi; if (!tex_window(t, &lo, &hi)) { *why = "linear_range_outside_pool"; return -1; } }
     if (rt_upload) {   // 只收行距说得清的颜色格式，且存储就是池里这一段
@@ -1230,6 +1233,15 @@ static int sparse_clean(struct rp_tex *x, const tex_t *t) {
 static int cpu_content(const tex_t *t, int *sparse) {
     *sparse = 0;
     if (!t->mem || !t->pool || t->d.samples > 1 || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return 0;
+    // 线性贴图（字体 / UI 图集）：内容就在池存储里——随包数据由前端拷入，视频 / 驱动也写在同一段。
+    //   池级「GPU 写过」「CPU 不可访问」说的是同池别的贴图与客体 CPU 的权限，不改变这一段的来源。
+    //   不在这里按线性族判，首次使用会走填零，整张图集变空（010059C014C40000：菜单文字全透明）。
+    if ((t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && !(t->d.flags & (NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) {
+        const char *why = NULL; int lc = linear_class(t, &why, 0);
+        if (lc > 0) return 1;
+        if (lc < 0 && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) nvn_unimpl("tex", why, t);
+        return 0;
+    }
     // 只有 LINEAR_RENDER_TARGET 的线性目标：初始内容按 CPU 的传；同池里别的贴图被 GPU 写过不能把它的初始数据判没。
     // 它自己被当渲染目标写了之后归 GPU（rp_tex_mark_gpu_written），不再重传。
     if ((t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && linear_rt_upload_on()) {

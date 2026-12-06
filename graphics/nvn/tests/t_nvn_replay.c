@@ -2093,6 +2093,33 @@ static void t_linear_rt_upload(void) {
     CHECK(g_lup_dflt == 1);   // 产品缺省：开（不分平台）
     nvn_be_tex_release(&c); res_fresh();
 }
+
+// 线性贴图（字体 / UI 图集）在客体 CPU 不可访问的池里：内容由前端随包拷入 / 驱动写进同一段存储，首用按 CPU 内容上传；
+//   虚拟池（映射出来的保留页）宿主也读不到，照旧填零（负对照）。010059C014C40000（索尼克 未知边境）：
+//   字库页 R8 512×512 LINEAR 被填零，菜单文字 / 开场动画全透明。
+static void t_linear_cpu_no_access_upload(void) {
+    res_fresh(); nvn_unimpl_reset();
+    g_tp.flags |= NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS;
+    tex_t a = mk_tex(9331, 0x4000, NVN_FORMAT_R8, 8, 4, 1, NVN_TEXTURE_FLAGS_LINEAR);
+    a.d.stride = 8; nvn_tex_layout(&a.d, &a.L); a.mem = g_tmem + a.off;
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 8; x++) a.mem[y * 8 + x] = (uint8_t)(0x10 + y * 8 + x);
+    nvn_be_sub_begin();
+    const int n0 = g_nup;
+    nvn_gpu_tex ga = rp_tex_resolve(&a, &g_fake_cmd);
+    CHECK(ga != NULL && g_nup == n0 + 1 && nvn_unimpl_kinds() == 0);
+    { int same = g_nup == n0 + 1 && g_up[n0].pitch == 8 && g_up[n0].img == 32;
+      for (int y = 0; y < 4 && same; y++) for (int x = 0; x < 8; x++) same &= g_up[n0].first[y * 8 + x] == (uint8_t)(0x10 + y * 8 + x);
+      CHECK(same); }
+    g_tp.flags |= NVN_MEMORY_POOL_FLAGS_VIRTUAL;
+    tex_t b = mk_tex(9332, 0x8000, NVN_FORMAT_R8, 8, 4, 1, NVN_TEXTURE_FLAGS_LINEAR);
+    b.d.stride = 8; nvn_tex_layout(&b.d, &b.L); b.mem = g_tmem + b.off;
+    memset(b.mem, 0x5A, (size_t)b.L.size);
+    const int n1 = g_nup;
+    CHECK(rp_tex_resolve(&b, &g_fake_cmd) != NULL && g_nup == n1 + 1);
+    CHECK(g_up[n1].first[0] == 0);   // 填零，没读镜像内容
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_tex_release(&a); nvn_be_tex_release(&b); res_fresh();
+}
 // 主动落回（nvk_gland_eager）：GPU 写过、没人读的项提交末尾主动暂存，完成回调里当场落回游戏内存（游戏 CPU 直接读就能读到 GPU 内容）；
 //   每项最多每 30 帧主动一次；开关关掉时照旧不动游戏内存。期望值同 t_tex_gpu_land：gpu_byte 线性内容经 nvn_swizzle 排进空白存储，不经被测实现
 uint64_t rp_tex_gland_eager(void); void nvn_be_set_frame(uint64_t f);
@@ -11879,7 +11906,7 @@ int main(int argc, char **argv) {
     t_gpu_tex_reregister();
     t_tex_gpu_land();
     t_tex_gpu_land_eager();
-    t_linear_wb_land(); t_linear_wb_retry(); t_linear_rt_upload();
+    t_linear_wb_land(); t_linear_wb_retry(); t_linear_rt_upload(); t_linear_cpu_no_access_upload();
     t_tex_gpu_land_pool_wake();
     t_tex_gpu_land_sync();
     t_treg_changed_during_resolve();
