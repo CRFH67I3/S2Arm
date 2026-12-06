@@ -198,6 +198,8 @@ public sealed partial class EnvironmentWindow : Window
         .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.1.0");
 
     private string T(string key) => text.Get(key, language);
+    /// <summary>作业起不来时给玩家看的那句：程序没解压完整说「要先解压」，其余照旧用异常原文（#2591）</summary>
+    private string ErrorText(Exception error) => error is BundleIncompleteException ? T("environment.unzip_first") : error.Message;
     private readonly BackendText backend;
     /// <summary>作业层来的中文原句（报错、阶段、检查项、进度说明）在英文界面下的显示；T() 的文案本来就是英文，原样通过。#361</summary>
     private string B(string value) => backend.Translate(value, language);
