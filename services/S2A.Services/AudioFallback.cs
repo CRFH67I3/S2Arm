@@ -244,6 +244,32 @@ namespace S2A.Services
                 }
             }
 
+            // 每帧都走的几样（送 / 登记 / 撤回 / 查缓冲）带参数：参数走泛型、委托用静态 lambda，不为每次调用建闭包（D-GCAL：Mac 稳态 15% 托管分配在这里）
+            private bool Try<TA>(TA arg, Action<HardwareDeviceSessionOutputBase, TA> call, string what)
+            {
+                HardwareDeviceSessionOutputBase real = Volatile.Read(ref _real);
+                if (real == null) return false;
+                try { call(real, arg); return true; }
+                catch (Exception error)
+                {
+                    _owner.GoSilent(error, what);
+                    return false;
+                }
+            }
+
+            private bool Try<TA, TR>(TA arg, Func<HardwareDeviceSessionOutputBase, TA, TR> call, string what, out TR result)
+            {
+                result = default;
+                HardwareDeviceSessionOutputBase real = Volatile.Read(ref _real);
+                if (real == null) return false;
+                try { result = call(real, arg); return true; }
+                catch (Exception error)
+                {
+                    _owner.GoSilent(error, what);
+                    return false;
+                }
+            }
+
             public override void Start() { lock (_lock) _started = true; Try(s => s.Start(), "开始播放失败"); }
             public override void Stop() { lock (_lock) _started = false; Try(s => s.Stop(), "暂停失败"); }
             public override void PrepareToClose() { lock (_lock) _closing = true; Try(s => s.PrepareToClose(), "关闭前准备失败"); }
@@ -251,29 +277,27 @@ namespace S2A.Services
             public override void QueueBuffer(AudioBuffer buffer)
             {
                 if (Volatile.Read(ref _real) == null) TryRearm();
-                if (Try(s => s.QueueBuffer(buffer), "送缓冲失败")) return;
+                if (Try(buffer, static (s, b) => s.QueueBuffer(b), "送缓冲失败")) return;
                 lock (_lock) _acc += GetSampleCount(buffer);
                 _owner.GetUpdateRequiredEvent().Set();   // 同 Ryujinx 哑会话：交来即播完，叫醒音频系统回收
             }
 
             public override bool RegisterBuffer(AudioBuffer buffer)
             {
-                bool ok = false;
-                if (Try(s => ok = s.RegisterBuffer(buffer), "登记缓冲失败")) return ok;
+                if (Try(buffer, static (s, b) => s.RegisterBuffer(b), "登记缓冲失败", out bool ok)) return ok;
                 return base.RegisterBuffer(buffer);
             }
 
             public override void UnregisterBuffer(AudioBuffer buffer)
             {
-                if (Try(s => s.UnregisterBuffer(buffer), "撤回缓冲失败")) return;
+                if (Try(buffer, static (s, b) => s.UnregisterBuffer(b), "撤回缓冲失败")) return;
                 HardwareDeviceSessionOutputBase orphan = _orphan;   // 改无声前登记在真实会话里的缓冲：照样还给它的样本队列
                 if (orphan != null) { try { orphan.UnregisterBuffer(buffer); } catch { } }
             }
 
             public override bool WasBufferFullyConsumed(AudioBuffer buffer)
             {
-                bool consumed = true;
-                if (Try(s => consumed = s.WasBufferFullyConsumed(buffer), "查缓冲失败")) return consumed;
+                if (Try(buffer, static (s, b) => s.WasBufferFullyConsumed(b), "查缓冲失败", out bool consumed)) return consumed;
                 return true;
             }
 
