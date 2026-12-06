@@ -78,7 +78,7 @@ for config in "${configs[@]}"; do
     set -e
     cat "$log"
     if [ "$result" -ne 0 ] || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-|fixture failed' "$log" ||
-       ! grep -q 'feedback-read cases=18 failures=0' "$log"; then
+       ! grep -q 'feedback-read cases=20 failures=0' "$log"; then
         echo "feedback-read config=$config rc=$result FAIL"; failed=1
     fi
 done

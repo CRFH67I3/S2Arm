@@ -156,7 +156,8 @@ static void read_draw(void) {
     }
 }
 struct read_case { const char *name; int depth,stencil,sequence,load,discard; };
-// sequence: read/read; write/write; write/read; read/write/read; read/clear/read; mask-only read.
+// sequence: read/read; write/write; write/read; read/write/read; read/clear/read; mask-only read;
+// 9 = read/read with the caller releasing the attachment views right after pass_begin (legal: recorded commands keep them alive).
 static const struct read_case read_matrix[]={
     {"color-load",0,0,0,0,0},{"color-clear",0,0,0,1,0},{"color-discard",0,0,0,0,1},
     {"color-write",0,0,1,0,0},{"color-prior-write",0,0,2,0,0},
@@ -168,6 +169,7 @@ static const struct read_case read_matrix[]={
     {"color-mask-only",0,0,5,0,0},
     {"color-unsampled-write",0,0,7,0,0},{"depth-unsampled-write",1,0,7,0,0},
     {"color-next-pass-clear",0,0,8,0,0},
+    {"color-released-attachment",0,0,9,0,0},{"depth-released-attachment",1,0,9,1,0},
 };
 static void read_case_run(struct s2a_vk_device *device,const char *dir,const struct read_case *test) {
     observer_reset();read_np=read_bad_pass=read_bad_write=read_live=0;read_active=VK_NULL_HANDLE;
@@ -211,6 +213,7 @@ static void read_case_run(struct s2a_vk_device *device,const char *dir,const str
     if(!test->depth)nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,128,16,64);
     src->load=test->load?NVN_GPU_LOAD_CLEAR:NVN_GPU_LOAD_LOAD;src->store=test->discard?NVN_GPU_STORE_DONTCARE:NVN_GPU_STORE_STORE;
     nvn_gpu_pass_begin(cmd,&p);
+    if(test->sequence==9)for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);views[i]=NULL;}   // 放的是调用方的句柄；通道里拆通道续开不能把它当成放后再用
     nvn_gpu_binding b[2]={{0}};b[0].cls=NVN_GPU_RES_TEX;b[0].u.view=sample;b[1].ent=1;b[1].cls=NVN_GPU_RES_SAMP;b[1].u.samp=sampler;
     nvn_gpu_dyn dyn={0};dyn.nvp=1;dyn.vp[0][2]=dyn.vp[0][3]=4;dyn.vp[0][5]=1;dyn.has_sc=1;dyn.sc[2]=dyn.sc[3]=4;
     dyn.st_vmask[0]=dyn.st_vmask[1]=255;dyn.st_wmask[0]=dyn.st_wmask[1]=test->stencil==3?0:255;dyn.st_ref[0]=dyn.st_ref[1]=29;
@@ -228,9 +231,9 @@ static void read_case_run(struct s2a_vk_device *device,const char *dir,const str
     nvn_gpu_pass_end(cmd);nvn_gpu_copy_tex_buf(cmd,images[1],0,0,NULL,rb,0,16,64);
     if(!test->depth)nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,64,16,64);
     nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
-    for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
+    for(unsigned i=0;i<2;i++){if(views[i])nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
     GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
-    int changes=(test->sequence>0&&test->sequence<5)||test->sequence>=7;
+    int changes=(test->sequence>0&&test->sequence<5)||test->sequence==7||test->sequence==8;
     unsigned expected=(changes? (test->depth?191:192):128),bad_pixels=0,source_diff=0;
     const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
     if(read_trace)for(unsigned i=0;i<2;i++){

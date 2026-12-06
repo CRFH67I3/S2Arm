@@ -307,7 +307,7 @@ static int feedback_restart(struct nvn_gpu_cmd_s *c, uint16_t read_mask, int cop
     if (copy && c->pipe->pd_prefrag && pd_get(c->cb) == NVK_PD_W_ATTACH)
         c->pd_reopen_bar = 1;
     c->feedback_read_mask = read_mask;
-    nvn_gpu_pass_begin(c, &d);
+    pass_begin_held(c, &d, 1);   // 附件沿用本通道已登记的句柄（见 pass_begin_held）
     if (copy) {   // 本笔新拍的快照记下通道序号（读数）
         int n = 0;
         for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) { f->pass_serial = c->fb_pass_serial; n++; }
