@@ -160,6 +160,7 @@ depskip() {   # depskip <键…>：可跳过的组（空格分隔）；不跳就
   #   都可能改编译结果、又不在源文件清单里，一改就全跑。GATE_CHANGED 是列车 / 守望给的「改动 ∩ 本钩子输入」，不是全部改动
   for f in $GATE_CHANGED; do case $f in
     *.c|*.m|*.mm|*.cpp|*.cc|*.S|*.s) c+=("$f");;
+    # 闭包脚本是钩子自己的规划（扫整棵 C 树），不是哪组的输入：S2A_GATE_STEP=0，gate2 实读采集不记它（12-06：它的 2156 个读被补学进键，改到其中任一文件 runtime 就全跑）
     # 头文件也收窄（只编 11-24、完整门禁 11-27）：按 #include / #import 静态闭包（tools/include_closure.py）求出受影响的源文件，并进 c，
     #   组按「源文件清单里有没有这些源」判跑不跑——改 .inc / .h 不再整钩子 478 组全跑（11-27 diag/tess-stage-dropped 只改 dsh_miss.inc 跑满 908 秒）
     *.h|*.inc|*.hpp|*.hh|*.def) h+=("$f");;
@@ -168,8 +169,8 @@ depskip() {   # depskip <键…>：可跳过的组（空格分隔）；不跳就
   # 闭包算不出（脚本出错）→ 全跑：先收进变量再判退出码（原写法 `done < <(…) || return 0` 只看 while 的退出码，脚本失败时头文件被静默丢掉、同批的源照常收窄 = 假绿）
   #   完整门禁逐个头文件算：哪一个没有源 include 它（可能是脚本 / 数据在读、或用宏拼的 include）→ 全跑；只编一起算（没有源用到 = 不影响编译）
   if [ ${#h[@]} -gt 0 ]; then local x hs y
-    if [ -n "$bo" ]; then hs=$(python3 -B tools/include_closure.py "${h[@]}" 2> /dev/null) || return 0
-    else hs=; for y in "${h[@]}"; do x=$(python3 -B tools/include_closure.py "$y" 2> /dev/null) && [ -n "$x" ] || return 0; hs="$hs"$'\n'"$x"; done; fi
+    if [ -n "$bo" ]; then hs=$(S2A_GATE_STEP=0 python3 -B tools/include_closure.py "${h[@]}" 2> /dev/null) || return 0
+    else hs=; for y in "${h[@]}"; do x=$(S2A_GATE_STEP=0 python3 -B tools/include_closure.py "$y" 2> /dev/null) && [ -n "$x" ] || return 0; hs="$hs"$'\n'"$x"; done; fi
     while IFS= read -r x; do [ -n "$x" ] && c+=("$x"); done <<< "$hs"; fi
   [ ${#c[@]} -gt 0 ] || { [ -n "$bo" ] && [ ${#h[@]} -gt 0 ] && echo "$*"; return 0; }   # 只编：改的头文件没有源用到 → 一组都不用编
   st=${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/gate_depskip; day=$(date +%Y%m%d); mkdir -p "$st" 2> /dev/null || return 0
