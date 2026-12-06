@@ -173,7 +173,10 @@ void *(*s2a_vsync_test_dlsym(void))(const char *) { return g_use_fake ? fk_dlsym
 
 int main(void) {
     pthread_mutex_init(&fk.mu, NULL); pthread_cond_init(&fk.cv, NULL);
-    atomic_store(&g_last_target, (int64_t)t_now() + 1000000000);
+    // 节拍时刻从固定的绝对时刻起算，不取本机单调时钟（实现只拿节拍时刻互相比）：第 2500 万个 60Hz 槽（约开机 4.82 天）。
+    //   原先取 t_now()，结果取决于跑测试的机器开了多久：相位按整数 16666667 取余时每槽差 1/3 ns，开机 N 天累积 N × 2.16 ms、
+    //   每约 9.6 天绕一圈；这里正卡在累积约 8.33 ms（±8.33 ms 裕度的边上），改前的实现在任何机器上都红（12-05：开机 6 天的机器必红、1.7 天的全绿）
+    atomic_store(&g_last_target, 25000000LL * 1000000000 / 60 + 1000000000);
     char why[96] = "";
 
     // 0a. 不可用回退：ops 探测结果进程内黏住，必须在首次解析前的干净子进程里测
