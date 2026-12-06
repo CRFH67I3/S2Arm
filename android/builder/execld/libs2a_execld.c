@@ -15,6 +15,11 @@
  * the dotnet muxer locates hostfxr from its own path this way.
  *
  * Unset S2A_LDSO = every call goes straight to the kernel (zero intervention on a desktop host).
+ * S2A_LDSO_BOOT="<linker64>\t<apk>!/lib/arm64-v8a/libs2a_gldboot.so" (optional) puts that bionic trampoline in
+ * front of the loader, for apps whose native libraries stay inside the APK (vivo 12-05 T7: linker64 cannot start
+ * glibc's ld.so directly). In that mode the child's LD_PRELOAD / LD_LIBRARY_PATH travel as S2A_GLD_PRELOAD /
+ * S2A_GLD_LIBPATH: linker64 reads the real names itself and would link the bionic trampoline against the glibc
+ * libraries they name (vivo 12-06 T9: "libc.so has bad ELF magic"); the trampoline renames them back for ld.so.
  * Child-safe: execve may run between vfork() and exec, so the rewrite uses only stack buffers
  * and raw syscalls (no malloc, no locks, no stdio).
  * glibc's execv / execvp / execvpe / execl* / posix_spawn* call the internal __execve, which an
@@ -47,6 +52,55 @@ static const char *env_get(char *const envp[], const char *key) {   /* key inclu
     return NULL;
 }
 
+/* The command that starts the glibc loader: [S2A_LDSO] or, when S2A_LDSO_BOOT="<linker64>\t<boot>" is set,
+ * [linker64, boot, S2A_LDSO] (apps that keep native code inside the APK: boot = <apk>!/lib/<abi>/libs2a_gldboot.so,
+ * see s2a_gldboot.c). Fills na[0..k), returns k (0 = S2A_LDSO unset); na[0] is what gets exec'd.
+ * buf holds the split S2A_LDSO_BOOT copy and must outlive the exec. */
+static int loader_cmd(char *const envp[], char **na, char *buf, size_t bufsz) {
+    const char *ldso = env_get(envp, "S2A_LDSO=");
+    if (!ldso || !*ldso) return 0;
+    const char *boot = env_get(envp, "S2A_LDSO_BOOT=");
+    int k = 0;
+    if (boot && *boot) {
+        size_t bl = strlen(boot);
+        char *tab = bl < bufsz ? memcpy(buf, boot, bl + 1), strchr(buf, '\t') : NULL;
+        if (tab && tab[1]) { *tab = 0; na[k++] = buf; na[k++] = tab + 1; }
+    }
+    na[k++] = (char *)ldso;
+    return k;
+}
+
+/* envp' for the rewritten exec into ne (NULL-terminated): drops the old S2A_SELF_EXE, appends self; with the
+ * trampoline (boot) LD_PRELOAD / LD_LIBRARY_PATH become S2A_GLD_PRELOAD / S2A_GLD_LIBPATH (built in pre / lib,
+ * each PATH_MAX * 2) and stale S2A_GLD_* entries are dropped. Returns the count, -1 with errno set. */
+#define GLD_PRE "S2A_GLD_PRELOAD="
+#define GLD_LIB "S2A_GLD_LIBPATH="
+static int child_env(char *const envp[], char **ne, char *self, int boot, char *pre, char *lib) {
+    int m = 0;
+    for (char *const *e = envp; e && *e; e++) {
+        char *v = *e;
+        if (!strncmp(v, SELF_KEY, sizeof SELF_KEY - 1)) continue;
+        if (boot) {
+            if (!strncmp(v, GLD_PRE, sizeof GLD_PRE - 1) || !strncmp(v, GLD_LIB, sizeof GLD_LIB - 1)) continue;
+            int is_pre = !strncmp(v, "LD_PRELOAD=", 11), is_lib = !strncmp(v, "LD_LIBRARY_PATH=", 16);
+            if (is_pre || is_lib) {
+                const char *key = is_pre ? GLD_PRE : GLD_LIB;
+                char *dst = is_pre ? pre : lib;
+                const char *val = strchr(v, '=') + 1;
+                size_t kl = strlen(key), vl = strlen(val);
+                if (kl + vl >= 2 * PATH_MAX) { errno = E2BIG; return -1; }
+                memcpy(dst, key, kl); memcpy(dst + kl, val, vl + 1);
+                v = dst;
+            }
+        }
+        if (m >= MAX_ENVS - 2) { errno = E2BIG; return -1; }
+        ne[m++] = v;
+    }
+    ne[m++] = self;
+    ne[m] = NULL;
+    return m;
+}
+
 /* glibc loader as PT_INTERP?  1 = yes, 0 = no (bionic / static / not ELF), -1 = unreadable */
 static int elf_glibc(int fd) {
     Elf64_Ehdr h;
@@ -66,8 +120,7 @@ static int elf_glibc(int fd) {
 
 /* Rewrite and exec; returns only on failure (errno set) or when the target is not ours (returns 1). */
 static int try_rewrite(const char *path, char *const argv[], char *const envp[], int depth) {
-    const char *ldso = env_get(envp, "S2A_LDSO=");
-    if (!ldso || !*ldso || depth > 4) return 1;
+    if (!env_get(envp, "S2A_LDSO=") || depth > 4) return 1;
     int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 1;                                   /* let the kernel report it */
     char head[256];
@@ -105,22 +158,16 @@ static int try_rewrite(const char *path, char *const argv[], char *const envp[],
     if (pl >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
     memcpy(self, SELF_KEY, sizeof SELF_KEY - 1);
     memcpy(self + sizeof SELF_KEY - 1, path, pl + 1);
-    int m = 0;
-    for (char *const *e = envp; e && *e; e++) {
-        if (!strncmp(*e, SELF_KEY, sizeof SELF_KEY - 1)) continue;
-        if (m >= MAX_ENVS - 2) { errno = E2BIG; return -1; }
-        ne[m++] = *e;
-    }
-    ne[m++] = self;
-    ne[m] = NULL;
-
-    na[k++] = (char *)ldso;
+    char bootbuf[2 * PATH_MAX], pre[2 * PATH_MAX], lib[2 * PATH_MAX];
+    k = loader_cmd(envp, na, bootbuf, sizeof bootbuf);
+    if (!k) return 1;
+    if (child_env(envp, ne, self, k > 1, pre, lib) < 0) return -1;
     na[k++] = "--argv0";
     na[k++] = argc ? argv[0] : (char *)path;
     na[k++] = (char *)path;
     for (int i = 1; i < argc; i++) na[k++] = argv[i];
     na[k] = NULL;
-    raw_execve(ldso, na, ne);
+    raw_execve(na[0], na, ne);
     return -1;
 }
 
@@ -220,8 +267,10 @@ static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actio
     if (!glibc && !(head[0] == '#' && head[1] == '!')) return real_spawn(pid, target, fa, at, argv, envp);
     int argc = 0;
     while (argv && argv[argc] && argc < MAX_ARGS - 8) argc++;
-    const char *ldso = env_get(envp, "S2A_LDSO=");
-    int k = 0;
+    char bootbuf[2 * PATH_MAX];
+    int k = loader_cmd(envp, na, bootbuf, sizeof bootbuf);
+    int boot = k > 1;   /* k grows below as arguments are appended */
+    const char *self_target = target;
     char line[256];
     if (!glibc) {   /* "#!" script */
         int sfd = open(target, O_RDONLY | O_CLOEXEC);
@@ -237,21 +286,20 @@ static int spawn_impl(pid_t *pid, const char *path, const posix_spawn_file_actio
         while (*s && *s != ' ' && *s != '\t') s++;
         char *arg = NULL;
         if (*s) { *s++ = 0; while (*s == ' ' || *s == '\t') s++; if (*s) arg = s; }
-        na[k++] = (char *)ldso; na[k++] = "--argv0"; na[k++] = interp; na[k++] = interp;
+        na[k++] = "--argv0"; na[k++] = interp; na[k++] = interp; self_target = interp;
         if (arg) na[k++] = arg;
         na[k++] = (char *)target;
     } else {
-        na[k++] = (char *)ldso; na[k++] = "--argv0"; na[k++] = argc ? argv[0] : (char *)target; na[k++] = (char *)target;
+        na[k++] = "--argv0"; na[k++] = argc ? argv[0] : (char *)target; na[k++] = (char *)target;
     }
     for (int i = 1; i < argc; i++) na[k++] = argv[i];
     na[k] = NULL;
     char *ne[MAX_ENVS];
     char self[PATH_MAX + sizeof SELF_KEY];
-    snprintf(self, sizeof self, "%s%s", SELF_KEY, glibc ? target : na[3]);
-    int m = 0;
-    for (char *const *e = envp; e && *e && m < MAX_ENVS - 2; e++) if (strncmp(*e, SELF_KEY, sizeof SELF_KEY - 1)) ne[m++] = *e;
-    ne[m++] = self; ne[m] = NULL;
-    return real_spawn(pid, ldso, fa, at, na, ne);
+    snprintf(self, sizeof self, "%s%s", SELF_KEY, self_target);
+    char pre[2 * PATH_MAX], lib[2 * PATH_MAX];
+    if (child_env(envp, ne, self, boot, pre, lib) < 0) return errno;
+    return real_spawn(pid, na[0], fa, at, na, ne);
 }
 
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
