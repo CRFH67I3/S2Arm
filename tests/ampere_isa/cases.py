@@ -308,6 +308,9 @@ case('VOTEU.ANY 写 UP1、不写 P1', True, [ONE, 0x11], [MOVC(4, 0), MOVC(9, 1)
 
 # ---- 0x925 覆盖像素读（7bccfc88a）：画到的像素读 1（辅助调用读 0，1 像素的画无从读邻居，未测） ----
 case('0x925 覆盖到的像素读 1', True, [], [inst(0x925, rd=(16, 0), f=(78, 1), p=(81, PT)), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)], [1, 0, 0, 0], '画到的像素不是辅助调用')
+# 0x925 78..80 = 3 是 MY_INDEX（Mesa NAK sm70_encode.rs OpPixLd：0 MSCOUNT、1 COVMASK、2 CENTROID_OFFSET、3 MY_INDEX、4 INNER_COVERAGE）：单采样目标的采样号 0。
+#   R0 先放 7，读出 0 才说明真写了（#2049：6 支片元整支拒翻）
+case('0x925 MY_INDEX 单采样读 0', True, [], [MOVI(0, 7), inst(0x925, rd=(16, 0), f=(78, 3), p=(81, PT)), MOVI(1, 0), MOVI(2, 0), MOVI(3, 0)], [0, 0, 0, 0], '单采样目标只有采样 0')
 
 # ---- 带守卫的可变延迟写（9507c221c）：@P4 MUFU.EX2 R17（写屏障 0）发出后、等屏障前 @!P4 MOV R17 自己写；守卫假时 EX2 什么都不写，R17 留 @!P4 那次的值 ----
 EX2 = lambda rd, rb: alu(0x108, 1, rd, rb=(32, rb), op=(74, 2))
