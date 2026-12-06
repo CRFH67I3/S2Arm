@@ -128,8 +128,16 @@ class ComputeProgram(unittest.TestCase):
         for label, fields in [('nvn0',dict(cbSlot=0,cbOffset=0x310,nvnSlot=0)),
             ('nvn1',dict(cbSlot=0,cbOffset=0x320,nvnSlot=1)),
             ('uboPtr1',dict(cbSlot=0,cbOffset=0x220,uboPtr=1)),
-            ('sbufUbo',dict(cbSlot=3,cbOffset=0x38,uboSlot=0,uboOffset=0x38))]:
+            ('sbufUbo',dict(cbSlot=3,cbOffset=0x38,uboSlot=0,uboOffset=0x38)),
+            ('sbufPush',dict(cbSlot=25,cbOffset=0x10,pushSlot=1,pushOffset=0x10))]:   # NVN2 推常量槽 1（c[25]）内 0x10 处的 {地址, 大小}：映射 4 = NVK_STORAGE_PUSH
             obj=fixture();obj['content']['bindings'][1].pop('nvnSlot');obj['content']['bindings'][1].update(fields);cases.append((label,obj,0))
+        # 推常量来源各项必须对得上：槽号与 cbSlot − 24 不符 / 偏移与 cbOffset 不符 / 地址 8 字节伸出 256 字节槽 / 槽 8 / 缺一半，一律拒
+        for label, fields in [('push_slot_mismatch',dict(cbSlot=26,cbOffset=0x10,pushSlot=1,pushOffset=0x10)),
+            ('push_offset_mismatch',dict(cbSlot=25,cbOffset=0x14,pushSlot=1,pushOffset=0x10)),
+            ('push_offset_past_slot',dict(cbSlot=25,cbOffset=0xfc,pushSlot=1,pushOffset=0xfc)),
+            ('push_slot8',dict(cbSlot=32,cbOffset=0x10,pushSlot=8,pushOffset=0x10)),
+            ('push_half',dict(cbSlot=25,cbOffset=0x10,pushSlot=1))]:
+            obj=fixture();obj['content']['bindings'][1].pop('nvnSlot');obj['content']['bindings'][1].update(fields);cases.append((label,obj,1))
         bad('mapping_mismatch',lambda c:c['bindings'][1].update(nvnSlot=0))
         bad('unaligned_source',lambda c:c['bindings'][1].update(cbOffset=0x381))
         bad('two_mappings',lambda c:c['bindings'][1].update(uboPtr=7))
@@ -157,6 +165,8 @@ class ComputeProgram(unittest.TestCase):
                 'negative_stage_check':source.replace('!compute_string_is(st, "stage", "cs")','0'),
                 'negative_unknown_kind':source.replace('else CS_FAIL("unknown compute binding kind");','else dst->kind = 1;'),
                 'negative_c1_slot':source.replace('if (dst->slot != 0 && dst->slot != 1 && dst->slot != 2 && (dst->slot < 3 || dst->slot > 18) && (dst->slot < 24 || dst->slot > 31))','if ((dst->slot != 0 && dst->slot < 3) || dst->slot > 18)'),
+                'negative_push_storage_rejected':source.replace('if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)','if (0)'),
+                'negative_push_storage_unchecked':source.replace('if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)','if (hq)'),
                 'negative_push_bank_rejected':source.replace(' && (dst->slot < 24 || dst->slot > 31)',''),
                 'negative_c2_bank_rejected':source.replace('dst->slot != 1 && dst->slot != 2 && (dst->slot < 3','dst->slot != 1 && (dst->slot < 3'),
                 'negative_duplicate_binding':source.replace('CS_FAIL("duplicate compute binding");','(void)0;'),
@@ -177,8 +187,8 @@ class ComputeProgram(unittest.TestCase):
                     if label=='positive' and name=='over_contract_bindings':
                         # 344 条必须准确报“超出上限”，不是静默截断到 343（与 cap 测试同一判据）。
                         self.assertIn('compute binding count exceeds limit',run.stdout)
-                    if label=='positive' and name in ('nvn0','nvn1','uboPtr1','sbufUbo'):
-                        self.assertEqual(run.stdout.strip().split(' / ')[1], {'nvn0':'0,784,1,0,0','nvn1':'0,800,1,1,0','uboPtr1':'0,544,2,1,0','sbufUbo':'3,56,3,0,56'}[name])
+                    if label=='positive' and name in ('nvn0','nvn1','uboPtr1','sbufUbo','sbufPush'):
+                        self.assertEqual(run.stdout.strip().split(' / ')[1], {'nvn0':'0,784,1,0,0','nvn1':'0,800,1,1,0','uboPtr1':'0,544,2,1,0','sbufUbo':'3,56,3,0,56','sbufPush':'25,16,4,1,16'}[name])
                 if label=='positive':self.assertEqual(mismatches,[])
                 else:self.assertTrue(mismatches,'mutation unexpectedly passed')
                 print(label,len(cases),'cases', 'mismatches',mismatches)

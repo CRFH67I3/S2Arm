@@ -478,6 +478,10 @@ def main():
             # NVN2 推常量槽：c[24 + k] 的映射撤掉 / 槽号错一位，push slot 用例必红
             ('build-push-unmapped', 'shader', '{ e->src_kind = NVN_RB_PUSH; e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'return 0;',
              'push slot 24 maps to NVN_RB_PUSH reg 0'),
+            ('build-push-storage-unmapped', 'shader', '        e->src_kind = NVN_RB_SBUFQ;\n', '        e->src_kind = NVN_RB_UBOA;\n',
+             'push slot 1 + 16 storage maps to NVN_RB_SBUFQ reg 1 off 16'),
+            ('parse-push-storage-unchecked', 'parse', '(has_cb_slot && cb_slot != 24 + push_slot) || ', '',
+             'push storage source 0 is refused at parse'),
             ('build-push-reg-off', 'shader', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK + 1); }',
              'push slot 24 maps to NVN_RB_PUSH reg 0'),
         ]

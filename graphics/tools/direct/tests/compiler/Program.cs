@@ -2708,7 +2708,11 @@ internal static unsafe class Program
             (Cb:0, Off:0x410, Nvn:-1, Ptr:-1, Ubo:-1, Uoff:-1),
             (Cb:1, Off:0x310, Nvn:-1, Ptr:-1, Ubo:-1, Uoff:-1),
             (Cb:3, Off:0x38, Nvn:-1, Ptr:-1, Ubo:0, Uoff:0x38),
-            (Cb:5, Off:0x40, Nvn:-1, Ptr:-1, Ubo:2, Uoff:0x40) })
+            (Cb:5, Off:0x40, Nvn:-1, Ptr:-1, Ubo:2, Uoff:0x40),
+            // NVN2 推常量槽 c[24 + k] 里的地址（SBUFQ）：不是用户 UBO，不映 uboSlot（原先成 21..28、安卓按 < 16 拒）；结果按 cbSlot / cbOffset 写 pushSlot / pushOffset
+            (Cb:25, Off:0x10, Nvn:-1, Ptr:-1, Ubo:-1, Uoff:-1),
+            (Cb:31, Off:0xf0, Nvn:-1, Ptr:-1, Ubo:-1, Uoff:-1),
+            (Cb:18, Off:0x20, Nvn:-1, Ptr:-1, Ubo:15, Uoff:0x20) })
         {
             var binding = new DirectBinding("cs", "storage", "guestSSBO[7]", 1, 2, 1, 7);
             mapStorage.Invoke(null, new object[] { binding, new BufferDescriptor(1, 2, 7, v.Cb, v.Off / 4, BufferUsageFlags.None) });

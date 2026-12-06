@@ -934,6 +934,16 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
         if (b->storage_writable) e->access = NVN_GPU_ACC_R | NVN_GPU_ACC_W;
         return 1;
     }
+    // storage_kind 4 = NVN2 推常量槽 storage_slot 内 storage_cb_offset 处的 {8 字节地址, 4 字节大小}（回放 NVN_RB_SBUFQ：逐笔从 rp_S.push 读，同 iOS nvn_mtl.m SBUFQ）
+    if (b->kind == 1 && b->storage_kind == 4 && b->storage_slot >= 0 && b->storage_slot < NVN2_PUSH_SLOTS &&
+        b->storage_cb_offset >= 0 && !(b->storage_cb_offset & 3) && b->storage_cb_offset + 8 <= NVN2_PUSH_BYTES) {
+        e->cls = NVN_GPU_RES_SSBO;
+        e->src_kind = NVN_RB_SBUFQ;
+        e->src_reg = (uint16_t)b->storage_slot;
+        e->src_off = (uint32_t)b->storage_cb_offset;
+        if (b->storage_writable) e->access = NVN_GPU_ACC_R | NVN_GPU_ACC_W;
+        return 1;
+    }
     if (b->kind == 1 && b->storage_kind == 3 && b->storage_slot >= 0 && b->storage_slot < 16) {
         e->cls = NVN_GPU_RES_SSBO;
         e->src_kind = NVN_RB_UBOP;
@@ -3104,6 +3114,9 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
                 } else if (sg->mapping == NVK_STORAGE_UBO_ADDRESS) {
                     // map 3：UBO 槽 r 内偏移 off 处只放一个 8 字节 guest 裸指针；偏移的合法性在绑定侧按 UBO 实际长度核
                     le->src_kind = NVN_RB_UBOA; le->src_reg = (uint16_t)sg->index; le->src_off = sg->offset; ok = 1;
+                } else if (sg->mapping == NVK_STORAGE_PUSH && sg->index < NVN2_PUSH_SLOTS && sg->offset + 8 <= NVN2_PUSH_BYTES) {
+                    // NVN2 推常量槽 index 内 offset 处的 {地址, 大小}（c[24 + index]，同图形 storage_kind 4）
+                    le->src_kind = NVN_RB_SBUFQ; le->src_reg = (uint16_t)sg->index; le->src_off = sg->offset; ok = 1;
                 }
             }
         } else ok = layout_ent(b, le);

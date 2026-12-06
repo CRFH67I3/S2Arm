@@ -450,6 +450,7 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
                 uint32_t cb_slot = 0, cb_off = 0, nvn = 0, ubo_ptr = 0, ubo_slot = 0, ubo_off = 0;
                 int has_cb_slot = 0, has_cb_off = 0, has_nvn = 0, has_ubo_ptr = 0;
                 int has_ubo_slot = 0, has_ubo_off = 0, rw = 0, has_rw = 0;
+                uint32_t push_slot = 0, push_off = 0; int has_push_slot = 0, has_push_off = 0;
                 if (!s2a_jv_obj_find(b, "cbSlot", &f)) {
                     if (s2a_jv_u32(f, &cb_slot)) return fail(why, why_size, "storage cbSlot is not an unsigned integer");
                     has_cb_slot = 1;
@@ -474,6 +475,14 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
                     if (s2a_jv_u32(f, &ubo_off)) return fail(why, why_size, "storage uboOffset is not an unsigned integer");
                     has_ubo_off = 1;
                 }
+                if (!s2a_jv_obj_find(b, "pushSlot", &f)) {
+                    if (s2a_jv_u32(f, &push_slot)) return fail(why, why_size, "storage pushSlot is not an unsigned integer");
+                    has_push_slot = 1;
+                }
+                if (!s2a_jv_obj_find(b, "pushOffset", &f)) {
+                    if (s2a_jv_u32(f, &push_off)) return fail(why, why_size, "storage pushOffset is not an unsigned integer");
+                    has_push_off = 1;
+                }
                 if (!s2a_jv_obj_find(b, "rw", &f)) {
                     if (s2a_jv_bool(f, &rw)) return fail(why, why_size, "storage rw is not a boolean");
                     has_rw = 1;
@@ -494,6 +503,14 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
                 } else if (has_ubo_ptr) {
                     dst->storage_kind = 3;
                     dst->storage_slot = ubo_ptr < 16 ? (int8_t)ubo_ptr : -1;
+                } else if (has_push_slot || has_push_off) {
+                    // NVN2 推常量槽 k（c[24 + k]）里的 {地址, 大小}：槽 0..7、偏移 4 字节对齐且地址 8 字节落在 256 字节槽内，cbSlot / cbOffset 必须与之一致
+                    if (!has_push_slot || !has_push_off || push_slot >= 8 || (push_off & 3) || push_off + 8 > 256 ||
+                        (has_cb_slot && cb_slot != 24 + push_slot) || (has_cb_off && cb_off != push_off))
+                        return fail(why, why_size, "storage push slot/offset mapping is invalid");
+                    dst->storage_kind = 4;
+                    dst->storage_slot = (int8_t)push_slot;
+                    dst->storage_cb_offset = (int32_t)push_off;
                 }
             }
             out->binding_count++;
@@ -651,7 +668,13 @@ static int compute_storage(struct s2a_jv b, struct nvn_vk_compute_storage *s) {
     int hp = !s2a_jv_obj_find(b, "uboPtr", &v); if (hp && compute_u32(v, &ptr)) return -1;
     int hu = !s2a_jv_obj_find(b, "uboSlot", &v); if (hu && compute_u32(v, &ubo)) return -1;
     int ho = !s2a_jv_obj_find(b, "uboOffset", &v); if (ho && compute_u32(v, &off)) return -1;
-    if (hn + hp + hu != 1 || hu != ho || (s->cb_offset & 3u)) return -1;
+    uint32_t q = 0, qo = 0;
+    int hq = !s2a_jv_obj_find(b, "pushSlot", &v); if (hq && compute_u32(v, &q)) return -1;
+    int hqo = !s2a_jv_obj_find(b, "pushOffset", &v); if (hqo && compute_u32(v, &qo)) return -1;
+    if (hn + hp + hu + hq != 1 || hu != ho || hq != hqo || (s->cb_offset & 3u)) return -1;
+    if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256) {   // NVN2 推常量槽 q 内 {地址, 大小}（c[24 + q]）
+        s->mapping = NVK_STORAGE_PUSH; s->index = q; s->offset = qo; return 0;
+    }
     if (hn && s->cb_slot == 0 && s->cb_offset >= 0x310 && s->cb_offset < 0x410 &&
         !(s->cb_offset & 15u) && nvn == (s->cb_offset - 0x310) / 16u) {
         s->mapping = NVK_STORAGE_NVN; s->index = nvn; return 0;
@@ -692,7 +715,7 @@ static int compute_const_sampler(struct s2a_jv b, struct s2a_jv csamp, int v2, i
 static const char *compute_pool_binding(struct s2a_jv b, struct s2a_jv pool, int v2, uint32_t count, struct fd_binding *dst) {
     static const char *const forbidden[] = {
         "slot", "samp_slot", "constSampler", "uboSlot", "uboOffset", "uboHandle",   /* 槽位 / 句柄来源 */
-        "rw", "cbSlot", "cbOffset", "nvnSlot", "uboPtr",                              /* 存储来源 */
+        "rw", "cbSlot", "cbOffset", "nvnSlot", "uboPtr", "pushSlot", "pushOffset",    /* 存储来源 */
         "bytesPerGroup" };                                                            /* spill */
     char text[16];
     struct s2a_jv extra;
@@ -835,7 +858,7 @@ int nvn_vk_program_parse_compute(const uint8_t *bytes, size_t length,
         // 不能“忽略多余字段”放行（否则编译期的地址映射和运行期绑定的对象会不是同一个）。
         if (dst->kind != 1) {
             static const char *const storage_only[] = {
-                "rw", "cbSlot", "cbOffset", "nvnSlot", "uboPtr", "uboSlot", "uboOffset" };
+                "rw", "cbSlot", "cbOffset", "nvnSlot", "uboPtr", "uboSlot", "uboOffset", "pushSlot", "pushOffset" };
             for (unsigned k = 0; k < sizeof storage_only / sizeof storage_only[0]; ++k) {
                 struct s2a_jv extra;
                 // 片 10：游戏 UBO 来源的类型 3 句柄带平铺的 uboSlot / uboOffset，已在 compute_const_sampler 里成对核过；没带 constSampler 的仍按拼错的绑定拒
