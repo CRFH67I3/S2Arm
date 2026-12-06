@@ -314,8 +314,13 @@ public final class PackPayloadTest {
         want.put("S2A_ROOTS_LEAN", "1");
         want.put("S2A_MEM_TOTAL_GB", "12");
         want.put("S2A_MEM_AVAIL_MB", "5120");
-        Map<String, String> got = pp.guestVariables(12, 5120);
+        want.put("S2A_NCPU", "8");
+        Map<String, String> got = pp.guestVariables(12, 5120, 8);
         eq(got, want, "⑦ guest 变量逐字");
+        // 源头路数：(24 − 6) ÷ 2 = 9（手算，见 PackPayload.MAX_LANES 注释）；核数少于它照给，多于它封在 9，读不到（0）给 1
+        eq(pp.guestVariables(12, 5120, 16).get("S2A_NCPU"), "9", "⑦ 16 核封在 9 路");
+        eq(pp.guestVariables(12, 5120, 9).get("S2A_NCPU"), "9", "⑦ 9 核给 9 路");
+        eq(pp.guestVariables(12, 5120, 0).get("S2A_NCPU"), "1", "⑦ 核数 0 给 1 路");
 
         File linker = new File(tmp, "linker64");
         PackEnvTest.touch(linker);

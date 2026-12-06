@@ -41,6 +41,45 @@ final class ProcTree {
         }
     }
 
+    /** /proc/&lt;pid&gt;/stat 的进程组号（ppid 后一个字段）；读不懂返回 -1。 */
+    static int pgrpOf(String stat) {
+        int close = stat.lastIndexOf(')');
+        if (close < 0) return -1;
+        String[] f = stat.substring(close + 1).trim().split("\\s+");
+        try {
+            return f.length >= 3 ? Integer.parseInt(f[2]) : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 进程组 pgid 的成员（含已被 init 收养的孙进程；自己 setsid / setpgid 离组的不在内），按进程号排序。 */
+    List<Integer> group(int pgid) {
+        List<Integer> out = new ArrayList<>();
+        String[] names = root.list();
+        if (names == null) return out;
+        for (String n : names) {
+            if (n.isEmpty() || !n.chars().allMatch(Character::isDigit)) continue;
+            try {
+                String stat = new String(Files.readAllBytes(new File(root, n + "/stat").toPath()), StandardCharsets.UTF_8);
+                if (pgrpOf(stat) == pgid) out.add(Integer.parseInt(n));
+            } catch (IOException | NumberFormatException ignored) {
+                // 进程在读的时候退出了
+            }
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    /** 日志里给人看的进程名：guest 的 comm 全是 linker64，取 argv 里 --argv0 后那一项；没有就取 argv[0]。 */
+    String label(int pid) {
+        List<String> a = cmdline(pid);
+        if (a == null || a.isEmpty()) return "?";
+        int i = a.indexOf("--argv0");
+        String s = i >= 0 && i + 1 < a.size() ? a.get(i + 1) : a.get(0);
+        return s.substring(s.lastIndexOf('/') + 1);
+    }
+
     /** pid → ppid（读不到的进程跳过：可能刚退出）。 */
     Map<Integer, Integer> parents() {
         Map<Integer, Integer> out = new HashMap<>();

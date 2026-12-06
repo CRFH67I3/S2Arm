@@ -38,6 +38,15 @@ import java.util.zip.GZIPInputStream;
  * （python 自己）会改坏正在跑的进程。
  */
 public final class PackPayload {
+    /**
+     * 出包并行路数的上限（源头）：guest 里 tools/cores.sh 的 S2A_JOBS / S2A_CPU_BAKE 与 tools/pool_workers.py 的进程池路数都从
+     * S2A_NCPU 起算（两处的唯一核数来源），App 给 S2A_NCPU = min(手机核数, 本值)。本值 = (进程数兜底上限 − 常驻链) ÷ 每路进程数：
+     * 常驻链按 6 个算（oneclick.sh → package.py → make_pack.py → 阶段脚本 → 其子工具，外加余 1 个），每路按 2 个算（stage_rewrite.sh
+     * 每路是子 shell + 改写器；direct_batch 每路 1 个编译进程）。(24 − 6) ÷ 2 = 9，8 核手机不降路数；多于 9 核的机器封在 9 路。
+     * 这两个系数是读脚本数出来的，没在真机上量过峰值，兜底（GlibcProcess.PROCESS_CAP）照样开着。
+     */
+    public static final int MAX_LANES = (GlibcProcess.PROCESS_CAP - 6) / 2;
+
     /** 本机环境的戳记文件（files 下）。 */
     public static final String STAMP_FILE = ".s2a-payload";
     /** 环境包的顶层目录（build_payload.sh 的 tar czf 参数）。 */
@@ -121,10 +130,13 @@ public final class PackPayload {
      * tools/cores.sh 与 dsh Build.cs（S2A_MEM_TOTAL_GB / S2A_MEM_AVAIL_MB 覆盖）、payload-tools/fix_globalization.py
      * （rootfs 没有 ICU）、pack/jobs/core.py（作业进程 PYTHONUNBUFFERED=1，逐行出进度）。
      *
+     * S2A_NCPU（tools/cores.sh 与 tools/pool_workers.py 的核数覆盖）= min(手机核数, {@link #MAX_LANES})。
+     *
      * @param memTotalGb 物理内存（GB，取整）
      * @param memAvailMb 此刻可用内存（MB）
+     * @param cores      手机核数（Runtime.availableProcessors）
      */
-    public Map<String, String> guestVariables(long memTotalGb, long memAvailMb) {
+    public Map<String, String> guestVariables(long memTotalGb, long memAvailMb, int cores) {
         Map<String, String> v = new LinkedHashMap<>();
         File rf = rootfs(), tool = tool();
         v.put("PYTHONPATH", new File(tool, "pylibs").getPath());
@@ -143,12 +155,13 @@ public final class PackPayload {
         v.put("S2A_ROOTS_LEAN", "1");
         v.put("S2A_MEM_TOTAL_GB", Long.toString(memTotalGb));
         v.put("S2A_MEM_AVAIL_MB", Long.toString(memAvailMb));
+        v.put("S2A_NCPU", Integer.toString(Math.max(1, Math.min(cores, MAX_LANES))));
         return v;
     }
 
-    /** 起一个出包 guest 进程：执行内核 + guest 变量。 */
+    /** 起一个出包 guest 进程：执行内核 + guest 变量 + 进程数兜底（{@link GlibcProcess#PROCESS_CAP}）。 */
     public GlibcProcess.Command command(PackEnv env, Map<String, String> guest, String program, String... args) {
-        GlibcProcess.Command c = GlibcProcess.command(env, program, args);
+        GlibcProcess.Command c = GlibcProcess.command(env, program, args).processCap(GlibcProcess.PROCESS_CAP);
         for (Map.Entry<String, String> kv : guest.entrySet()) c.env(kv.getKey(), kv.getValue());
         return c;
     }

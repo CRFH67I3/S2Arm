@@ -22,6 +22,8 @@ import java.util.Map;
  *      已认领的号；waitFor 之后再取消不按旧号发信号
  *   ⑥ 没有 /proc：取消只结束顶层，waitFor 立刻返回
  *   ⑦ /proc/&lt;pid&gt;/stat 的 comm 带空格和括号时父进程号仍读对
+ *   ⑧ 进程数兜底：进程组成员超过上限 → 记一行（个数、上限、前几个按 --argv0 取名）、整组先停再杀、failure() 给原因；
+ *      负对照：成员数等于上限、别的组再多都不算 → 不动
  */
 public final class GlibcProcessTest {
     private static int failures, checks;
@@ -211,6 +213,40 @@ public final class GlibcProcessTest {
         ms = (System.nanoTime() - t0) / 1_000_000;
         check(sig4.sent.isEmpty() && rc4 != 0 && ms < GlibcProcess.DRAIN_MS, "没有 /proc：只结束顶层（" + ms + " ms，rc=" + rc4 + "）");
 
+        // ⑧ 进程数兜底：顶层 500（组 500），组员 501 / 502（502 已被 init 收养，仍在组里），别的组 600–603 不算
+        GlibcProcess.Command capped = GlibcProcess.command(env, bash, "-c", "capped").env("SLEEP", "30").processCap(2);
+        capped.inherited = inh;
+        capped.proc = fake;
+        proc(fake, 500, 100, 500, "linker64", capped.argv());
+        proc(fake, 501, 500, 500, "linker64", List.of("/system/bin/linker64", "boot", "ld.so", "--argv0", "/usr/bin/python3", "x"));
+        proc(fake, 502, 1, 500, "linker64", List.of("/usr/bin/bash"));
+        for (int i = 600; i < 604; i++) proc(fake, i, 100, 600, "other", List.of("other"));
+        Rec sig8 = new Rec();
+        Lines out8 = new Lines();
+        GlibcProcess over = capped.start(out8, sig8);
+        int rc8 = over.waitFor();
+        String why = String.valueOf(over.failure());
+        check(why.contains("同时存活 3 个进程，超过上限 2"), "⑧ 超上限给原因：" + why);
+        check(why.contains("：500:"), "⑧ 原因带顶层进程号");
+        check(why.contains("501:python3") && why.contains("502:bash"), "⑧ 组员按 --argv0 / argv[0] 取名（含被收养的 502）");
+        check(!why.contains("600"), "⑧ 别的组不算");
+        eq(sig8.sent, List.of("STOP -500", "KILL -500"), "⑧ 超上限整组先停再杀");
+        check(over.cancelled() && rc8 != 0, "⑧ 超上限后顶层结束（rc=" + rc8 + "）");
+        check(out8.all.contains("E [GlibcProcess] " + why), "⑧ 记一行日志");
+        // 负对照：同一组、上限 3（= 成员数）→ 不动
+        GlibcProcess.Command atCap = GlibcProcess.command(env, bash, "-c", "capped").env("SLEEP", "30").processCap(3);
+        atCap.inherited = inh;
+        atCap.proc = fake;
+        Rec sig9 = new Rec();
+        GlibcProcess fine = atCap.start(new Lines(), sig9);
+        eq(fine.pid(), 500, "⑧ 负对照认出顶层 500");
+        Thread.sleep(GlibcProcess.CAP_POLL_MS * 4);
+        check(fine.failure() == null && sig9.sent.isEmpty() && !fine.cancelled(), "⑧ 负对照：成员数 = 上限不判失败、不发信号");
+        fine.cancel();
+        fine.waitFor();
+        eq(ProcTree.pgrpOf("502 (we ird) (x) S 1 500 500 0"), 500, "⑧ comm 带空格括号时进程组号读对");
+        eq(ProcTree.pgrpOf("garbage"), -1, "⑧ 读不懂的 stat 进程组号 -1");
+
         // ⑦
         eq(ProcTree.ppidOf("201 (we ird) (x) S 200 201 0 0"), 200, "comm 带空格括号");
         eq(ProcTree.ppidOf("garbage"), -1, "读不懂的 stat");
@@ -220,9 +256,13 @@ public final class GlibcProcessTest {
     }
 
     private static void proc(File root, int pid, int ppid, String comm, List<String> argv) throws IOException {
+        proc(root, pid, ppid, pid, comm, argv);
+    }
+
+    private static void proc(File root, int pid, int ppid, int pgrp, String comm, List<String> argv) throws IOException {
         File d = new File(root, Integer.toString(pid));
         d.mkdirs();
-        Files.write(new File(d, "stat").toPath(), (pid + " (" + comm + ") S " + ppid + " " + pid + " 0 0 -1\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(d, "stat").toPath(), (pid + " (" + comm + ") S " + ppid + " " + pgrp + " 0 0 -1\n").getBytes(StandardCharsets.UTF_8));
         StringBuilder b = new StringBuilder();
         for (String a : argv) b.append(a).append('\0');
         Files.write(new File(d, "cmdline").toPath(), b.toString().getBytes(StandardCharsets.UTF_8));

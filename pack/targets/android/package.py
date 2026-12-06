@@ -221,6 +221,9 @@ BUILD_ENV_ALLOWED = frozenset({
     'LD_LIBRARY_PATH', 'PERL5LIB', 'PYTHONPATH', 'S2A_PY', 'S2A_PYTHON',
     'S2A_NX_UNPACK', 'S2A_ANDROID_ENGINE', 'S2A_MEM_TOTAL_GB', 'S2A_MEM_AVAIL_MB',
     'S2A_ANDROID_DEBUG_BUILD', 'S2A_ROOTS_LEAN', 'DSX_LIB',
+    #   App 按手机核数与进程数上限给的核数（PackPayload.MAX_LANES；tools/cores.sh 与 tools/pool_workers.py 的唯一核数覆盖）：
+    #   不放行的话 make_pack 以下的进程池按 os.cpu_count 开，App 定的路数到不了
+    'S2A_NCPU',
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
     'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
