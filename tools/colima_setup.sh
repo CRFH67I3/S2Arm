@@ -25,7 +25,7 @@ if ! colima status > /dev/null 2>&1 && ! colima list 2> /dev/null | awk 'NR > 1 
   if [ -f "$C/$N" ] && [ "$(shasum -a 512 "$C/$N" | cut -c1-128)" = "$E" ]; then say "① 镜像已在缓存、校验对：${U##*/}"
   else
     mkdir -p "$TMP"; s=$(date +%s); say "① 下载 ${U##*/}（代理 ${https_proxy:-${HTTPS_PROXY:-无，直连会很慢}}）"
-    curl -fL --retry 3 -o "$TMP/$N" "$U" || { say "【红】下载失败"; exit 1; }
+    curl -fL --connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 3 --retry-all-errors -o "$TMP/$N" "$U" || { say "【红】下载失败"; exit 1; }
     [ "$(shasum -a 512 "$TMP/$N" | cut -c1-128)" = "$E" ] || { say "【红】下好的镜像 SHA512 对不上，不放进缓存"; rm -f "$TMP/$N"; exit 1; }
     mkdir -p "$C" && mv "$TMP/$N" "$C/$N" && say "① 镜像已放进缓存（$(( $(date +%s) - s )) 秒）"
   fi

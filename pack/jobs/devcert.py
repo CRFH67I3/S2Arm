@@ -33,7 +33,7 @@ import threading
 import zipfile
 from pathlib import Path
 
-from core import Failure, atomic, read, replace_retrying, make_dirs
+from core import Failure, atomic, download, read, replace_retrying, make_dirs
 from errors import device_of, on_device
 
 # S2Arm 要的权限：提高内存上限（大游戏必需，Apple ID 模式也带）+ 扩展寻址（付费账号才有，大地址窗口）；描述文件没开就不带、提示大游戏可能闪退
@@ -82,7 +82,7 @@ def rcodesign_cache():
 
 def fetch_rcodesign(dest, side, cache=None):
     """发版打包用：取 side（mac / win）的官方发布包（cache 里有就用，没有下载），核 SHA-256，解出 rcodesign 与许可原文 COPYING 到 dest"""
-    import hashlib as _h, tarfile, urllib.request
+    import hashlib as _h, tarfile
     name, want, member = RCODESIGN_RELEASE[side]
     cache, dest = Path(cache or rcodesign_cache()), Path(dest)
     make_dirs(cache)
@@ -90,7 +90,7 @@ def fetch_rcodesign(dest, side, cache=None):
     if not src.is_file():
         tmp = src.with_suffix(".part")
         try:
-            urllib.request.urlretrieve(RCODESIGN_DOWNLOAD + name, tmp)
+            download(RCODESIGN_DOWNLOAD + name, tmp)   # 超时 + 有限次重试 + 核收全
         except OSError as e:
             raise SystemExit(f"【红】取不到 {RCODESIGN_DOWNLOAD + name}（{e}）：在能连 GitHub 的机器上下好放进 {cache}（或用 S2A_RCODESIGN_CACHE 指过去）再打")  # 非玩家句
         os.replace(tmp, src)

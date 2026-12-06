@@ -38,7 +38,7 @@ else
     dotnet=$DOTNET_ROOT/dotnet
     if [ ! -x "$dotnet" ]; then
         mkdir -p "$DOTNET_ROOT.tmp"
-        curl -sSfL -o "$DOTNET_ROOT.tgz" \
+        curl -sSfL --connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 3 --retry-all-errors -o "$DOTNET_ROOT.tgz" \
             "https://builds.dotnet.microsoft.com/dotnet/Sdk/$sdk_version/dotnet-sdk-$sdk_version-$sdk_rid.tar.gz"
         echo "$sdk_sha512  $DOTNET_ROOT.tgz" | s2a_sha512_check -
         tar -xzf "$DOTNET_ROOT.tgz" -C "$DOTNET_ROOT.tmp" && rm "$DOTNET_ROOT.tgz" && mv "$DOTNET_ROOT.tmp" "$DOTNET_ROOT"
