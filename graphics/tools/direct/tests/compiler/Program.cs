@@ -1357,6 +1357,31 @@ internal static unsafe class Program
             }
         }
 
+        // 顶点阶段写 a[0x5C]（Switch 2 编译器加的未知输出，Maxwell 属性表没有）：丢写入、整条管线照常出（12-06 安卓整屏黑）。
+        //   期望手写：顶点写 0x5C 编译成功并记一条具名依赖；片元读 0x5C 仍按诊断拒（只放顶点前段的写）
+        {
+            ulong ast5c = (Ast(0) & ~(0x7ffUL << 20)) | (0x5CUL << 20);
+            byte[] vs5c = Guest(false, new[] { Ald4(0), Ast4Pos(0), Fadd32i(1, 1.0f), ast5c | 1UL });
+            byte[] fsRed5c = Guest(true, new[] { Fadd32i(0, 1.0f), Fadd32i(1, 0.0f), Fadd32i(2, 0.0f), Fadd32i(3, 1.0f) });
+            try
+            {
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "vs-attr-5c",
+                    vs5c, fsRed5c)));
+                bool named = doc.RootElement.GetProperty("content").GetProperty("dependencies").EnumerateArray().Any(d =>
+                    d.GetProperty("method").GetString() == "Log" && (d.GetProperty("value").GetString() ?? "") == "Attribute offset 0x5C is not valid.");
+                Check(named, "vertex a[0x5C] write drop is recorded as a named dependency");
+            }
+            catch (DirectCompileException ex)
+            {
+                Console.Error.WriteLine("vertex a[0x5C] rejected: " + ex.Code + " " + ex.Message);
+                Check(false, "vertex a[0x5C] write compiles");
+            }
+            ulong ald5c = (Ald(0) & ~(0x7ffUL << 20)) | (0x5CUL << 20);
+            byte[] fsRead5c = Guest(true, new[] { ald5c, Fadd32i(1, 0.0f), Fadd32i(2, 0.0f), Fadd32i(3, 1.0f) });
+            Throws("TRANSLATION_DIAGNOSTIC", () => DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "fs-attr-5c",
+                Guest(false, new[] { Ald4(0), Ast4Pos(0) }), fsRead5c)), "fragment a[0x5C] read stays a fatal diagnostic");
+        }
+
         // A large pool must not prevent a program with constant texture handles from compiling.
         {
             byte[] fsConstant = Guest(true, new[] { Fadd32i(2, 0.5f), Fadd32i(3, 0.5f), Tex2D(0, 2) });
