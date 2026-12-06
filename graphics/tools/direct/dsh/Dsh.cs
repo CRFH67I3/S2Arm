@@ -1903,6 +1903,14 @@ namespace S2A.Dsh
             if (ty != 3) foreach (var x in words) if (x * 4 >= SAMP_BASE && Slot(x, SAMP_BASE, sb) != null) { s = Slot(x, SAMP_BASE, sb); break; }
             return (t, s, ty);
         }
+        // 绑定式纹理（tcb，c2）的单字组合句柄落在分离采样器表（SAMP_BASE 起 128 项、8 字节一项）：回那个字的字节偏移，否则 null
+        internal static long? SampTableTex(string name)
+        {
+            var m = MatchStart(@"[a-z]+_t\w*?_tcb_([0-9A-F]+)$", name);
+            if (!m.Success) return null;
+            long h = Hex(m.Groups[1].Value), w = (h & 0x3fff) * 4;
+            return h >> 14 == 0 && w >= SAMP_BASE && w < SAMP_BASE + 8 * 128 && (w - SAMP_BASE) % 8 == 0 ? w : null;
+        }
         internal static long? ConstSampler(string name)
         {
             var m = MatchStart(@"[a-z]+_t\w*?_(?:cb(\d+)|tcb)_([0-9A-F]+)", name);
@@ -2016,6 +2024,9 @@ namespace S2A.Dsh
                     e.Set("kind", "samp_ubo").Set("reg", us.Reg).Set("off", us.Off);
                     if (us.Sid) e["sid"] = true;
                 }
+                // 绑定式取样（句柄是指令里的立即数）读到 c2 分离采样器表里的字（D-8B28：一款 Unity 游戏 30 支片元着色器读 0x568 / 0x570 / 0x578 / 0x5b8，原先无槽号整支拒载）：
+                //   硬件把那一个字当组合句柄（低 20 位纹理号、高 12 位采样器号），宿主按 c2 字节偏移取同一个字（TEXA / SAMPA，c2_handle），出单元素 tex_c2a / samp_c2a
+                else if (SampTableTex(nm.EndsWith("Smplr", StringComparison.Ordinal) ? nm[..^5] : nm) is long c2s) e.Set("kind", nm.EndsWith("Smplr", StringComparison.Ordinal) ? "samp_c2a" : "tex_c2a").Set("off", c2s);
                 else if (nm.EndsWith("Smplr", StringComparison.Ordinal))
                 {
                     var d = DecodeTex(nm[..^5]) ?? throw new DshError("reflect failed", "cannot unpack the handle of " + nm);   // 离线链此处 TypeError
