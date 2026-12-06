@@ -851,7 +851,10 @@ int main(int argc, char **argv) {
     // ---------- H.264 逐帧对拍（android/codecs/tests/vectors，常量照抄夹具 json，见 t_nvn2_codec_avc.inc）----------
     //   cavlc：320x240、8 帧、每帧 3 片、CAVLC、只有 I / P；b-1080-crop：编码 1920x1088、SPS 裁成 1080、带 B 帧、CABAC（裁剪由宿主取图时做）。
     //   每个访问单元走整条接管路径出 NV12（布局码 1），ReadDecoderOutputImageNv12 读回、色度拆成 U / V，逐平面 SHA-256 对 FFmpeg 参考（期望值来自另一个解码器，不跑被测实现）；
-    //   帧属性宽高 = 显示尺寸（json display_width / display_height）。出图次序 = 解码次序（同 VideoToolbox 这里的用法），参考也按解码次序列
+    //   帧属性宽高 = 显示尺寸（json display_width / display_height）。
+    //   显示次序：每包按显示时间戳提交（显示序号 × 33.333 ms，同容器给的 PTS），最后一包带流结束；出图必须按显示次序——第 k 帧 = 显示序号 k 的那一帧
+    //   （json 的 presentation_index，FFmpeg 给的），帧属性时间戳 = k × 33.333 ms，之后再出一帧带结束标记。b-1080-crop 解码次序的显示序号是 0 4 2 1 3 8 6 5 7 11 9 10，
+    //   按解码次序出图就红
     {
         typedef Result (*f_nv12)(const void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *, uint64_t, uint64_t, void *, uint64_t, uint64_t);
         for (size_t si = 0; si < sizeof avc_refs / sizeof avc_refs[0]; si++) {
@@ -863,21 +866,26 @@ int main(int argc, char **argv) {
             rig r; rig_up_kind(&r, &H264, R->dw, R->dh, 1);
             size_t ys = (size_t)R->dw * R->dh, cs = ys / 4; uint8_t *y = malloc(ys), *uv = malloc(cs * 2), *u = malloc(cs), *v = malloc(cs);
             CHECK(y && uv && u && v);
-            int same = 0;
-            for (int i = 0; i < R->n; i++) {
-                uint64_t id; CHECK(((f_sub)E(H264.sub))(&id, r.obj, data + R->f[i].off, R->f[i].len, (int64_t)i * 33333000, 0) == 0);
-                sync_h h; uint32_t k = take(&r, &H264, &spev, &h);
+            int same = 0, cnt = 0;
+            for (int i = 0; i < R->n; i++) { uint64_t id; CHECK(((f_sub)E(H264.sub))(&id, r.obj, data + R->f[i].off, R->f[i].len, (int64_t)R->f[i].pi * 33333000, i == R->n - 1) == 0); }
+            for (int k = 0; k <= R->n; k++) {
+                sync_h h; uint32_t bi = take(&r, &H264, &spev, &h);
                 uint16_t w, hh, w2, h2; int64_t pts; uint8_t eos;
-                CHECK(((f_props)E(H264.props))(&w, &hh, &w2, &h2, &pts, &eos, r.obj, k) == 0 && w == R->dw && hh == R->dh && !eos);
-                CHECK(((f_nv12)E(READ_NV12))(r.pool[k], 0, 0, 0, R->dw, R->dh, y, R->dw, ys, uv, R->dw, cs * 2) == 0);
+                CHECK(((f_props)E(H264.props))(&w, &hh, &w2, &h2, &pts, &eos, r.obj, bi) == 0 && w == R->dw && hh == R->dh);
+                if (k == R->n) { CHECK(eos); ((f_rel)E(H264.rel))(r.obj, bi, 0, 0); break; }   // 结束标记那一帧
+                CHECK(!eos); cnt++;
+                const avc_ref_frame *F = NULL; for (int i = 0; i < R->n; i++) if (R->f[i].pi == (uint32_t)k) F = &R->f[i];
+                CHECK(F != NULL);
+                CHECK(((f_nv12)E(READ_NV12))(r.pool[bi], 0, 0, 0, R->dw, R->dh, y, R->dw, ys, uv, R->dw, cs * 2) == 0);
                 for (size_t j = 0; j < cs; j++) { u[j] = uv[2 * j]; v[j] = uv[2 * j + 1]; }
-                const uint8_t *pl[3] = { y, u, v }; size_t pn[3] = { ys, cs, cs }; int ok = 1;
-                for (int pi = 0; pi < 3; pi++) { sha256_hex(pl[pi], pn[pi], hex); if (strcmp(hex, R->f[i].sha[pi])) { ok = 0; printf("H.264 对拍 %s 第 %d 帧平面 %d：%s ≠ 参考 %s\n", R->file, i, pi, hex, R->f[i].sha[pi]); } }
+                const uint8_t *pl[3] = { y, u, v }; size_t pn[3] = { ys, cs, cs }; int ok = pts == (int64_t)k * 33333000;
+                if (!ok) printf("H.264 对拍 %s 显示第 %d 帧：时间戳 %lld ≠ %lld\n", R->file, k, (long long)pts, (long long)k * 33333000);
+                for (int pi = 0; pi < 3; pi++) { sha256_hex(pl[pi], pn[pi], hex); if (strcmp(hex, F->sha[pi])) { ok = 0; printf("H.264 对拍 %s 显示第 %d 帧平面 %d：%s ≠ 参考 %s\n", R->file, k, pi, hex, F->sha[pi]); } }
                 same += ok;
-                ((f_rel)E(H264.rel))(r.obj, k, 0, 0);
+                ((f_rel)E(H264.rel))(r.obj, bi, 0, 0);
             }
-            printf("H.264 对拍 %s：%d / %d 帧三平面与 FFmpeg 参考相同（编码 %ux%u、显示 %ux%u）\n", R->file, same, R->n, R->w, R->h, R->dw, R->dh);
-            CHECK(same == R->n);
+            printf("H.264 对拍 %s：按显示次序 %d / %d 帧三平面与时间戳与 FFmpeg 参考相同（出图 %d 帧 + 结束标记；编码 %ux%u、显示 %ux%u）\n", R->file, same, R->n, cnt, R->w, R->h, R->dw, R->dh);
+            CHECK(same == R->n && cnt == R->n);
             free(y); free(uv); free(u); free(v); free(data); rig_down(&r, &H264);
         }
     }

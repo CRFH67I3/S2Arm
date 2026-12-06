@@ -107,6 +107,8 @@ void s2a_av1_reset(void *h) __attribute__((weak));   // 换代（游戏 Flush）
 #define CV_BUFS 8
 // 排队输入包少于它时「可提交」事件保持触发
 #define CV_MAXQ 8
+#define CV_RO_MAX 16   // H.264 重排深度上限（DPB 最多 16 帧）
+#define CV_RO_IDLE_MS 100   // 重排压着帧时，多久没有下一包就全交
 // 宿主发的原生图像句柄
 #define CV_IMAGES 1024
 #define SP_COUNTERS 64
@@ -668,6 +670,8 @@ typedef struct cvdec {
     //   游戏就重复上一帧、影片越放越慢，声音照真实时间放、跑到前面（一款动作冒险游戏：154 s 的片子多放约 9 s）。
     //   解码线程把转好格式的帧放进宿主内存的先解队列（按图像布局，最多 CV_AHEAD_BYTES），出帧线程（eth）有空缓冲就拷进去、照旧发同步点
     struct cv_ahead { uint8_t *p; size_t cap, size; uint16_t fw, fh; int64_t pts; int eos, gen, has; } ah[32]; int ah_h, ah_n, ah_cap, ah_epoch; size_t ah_frame; pthread_t eth;
+    // 显示次序重排（cv_out，只归解码线程）：按时间戳排好、压着没交的帧（ro[0..ro_n)，ro[ro_n..] 是留着复用的缓冲）；深度 = 最多压几帧（H.264 按 SPS，其余 0）
+    struct cv_ahead ro[CV_RO_MAX + 1]; int ro_n, ro_depth;
     uint64_t ah_peak, ah_low;   // 队列最深 / 出帧线程取到时队列已空（解码跟不上）的次数
     uint64_t props_wait_n, props_wait_ns;   // 游戏取帧属性时那一格还没帧、等了的次数 / 合计
     int av1_mt, av1_gen;   // dav1d 走帧并行接口（s2a_av1_send / s2a_av1_flush）；av1_gen：dav1d 里的帧属于哪一代
@@ -781,6 +785,50 @@ static int cv_emit(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint
     pthread_mutex_unlock(&d->mu);
     return 1;
 }
+// ---------- 显示次序重排（两端共用）----------
+// H.264 带 B 帧时后端（VideoToolbox / libavc）按解码次序出图，这里按时间戳排回显示次序：转好格式的帧先进重排缓冲（按时间戳插入），压着的超过深度
+//   就把时间戳最小的一帧交给先解队列（缓冲指针交换，不再拷贝）。只归解码线程；流结束全交，换代丢掉（cv_reset_codec）。深度 0（VP9 / VP8 / AV1、不带 B 帧的 H.264）直通 cv_emit
+static int cv_emit_take(cvdec *d, struct cv_ahead *x, int gen) {
+    pthread_mutex_lock(&d->mu);
+    int cap = d->ah_cap ? d->ah_cap : 1;
+    while (!d->quit && d->gen == gen && d->ah_n >= cap) pthread_cond_wait(&d->cv, &d->mu);
+    if (d->quit || d->gen != gen) { pthread_mutex_unlock(&d->mu); return 0; }
+    struct cv_ahead *a = &d->ah[(d->ah_h + d->ah_n) % CV_AHEAD_MAX];
+    uint8_t *p = a->p; size_t c = a->cap;
+    *a = *x; a->gen = gen; x->p = p; x->cap = c;
+    d->ah_n++; if ((uint64_t)d->ah_n > d->ah_peak) d->ah_peak = (uint64_t)d->ah_n;
+    pthread_cond_broadcast(&d->cv);
+    pthread_mutex_unlock(&d->mu);
+    return 1;
+}
+static int cv_ro_pop(cvdec *d, int gen) {
+    struct cv_ahead t = d->ro[0];
+    memmove(d->ro, d->ro + 1, (size_t)(d->ro_n - 1) * sizeof t); d->ro_n--;
+    int ok = cv_emit_take(d, &t, gen);
+    d->ro[d->ro_n] = t;   // 换回来的缓冲放到空位上复用
+    return ok;
+}
+static int cv_ro_flush(cvdec *d, int gen) { while (d->ro_n) if (!cv_ro_pop(d, gen)) return 0; return 1; }
+static int cv_out(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint16_t fw, uint16_t fh, int64_t pts_ns, int gen) {
+    if (!d->ro_depth && !d->ro_n) return cv_emit(d, wr, arg, fw, fh, pts_ns, 0, gen);
+    cv_img tpl;
+    pthread_mutex_lock(&d->mu);
+    int have = cv_tpl_locked(d, &tpl);
+    if (have && !d->ah_cap) d->ah_cap = cv_ahead_slots(d, tpl.size);
+    pthread_mutex_unlock(&d->mu);
+    struct cv_ahead *a = &d->ro[d->ro_n];
+    if (have && a->cap < tpl.size) { free(a->p); a->p = malloc(tpl.size); a->cap = a->p ? tpl.size : 0; }
+    if (!have || !a->p) {   // 还没登记缓冲（没有图像布局可转）/ 内存不够：压着的先交，这一帧按解码次序直接交
+        if (have) CV_RED(romem, "视频解码：重排缓冲 %zu 字节分配不出，这一帧按解码次序交（显示次序可能错）", tpl.size);
+        return cv_ro_flush(d, gen) ? cv_emit(d, wr, arg, fw, fh, pts_ns, 0, gen) : 0;
+    }
+    cv_img tmp = tpl; tmp.host = tmp.mem = a->p;
+    uint64_t t0 = now_ns(); wr(&tmp, arg); d->wr_ns += now_ns() - t0; d->wr_n++;
+    a->size = tpl.size; a->has = 1; a->fw = fw; a->fh = fh; a->pts = pts_ns; a->eos = 0; a->gen = gen;
+    for (int i = d->ro_n++; i > 0 && d->ro[i - 1].pts > d->ro[i].pts; i--) { struct cv_ahead t = d->ro[i - 1]; d->ro[i - 1] = d->ro[i]; d->ro[i] = t; }
+    while (d->ro_n > d->ro_depth) if (!cv_ro_pop(d, gen)) return 0;
+    return 1;
+}
 // 出帧线程：先解队列 → 游戏的空缓冲（拷贝 + 读栅栏 + 同步点，同原先解码线程做的）
 static void *cv_emitter(void *arg) {
     cvdec *d = arg;
@@ -836,6 +884,7 @@ static void cv_avc_drop(cvdec *d) {
 }
 #endif
 static void cv_reset_codec(cvdec *d) {
+    d->ro_n = 0;   // 换代 / 结束：压着的帧属于上一代，丢掉（缓冲留着复用）
     if (d->vpx) { if (d->codec == CV_VP9) s2a_vp9_close(d->vpx); else s2a_vp8_close(d->vpx); d->vpx = NULL; }
     if (d->av1) { s2a_av1_close(d->av1); d->av1 = NULL; }
 #if CV_VT
@@ -909,7 +958,7 @@ static OSStatus cv_vt_submit(cvdec *d, uint8_t *s, size_t sn, int64_t pts_ns) {
 static int cv_vt_emit(cvdec *d, int64_t pts, int gen) {
     for (int i = 0; d->vt && i < d->nvtout; i++) {
         CVPixelBufferRef pb = d->vtout[i].pb;
-        int ok = cv_emit(d, wr_pb, pb, (uint16_t)CVPixelBufferGetWidth(pb), (uint16_t)CVPixelBufferGetHeight(pb), pts, 0, gen);
+        int ok = cv_out(d, wr_pb, pb, (uint16_t)CVPixelBufferGetWidth(pb), (uint16_t)CVPixelBufferGetHeight(pb), pts, gen);
         CVPixelBufferRelease(pb);
         if (!ok) { for (int k = i + 1; k < d->nvtout; k++) CVPixelBufferRelease(d->vtout[k].pb); d->nvtout = 0; return 0; }
     }
@@ -943,77 +992,115 @@ int nvn2_h264_nals(const uint8_t *p, size_t n, size_t (*nal)[2], int cap) {
     }
     return k;
 }
-#if !CV_VT
-// ---------- 安卓 H.264 后端：libavc（android/codecs/s2a_avc.c，只调它已有的接口）----------
-// SPS（NAL，不带起始码）→ 编码尺寸（整宏块）、显示裁剪、色彩范围 / 矩阵；并改写出一份去掉裁剪的 SPS（起始码 + NAL）给 libavc：
-//   垫片要求 libavc 出图尺寸 = SPS 编码尺寸，带裁剪的 SPS（1080p 片子几乎都是 1088 裁 8 行）原样送会被它判契约不符、整个句柄作废；裁剪改由这里取图时做。
-//   只收垫片能解的：8 位 4:2:0、逐行（frame_mbs_only）、POC 0 / 2 型、SPS 里不带缩放矩阵（其余回 -1，垫片本身也拒）
-typedef struct { uint32_t cw, ch, x, y, w, h; int full, mx; uint8_t out[4 + 1 + 2 * 256]; size_t nout; } avc_sps;
+// ---------- H.264 SPS（两端共用）----------
+// 去掉防竞争字节后逐位读：档次 / 级别、色度与位深、缩放矩阵、POC、编码尺寸、显示裁剪、VUI（色彩范围 / 矩阵、重排深度）。缩放矩阵 / POC 1 型 / 场编码照标准跳过
+//   （VideoToolbox 都能解；安卓后端另判能不能解）。c0 / c1：frame_cropping_flag 起止位；stop：停止位之后（安卓改写去裁剪 SPS 用）；reorder：VUI 没写为 -1
+typedef struct { uint8_t rb[256]; size_t m, c0, c1, stop; uint32_t prof, cs3, level, chroma, depth, scaling, poc, fmo, cw, ch, x, y, w, h; int full, mx, reorder; } h264_sps;
 static uint32_t br_ue(br_t *b) { int lz = 0; while (!b->bad && !br_f(b, 1)) if (++lz > 31) { b->bad = 1; return 0; } return lz ? (uint32_t)((1u << lz) - 1 + br_f(b, lz)) : 0; }
-static int avc_sps_parse(const uint8_t *nal, size_t n, avc_sps *o) {
-    uint8_t rb[256]; size_t m = 0; int z = 0;
+static int32_t br_se(br_t *b) { uint32_t v = br_ue(b); return v & 1 ? (int32_t)((v + 1) / 2) : -(int32_t)(v / 2); }
+static void br_hrd(br_t *b) { uint32_t n = br_ue(b); br_f(b, 8); for (uint32_t i = 0; i <= n && i < 32 && !b->bad; i++) { br_ue(b); br_ue(b); br_f(b, 1); } br_f(b, 20); }   // E.1.2 hrd_parameters
+static int h264_sps_parse(const uint8_t *nal, size_t n, h264_sps *o) {
+    memset(o, 0, sizeof *o); o->reorder = -1; o->mx = 2;
     if (n < 2) return -1;
-    for (size_t i = 1; i < n; i++) { if (z >= 2 && nal[i] == 3) { z = 0; continue; } if (m == sizeof rb) return -1; rb[m++] = nal[i]; z = nal[i] ? 0 : z + 1; }   // 去掉防竞争字节
-    br_t b = { rb, m, 0, 0 };
-    uint32_t prof = br_f(&b, 8); br_f(&b, 16); br_ue(&b);
-    if (prof == 100 || prof == 110 || prof == 122 || prof == 244 || prof == 44 || prof == 83 || prof == 86 || prof == 118 || prof == 128 || prof == 138 || prof == 139 || prof == 134 || prof == 135) {
-        if (br_ue(&b) != 1 || br_ue(&b) || br_ue(&b)) return -1;
-        br_f(&b, 1); if (br_f(&b, 1)) return -1;
+    int z = 0;
+    for (size_t i = 1; i < n; i++) { if (z >= 2 && nal[i] == 3) { z = 0; continue; } if (o->m == sizeof o->rb) return -1; o->rb[o->m++] = nal[i]; z = nal[i] ? 0 : z + 1; }
+    br_t b = { o->rb, o->m, 0, 0 };
+    o->prof = br_f(&b, 8); o->cs3 = br_f(&b, 8) >> 4 & 1; o->level = br_f(&b, 8); br_ue(&b); o->chroma = 1;
+    uint32_t pf = o->prof;
+    if (pf == 100 || pf == 110 || pf == 122 || pf == 244 || pf == 44 || pf == 83 || pf == 86 || pf == 118 || pf == 128 || pf == 138 || pf == 139 || pf == 134 || pf == 135) {
+        if ((o->chroma = br_ue(&b)) == 3) br_f(&b, 1);
+        o->depth = br_ue(&b); o->depth |= br_ue(&b); br_f(&b, 1);
+        if ((o->scaling = br_f(&b, 1)))
+            for (int i = 0; i < (o->chroma != 3 ? 8 : 12) && !b.bad; i++)
+                if (br_f(&b, 1)) { int last = 8, next = 8; for (int j = 0; j < (i < 6 ? 16 : 64) && !b.bad; j++) { if (next) next = (last + br_se(&b) + 256) % 256; if (next) last = next; } }
     }
-    br_ue(&b); uint32_t poc = br_ue(&b);
-    if (poc == 0) br_ue(&b); else if (poc != 2) return -1;
+    br_ue(&b); o->poc = br_ue(&b);
+    if (o->poc == 0) br_ue(&b);
+    else if (o->poc == 1) { br_f(&b, 1); br_se(&b); br_se(&b); uint32_t k = br_ue(&b); if (k > 255) return -1; while (k-- && !b.bad) br_se(&b); }
     br_ue(&b); br_f(&b, 1);
     uint32_t wm = br_ue(&b), hm = br_ue(&b);
-    if (!br_f(&b, 1) || wm >= 512 || hm >= 512) return -1;
+    if ((o->fmo = br_f(&b, 1)) == 0) br_f(&b, 1);
     br_f(&b, 1);
-    size_t c0 = b.bit; uint32_t cr[4] = { 0, 0, 0, 0 };   // 裁剪：左、右、上、下（4:2:0 逐行按 2 像素一单位）
-    if (br_f(&b, 1)) for (int i = 0; i < 4; i++) cr[i] = 2 * br_ue(&b);
-    size_t c1 = b.bit;
-    o->cw = (wm + 1) * 16; o->ch = (hm + 1) * 16;
+    if (wm >= 512 || hm >= 512) return -1;
+    o->cw = (wm + 1) * 16; o->ch = (hm + 1) * 16 * (2 - o->fmo);
+    uint32_t ux = o->chroma == 1 || o->chroma == 2 ? 2 : 1, uy = (o->chroma == 1 ? 2 : 1) * (2 - o->fmo), cr[4] = { 0, 0, 0, 0 };   // 裁剪单位（7.4.2.1.1）；左、右、上、下
+    o->c0 = b.bit;
+    if (br_f(&b, 1)) for (int i = 0; i < 4; i++) cr[i] = br_ue(&b) * (i < 2 ? ux : uy);
+    o->c1 = b.bit;
     if (b.bad || cr[0] + cr[1] >= o->cw || cr[2] + cr[3] >= o->ch) return -1;
-    o->x = cr[0]; o->y = cr[2]; o->w = o->cw - cr[0] - cr[1]; o->h = o->ch - cr[2] - cr[3]; o->full = 0; o->mx = 2;
-    if (br_f(&b, 1)) {   // VUI：只读色彩（视频格式、全 / 窄范围、矩阵）
+    o->x = cr[0]; o->y = cr[2]; o->w = o->cw - cr[0] - cr[1]; o->h = o->ch - cr[2] - cr[3];
+    if (br_f(&b, 1)) {   // VUI（E.1.1）
         if (br_f(&b, 1) && br_f(&b, 8) == 255) br_f(&b, 32);
         if (br_f(&b, 1)) br_f(&b, 1);
         if (br_f(&b, 1)) { br_f(&b, 3); o->full = (int)br_f(&b, 1); if (br_f(&b, 1)) { br_f(&b, 16); o->mx = (int)br_f(&b, 8); } }
+        if (br_f(&b, 1)) { br_ue(&b); br_ue(&b); }
+        if (br_f(&b, 1)) { br_f(&b, 32); br_f(&b, 32); br_f(&b, 1); }
+        int nal_hrd = (int)br_f(&b, 1); if (nal_hrd) br_hrd(&b);
+        int vcl_hrd = (int)br_f(&b, 1); if (vcl_hrd) br_hrd(&b);
+        if (nal_hrd || vcl_hrd) br_f(&b, 1);
+        br_f(&b, 1);
+        if (br_f(&b, 1)) { br_f(&b, 1); br_ue(&b); br_ue(&b); br_ue(&b); br_ue(&b); uint32_t r = br_ue(&b); br_ue(&b); if (!b.bad) o->reorder = r > 16 ? 16 : (int)r; }
     }
     if (b.bad) return -1;
-    // 去掉裁剪：frame_cropping_flag 写 0、跳过四个偏移，其余位（VUI、停止位）原样接上，再补字节对齐与防竞争字节
-    size_t stop = m * 8; while (stop && !(rb[(stop - 1) >> 3] >> (7 - ((stop - 1) & 7)) & 1)) stop--;
-    if (stop <= c1) return -1;
+    o->stop = o->m * 8; while (o->stop && !(o->rb[(o->stop - 1) >> 3] >> (7 - ((o->stop - 1) & 7)) & 1)) o->stop--;
+    return o->stop > o->c1 ? 0 : -1;
+}
+// 重排深度（解码次序 → 显示次序最多要压几帧）：VUI 的 max_num_reorder_frames；没写就按标准推断（E.2.1、A.3.1 表 A-1）：
+//   POC 2 型的输出次序就是解码次序 → 0；基线档（66）没有 B 片 → 0；帧内档（44，或 86 / 100 / 110 / 122 / 244 带 constraint_set3）→ 0；
+//   其余 = MaxDpbFrames = min(MaxDpbMbs(级别) / (宽宏块数 × 高宏块数), 16)
+static int h264_reorder_depth(const h264_sps *s) {
+    if (s->reorder >= 0) return s->reorder;
+    uint32_t pf = s->prof;
+    if (s->poc == 2 || pf == 66 || pf == 44 || (s->cs3 && (pf == 86 || pf == 100 || pf == 110 || pf == 122 || pf == 244))) return 0;
+    static const struct { uint32_t level, mbs; } tab[] = { {9, 396}, {10, 396}, {11, 900}, {12, 2376}, {13, 2376}, {20, 2376}, {21, 4752}, {22, 8100}, {30, 8100}, {31, 18000}, {32, 20480},
+        {40, 32768}, {41, 32768}, {42, 34816}, {50, 110400}, {51, 184320}, {52, 184320}, {60, 696320}, {61, 696320}, {62, 696320} };
+    uint32_t mbs = (s->cw / 16) * (s->ch / 16), dpb = 0;
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++) if (tab[i].level == s->level) dpb = tab[i].mbs;
+    uint32_t r = dpb && mbs ? dpb / mbs : 16;
+    return r > 16 ? 16 : (int)r;
+}
+#if !CV_VT
+// ---------- 安卓 H.264 后端：libavc（android/codecs/s2a_avc.c，只调它已有的接口）----------
+// 垫片要求 libavc 出图尺寸 = SPS 编码尺寸，带裁剪的 SPS（1080p 片子几乎都是 1088 裁 8 行）原样送会被它判契约不符、整个句柄作废：
+//   这里改写出一份去掉裁剪的 SPS（起始码 + NAL）给 libavc，裁剪改由取图时做。只收垫片能解的：8 位 4:2:0、逐行、POC 0 / 2 型、SPS 里不带缩放矩阵（其余回 -1，垫片本身也拒）
+static int avc_sps_rewrite(uint8_t nal0, const h264_sps *s, uint8_t *out, size_t cap, size_t *nout) {
+    if (s->chroma != 1 || s->depth || s->scaling || s->poc == 1 || !s->fmo) return -1;
+    // frame_cropping_flag 写 0、跳过四个偏移，其余位（VUI、停止位）原样接上，再补字节对齐与防竞争字节
     uint8_t nb[256]; size_t nbit = 0; memset(nb, 0, sizeof nb);
-    for (size_t i = 0; i < stop; i++) {
-        if (i >= c0 && i < c1) { if (i == c0) nbit++; continue; }   // 标志位写 0（nb 已清零），偏移不写
-        if (rb[i >> 3] >> (7 - (i & 7)) & 1) nb[nbit >> 3] |= (uint8_t)(0x80 >> (nbit & 7));
+    for (size_t i = 0; i < s->stop; i++) {
+        if (i >= s->c0 && i < s->c1) { if (i == s->c0) nbit++; continue; }   // 标志位写 0（nb 已清零），偏移不写
+        if (s->rb[i >> 3] >> (7 - (i & 7)) & 1) nb[nbit >> 3] |= (uint8_t)(0x80 >> (nbit & 7));
         nbit++;
     }
-    size_t k = 0; o->out[k++] = 0; o->out[k++] = 0; o->out[k++] = 0; o->out[k++] = 1; o->out[k++] = nal[0]; z = 0;
-    for (size_t i = 0; i < (nbit + 7) / 8; i++) { if (z >= 2 && nb[i] <= 3) { o->out[k++] = 3; z = 0; } o->out[k++] = nb[i]; z = nb[i] ? 0 : z + 1; }
-    o->nout = k;
+    if (cap < 5 + 2 * ((nbit + 7) / 8)) return -1;
+    size_t k = 0; int z = 0; out[k++] = 0; out[k++] = 0; out[k++] = 0; out[k++] = 1; out[k++] = nal0;
+    for (size_t i = 0; i < (nbit + 7) / 8; i++) { if (z >= 2 && nb[i] <= 3) { out[k++] = 3; z = 0; } out[k++] = nb[i]; z = nb[i] ? 0 : z + 1; }
+    *nout = k;
     return 0;
 }
-// 一个访问单元（Annex B，不带参数集）送 libavc、出一帧：解码次序出图（同 VideoToolbox 这里的用法），I420 三平面按显示裁剪交给共用的 pic_to_img（RGBA / NV12）。
+// 一个访问单元（Annex B，不带参数集）送 libavc、出一帧：解码次序出图（同 VideoToolbox），I420 三平面按显示裁剪交给共用的出图（cv_out：重排 + pic_to_img）。
 //   垫片的句柄只能从 IDR 开始建；出错后句柄作废：收掉、等下一个 IDR 重建（中间的包没有画面）
-static void cv_avc_decode(cvdec *d, const uint8_t *au, size_t n, int idr, int64_t pts, int gen) {
-    avc_sps sp; s2a_avc_diag g = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof g };
-    if (avc_sps_parse(d->sps, d->nsps, &sp)) { CV_RED(avcsps, "Switch 2 视频：H.264 SPS（%zu 字节）不是 libavc 能解的 8 位 4:2:0 逐行（或带缩放矩阵 / POC 1 型）：这一包没有画面", d->nsps); return; }
+static void cv_avc_decode(cvdec *d, const h264_sps *sp, const uint8_t *au, size_t n, int idr, int64_t pts, int gen) {
+    s2a_avc_diag g = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof g };
+    uint8_t sps[4 + 1 + 2 * sizeof sp->rb]; size_t nsps;
+    if (avc_sps_rewrite(d->sps[0], sp, sps, sizeof sps, &nsps)) { CV_RED(avcsps, "Switch 2 视频：H.264 SPS（%zu 字节）不是 libavc 能解的 8 位 4:2:0 逐行（或带缩放矩阵 / POC 1 型）：这一包没有画面", d->nsps); return; }
     if (!d->avc) {
         if (!idr) { CV_RED(avcidr, "Switch 2 视频：H.264 解码器还没建（片头 / 上次出错后），等下一个 IDR 关键帧（这一包没有画面）"); return; }
-        s2a_avc_config cfg = { S2A_AVC_ABI, sizeof cfg, sp.cw, sp.ch };
-        if (s2a_avc_create(&cfg, &d->avc, &g)) { d->avc = NULL; CV_RED(avcnew, "Switch 2 视频：H.264 的 libavc 解码器建不出（码 %d，%ux%u）：这一包没有画面", g.code, sp.cw, sp.ch); return; }
-        LOG("Switch 2 视频：H.264 %dx%d 走 libavc 软件解码（编码 %ux%u、显示 %ux%u 起于 %u,%u，SPS %zu、PPS %zu 字节，%s）", d->w, d->h, sp.cw, sp.ch, sp.w, sp.h, sp.x, sp.y, d->nsps, d->npps, s2a_avc_provenance());
+        s2a_avc_config cfg = { S2A_AVC_ABI, sizeof cfg, sp->cw, sp->ch };
+        if (s2a_avc_create(&cfg, &d->avc, &g)) { d->avc = NULL; CV_RED(avcnew, "Switch 2 视频：H.264 的 libavc 解码器建不出（码 %d，%ux%u）：这一包没有画面", g.code, sp->cw, sp->ch); return; }
+        LOG("Switch 2 视频：H.264 %dx%d 走 libavc 软件解码（编码 %ux%u、显示 %ux%u 起于 %u,%u，SPS %zu、PPS %zu 字节，%s）", d->w, d->h, sp->cw, sp->ch, sp->w, sp->h, sp->x, sp->y, d->nsps, d->npps, s2a_avc_provenance());
     }
     uint8_t pps[4 + sizeof d->pps] = { 0, 0, 0, 1 }; memcpy(pps + 4, d->pps, d->npps);
     uint32_t tok = ++d->avc_tok; uint64_t t0 = now_ns();
-    int32_t r = s2a_avc_decode(d->avc, au, (uint32_t)n, sp.out, (uint32_t)sp.nout, pps, (uint32_t)(4 + d->npps), tok, &g);
+    int32_t r = s2a_avc_decode(d->avc, au, (uint32_t)n, sps, (uint32_t)nsps, pps, (uint32_t)(4 + d->npps), tok, &g);
     dec_time(d, t0);
     s2a_avc_planes_v1 v = { .abi_version = S2A_AVC_ABI, .struct_size = sizeof v };
     if (!r) r = s2a_avc_planes(d->avc, tok, &v, &g);
     if (r) { CV_RED(avcdec, "Switch 2 视频：H.264 libavc 解码失败（码 %d、阶段 %u、libavc 错误 0x%x，%zu 字节）：这一包没有画面，解码器收掉、等下一个 IDR 重建", r, g.stage, g.ivd_error, n); cv_avc_drop(d); return; }
     const s2a_avc_plane *P = v.plane;
-    cv_pic pic = { { P[0].data + (size_t)sp.y * P[0].stride + sp.x, P[1].data + (size_t)(sp.y / 2) * P[1].stride + sp.x / 2, P[2].data + (size_t)(sp.y / 2) * P[2].stride + sp.x / 2 },
-                   { (int)P[0].stride, (int)P[1].stride, (int)P[2].stride }, (int)sp.w, (int)sp.h, sp.full, sp.mx == 1 || (sp.mx != 5 && sp.mx != 6 && d->h >= 720), 8, 1, 1, 0 };
-    cv_emit(d, wr_pic, &pic, (uint16_t)sp.w, (uint16_t)sp.h, pts, 0, gen);
+    cv_pic pic = { { P[0].data + (size_t)sp->y * P[0].stride + sp->x, P[1].data + (size_t)(sp->y / 2) * P[1].stride + sp->x / 2, P[2].data + (size_t)(sp->y / 2) * P[2].stride + sp->x / 2 },
+                   { (int)P[0].stride, (int)P[1].stride, (int)P[2].stride }, (int)sp->w, (int)sp->h, sp->full, sp->mx == 1 || (sp->mx != 5 && sp->mx != 6 && d->h >= 720), 8, 1, 1, 0 };
+    cv_out(d, wr_pic, &pic, (uint16_t)sp->w, (uint16_t)sp->h, pts, gen);
 }
 #endif
 // H.264 一包：记 SPS / PPS，其余 NAL 拼成一个访问单元送后端（访问单元分隔符不送）。两端共用这一段，后端只管建解码器、送包、取图：
@@ -1056,14 +1143,24 @@ static void cv_h264_decode(cvdec *d, const cv_in *in, int64_t pts, int gen) {
     if (!d->nsps || !d->npps) { free(s); CV_RED(h264nops, "Switch 2 视频：H.264 码流里还没见到 SPS / PPS，等下一包（这一包没有画面）"); return; }
 #endif
     if (!sn) { free(s); return; }   // 只有参数集 / 分隔符：本来就没有画面
-    if (d->h264_any && in->pts_ns < d->h264_pts) { static _Atomic int said; if (!atomic_exchange(&said, 1)) LOG("【黄】Switch 2 视频：H.264 时间戳倒退（%lld → %lld ns，带 B 帧）：宿主按解码次序出帧，显示次序会错", (long long)d->h264_pts, (long long)in->pts_ns); }
+    // 显示次序：后端都按解码次序出图，带 B 帧时由 cv_out 按时间戳排回显示次序，深度按 SPS（h264_reorder_depth）；深度变了先把压着的交完
+    h264_sps sp; int sp_ok = !h264_sps_parse(d->sps, d->nsps, &sp);
+    if (!sp_ok) CV_RED(h264sps, "Switch 2 视频：H.264 SPS（%zu 字节）解析不出：不知道重排深度，按解码次序出图（带 B 帧时显示次序会错）", d->nsps);
+    int rd = sp_ok ? h264_reorder_depth(&sp) : 0;
+    if (rd != d->ro_depth) {
+        if (!cv_ro_flush(d, gen)) { free(s); return; }
+        LOG("Switch 2 视频：H.264 显示次序重排深度 %d（%s）", rd, !sp_ok ? "SPS 解析不出" : sp.reorder >= 0 ? "SPS VUI 的 max_num_reorder_frames" : "按档次 / 级别推断");
+        d->ro_depth = rd;
+    }
+    if (d->h264_any && in->pts_ns < d->h264_pts && !d->ro_depth) { static _Atomic int said; if (!atomic_exchange(&said, 1)) LOG("【黄】Switch 2 视频：H.264 时间戳倒退（%lld → %lld ns）但 SPS 说不用重排：按解码次序出帧", (long long)d->h264_pts, (long long)in->pts_ns); }
     d->h264_pts = in->pts_ns; d->h264_any = 1;
 #if CV_VT
     uint64_t t0 = now_ns(); OSStatus st = cv_vt_submit(d, s, sn, in->pts_ns); dec_time(d, t0);
     if (st) CV_RED(h264dec, "Switch 2 视频：H.264 VideoToolbox 解码失败（%d，首个 %zu 字节）：这一包没有画面", (int)st, in->n);
     cv_vt_emit(d, pts, gen);
 #else
-    if (vcl) cv_avc_decode(d, s, sn, idr, pts, gen);   // 只有 SEI 之类、没有片数据的包本来就没有画面（垫片要整幅图的访问单元）
+    if (vcl && !sp_ok) CV_RED(avcnosps, "Switch 2 视频：H.264 SPS 解析不出，libavc 解不了：这一包没有画面");
+    else if (vcl) cv_avc_decode(d, &sp, s, sn, idr, pts, gen);   // 只有 SEI 之类、没有片数据的包本来就没有画面（垫片要整幅图的访问单元）
     free(s);
 #endif
 }
@@ -1276,15 +1373,24 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
         pthread_mutex_lock(&d->mu); int idle = !d->qn; pthread_mutex_unlock(&d->mu);
         if (in->eos || idle) { av1_out_ctx c = { d, gen }; d->av1_drain_n++; if (s2a_av1_flush(d->av1, av1_out, &c) == -2) return; }
     }
-    // 流结束：再出一帧带标记（图是上一帧）
-    if (in->eos) cv_emit(d, NULL, NULL, (uint16_t)d->w, (uint16_t)d->h, pts, 1, gen);
+    // 流结束：重排压着的帧全交，再出一帧带标记（图是上一帧）
+    if (in->eos && cv_ro_flush(d, gen)) cv_emit(d, NULL, NULL, (uint16_t)d->w, (uint16_t)d->h, pts, 1, gen);
 }
 static void *cv_worker(void *arg) {
     cvdec *d = arg;
     cv_thread_name("s2a video dec");   // 不超过 15 字节（Linux / bionic 的线程名上限，超了设置失败、线程不带名字）
     pthread_mutex_lock(&d->mu);
     for (;;) {
-        while (!d->quit && !(d->started && d->qn)) pthread_cond_wait(&d->cv, &d->mu);
+        while (!d->quit && !(d->started && d->qn)) {
+            if (!d->ro_n) { pthread_cond_wait(&d->cv, &d->mu); continue; }
+            // 重排压着帧、又没有下一包：等 CV_RO_IDLE_MS 还没来就全交（片子不带结束标记就停、游戏送一包等一帧，都不能把帧压死在这里）
+            struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += CV_RO_IDLE_MS * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+            if (pthread_cond_timedwait(&d->cv, &d->mu, &dl) == ETIMEDOUT && !d->quit && !d->qn && d->started && d->gen == d->dgen) {
+                int gen = d->gen; pthread_mutex_unlock(&d->mu);
+                if (!cv_ro_flush(d, gen)) d->ro_n = 0;
+                pthread_mutex_lock(&d->mu);
+            }
+        }
         if (d->quit) break;
         cv_in in = d->q[d->qh]; d->qh = (d->qh + 1) % d->qcap; d->qn--;
         int gen = d->gen;
@@ -1350,6 +1456,7 @@ static void cv_teardown(cvdec *d, int guest_event) {
     DM_BLOCK_BEGIN(); pthread_join(d->th, NULL); pthread_join(d->eth, NULL); DM_BLOCK_END();
     cv_reset_codec(d); cv_drop_inputs(d); free(d->q); free(d->vt_u); free(d->vt_v);
     for (int i = 0; i < CV_AHEAD_MAX; i++) free(d->ah[i].p);
+    for (int i = 0; i <= CV_RO_MAX; i++) free(d->ro[i].p);
     sp_free(d->ctr);
     static void (*destroy)(void *);
     if (guest_event) {
