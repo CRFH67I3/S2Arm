@@ -158,6 +158,7 @@ extern id<MTLDevice> gl_dev; extern id<MTLSharedEvent> gl_ev;
 
 // #272 纹理片导出：目标序号、逐笔绑定、指定级附件视图；未知目标回-1，无存储回nil。
 int gl_tex_slot(GLenum target);                          // 2D 0 / 立方体 1 / 2D 数组 2 / 3D 3
+GLenum gl_tex_target(GLuint name);                        // 纹理对象的目标（建出 / 第一次绑定时定）；没有这个名字或还没定 → 0（gl_fb.m 的 glNamedFramebufferTexture 用）
 int gl_tex_sampler_slot(const char *glsl_type);          // 采样器 GLSL 类型 → 同上的目标序号（阴影同非阴影；不认 = -1）
 int gl_tex_prepare(const struct gl_program *p);         // 本笔开渲染编码器前，GPU 组好采样需要的 mip / cube
 void gl_tex_context_drop(gl_state *st);                  // 释放默认纹理；宿主栈，上下文最终释放前调用

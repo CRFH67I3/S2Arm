@@ -456,6 +456,26 @@ GL(glCheckFramebufferStatus, GLenum, GLenum target) {
     for (int i = 0; i < ATT_N; i++) images[i] = att_tex(&f->att[i]);
     return fb_status(f, images);
 }
+// GL 4.5 直接状态访问（DSA，§6.1 / §8.1 / §9.2）：Create* 建出来就是对象（不用先绑定），按名字改对象的入口不动当前绑定。
+//   实现：临时把名字放进对应绑定槽、调同名的非 DSA 实现、放回。绑定槽里只是名字，绘制时才解析，临时换不触发任何副作用。
+//   D-3G2E / D-KZ5B（Yoku's Island Express，桌面 GL 4.5）：这一族全部交空实现回 0，纹理 / 帧缓冲一个没建，有声黑屏
+GL(glCreateFramebuffers, void, GLsizei n, GLuint *out) {
+    CTX(); gl_glGenFramebuffers(n, out);
+    for (GLsizei i = 0; i < n; i++) { struct gl_framebuffer *f = gl_name_get(&framebuffers, out[i]); if (f) f->used = 1; }
+}
+// 按名字挂纹理：2D 纹理挂第 level 级（同 glFramebufferTexture2D）；立方体 / 数组 / 3D 不带面或层的挂法是分层附件，本层没实现 → 报红、INVALID_OPERATION（不悄悄挂成别的）
+GL(glNamedFramebufferTexture, void, GLuint fb, GLenum attachment, GLuint tex, GLint level) {
+    CTX(); if (!fb || !gl_name_get(&framebuffers, fb)) { gl_set_error(GL_INVALID_OPERATION); return; }   // 0 号的附件不可改（同 draw_fb）
+    GLenum tt = tex ? gl_tex_target(tex) : 0x0DE1;
+    if (tt != 0x0DE1) { if (tt) GLRED1("glNamedFramebufferTexture 纹理 %u 目标 %#x：分层附件没实现（只有 2D）", tex, tt); gl_set_error(GL_INVALID_OPERATION); return; }
+    GLuint keep = gl_cur->fb_read; gl_cur->fb_read = fb; gl_glFramebufferTexture2D(0x8CA8, attachment, 0x0DE1, tex, level); gl_cur->fb_read = keep;
+}
+GL(glCheckNamedFramebufferStatus, GLenum, GLuint fb, GLenum target) {
+    CTX(0); if (target != GL_FRAMEBUFFER && target != 0x8CA9 && target != 0x8CA8) { gl_set_error(GL_INVALID_ENUM); return 0; }
+    if (fb && !gl_name_get(&framebuffers, fb)) { gl_set_error(GL_INVALID_OPERATION); return 0; }
+    GLuint keep = gl_cur->fb_read; gl_cur->fb_read = fb; GLenum r = gl_glCheckFramebufferStatus(0x8CA8); gl_cur->fb_read = keep;   // fb = 0：缺省帧缓冲（同非 DSA 的 0 号）
+    return r;
+}
 // Metal 不允许同一颜色贴图在一遍占多槽；按片元输出槽顺序保留第一路。
 static void unique_colors(gl_target *t) {
     for (int i = 0; i < GL_COLOR_TARGETS; i++) if (t->col[i]) {
