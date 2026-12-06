@@ -24,6 +24,7 @@
 # （.NET 10 SDK，在 PATH 上）、固定的 NDK 29.0.14206865（设 ANDROID_NDK_HOME，或放在 $ANDROID_HOME/ndk/、~/Android/Sdk/ndk/ 下）、
 # 首次联网还原 NuGet，所以只能在宿主上出（macOS 每次重出，Linux 缺 program.json 才出）；离线容器里跑不了。
 set -euo pipefail
+vk_fixture_reds=()   # 默认档独立夹具里红了的（见下面的夹具循环）
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 mode=${1:-}
@@ -271,7 +272,11 @@ elif [ "$mode" = --clear-tex-core ]; then
     exec bash "$repo/android/tests/vk/run_replay_clear_tex.sh"
 fi
 if [ -z "$mode" ]; then
-    for f in "$repo"/android/tests/vk/standalone/*.sh; do bash "$f"; done
+    # 独立夹具彼此无关：一个红了记下、接着跑后面的，最后按红集合判（原先 set -e 下第一个红就整步退出，后面的夹具不跑，
+    #   一处已有的红会把同一棵树上别的红藏住；绿的结论不受影响——中途退出必定是非 0）
+    for f in "$repo"/android/tests/vk/standalone/*.sh; do
+        bash "$f" || { r=$?; vk_fixture_reds+=("${f##*/} rc=$r"); echo "【红】独立夹具 ${f##*/} rc=${r}（接着跑后面的夹具，最后汇总）" >&2; }
+    done
 fi
 if [[ "$mode" == --pool-table* ]]; then
     exec bash "$repo/android/tests/vk/pool_table.sh" "${mode#--pool-table}"
@@ -1251,6 +1256,8 @@ if [ -z "$mode" ]; then
     (unset S2A_TEST_NVK_DQ; bash "$repo/android/tests/vk/run.sh" --present-only)
     S2A_TEST_NVK_DQ=1 bash "$repo/android/tests/vk/run.sh" --present-only
 fi
+
+if [ ${#vk_fixture_reds[@]} -gt 0 ]; then echo "【红】独立夹具红 ${#vk_fixture_reds[@]} 个：${vk_fixture_reds[*]}" >&2; exit 1; fi
 
 # 计算读回未证（见上）：其余全部跑完且没有红，整步仍按「环境验不了这一项」退 75
 if [ -n "${compute_read_unready:-}" ]; then echo "【未证】其余用例全绿；计算读回一项待新校验层的环境验证" >&2; exit 75; fi
