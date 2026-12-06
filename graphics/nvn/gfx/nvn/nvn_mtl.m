@@ -12264,6 +12264,12 @@ static MTLBlendFactor bfac(int f) {
         case 0x61: return MTLBlendFactorBlendColor; case 0x62: return MTLBlendFactorOneMinusBlendColor; case 0x63: return MTLBlendFactorBlendAlpha; case 0x64: return MTLBlendFactorOneMinusBlendAlpha; }
     return MTLBlendFactorOne;
 }
+static int bf_src1(MTLBlendFactor f) { return f == MTLBlendFactorSource1Color || f == MTLBlendFactorOneMinusSource1Color || f == MTLBlendFactorSource1Alpha || f == MTLBlendFactorOneMinusSource1Alpha; }
+static MTLBlendFactor bf_no_src1(MTLBlendFactor f) {   // 第二源系数 → 同位的第一源系数（pso 兜底，D-94H2）
+    return f == MTLBlendFactorSource1Color ? MTLBlendFactorSourceColor : f == MTLBlendFactorOneMinusSource1Color ? MTLBlendFactorOneMinusSourceColor :
+           f == MTLBlendFactorSource1Alpha ? MTLBlendFactorSourceAlpha : f == MTLBlendFactorOneMinusSource1Alpha ? MTLBlendFactorOneMinusSourceAlpha : f;
+}
+static _Atomic uint64_t g_dual_mrt_sub;   // 双源 + 多附件、片元又混合不了、换掉第二源系数的管线数
 static MTLBlendOperation bop(int e) { switch (e) { case 2: return MTLBlendOperationSubtract; case 3: return MTLBlendOperationReverseSubtract; case 4: return MTLBlendOperationMin; case 5: return MTLBlendOperationMax; } return MTLBlendOperationAdd; }
 
 // Pipeline: cached by (program, target formats, blend / write mask, vertex layout, sample count)
@@ -12793,6 +12799,20 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
             c.sourceRGBBlendFactor = bfac(k->blend[l].src_rgb); c.destinationRGBBlendFactor = bfac(k->blend[l].dst_rgb);
             c.sourceAlphaBlendFactor = bfac(k->blend[l].src_a); c.destinationAlphaBlendFactor = bfac(k->blend[l].dst_a);
             c.rgbBlendOperation = bop(k->blend[l].eq_rgb); c.alphaBlendOperation = bop(k->blend[l].eq_a);
+        }
+    }
+    {   // 兜底（D-94H2）：Metal 的双源混合只许一个颜色附件，否则建管线时校验直接中止进程。正常由 pso_pb_want 把这种附件 0 改到片元里混合；
+        //   片元做不了（库早于可编程混合开关 / 合并遍 / 多重采样）时第二源系数换成同位的第一源系数：混合偏、但不崩，报红计数
+        int nc = 0, s1 = 0;
+        for (int i = 0; i < 8; i++) if (d.colorAttachments[i].pixelFormat != MTLPixelFormatInvalid) { nc++; MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
+            if (c.blendingEnabled && (bf_src1(c.sourceRGBBlendFactor) || bf_src1(c.destinationRGBBlendFactor) || bf_src1(c.sourceAlphaBlendFactor) || bf_src1(c.destinationAlphaBlendFactor))) s1 |= 1 << i; }
+        if (s1 && nc > 1) {
+            for (int i = 0; i < 8; i++) if (s1 >> i & 1) { MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
+                c.sourceRGBBlendFactor = bf_no_src1(c.sourceRGBBlendFactor); c.destinationRGBBlendFactor = bf_no_src1(c.destinationRGBBlendFactor);
+                c.sourceAlphaBlendFactor = bf_no_src1(c.sourceAlphaBlendFactor); c.destinationAlphaBlendFactor = bf_no_src1(c.destinationAlphaBlendFactor); }
+            uint64_t n = atomic_fetch_add(&g_dual_mrt_sub, 1) + 1;
+            if (!(n & (n - 1))) MLOG("【红】 fragment shader %s: dual-source blending on attachments %#x with %d colour attachments, which Metal refuses, and not blended in the shader: second-source factors replaced by the first source's (%llu such pipelines so far)",
+                                    fs ? fs->key : "-", s1, nc, (unsigned long long)n);
         }
     }
     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->dfmt; d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->sfmt;

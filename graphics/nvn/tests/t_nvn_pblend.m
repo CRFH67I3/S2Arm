@@ -7,6 +7,7 @@
 //   ③ 同一次绘制两个重叠三角形依次混合：(1,1,1,.5) 两遍 SRC_ALPHA / ONE_MINUS_SRC_ALPHA（RGB 与 A 同）混进 (0,0,0,0) → (.75,.75,.75,.375)
 //   ④ 第二源（SRC1_ALPHA，输出 1 的 alpha = 0）清掉源 NaN；⑤ 混合常量色 (0,1,0,1) 的 CONSTANT_COLOR 只清 R / B
 //   ⑥ 老库的着色器（没有开关常量）照旧固定混合、记一次退回
+//   ⑪ D-94H2 附件 0 第二源混合 + 别的颜色附件（Metal 的双源只许一个附件、建管线校验中止进程）：附件 0 改在片元里混合；老库片元做不了时换掉第二源系数、记账，都不崩
 //   ⑦ 着色器照生产加载（sh_fn_constants：带函数常量的函数换成不设值的特化）：特化后的函数读不出常量表（Metal 行为），开关仍认得出（加载时先读）；
 //      ①–⑥ 都用这样加载的着色器跑（11-24 真机：特化后再读，开关一律读成 0，可编程混合整套没生效）
 //   ⑧ NVN 高级混合（nvnBlendStateSetAdvancedMode，NV_blend_equation_advanced Rev 10）：包里的片元不带高级混合，首遇时宿主取兜底目录里它的 <键>_b.metal
@@ -61,6 +62,12 @@ static void read4(tex_t *t, float *out, unsigned n) {
         toBuffer:b destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:256];
     [e endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status==MTLCommandBufferStatusCompleted);
     memcpy(out, b.contents, n*16);
+}
+static void read_u8(tex_t *t, uint8_t out[4]) {   // 8×1 RGBA8 的像素 0
+    id<MTLBuffer> b=[g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared]; REQUIRE(b);
+    id<MTLCommandQueue> q=[g_dev newCommandQueue]; id<MTLCommandBuffer> cb=[q commandBuffer]; id<MTLBlitCommandEncoder> e=[cb blitCommandEncoder];
+    [e copyFromTexture:tex_mtl(t) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(1,1,1) toBuffer:b destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:256];
+    [e endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status==MTLCommandBufferStatusCompleted); memcpy(out, b.contents, 4);
 }
 static int same(float x, float y) { return (isnan(x) && isnan(y)) || x == y; }
 static int same4(const float *g, const float *w) { for (int i=0;i<4;i++) if (!same(g[i],w[i])) return 0; return 1; }
@@ -161,6 +168,18 @@ int main(void) { @autoreleasepool {
       const float w[] = {0,2,0,1};
       CHECK(same4(got, w), "⑤ 混合常量色 (0,1,0,1) 的 CONSTANT_COLOR 只清 R / B：得 (0,2,0,1)，真结果 (%g,%g,%g,%g)", got[0],got[1],got[2],got[3]); }
     #undef setup
+    // ⑪ D-94H2：附件 0 第二源混合 + 还有附件 1（RGBA8，不在 #674 的浮点格式里）：Metal 的双源不许多附件、建管线校验直接中止进程。期望手写：
+    //   SRC1_COLOR / ZERO（A：ONE / ZERO），源 (1,1,1,1)、输出 1 = (1,0,1,1)，目标 0 → 附件 0 = (255,0,255,255)
+    #define DUAL_MRT(tag_) do { g_src_at = 0; nvn_be_sub_begin(); state_reset(); S.prog=&p; rp_flush(); memset(&R.rt,0,sizeof R.rt); \
+        R.rt.n=2; R.rt.color[0]=&ta_##tag_; R.rt.color[1]=&tb_##tag_; R.has_rt=1; args_dirty_all(); \
+        blend(NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_SRC1_COLOR, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO); \
+        const float s_[] = {1,1,1,1, 1,0,1,1}; draw_px(s_, 1, 3); finish(); read_u8(&ta_##tag_, px_); } while (0)
+    { tex_t ta_a, tb_a; texture(&ta_a,pool,0x10000,NVN_FORMAT_RGBA8); texture(&tb_a,pool,0x20000,NVN_FORMAT_RGBA8); uint8_t px_[4];
+      uint64_t sub0 = atomic_load(&g_dual_mrt_sub);
+      DUAL_MRT(a);
+      CHECK(px_[0]==255 && px_[1]==0 && px_[2]==255 && px_[3]==255 && atomic_load(&g_dual_mrt_sub)==sub0,
+            "⑪ 双源 + 两个附件：附件 0 改在片元里混合、不崩，得 (255,0,255,255)、没走兜底换系数（真结果 (%u,%u,%u,%u)，兜底 %llu → %llu）",
+            px_[0],px_[1],px_[2],px_[3], (unsigned long long)sub0, (unsigned long long)atomic_load(&g_dual_mrt_sub)); }
     program->sh[1]=shader(olib,@"old_main",1); program->sh[1]->rf.color_mask=1;
     uint64_t fb0 = atomic_load(&g_pb_fallback);
     #define setup() blend(NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA)
@@ -169,6 +188,14 @@ int main(void) { @autoreleasepool {
       CHECK(isnan(got[0]) && isnan(got[1]) && isnan(got[2]), "⑥ 老库着色器：照旧固定混合（IEEE，目标 NaN 传下来），真结果 (%g,%g,%g,%g)", got[0],got[1],got[2],got[3]);
       CHECK(atomic_load(&g_pb_fallback) == fb0 + 1, "⑥ 退回固定混合记一次（%llu → %llu）", (unsigned long long)fb0, (unsigned long long)atomic_load(&g_pb_fallback)); }
     #undef setup
+    // ⑪ 兜底：片元做不了可编程混合（老库，没有开关常量）时第二源系数换成第一源的：不崩、记账；SRC_COLOR × 源 (1,1,1,1) → (255,255,255,255)
+    { tex_t ta_b, tb_b; texture(&ta_b,pool,0x30000,NVN_FORMAT_RGBA8); texture(&tb_b,pool,0x40000,NVN_FORMAT_RGBA8); uint8_t px_[4];
+      uint64_t sub0 = atomic_load(&g_dual_mrt_sub);
+      DUAL_MRT(b);
+      CHECK(atomic_load(&g_dual_mrt_sub)==sub0+1 && px_[0]==255 && px_[1]==255 && px_[2]==255 && px_[3]==255,
+            "⑪ 老库片元 + 双源 + 两个附件：换第二源系数、不崩，兜底记一次（%llu → %llu），得 (255,255,255,255)（真结果 (%u,%u,%u,%u)）",
+            (unsigned long long)sub0, (unsigned long long)atomic_load(&g_dual_mrt_sub), px_[0],px_[1],px_[2],px_[3]); }
+    #undef DUAL_MRT
     // ⑧ NVN 高级混合：每种模式一笔，src 非预乘（预乘源的几行另给），dst 预乘；普通因子设成 ONE / ZERO（同 0100DCA0064A6000 的人数页），只有走高级混合才不等于源
     { char fbdir[] = "/tmp/t_pblend_ab_XXXXXX"; REQUIRE(mkdtemp(fbdir)); setenv("DM_MSL_FALLBACK", fbdir, 1);
       { char bp[256]; snprintf(bp, sizeof bp, "%s/dddddddddddddddd_b.metal", fbdir); FILE *bf = fopen(bp, "w"); REQUIRE(bf); fputs(msl, bf); fclose(bf); }
