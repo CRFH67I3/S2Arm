@@ -145,7 +145,7 @@ def fetch(c, game, libraries=None):
 
 def atomic_text(p, text):
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n")   # 随包原文：Windows 文本模式会写成 CRLF，同一份原文两个平台出的包字节不同
     tmp.replace(p)
 
 
