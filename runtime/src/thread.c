@@ -3421,8 +3421,10 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
         // 还没进游戏代码：算在系统调用里（调度计数不把「已启动、未到 thread_main 取核」的空窗记成不持核在跑），游戏入口线程进门 svc_exit 取核时清
         atomic_store(&t->in_svc, 1);
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
-        t->prio = (int)regs[4]; t->core = (int)regs[5]; t->mask = t->core >= 0 ? 1ull << t->core : 7;
-        if (hz_core() && t->core == -2) { t->core = g_def_core; t->mask = 1ull << g_def_core; }
+        // 理想核 -2 = 进程缺省核：照 Ryujinx Syscall.CreateThread / Horizon 建线程时就换成 NPDM 缺省核，不存 -2（D-X7FR：原先只在 S2A_HZ_CORE 下换，平时存 -2，
+        //   游戏随后 SetThreadCoreMask(-3 不改理想核, 0x7) 拿 -2 查掩码 → InvalidCombination 0xE801、起局即 Break）。掩码在没开 S2A_HZ_CORE 时仍放宽到全部核（调度不模拟）
+        t->prio = (int)regs[4]; t->core = (int)regs[5] == -2 ? g_def_core : (int)regs[5]; t->mask = (int)regs[5] >= 0 ? 1ull << t->core : 7;
+        if (hz_core() && (int)regs[5] == -2) t->mask = 1ull << g_def_core;
         t->base_prio = t->prio;
         glock(); t->handle = h_new(S2A_OBJ_THREAD, t, 0); if (t->handle) { t->id = g_next_id++; t->all = g_all; g_all = t; } pthread_mutex_unlock(&G);
         if (!t->handle) { pthread_cond_destroy(&t->cv); free(t); regs[0] = R_OUT_OF_RES; return 1; }
@@ -3485,7 +3487,7 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
         regs[0] = t ? 0 : R_BAD_HANDLE; pthread_mutex_unlock(&G); return 1; }
     case 0x0E: { glock(); thr_t *t = h_obj((uint32_t)regs[2], S2A_OBJ_THREAD);
                  regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)(uint32_t)t->core : 0; regs[2] = t ? t->mask : 0; pthread_mutex_unlock(&G); return 1; }
-    case 0x0F: {  // SetThreadCoreMask(w0, w1 理想核, x2 掩码)：-1 = 用进程缺省、-2/-3 = 不改理想核；宿主只记账
+    case 0x0F: {  // SetThreadCoreMask(w0, w1 理想核, x2 掩码)：-1 = 不指定、-2 = 进程缺省核、-3 = 不改理想核；宿主只记账
         // 校验照 Ryujinx Syscall.SetThreadCoreMask（-2 的「改成进程缺省核 + 只许该核」语义属调度，留在批 D）：
         //   掩码超出 NPDM 允许核 → InvalidCpuCore；掩码 0 → InvalidCombination；理想核 ≥ 核数时只许 -1 / -3，否则 InvalidCpuCore；理想核不在掩码里 → InvalidCombination
         // 回错时记一行（D-577X / D-NMED：起局即以 0xE801 中止，日志里没有参数，分不出是哪条校验）：参数、NPDM 允许核 / 缺省核、核数；-3 那条另带线程原理想核
@@ -3507,6 +3509,7 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
             int *pc = t->pinned ? &t->pin_core : &t->core;   // 钉核期间只改钉前存的那份，解钉时生效（Ryujinx 同）
             //   原理想核是 -1 时，Ryujinx 的 1UL << -1 与 Horizon（arm64 移位按 64 取模）都查第 63 位 → 实际总是 InvalidCombination，照抄
             if (c == -3 && !(m >> (*pc & 63) & 1)) { int oc = *pc; pthread_mutex_unlock(&G); CM_REJECT(0xE801, "不改理想核（-3），原理想核不在新掩码里", oc); return 1; }
+            if (c == -2) c = g_def_core;   // -2 同建线程：换成进程缺省核（Ryujinx Syscall.SetThreadCoreMask）；掩码在没开 S2A_HZ_CORE 时照游戏给的记
             if (c >= 0 || c == -1) *pc = c;
             if (m) { if (t->pinned) t->pin_mask = m; else t->mask = m; } }
         pthread_mutex_unlock(&G);
