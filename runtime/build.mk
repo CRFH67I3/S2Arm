@@ -5,13 +5,14 @@
 #   随包表：读表的源文件写一行「// 随包表：<表名或通配>」→ make ios 从产物根拷进 App（存在才拷）
 #   弱链接：引用方写一行「// 弱链接[<场合,…>]：<符号>」，场合 = host（Mac 宿主）/ ios（iOS 主程序）/ nvntest（NVN 单测）/ autoplay（自动玩家库与单测）/ lab（iOS 输入工作台）/ touchtest（触屏快照对拍）→ 对应链接行放行未定义
 S2A_DECL_SRCS := $(sort $(wildcard runtime/src/*.c ios/*.m graphics/nvn/gfx/*/*.m graphics/nvn/gfx/*/*.c tests/autoplay/*.c))   # 不含安卓目录（11-05 架构方案 2-1 / H6：iOS 出壳读安卓源码，安卓每加一个 .c 出壳就红）   # 直连层（libnvn）弱引用的宿主符号也在这里声明
-S2A_APP_TABLES := $(shell python3 pack/pkg_srcs.py app-tables)   # 随包表清单唯一实现在 pack/pkg_srcs.py（扫 S2A_DECL_SRCS 同一组源码的「随包表：」声明；出包包键与 Windows 编排共用）
+# make 解析期的扫描（随包表 / 弱链接登记）不是哪组的读：S2A_GATE_STEP=0，gate2 实读采集不记；弱链接登记行一改 gate2 整钩子全跑（12-06）
+S2A_APP_TABLES := $(shell S2A_GATE_STEP=0 python3 pack/pkg_srcs.py app-tables)   # 随包表清单唯一实现在 pack/pkg_srcs.py（扫 S2A_DECL_SRCS 同一组源码的「随包表：」声明；出包包键与 Windows 编排共用）
 .PHONY: print-app-tables
 print-app-tables: ; @echo $(S2A_APP_TABLES)   # 出包包键（pack/ipa_key.sh）按这份清单取产物根里随包表的内容，与下面 ios 目标拷进 App 的同一份
 s2a_comma := ,
 # 弱链接放行参数与 tools/weak_link_decl.py 读同一份解析结果（11-05：原先这里用 sed 按子串收场合「[^]]*host[^]]*」，Python 侧按逗号拆开整词比，
 #   安卓登记 android_draw_host 被 make 误收进 host，c4d0a36e4 合入后 weak_link_decl_test「两侧 host 放行参数同一份」红）
-S2A_WEAK_U = $(shell python3 tools/weak_link_decl.py flags $(1))
+S2A_WEAK_U = $(shell S2A_GATE_STEP=0 python3 tools/weak_link_decl.py flags $(1))
 ifndef S2A_UNAME   # 顶层 Makefile 已定义（只算一次）；t_present_settings / t_present_residency / t_fps_limit / tools/gate.sh 单独 make -f 本文件取 NVN_TEST_WEAK 时没有它，不补就整段 Darwin 分支落空、弱链接放行参数为空，三项上屏单测链接报未定义符号（11-15）
 S2A_UNAME := $(shell uname -s)
 endif
