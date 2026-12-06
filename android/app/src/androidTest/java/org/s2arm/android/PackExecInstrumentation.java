@@ -160,7 +160,8 @@ public final class PackExecInstrumentation extends Instrumentation {
         List<String> after = group(pg);
         log("取消后 rc=" + rc + " 用时 " + (System.nanoTime() - t0) / 1_000_000 + " ms 组成员 " + after.size() + "：" + after + " 输出=" + k.joined());
         boolean adopted = false;
-        for (String m : before) if (m.contains("comm=sleep") && !m.contains("ppid=" + pg + " ")) adopted = true;
+        // guest 进程都经 linker64 起，comm 一律是 linker64（vivo 12-06 实测），按 ppid=1 认父进程先退出、被 init 收养的那个
+        for (String m : before) if (m.contains(" ppid=1 ")) adopted = true;
         verdict(pg > 0 && before.size() >= 3 && adopted && after.isEmpty(), "取消后进程组清空（含父进程先退出的 sleep）");
     }
 }
