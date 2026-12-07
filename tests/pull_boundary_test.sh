@@ -1,6 +1,6 @@
 #!/bin/bash
 # 门禁覆盖：graphics/tools/direct/dsh/S2A.Dsh.csproj graphics/tools/direct/dsh/pull/* graphics/tools/direct/dsh/*.cs graphics/tools/direct/dsh/batch/dsh_batch.csproj translator/dmsh_chain.py tests/pull_boundary_test.sh
-# 拉取式顶点输入变体 _bp（DshPull）与主翻译器的边界由编译保证、不靠排除名单（12-06 总指挥）：约 1 分钟，bash tests/pull_boundary_test.sh
+# 拉取式顶点输入变体 _bp（DshPull）与主翻译器的边界由编译保证、不靠排除名单：约 1 分钟，bash tests/pull_boundary_test.sh
 #   原先 Pull.cs 编在主翻译器 S2A.Dsh 里、进翻译器指纹 Xfp：改一次拉取版，一款全部着色器翻译缓存失效（实测 hit 0 / rebuilt 19612，558 秒）。
 #   现在 Pull 是独立程序集 pull/S2A.Dsh.Pull.csproj（引用 S2A.Dsh；S2A.Dsh 引用不了它），出库层 Build.cs PullBuild 从 _b.metal 现生成 _bp。
 # 期望（按规则手写）：
