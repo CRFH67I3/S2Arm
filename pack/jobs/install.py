@@ -3789,13 +3789,16 @@ def push_game(c, gid, ph, steps=True):
                                            at=time.time()))
     pull_shader_counts(c, ph, [gid])
     if progs[gid] != old.get("program") and not ph.pending:   # 这次推了程序包（没推的原样带回）：App 导入换上了才算装好
-        if steps: c.begin(on_device(PROGRAM_WAIT, device_of(c)), 3, 3)
-        ph.pending = await_import(c, ph, gid, progs[gid]["dir"])
+        if os.environ.get("S2A_TEST_CHAIN") == "1":   # 内部真机测试链（12-07，测试链部署脚本设）：紧接着就冷起 App，App 启动扫导入文件夹先导再起游戏；起局时核用的是不是 programDir、不是就报导入原因，不在这里空等上限
+            ph.pending = PROGRAM_SENT
+        else:
+            if steps: c.begin(on_device(PROGRAM_WAIT, device_of(c)), 3, 3)
+            ph.pending = await_import(c, ph, gid, progs[gid]["dir"])
     gap = external_identity_gap(c, ph) if ext else None   # 导入不签名、起局才签：没身份就别报「装好了」
     if gap:
         ph.pending = gap[1]
     extra = dict(unpackPending=ph.pending) if ph.pending else {}
-    return dict(bundleId=ph.bid, games=[gid], packFiles=files, packBytes=size, **ph.info, **extra, openToFinish=True,
+    return dict(bundleId=ph.bid, games=[gid], packFiles=files, packBytes=size, **ph.info, **extra, openToFinish=True, programDir=progs[gid].get("dir"),
                 **({"installedBy": "external"} if ext else {}), **({"phoneIdentity": gap[0]} if gap else {}))
 
 

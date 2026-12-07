@@ -43,6 +43,7 @@ class RewriteRefreshTests(unittest.TestCase):
         # 12-03：同一程序 + 同一补丁记号 + 同一逐款表的 S 级改写只做一次，第二次取缓存。期望手写：
         #   ① 同输入两次 → 改写 1 次、产物内容相同 ② kit 里的改写产物（main.patched.bin）变了 → 仍命中 ③ 原件程序模块改一个字节 → 再改写
         #   ④ kit 里的逐款表（widen_sites.tsv）变了 → 再改写 ⑤ 补丁记号变了 → 再改写 ⑦ 换一款 → 再改写 ⑥ 留 2 份时存了 4 份 → 只剩最近 2 份
+        #   ⑧ seed.txt / sgrade_state.json / save-identity.json 变了 → 仍命中
         kit = self.tmp / "kit"; kit.mkdir(); (kit / "main.patched.bin").write_bytes(b"old"); (kit / "widen_sites.tsv").write_text("w1")
         calls = []
         def fake(c, game, base, exefs, target, work, **k):
@@ -58,6 +59,8 @@ class RewriteRefreshTests(unittest.TestCase):
             self.assertEqual(len(calls), 1, "① 同输入第二次应取缓存"); self.assertEqual(first, second)
             (kit / "main.patched.bin").write_bytes(b"applied"); run()
             self.assertEqual(len(calls), 1, "② kit 里的改写产物变了不该失效")
+            (kit / "seed.txt").write_text("tag=seed-2"); (kit / "sgrade_state.json").write_text("{}"); (kit / "save-identity.json").write_text("{}"); run()
+            self.assertEqual(len(calls), 1, "⑧ 出包来源标签 / 装机状态 / 存档身份变了不该失效（改写不读它们，12-07）")
             (self.exefs / "main").write_bytes(b"y"); run(); self.assertEqual(len(calls), 2, "③ 原件程序变了要再改写")
             (kit / "widen_sites.tsv").write_text("w2"); run(); self.assertEqual(len(calls), 3, "④ 逐款表变了要再改写")
             run("k2"); self.assertEqual(len(calls), 4, "⑤ 补丁记号变了要再改写")

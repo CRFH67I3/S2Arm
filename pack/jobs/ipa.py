@@ -507,8 +507,10 @@ def adopt_identity(root, want, shell_id):
 def adopt_product(c):
     """作业 adoptProduct（内部真机测试链）：别处已出好的 iPhone 产物收进本游戏库，等同这款刚「打 iPhone 包」完，之后「安装 / 更新 S2Arm」「推到 iPhone」照常走。
     请求：gameId；productRoot = 产物根（顶层程序件、ctl/control.nacp、programs/<n>/，同 save_container_kit 读的那些；不需要 RomFS）；
-    packDir = 资源包（manifest.json 带 index_sha256）。资源包原样收、不转 game.img（文件形态手机照读，pack_apply.c img_toc 没有 game.img 走文件；
-    转 IMG 要产物根里的完整 RomFS）。拷进游戏库，不动来源。→ {gameId, kit, pack, packId}"""
+    packDir = 资源包（manifest.json 带 index_sha256）。克隆进游戏库后和出包收尾（deliver → to_img）一样转成单一 IMG（game.img），不动来源。
+    12-07：原先原样收、不转 game.img（理由「转 IMG 要产物根里的完整 RomFS」），同一款在手机上就有文件形态（romfs.std，推时现拼 romfs.img）和
+    IMG 形态（game.img）两种布局，测试局在两种来源的包之间一换，15–19 GB 镜像整份重推（真机测试连续三局各推约 18 GB）。
+    产物根没有 RomFS 时 pack/img.py write 取资源包里那份原版镜像 romfs.std。→ {gameId, kit, pack, packId}"""
     from library import save_container_kit, _rm
     from core import trace
     gid = str(c.r.get("gameId") or "").upper()
@@ -519,10 +521,13 @@ def adopt_product(c):
     # 同一份产物、同一引擎再收（测试链同一棵树重投）：什么都不会变，原样留着游戏库里的程序件 / 资源包 / 记录——尤其装机时已补进的 S 级优化与补丁记号。
     #   原先每次整份重收、把记录整份换掉，补丁记号丢了，装机时同一程序每局整份重改（12-03 一局 523 秒），收产物本身也几分钟
     ident = adopt_identity(root, want, current_shell_id(c))
-    if ((layout.game_info(c, gid).get("ios") or {}).get("adoptedFrom") == ident and layout.has_ios_kit(c, gid)
-            and read(layout.ios_pack(c, gid) / "manifest.json", {}).get("index_sha256") == want):
+    ios = layout.game_info(c, gid).get("ios") or {}
+    # 库里那份是上次收进来转好的 IMG（adoptedPack 在）且没写坏（清单号 = 记录的 ios.pack）。不比 adoptedPack 本身：装机时按 game.img 重编着色器库会换资源包号、
+    #   同步记进 ios.pack（12-07 真机：比 adoptedPack 每局都重收，把重编好的着色器库换回产物里的旧库，下一次装机又整份重编，install 596 秒）
+    if (ios.get("adoptedFrom") == ident and layout.has_ios_kit(c, gid) and ios.get("adoptedPack") and ios.get("pack")
+            and read(layout.ios_pack(c, gid) / "manifest.json", {}).get("index_sha256") == ios.get("pack")):
         trace(c, f"adoptProduct：同一份产物（{ident}）已收过，程序件 / 资源包 / 记录原样留着，跳过")  # 非玩家句
-        return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want, skipped=True)
+        return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=ios["pack"], skipped=True)
     import time
     marks, t = [], time.time()
     def lap(name):   # 各步耗时记进日志（12-03 一次收资源包 11 分钟、锁里换包 8 分钟，没有分步计时，定不了卡在哪一步）
@@ -547,6 +552,10 @@ def adopt_product(c):
     from core import clone_tree
     whole = clone_tree(src, tmp)
     lap("克隆资源包" + ("（整棵一次）" if whole else "（逐文件）"))  # 非玩家句
+    if read(tmp / "manifest.json", {}).get("format") != "img":   # 已是 IMG 形态（来源本来就是出包交付件）不再转
+        to_img(c, gid, root, tmp, consume=False)
+        want = read(tmp / "manifest.json", {}).get("index_sha256") or want
+        lap("转单一 IMG")  # 非玩家句
     with program_locks(c, [gid]):
         old = _swap_pack(c, gid, tmp, want)
     lap("锁里换包")  # 非玩家句
@@ -554,7 +563,7 @@ def adopt_product(c):
         _rm(c, layout.root_of(c, gid), old)
     lap("删旧包")  # 非玩家句
     finish_kit_state(c, gid)
-    layout.update_info(c, gid, ios=dict(layout.game_info(c, gid).get("ios") or {}, adoptedFrom=ident))
+    layout.update_info(c, gid, ios=dict(layout.game_info(c, gid).get("ios") or {}, adoptedFrom=ident, adoptedPack=want))
     lap("记 S 级状态")  # 非玩家句
     trace(c, "adoptProduct 分段：" + "，".join(marks))  # 非玩家句
     return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want)
@@ -623,16 +632,17 @@ def drop_half_consumed(c, gid):
         clear_build(c, gid)
 
 
-def to_img(c, gid, root, pack_dir):
+def to_img(c, gid, root, pack_dir, consume=None):
     """资源包就地转单一 IMG 形态（v0.3.0，pack/img.py convert）：游戏原始资源进 game.img（之后字节不变），着色器库 / 覆盖层照旧按文件。
-    多程序合集的 programs/ 一并进 IMG（#1545）。转失败 = 出包失败（不交一半）"""
+    多程序合集的 programs/ 一并进 IMG（#1545）。转失败 = 出包失败（不交一半）。
+    consume：None = 出包收尾的规矩（不接着出别的平台就边写边删产物根 RomFS）；adoptProduct 传 False（产物根是别处的来源，不动）"""
     c.begin("把游戏资源写成单一 IMG（game.img）")
     # 按作业分份（#1880）：原先所有游戏、所有作业共用一份 logs/img.log 追加写，失败摘要取它末尾 16000 字节、归因也读它，
     #   前一款写 IMG 的输出（别的游戏的路径、它当时的盘满）串进这一款的失败里。<作业号>-img.log 归这次作业：诊断包、错误摘要都按作业号收
     log = c.logs / (c.task + "-img.log")
     # 边写边删解包出来的 RomFS（#746）：出包收尾本来就清掉整个出包工作目录（prune_unless_follow_up），提前到写 IMG 时，峰值少一整份游戏大小。
     #   同一款接着还要出别的平台（followUp）要留着解包，不删
-    consume = c.r.get("followUp") is not True
+    consume = c.r.get("followUp") is not True if consume is None else consume
     mark = layout.ios_work(c, gid) / CONSUME_MARK
     if consume:
         mark.write_text(c.task, encoding="utf-8")   # 进程被杀、来不及走下面的清理时，下次出包靠它认出产物根已残缺（drop_half_consumed）

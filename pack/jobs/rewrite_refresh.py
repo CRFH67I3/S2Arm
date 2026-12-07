@@ -531,6 +531,10 @@ def sgrade_rewrite(c, game, base, exefs, target, work, plain=False):
 
 
 SGRADE_CACHE_KEEP = 6   # S 级改写产物缓存留几份（按最近用到排，多的删最旧的）
+# 不进 S 级改写缓存键的 kit 文件（12-07）：改写器 / 出表 / 补丁库都不读，每次出包或装机却会变——seed.txt 是出包来源标签（解包路径 + 种子号 + 时刻），
+#   sgrade_state.json 是装机补完 S 级后才写进 kit 的状态，save-identity.json 是存档身份。原先连它们一起哈希，同一程序同一补丁库换一次产物就不命中
+#   （真机测试链同一款缓存条目之间只差 seed.txt，每局整份重改）
+SGRADE_KEY_SKIP = ("seed.txt", "sgrade_state.json", "save-identity.json")
 
 
 def sgrade_cached(c, game, base, exefs, target, work, key, tid, plain=False):
@@ -544,7 +548,8 @@ def sgrade_cached(c, game, base, exefs, target, work, key, tid, plain=False):
             h.update(b"x/" + p.name.encode() + b"\0" + p.read_bytes() + b"\0")
     skip = tuple("." + e for e in OUTPUTS)
     for p in sorted(Path(base).iterdir()):
-        if p.is_file() and not p.name.endswith(skip) and not p.name.startswith(("cpatch", "cheat-src.")) and p.suffix != ".log" and not p.name.endswith((".rw", ".rwold")):
+        if p.is_file() and not p.name.endswith(skip) and not p.name.startswith(("cpatch", "cheat-src.")) and p.suffix != ".log" and not p.name.endswith((".rw", ".rwold")) \
+                and p.name not in SGRADE_KEY_SKIP:
             h.update(b"b/" + p.name.encode() + b"\0" + p.read_bytes() + b"\0")
     top = Path(c.private) / "cache" / "sgrade"; d = top / h.hexdigest()[:24]
     meta = d / "done.json"

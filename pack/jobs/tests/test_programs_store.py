@@ -143,7 +143,7 @@ class ProgramStoreTests(unittest.TestCase):
     def adopt(self, pid, files=None, shell="S1"):
         """内部测试链 adoptProduct：别处出好的产物根 + 资源包（来源在游戏库外）；同一资源包号再收复用同一个来源目录"""
         pack = self.root / ("pack-" + pid); pack.mkdir(exist_ok=True)
-        (pack / "manifest.json").write_text(json.dumps({"index_sha256": pid}) if pid else "{}")
+        (pack / "manifest.json").write_text(json.dumps({"index_sha256": pid, "format": "img"}) if pid else "{}")   # 已是 IMG 形态（同出包交付件）：不走转换；v2 来源见 test_v2_pack_is_converted_to_img
         for n, v in (files or {}).items():
             (pack / n).write_text(v)
         self.c.r = dict(gameId=GID.lower(), productRoot=str(self.product()), packDir=str(pack))
@@ -191,6 +191,48 @@ class ProgramStoreTests(unittest.TestCase):
         r, _ = self.adopt("P2", {"b.bin": "2"}); self.assertTrue(r.get("skipped"))
         r, _ = self.adopt("P2", {"b.bin": "2"}, shell="S2")
         self.assertFalse(r.get("skipped"), "③ 引擎壳号变了要整收")
+
+    def test_v2_pack_is_converted_to_img(self):
+        # 12-07：测试链 orch 产物是文件形态（romfs.std，推时现拼 romfs.img），玩家出包是 IMG 形态（game.img）；同一款两种来源在手机上来回换，
+        #   15–19 GB 镜像整份重推。期望手写：v2 来源（产物根不带 RomFS、资源包带库内镜像 romfs.std）收进库后 ① 库里资源包是 IMG 形态：有 game.img、
+        #   没有 romfs.std、清单 format=img、资源包号不再是来源的 P1 ② 来源目录一个文件不少（romfs.std 还在）③ 同一份来源再收 → skipped、资源包号同 ①
+        #   ④ 装机重编着色器库换了资源包号（ios.pack 跟着换）→ 同一来源再收仍 skipped
+        import struct
+        def tiny_std(name, payload):   # 同 tests/img_test.py ⑯：按标准 RomFS 公开格式手写的最小镜像
+            nm = name.encode(); nmp = nm + b"\0" * (-len(nm) % 4)
+            dmeta = struct.pack("<6I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
+            fmeta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(payload), 0xFFFFFFFF, len(nm)) + nmp
+            dho, dmo = 0x50, 0x54; fho = dmo + len(dmeta); fmo = fho + 4; data = 0x200
+            b = struct.pack("<10Q", 0x50, dho, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), data) + struct.pack("<I", 0) + dmeta + struct.pack("<I", 0) + fmeta
+            return b + b"\0" * (data - len(b)) + payload
+        def run(cmd, log, env, cwd=None, **k):   # 真跑 pack/img.py（替身缺省 c.run 响亮报错）；在真仓根跑：替身引擎根只软链了 pack/，img.py 还按相对路径导入 graphics/
+            with open(log, "w", encoding="utf-8") as f:
+                subprocess.run(cmd, cwd=Path(programs.__file__).resolve().parents[2], env=dict(os.environ), stdout=f, stderr=subprocess.STDOUT, check=True)
+        self.c.run = run; self.c.logs.mkdir(parents=True, exist_ok=True)
+        sgrade.save_program(self.c, GID, self.exefs())
+        src = self.root / "pack-P1"; (src / "exefs").mkdir(parents=True)
+        (src / "exefs" / "main").write_bytes(b"M" * 300); (src / "romfs.std").write_bytes(tiny_std("data.bin", b"D" * 70000))
+        (src / "index.tsv").write_text("exefs/main\t300\th\n")
+        (src / "manifest.json").write_text(json.dumps({"version": 2, "index_sha256": "P1"}))
+        before = sorted(str(p.relative_to(src)) for p in src.rglob("*"))
+        def go():
+            self.c.r = dict(gameId=GID.lower(), productRoot=str(self.product()), packDir=str(src))
+            with mock.patch.object(ipa, "current_shell_id", lambda c: "S1"), mock.patch.object(sgrade, "write_kit_state", lambda c, gid, kit: None), \
+                 mock.patch.object(rewrite_refresh, "rewriter_id", lambda c: "RW"), mock.patch("host_update.engine_compat", lambda c: {}), mock.patch("host_update.built_by", lambda c: "t"):
+                return ipa.adopt_product(self.c)
+        r = go()
+        pack = layout.ios_pack(self.c, GID); man = json.loads((pack / "manifest.json").read_text())
+        self.assertTrue((pack / "game.img").is_file(), "① 库里有 game.img")
+        self.assertFalse((pack / "romfs.std").exists(), "① 库里不再有 romfs.std")
+        self.assertEqual(man.get("format"), "img"); self.assertNotEqual(man.get("index_sha256"), "P1"); self.assertEqual(r["packId"], man["index_sha256"])
+        self.assertEqual(sorted(str(p.relative_to(src)) for p in src.rglob("*")), before, "② 来源不动")
+        r2 = go()
+        self.assertTrue(r2.get("skipped"), "③ 同一份来源再收应跳过"); self.assertEqual(r2["packId"], man["index_sha256"])
+        # ④ 装机按 game.img 重编了着色器库（资源包号换成 R2、记进 ios.pack）→ 同一来源再收仍跳过，保留重编结果（不换回产物里的旧库）
+        (pack / "manifest.json").write_text(json.dumps(dict(man, index_sha256="R2")))
+        layout.update_info(self.c, GID, ios=dict(layout.game_info(self.c, GID)["ios"], pack="R2"))
+        r3 = go()
+        self.assertTrue(r3.get("skipped"), "④ 装机重编过着色器库后同一来源再收应跳过"); self.assertEqual(r3["packId"], "R2")
 
     def test_recipe_and_rebuild_only_trust_original_of_same_build(self):
         # 12-05：原始程序与程序件按游戏号各存一份，换了版本会错配（测试链两款：手机跑上一版程序配这一版资源）。期望手写：

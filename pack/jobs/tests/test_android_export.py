@@ -165,7 +165,19 @@ RAW = {"exefs/main.npdm": b"npdm" * 9, "ctl/control.nacp": b"nacp" * 50, "aoc.ts
 DERIVED = {"s2a_caps.tsv": b"plat\tandroid\n", "icon.jpg": b"\xff\xd8jpg", "exefs/addr_need.tsv": b"need\n",
            "shaders/direct/b-x-vk/lib.idx": b"lib"}   # 照旧按文件进 .s2arm 的 pack/
 PROGRAM = {"modules/main.patched.bin": MODULE, "modules/main.fixups.tsv": b"# TARGET\tandroid\n", "modules/nro/a.patched.bin": b"nro"}
-ROMFS = {"romfs.std": b"std-romfs-image"}   # make_pack 包里的 RomFS 行：产物根没有 RomFS（不跑 romfs_index），这行只核「不列进 index、不进 .s2arm」
+def tiny_std(name, payload):
+    """按标准 RomFS 公开格式手写的最小镜像（同 tests/img_test.py ⑯）：根目录 + 一个文件（头 0x50、目录 / 文件哈希表与元数据、数据区 0x200 起）"""
+    nm = name.encode(); nmp = nm + b"\0" * (-len(nm) % 4)
+    dmeta = struct.pack("<6I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
+    fmeta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(payload), 0xFFFFFFFF, len(nm)) + nmp
+    dho, dmo = 0x50, 0x54; fho = dmo + len(dmeta); fmo = fho + 4; data = 0x200
+    b = struct.pack("<10Q", 0x50, dho, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), data) + struct.pack("<I", 0) + dmeta + struct.pack("<I", 0) + fmeta
+    return b + b"\0" * (data - len(b)) + payload
+
+
+# make_pack 包里的 RomFS 行：产物根没有 RomFS（不跑 romfs_index），这行核「不列进 index、不进 .s2arm」。12-07 起产物根没有 RomFS 时 pack/img.py write 取资源包里这份
+#   原版镜像写 RomFS 段（adoptProduct 收的程序件根同形），所以要是合法的标准 RomFS（原先假字节 b"std-romfs-image" 只因不读才没事）
+ROMFS = {"romfs.std": tiny_std("data.bin", b"std-romfs-image")}
 REWRITE_ABI = "android-sp-safe-v1"   # 安卓改写约定（make_pack.REWRITE_ABI / BootContract.REWRITE_ABI），手机导入按 s2arm.json rewriter_id 严格比对
 
 
@@ -245,12 +257,12 @@ def two_piece_problems(folder):
     artifact = json.loads(files.get("pack/game-build-artifact.json", b"{}"))
     if (manifest.get("version"), artifact.get("romfs"), artifact.get("contentRoot")) != (2, "game.img", "sha256-" + hashlib.sha256(index).hexdigest()):
         bad.append(f"manifest 版本 / artifact romfs / contentRoot 不对：{manifest.get('version')} {artifact.get('romfs')} {artifact.get('contentRoot')}")
-    for rel, data in RAW.items():
+    for rel, data in {**RAW, **ROMFS}.items():   # 包里的 RomFS 镜像进 .img 的 RomFS 段（12-07：产物根没有 RomFS 时 img.write 取它，原先这种形态出的 .img 没有 RomFS 段）
         if data not in img:
             bad.append(f".img 里没有原始资源 {rel}")
-    for rel, data in {**DERIVED, **PROGRAM, **ROMFS}.items():
+    for rel, data in {**DERIVED, **PROGRAM}.items():
         if data in img:
-            bad.append(f"派生件 / 程序 / 包里的 RomFS 镜像 {rel} 不该进 .img")
+            bad.append(f"派生件 / 程序 {rel} 不该进 .img")
     for rel in {**RAW, **PROGRAM, **ROMFS}:
         if "pack/" + rel in files:
             bad.append(f"{rel} 不该进 .s2arm 的 pack/（原始资源在 .img 里，模块在 program/）")
