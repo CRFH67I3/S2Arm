@@ -10831,14 +10831,14 @@ static void alias_dead_views(void) {
 //   (alias_dead_views), g_ser_gen moved so the next use makes the texture anew from guest memory. Unknown headroom (the Mac) never reclaims. Submit thread, before alias_dead_views
 enum { TEX_IDLE_SUBS = 300, TEX_RECLAIM_EVERY = 30 };
 static uint64_t g_tex_idle_subs = TEX_IDLE_SUBS;   // tests lower it
-static uint64_t g_reclaim_n, g_reclaim_b, g_reclaim_runs, g_reclaim_next;
+static uint64_t g_reclaim_n, g_reclaim_b, g_reclaim_runs, g_reclaim_next, g_reclaim_gpw_ever;   // g_reclaim_gpw_ever: let go though the GPU once wrote a whole level (audit)
 static int tex_pinned(void *o);
 static uint64_t tex_reclaim_low(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RECLAIM_MB"); int64_t m = e && *e ? (int64_t)atoll(e) : 1536; v = (m < 0 ? 0 : m) << 20; } return (uint64_t)v; }
 static void tex_idle_reclaim(void) {
     if (g_fence < g_reclaim_next) return;
     g_reclaim_next = g_fence + TEX_RECLAIM_EVERY;
     uint64_t av = 0, lo = tex_reclaim_low(); if (!lo || !mem_avail(&av) || av >= lo) return;
-    typedef struct { uint64_t ser, used, bytes; const uint8_t *mem; uint64_t size; void *o; } cand_t;
+    typedef struct { uint64_t ser, used, bytes; const uint8_t *mem; uint64_t size; void *o; uint32_t w, h, d, lv, tg, fmt, fl; } cand_t;   // w..fl: the registration's description (audit line)
     uint32_t n = 0, cap = 0; cand_t *c = NULL;
     rmu_lock(); pthread_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_by_serial.cap; i++) {
@@ -10854,7 +10854,7 @@ static void tex_idle_reclaim(void) {
         for (int k = h; k; k = g_treg[k - 1].ser_next) used = MAX(used, g_treg[k - 1].used);
         if (g_fence + 1 - used < g_tex_idle_subs) continue;
         if (n == cap) { cap = cap ? cap * 2 : 256; cand_t *g = realloc(c, cap * sizeof *c); if (!g) break; c = g; }
-        c[n++] = (cand_t){ser, used, tx.allocatedSize, t->mem, t->L.size, v};
+        c[n++] = (cand_t){ser, used, tx.allocatedSize, t->mem, t->L.size, v, t->d.width, t->d.height, t->d.depth, t->d.levels, (uint32_t)t->d.target, (uint32_t)t->d.format, (uint32_t)t->d.flags};
     }
     pthread_mutex_unlock(&g_smu); rmu_unlock();
     uint32_t m = 0;
@@ -10868,6 +10868,17 @@ static void tex_idle_reclaim(void) {
         uint32_t k = 0; for (uint32_t j = 1; j < m; j++) if (c[j].used < c[k].used) k = j;   // least recently used first
         cand_t x = c[k]; c[k] = c[--m];
         id o = hm_get_id(&g_by_serial, &x.ser); if ((__bridge void *)o != x.o) continue;   // replaced or finalized meanwhile
+        {   // 审计（12-07 无声坏图：只在压内存放贴图的局里出直边色块）：放掉的每张贴图记身份；曾整级被 GPU 写过（g_gpw_ser 有它）却判「游戏内存里有内容」的，
+            //   重建会读到游戏内存里的旧字节——这是「日志不报的坏图」的一条路，标【红】。前 32 张与之后 2 的幂次各一行
+            static uint64_t seen; const uint64_t k = ++seen;
+            pthread_mutex_lock(&g_gpw_mu); const int ever = nvn_hm_get(&g_gpw_ser, &x.ser) != NULL; pthread_mutex_unlock(&g_gpw_mu);
+            if (ever) g_reclaim_gpw_ever++;
+            if (ever || k <= 32 || !(k & (k - 1))) {
+                MLOG("%sidle texture let go #%llu: ser=%llu %ux%ux%u levels %u target %u format %#x flags %#x storage %p +%llu, %s, idle %llu submissions%s",
+                     ever ? "【红】" : "", (unsigned long long)k, (unsigned long long)x.ser, x.w, x.h, x.d, x.lv, x.tg, x.fmt, x.fl, (const void *)x.mem, (unsigned long long)x.size, [o isKindOfClass:[NvPkg class]] ? "packaged" : "live",
+                     (unsigned long long)(g_fence + 1 - x.used), ever ? " — the GPU wrote a whole level of it once and no write is on record now: rebuilt from guest memory it may show old bytes" : "");
+            }
+        }
         if (alias_has(o) || tbuf_view_has(o)) defer_obj_unref(o); else defer_obj_release(o); ser_map_del_locked(SR_LIVE, &g_by_serial, x.ser); drop_note(x.ser, DR_RECLAIM);   // as serial_del (deferred, borrow-safe): a shared texture stays in the sharing table (unreferenced now, alias_orphan_pass)
         freed += x.bytes; cnt++;
         if (nvn_hm_get(&g_pool_held, &x.ser)) {   // pool-held: its table entries go to the dummy at the end of the submission, not looked up again (that made it again at once)
@@ -10882,9 +10893,9 @@ static void tex_idle_reclaim(void) {
     if (cnt) { g_ser_gen++; g_reclaim_n += cnt; g_reclaim_b += freed; g_reclaim_runs++; }
     pthread_mutex_unlock(&g_smu);
     free(c);
-    if (cnt) MLOG("idle live textures let go for memory headroom: %llu, %llu MB (headroom %llu MB under %llu MB; %llu candidates); %llu, %llu MB in %llu runs so far",
+    if (cnt) MLOG("idle live textures let go for memory headroom: %llu, %llu MB (headroom %llu MB under %llu MB; %llu candidates); %llu, %llu MB in %llu runs so far; once GPU-written %llu",
                   (unsigned long long)cnt, (unsigned long long)(freed >> 20), (unsigned long long)(av >> 20), (unsigned long long)(lo >> 20), (unsigned long long)n,
-                  (unsigned long long)g_reclaim_n, (unsigned long long)(g_reclaim_b >> 20), (unsigned long long)g_reclaim_runs);
+                  (unsigned long long)g_reclaim_n, (unsigned long long)(g_reclaim_b >> 20), (unsigned long long)g_reclaim_runs, (unsigned long long)g_reclaim_gpw_ever);
 }
 static void ptba_drop_tid(int tid);
 static void ptba_drop_pool(const void *pool);
