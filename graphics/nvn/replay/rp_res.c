@@ -1244,16 +1244,6 @@ static int cpu_content(const tex_t *t, int *sparse) {
     if (nvn_hm_get(&g_cpu_ser, &t->serial)) return 1;   // WriteTexels 写过（字节写在游戏看得到的地址上，照旧直接读）
     if (sparse_cpu_tex(t)) { *sparse = 1; return 1; }   // 虚拟池里的压缩贴图：内容在映射到那里的物理页里（上传时按页表读，见上）；随包布局的也走这里，所以先于下一行
     if (t->has_layout) return 1;   // 随包贴图
-    // 线性贴图（字体 / UI 图集）：内容就在池存储里——随包数据由前端拷入，视频 / 驱动也写在同一段。
-    //   池级「GPU 写过」「CPU 不可访问」说的是同池别的贴图与客体 CPU 的权限，不改变这一段的来源。
-    //   不在这里按线性族判，首次使用会走填零，整张图集变空（010059C014C40000：菜单文字全透明）。
-    //   排在 WriteTexels / 随包之后：线性族不收的（多层、压缩格式）照旧按那两条传；显示 / 视频解码 / 深度的内容归宿主，照旧不按 CPU 传。
-    if ((t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) && !(t->d.flags & (NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) && !fmt_depth(t->d.format)) {
-        const char *why = NULL; int lc = linear_class(t, &why, 0);
-        if (lc > 0) return 1;
-        if (lc < 0 && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) nvn_unimpl("tex", why, t);
-        return 0;
-    }
     // 只有 LINEAR_RENDER_TARGET 的线性目标（nvk_linear_upload）：初始内容按 CPU 的传；同池里别的贴图被 GPU 写过不能把它的初始数据判没。
     //   它自己被当渲染目标写了之后归 GPU（rp_tex_mark_gpu_written），不再重传。WriteTexels 写过 / 随包的照上面走。
     if (linear_rt_only(t) && linear_rt_upload_on()) {
