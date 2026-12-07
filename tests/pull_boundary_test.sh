@@ -16,6 +16,7 @@ ck "① pull 工程引用 S2A.Dsh" 1 "$(grep -c 'ProjectReference Include="../S2
 FS=$(cd "$H/translator" && python3 -c 'import dmsh_chain as d; print("\n".join(d.xfp_files()))')
 ck "③ 指纹清单读到了（正对照：含 dsh/Dsh.cs）" 1 "$(grep -c '^graphics/tools/direct/dsh/Dsh\.cs$' <<< "$FS")"
 ck "③ 指纹清单不含 dsh/pull/ 下的文件" 0 "$(grep -c '^graphics/tools/direct/dsh/pull/' <<< "$FS")"
+echo "【负对照开始】③ 改 Dsh.cs 一个字节指纹必须变；② 主程序集临时调 DshPull 必须编不过"
 R=$(cd "$H/translator" && python3 - <<'PY'
 import os, dmsh_chain as d
 fp0 = d.xlate_fp(); root = d.ROOT
@@ -30,5 +31,6 @@ B() { "$DN" build -c Release "$D/S2A.Dsh.csproj" -o "$O/out" -nodeReuse:false -v
 printf 'namespace S2A.Dsh { static class ZzPullProbe { static object X(string m) => DshPull.Variant(m); } }\n' > "$P"
 r=$(B); e=$(grep -cE 'error CS(0103|0246)' "$O/b.log")
 ck "② 主程序集调 DshPull → 编不过（退出非 0、报 CS0103 / CS0246）" "1 1" "$([ "$r" != 0 ] && echo 1 || echo 0) $([ "$e" -gt 0 ] && echo 1 || echo 0)"
+echo "【负对照结束】"
 rm -f "$P"; ck "② 拿掉探针后 S2A.Dsh 编得过（正对照）" 0 "$(B)"
 [ $bad = 0 ] && echo "pull_boundary：全过" || echo "pull_boundary：有不通"; exit $bad
