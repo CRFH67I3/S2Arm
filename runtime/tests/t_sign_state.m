@@ -1,5 +1,5 @@
 // 签名证书进游戏状态（ios/sign_state.m）单测，Mac 上跑。期望照 cmdr 走查「第 2 支期望」表手写，不跑被测实现算：
-//   每款签名状态 s2a_sign_state_at（情形 1–18；18 = 没有 app.json、用导入的证书重签被拒 → 6；17 = LiveContainer 里没有 app.json；14 / 15 = LiveContainer 里，15 = 它那张 S2Arm 解不开；16 = 登记着、钥匙串里没有身份）、挑现用证书 s2a_cert_settle（导入别的团队的证书不顶掉能用的）、
+//   每款签名状态 s2a_sign_state_at（情形 1–19；19 = 包名与描述文件 App ID 不符、重签被拒 → 7；18 = 没有 app.json、用导入的证书重签被拒 → 6；17 = LiveContainer 里没有 app.json；14 / 15 = LiveContainer 里，15 = 它那张 S2Arm 解不开；16 = 登记着、钥匙串里没有身份）、挑现用证书 s2a_cert_settle（导入别的团队的证书不顶掉能用的）、
 //   证书登记表 certs.tsv（runtime/src/selfsign.c 导入成功时记：同一张不重复；钥匙串换成桩，不碰本机钥匙串）
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
@@ -28,6 +28,9 @@ static void put(NSString *p, NSString *s) { [s writeToFile:p atomically:YES enco
 static void reset(void) { NSFileManager *fm = NSFileManager.defaultManager; [fm removeItemAtPath:ID error:nil]; [fm createDirectoryAtPath:ID withIntermediateDirectories:YES attributes:nil error:nil]; }
 static void app(NSString *team, NSArray *certs) {
     put([ID stringByAppendingPathComponent:@"app.json"], [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@{@"team": team, @"cert_sha1": certs, @"schema": @1} options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding]);
+}
+static void app_mismatch(NSString *team, NSArray *certs) {   // 描述文件的 App ID 与包名不符（ios/prov_expiry.m 写 app_id_mismatch）
+    put([ID stringByAppendingPathComponent:@"app.json"], [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@{@"team": team, @"cert_sha1": certs, @"schema": @1, @"app_id_mismatch": @YES} options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding]);
 }
 static void certs(NSString *tsv) { put([ID stringByAppendingPathComponent:@"certs.tsv"], tsv); }
 static void cat(NSString *json) { put(CAT, json); }
@@ -66,6 +69,10 @@ int main(void) { @autoreleasepool {
     reset(); app(@"TEAMAAAAAA", @[A1]); cat(pc_team); ck(st(1) == 4, @"10 电脑签的被系统拒、手机 0 张 → 4 签名格式老");
     certs(rowA1); ck(st(1) == 5, @"11 被拒、手机有能用的证书（重签过仍拒）→ 5 只能回电脑");
     certs(rowB1); ck(st(1) == 2, @"12 被拒、手机只有别的团队证书 → 2");
+    // 19（#2714）包名与描述文件 App ID 不符：没被拒不预判（0）；有能用的证书、重签了仍被拒 → 7 照实说原因（原 5）；手机上没证书 → 照旧 1（先导证书）
+    reset(); app_mismatch(@"TEAMAAAAAA", @[A1]); certs(rowA1); cat(unsigned_); ck(st(0) == 0 && st(1) == 7, @"19 不符、有能用的证书：没被拒 0、被拒 7");
+    reset(); app_mismatch(@"TEAMAAAAAA", @[A1]); cat(unsigned_); ck(st(0) == 1 && st(1) == 1, @"19 不符、手机 0 张 → 1（被拒也是 1：先导证书）");
+    reset(); app(@"TEAMAAAAAA", @[A1]); certs(rowA1); cat(unsigned_); ck(st(1) == 5, @"19 负对照：相符、有能用的证书、被拒 → 仍是 5");
     reset(); app(@"TEAMAAAAAA", @[A1]); certs([rowA1 stringByAppendingString:rowB1]); cat(unsigned_);
     ck(st(0) == 0, @"13 能用的 A + 后导入的别团队 B → 0");
     put([ID stringByAppendingPathComponent:@"current.json"], [NSString stringWithFormat:@"{\"schema\": 1, \"team\": \"TEAMBBBBBB\", \"cert_sha1\": \"%@\", \"imported\": 200, \"source\": \"p12\"}\n", B1]);
