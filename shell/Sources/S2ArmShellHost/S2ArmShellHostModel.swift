@@ -281,7 +281,8 @@ public final class S2ArmShellHostModel {
         }
     }
 
-    /// 签名状态 → 卡片（宿主 s2a_shell_game_sign_state 的码，见 s2a_shell.h）：1–4、6 手机上就能修（导证书），5 只能电脑上重装，其余照清单
+    /// 签名状态 → 卡片（宿主 s2a_shell_game_sign_state 的码，见 s2a_shell.h）：1–4、6 手机上就能修（导证书），5 只能电脑上重装，
+    /// 7 重签被拒且包名与描述文件 App ID 不符（#2714）：照实写原因与电脑上的办法，其余照清单
     static func signed(_ listed: GameState, _ code: Int32) -> GameState {
         #if os(tvOS)
         if (1...6).contains(code) { return .needsGameUpdate }   // Apple TV 上没有导证书的入口（没有文件选择器、不装 SideStore）：照旧回电脑
@@ -293,6 +294,8 @@ public final class S2ArmShellHostModel {
         case 4: .needsCertificate(.oldSignature)
         case 5: .needsGameUpdate
         case 6: .needsCertificate(.notInstallerCertificate)
+        case 7: .broken(reason: shellText("Signing rejected: app ID mismatch"),
+                        detail: shellText("This iPhone signed this game again here and still rejected it. This app's bundle ID doesn't match the App ID in its provisioning profile (an explicit App ID profile, with each app keeping its own bundle ID), so signing on this iPhone doesn't pass. Push this game again from S2Arm on your computer, or ask whoever issued the certificate for a wildcard (*) profile."))
         default: listed
         }
     }

@@ -3854,12 +3854,46 @@ def app_phone(ph, bid, standalone=True):
     return ap
 
 
-def app_bundle(c, ph, gid):
-    """这款独立 App 的包名 → (包名, 团队号, fixed)。开发者证书：按描述文件（devcert.bundle_id(profile, gid)），显式描述文件只有那一个包名（fixed 真）；
+def keep_app_bundle(c, ph, gid, many):
+    """#2714 显式描述文件的独立 App 要不要保留原包名（io.s2arm.games.app.<程序号小写>，devcert.bundle_id keep）：同一次推多款（push_selected）时保留——
+    共用描述文件那一个包名只会让后一款顶掉前一款，本来就一定坏；只出一款维持现状。这款上次已按原包名装在这台手机上（设备记录 apps[号].bundleId）
+    也保留：续签、补 NRO、单款再推都对同一个 App，不换回描述文件的包名把它顶成另一个 App"""
+    if many:
+        return True
+    import ipa as packer
+    rec = layout.load_device(c, ph.key) if ph is not None and getattr(ph, "key", None) else {}
+    v = (rec.get("apps") or {}).get(gid.upper()) or {}
+    return isinstance(v, dict) and str(v.get("bundleId") or "").lower() == packer.standalone_bundle(gid)
+
+
+KEPT_BUNDLE_CHECKS = (   # 保留原包名装机被拒时，系统是哪一项校验拒的（devicectl / 设备服务原文）→ 报给玩家的校验名
+    (r"MismatchedApplicationIdentifierEntitlement", "MismatchedApplicationIdentifierEntitlement"),
+    (r"application-identifier entitlement string[^\n]{0,240}does not match", "MismatchedApplicationIdentifierEntitlement"),
+    (r"0xe8008015|valid provisioning profile for this executable was not found", "0xe8008015（A valid provisioning profile for this executable was not found）"),
+)
+APP_KEPT_BUNDLE_REJECTED = ("iPhone 的系统安装服务拒绝了「{0}」，校验项：{1}。你的描述文件是显式 App ID，一次出多款时启动器给每款保留了原包名（{2}）好让它们同时装，"
+                            "签名里的 App ID 因此和描述文件写的对不上，这台设备按规则验签、不认这种签法。")
+
+
+def kept_bundle_rejected(e, name, bid):
+    """保留原包名的独立 App 装机失败：原文认得出是哪项校验拒的 → app_kept_bundle_rejected（点名校验项、劝改用通配描述文件）；认不出 → None（原样报）"""
+    text = f"{e}\n{getattr(e, 'internal', '')}"
+    check = next((label for pat, label in KEPT_BUNDLE_CHECKS if re.search(pat, text, re.I)), None)
+    if check is None:
+        return None
+    return Failure(APP_KEPT_BUNDLE_REJECTED.format(name, check, bid), code="app_kept_bundle_rejected", internal=str(e))
+
+
+def app_bundle(c, ph, gid, many=False):
+    """这款独立 App 的包名 → (包名, 团队号, fixed)。开发者证书：按描述文件（devcert.bundle_id(profile, gid)），显式描述文件只有那一个包名（fixed 真）——
+    同一次推多款或这款已按原包名装着时保留原包名（keep_app_bundle，#2714），fixed 假；
     Apple ID（plumesign：Windows、Mac 通用壳 Apple ID）：io.s2arm.games.<团队号小写>.<程序号小写>（app_bundle_id），plumesign 签名时自己注册 App ID"""
     if devcert.active(c):
         _, prof, _ = devcert.stored(c)
-        bid, own = devcert.bundle_id(devcert.parse_profile(prof), gid)
+        prof = devcert.parse_profile(prof)
+        bid, own = devcert.bundle_id(prof, gid)
+        if not own and keep_app_bundle(c, ph, gid, many):
+            bid, own = devcert.bundle_id(prof, gid, keep=True)
         return bid, devcert.team(c)["id"], not own
     W = getattr(ph, "W", None)
     team = W.impactor.selected_team() if W is not None and hasattr(W.impactor, "selected_team") else (getattr(ph, "team", None) or {}).get("id")
@@ -3961,7 +3995,7 @@ def export_app(c, gid):
                 else dict(mode="none", name="", team=None))
 
 
-def put_app(c, gid, ph, steps=True):
+def put_app(c, gid, ph, steps=True, many=False):
     """「推到 iPhone」按独立 App 出（chosen_layout = standalone）：refresh_ios → 组这一款的容器（ipa.assemble）→ 去小组件 → 按独立包名签名装机 → 推资源包。
     ph = 这台手机（phone_for：要签名，不走别的工具装的 S2Arm）。设备记录 apps[游戏号] = {bundleId, shellId, team, signer, signed, pack, mods, at}；
     通用壳的 bundleId / shellId / games 不碰——显式描述文件只有一个包名、独立 App 顶掉了通用壳时例外：壳号与各款记录清掉（手机上已经不是它了）"""
@@ -3969,7 +4003,8 @@ def put_app(c, gid, ph, steps=True):
     gid = gid.upper()
     pack = ios_pack(c, gid)
     seed_fill(c, gid, pack)   # 推送 / 导出前补这一款的管线预热表（只写这一张表，出错照推）
-    bid, team, fixed = app_bundle(c, ph, gid)
+    bid, team, fixed = app_bundle(c, ph, gid, many)   # many：同一次推多款（push_selected），显式描述文件按款保留原包名
+    kept = devcert.active(c) and bid == packer.standalone_bundle(gid)   # 证书签、包名是组装时的原包名 = 显式描述文件保留原包名（通配 / 前缀通配拼不出这个形状）
     if fixed:
         bundle_replace_check(c, ph, gid, bid)
     ap = app_phone(ph, bid)
@@ -3985,7 +4020,13 @@ def put_app(c, gid, ph, steps=True):
         if ipa_strip_widget(ipa, plain):
             ipa = plain
         if steps: c.begin("签名并装到 iPhone", 3, 4)
-        got = ap.install(ipa, [], steps=False, bid=bid) or bid
+        try:
+            got = ap.install(ipa, [], steps=False, bid=bid) or bid
+        except Failure as e:   # 保留原包名被系统验签拒：照实报是哪项校验拒的，不预检、不拦截（#2714）
+            why = kept_bundle_rejected(e, app_meta(c, gid)[1], bid) if kept else None
+            if why is None:
+                raise
+            raise why from e
         # 装上的这份留进这款的游戏文件夹（app_folder.py）：证书签的用签好的那份，Apple ID 的留未签名容器（AltStore / SideStore 可直接用）
         signed_ipa = devcert.signed_app_ipa(c, got)
         try:
@@ -4125,7 +4166,7 @@ def push_selected(c):
                 ensure_ios_pack(c, g)
                 if chosen_layout(c, g) == "standalone":   # 这款选的是独立 App（0.6.3 起）：重组重签它自己的 App，不推进通用壳
                     signer = signer or phone_for(c)
-                    put_app(c, g, signer, steps=False)
+                    put_app(c, g, signer, steps=False, many=len(games) > 1)
                 else:
                     push_game(c, g, ph, steps=False)
                 state["done"].append(g); state["failed"].pop(g, None)
