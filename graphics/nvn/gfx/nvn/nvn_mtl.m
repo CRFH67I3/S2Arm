@@ -9284,7 +9284,8 @@ static void shmap_load_once(void) {
     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn;   // bflib: readable-tile version <key>_bf (merge B step 2)
     uint64_t mis[4];   // mis: texture slots 0-255 already reported for a type mismatch (tex_mis_note)
     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
-    id<MTLLibrary> pull_lib; id<MTLFunction> pfn; int pfn_state, has_pull;   // 拉取式顶点库 <key>_bp（Pull.cs；pull_fn，nvn_hybrid.inc）：pfn_state 0 没试 / 1 载入 / 2 不可用；has_pull：反射里有 pull
+    id<MTLLibrary> pull_lib; id<MTLFunction> pfn; int pfn_state, has_pull, pull_rt;   // 拉取式顶点库 <key>_bp（Pull.cs；pull_fn，nvn_hybrid.inc）：pfn_state 0 没试 / 1 载入 / 2 不可用；has_pull：反射里有 pull；
+                                                                                         //   pull_rt：pull 是 {main0_d, depth runtime}（深度模式走布局块），0 = 旧包 {main0, entry_z}
     NSString *ventry, *fnpfx; id<MTLFunction> vfn; int vfn_state;   // fnpfx: a batched library's function name prefix s<key>_ (json fn_prefix, dmsh_build.py unity_flush); ventry stays the logical entry name
     uint32_t spill, spill_slot;
     NSString *mslnote, *mslsrc; uint8_t pkg_oldx, rt_tried; } @end   // pkg_oldx: a compute shader of the package's library made by another translator than this build's (cps_retrans); rt_tried: its retranslation was asked for   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
@@ -9847,10 +9848,13 @@ static NSString *msl_note(NSString *pc, NSString *src) {
     return helpers ? [NSString stringWithFormat:@"%@ fallback translation, %ld lines, fnv %016llx, main0 body %ld lines, split into %d helpers%s", pc, lines, (unsigned long long)h, body, helpers, optnone ? ", optnone" : ""]
                    : [NSString stringWithFormat:@"%@ fallback translation, %ld lines, fnv %016llx, main0 body %ld lines, %s%s", pc, lines, (unsigned long long)h, body, v, optnone ? ", optnone" : ""];
 }
-// 顶点着色器反射里的 pull（Build.cs PullBuild 编过 <key>_bp 才写）：{entry "main0", entry_z（有才有）, slot, inputs}；布局块槽要是顶点缓冲第一个槽（Pull.cs SLOT = VB_SLOT(0)），对不上的不用
+// 顶点着色器反射里的 pull（Build.cs PullBuild 编过 <key>_bp 才写，库与这一项同一次出）：新包 {entry "main0_d", depth "runtime", slot, inputs}（一个入口，深度模式由布局块的深度位定）→ 2；
+//   旧包 {entry "main0", entry_z（有才有）, slot, inputs}（入口按深度模式取 main0 / main0_z，同 vs->ventry）→ 1；布局块槽要是顶点缓冲第一个槽（Pull.cs SLOT = VB_SLOT(0)），对不上的、认不出的 → 0 不用
 static int pull_refl_ok(NSDictionary *j) {
     NSDictionary *p = [j isKindOfClass:[NSDictionary class]] ? j[@"pull"] : nil;
-    return [p isKindOfClass:[NSDictionary class]] && [p[@"slot"] isKindOfClass:[NSNumber class]] && [p[@"slot"] intValue] == VB_SLOT(0) && [p[@"entry"] isEqual:@"main0"];
+    if (!([p isKindOfClass:[NSDictionary class]] && [p[@"slot"] isKindOfClass:[NSNumber class]] && [p[@"slot"] intValue] == VB_SLOT(0))) return 0;
+    if ([p[@"entry"] isEqual:@"main0_d"] && [p[@"depth"] isEqual:@"runtime"]) return 2;
+    return [p[@"entry"] isEqual:@"main0"] && !p[@"depth"] ? 1 : 0;
 }
 // 兜底翻译在设备上编成库的用时（11-21 编批库方案：包里不带的支在玩家机上现编要多久）：每满 2ⁿ 支打一行支数 / 平均 / 最长
 static _Atomic uint64_t g_fbc_n, g_fbc_ns, g_fbc_max;
@@ -9993,7 +9997,7 @@ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero
             NSArray *ent = e[1]; if (ent.count > 32) continue;
             o->geo_tf_stride[b] = [e[0] unsignedIntValue]; o->geo_tf_n[b] = (uint32_t)ent.count;
             for (NSUInteger k = 0; k < ent.count; k++) { o->geo_tf_off[b][k] = [ent[k][0] unsignedIntValue]; o->geo_tf_comp[b][k] = [ent[k][1] unsignedIntValue]; } } }
-    if (stage == 0) o->has_pull = pull_refl_ok(j);   // 混合管线（nvn_hybrid.inc）
+    if (stage == 0) { int pr = pull_refl_ok(j); o->has_pull = pr != 0; o->pull_rt = pr == 2; }   // 混合管线（nvn_hybrid.inc）
     o->fn = [lib newFunctionWithName:fnn(o, entry)]; o->plib = lib; o->stage = stage; o->load_depth_zero = depth_zero; strlcpy(o->key, pc.UTF8String, sizeof o->key); o->ventry = entry;
     if (stage == 5 && tensor_native_json(j)) {
         o->tensor = 3;
