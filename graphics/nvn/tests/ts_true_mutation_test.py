@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from mut_red import red_exit   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/ts-true-mutations'
@@ -62,7 +63,7 @@ def main():
     base = (ROOT / RES).read_text(encoding='utf-8')
     pos = run('positive', RES, base)
     if pos.returncode:
-        raise SystemExit('正对照没过\n%s%s' % (pos.stdout[-2000:], pos.stderr[-1000:]))
+        red_exit('正对照没过', pos)
     print('正对照：全绿', flush=True)
     print('【负对照开始】', flush=True)
     for i, (name, reps) in enumerate(mutations):
