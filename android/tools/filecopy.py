@@ -28,9 +28,11 @@ if sys.platform == 'darwin':
         _clonefile.restype = ctypes.c_int
 
 
-def copy_file(src, dst, progress=None):
+def copy_file(src, dst, progress=None, link=False):
     """复制 src 到 dst；成功共享数据块返回 True，普通复制返回 False。
-    progress：复制完以整份字节数调一次（出包进度；拷贝本身快，慢的是之后算摘要，那里按块报）"""
+    progress：复制完以整份字节数调一次（出包进度；拷贝本身快，慢的是之后算摘要，那里按块报）。
+    link：两边此后都不会原地改写（调用方保证 dst 是新建的、src 是已提交的产物）时，克隆不了先建硬链接再退普通复制——
+      没有块克隆的盘（手机 ext4 / f2fs、NTFS）上不再整份多占一遍；硬链接也算共享了数据块（返回 True）"""
     os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
     if sys.platform == 'darwin':
         # clonefile 只能新建目标。目标已存在时，沿用 copy2 的覆盖语义。
@@ -44,6 +46,15 @@ def copy_file(src, dst, progress=None):
             with open(src, 'rb') as a, open(dst, 'wb') as b:
                 fcntl.ioctl(b.fileno(), _FICLONE, a.fileno())
             shutil.copystat(src, dst)
+            if progress:
+                progress(os.path.getsize(dst))
+            return True
+        except OSError:
+            if link and os.path.lexists(dst):
+                os.unlink(dst)   # 上面 open(dst, 'wb') 已建出空文件：硬链接要目标不存在
+    if link:
+        try:
+            os.link(src, dst)
             if progress:
                 progress(os.path.getsize(dst))
             return True

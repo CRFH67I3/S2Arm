@@ -27,6 +27,26 @@ def main():
         print(f'filecopy: ok (cow={shared})')
     readonly_source_pack()
     static_game_rows_outlive_shader_changes()
+    link_without_clone()
+
+
+def link_without_clone():
+    """克隆不了的盘（按 Linux 走 FICLONE，Mac 盘上这条 ioctl 必失败 = 手机 ext4 / f2fs 的情形）：link=True 时硬链接（同一 inode、返回 True），
+    缺省（link=False）照旧普通复制（不同 inode、返回 False）。期望手写，不看实现"""
+    from unittest.mock import patch
+    import filecopy
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'romfs.std')
+        with open(src, 'wb') as f:
+            f.write(b'R' * 65536)
+        with patch.object(filecopy.sys, 'platform', 'linux'):
+            linked = filecopy.copy_file(src, os.path.join(tmp, 'pack', 'romfs.std'), link=True)
+            copied = filecopy.copy_file(src, os.path.join(tmp, 'pack', 'copy.std'))
+        st = os.stat(os.path.join(tmp, 'pack', 'romfs.std'))
+        assert linked is True and os.path.samefile(src, os.path.join(tmp, 'pack', 'romfs.std')), 'link=True should hard link'
+        assert copied is False and not os.path.samefile(src, os.path.join(tmp, 'pack', 'copy.std')), 'default should copy'
+        assert st.st_nlink == 2, f'nlink {st.st_nlink}'
+        print('filecopy link without clone: ok')
 
 
 def readonly_source_pack():

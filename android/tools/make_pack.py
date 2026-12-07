@@ -779,7 +779,8 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
         dst = os.path.join(out, rel)
         # copy_file gives a private copy (APFS/FICLONE where available). On a hit
         # hash provenance is the unchanged, previously verified source identity.
-        copy_file(src, dst, progress=tk.step)
+        # link=True：out 刚整个新建、源是已提交的产物根 / 本次暂存，两边此后都不原地改写——克隆不了的盘上硬链接，不再把原始资源整份多拷一遍
+        copy_file(src, dst, progress=tk.step, link=True)
         size = os.path.getsize(dst)
         tracked = layer is not None and layer.tracked(rel, src)
         if hit:

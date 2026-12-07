@@ -46,10 +46,11 @@ def catalogue(c, gid, game, program, pack):
     return cat
 
 
-def deliver(c, gid, game, out, program, pack):
+def deliver(c, gid, game, out, program, pack, image=None):
     """本轮交付（package.py 的 program/ + pack/）→ 两件套 <out>/<名字>.s2arm + <名字>.img（格式同 iOS export_s2arm）：
     .s2arm = program/（改写模块 + catalogue.json）+ pack/（版本目录根要的派生件、index.tsv、manifest.json、game-build-artifact.json；不含 game.img），
     pack = 资源包 manifest.json 的 index_sha256（同 iOS），signer = None；.img = 资源包里的 game.img 同目录改名（不拷字节）。交付目录用完即删。
+    image：game.img 不在 pack/ 里时它在哪（package.py --img-dir 直接写到交付落点那块盘上的）；改名到 <out>/<名字>.img，要与 out 同一挂载（改名不拷字节，跨挂载改名失败照实报错）。
     → (s2arm 路径, img 路径)"""
     import install
     cat = catalogue(c, gid, game, program, pack)
@@ -59,7 +60,7 @@ def deliver(c, gid, game, out, program, pack):
                                pack_id=manifest['index_sha256'], signer=None)
     s2arm = install.put_s2arm(Path(out) / install.s2arm_name(c, gid), data)
     img = s2arm.with_suffix('.img')
-    os.replace(Path(pack) / 'game.img', img)
+    os.replace(Path(image) if image else Path(pack) / 'game.img', img)
     shutil.rmtree(Path(program).parent, ignore_errors=True)
     return s2arm, img
 

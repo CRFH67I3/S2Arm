@@ -452,17 +452,19 @@ def split_program(pack, program):
     return modules
 
 
-def image_pack(img, root, pack, modules):
+def image_pack(img, root, pack, modules, out=None, consume=False, work=None):
     """资源包 → 手机 A0 版本目录要的 pack/ + game.img（pack/img.py IMG v1，与 iOS 同一实现）：
     游戏原始资源（RomFS、exefs、ctl、aoc、systemdata…；派生件 img.KEEP + DERIVED 之外的行）写进 game.img，资源包号 = 这些行的 sha256（img.image_id）；
     有 romfs.s2aidx 就写 game.imgmap（同 iOS convert）。index.tsv 列版本目录里的全部文件：模块行（modules/…）+ 其余各行（原始资源由手机从 .img 解出）+
     game.imgmap + 「game.img\t字节数\t资源包号」（手机按这一行第 3 列与 .img 头配对）；RomFS 行（romfs.std / romfs/…）不列，RomFS 在 game.img 里。
-    artifact 的 romfs 写 game.img。进了 .img 的原始资源文件与 RomFS 从 pack/ 删掉（.s2arm 只带派生件）"""
+    artifact 的 romfs 写 game.img。进了 .img 的原始资源文件与 RomFS 从 pack/ 删掉（.s2arm 只带派生件）。
+    out：game.img 写到哪（缺省 pack/game.img；给了就直接写在那里，交付时同目录改名、不再拷一遍）。
+    consume：边写边腾（pack/img.py #746：RomFS 与其余原始资源写进 .img 一份删一份，硬链接的别的名字先删），work 是用完即弃的出包工作目录、只删它里面的"""
     pack = Path(pack)
     keep = img.KEEP + DERIVED
     rows = [tuple(line.rstrip('\n').split('\t')) for _, line in img.pack_rows(str(pack))]
-    out = pack / IMAGE
-    img.write(str(root), str(pack), str(out), progress=print, keep=keep)
+    out = Path(out) if out else pack / IMAGE
+    img.write(str(root), str(pack), str(out), progress=print, keep=keep, consume=consume, work=str(work) if work else None)
     head = img.header(str(out))
     romfs_rows = [r for r in rows if r[0].startswith(('romfs/', 'romfs.')) and not r[0].startswith(img.KEEP)]
     final = list(modules) + [r for r in rows if r not in romfs_rows]
@@ -519,11 +521,13 @@ def _prune_empty_dirs(top):
             os.rmdir(d)
 
 
-def package(root, out, engine=None):
+def package(root, out, engine=None, img_dir=None, consume=False):
     """engine：预编引擎目录（android/tools/engine_template.py 产出，随启动器发版提供），只取里面的 identity.json（通用 App 里直连编译器的构建身份，
     直连描述符绑它）；没给就导出已提交源码现算（开发树）。产出 <out>/android-delivery/：program/（改写模块，手机上落到版本目录 modules/）+
     pack/（版本目录根要的派生件与 index.tsv / manifest.json / game-build-artifact.json，加上只装游戏原始资源的 game.img，见 image_pack）。
-    成品两件套（.s2arm + .img）由启动器作业层打（adapter.py）"""
+    成品两件套（.s2arm + .img）由启动器作业层打（adapter.py）。
+    img_dir：game.img 直接写进这个目录（可以在另一块挂载上，如手机媒体目录；交付 adapter.deliver 在那里同目录改名），不给就在 pack/ 里。
+    consume：out 是用完即弃的出包工作目录（调用方声明，同 pack/img.py convert --consume）：写 game.img 时边写边腾产物根 / 解包 / pack/ 里的原始资源"""
     root, out = Path(root).resolve(), Path(out).resolve()
     engine = Path(engine).resolve() if engine else None
     delivery = out / DELIVERY
@@ -614,7 +618,10 @@ def package(root, out, engine=None):
                       '本包不含离线着色器，设备首遇按现行口径现编。')
             # 游戏原始资源进 game.img（IMG v1，与 iOS 同一实现、同一字节布局）；派生件照旧按文件留在 pack/，index.tsv 按手机版本目录重写
             steps.step()
-            image_pack(load_img(), root, pack, modules)
+            image = Path(img_dir).resolve() / IMAGE if img_dir else None
+            if image:
+                image.parent.mkdir(parents=True, exist_ok=True)
+            image_pack(load_img(), root, pack, modules, out=image, consume=consume, work=out)
             steps.step()
             old = out / f'.{DELIVERY}.old'
             shutil.rmtree(old, ignore_errors=True)
@@ -622,7 +629,7 @@ def package(root, out, engine=None):
                 rename_dir(delivery, old)
             rename_dir(stage, delivery)   # 本轮刚写完 game.img 等整棵交付目录：同上，Windows 上被扫着的文件会让目录改名报 WinError 5
             shutil.rmtree(old, ignore_errors=True)
-    return dict(program=str(delivery / 'program'), pack=str(delivery / 'pack'))
+    return dict(program=str(delivery / 'program'), pack=str(delivery / 'pack'), img=str(image or delivery / 'pack' / IMAGE))
 
 
 TARGET_JSON = Path(__file__).resolve().parent / 'target.json'
@@ -665,13 +672,15 @@ def main():
     parser.add_argument('--out', required=True)
     parser.add_argument('--engine', default=os.environ.get('S2A_ANDROID_ENGINE') or None,
                         help='预编引擎目录（engine_template.py 产出，取 identity.json）；缺省读 S2A_ANDROID_ENGINE，都没有就从已提交源码现算')
+    parser.add_argument('--img-dir', help='game.img 直接写进这个目录（交付时同目录改名，不再拷）；缺省写在交付目录 pack/ 里')
+    parser.add_argument('--consume', action='store_true', help='--out 是用完即弃的出包工作目录：写 game.img 时边写边腾原始资源（pack/img.py #746）')
     args = parser.parse_args()
     def interrupt(_signum, _frame):
         raise InterruptedError('安卓出包已取消。')
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     try:
-        result = package(args.root, args.out, args.engine)
+        result = package(args.root, args.out, args.engine, args.img_dir, args.consume)
     except subprocess.CalledProcessError as error:
         print('【红】Android 构建步骤失败，退出码 ' + str(error.returncode), file=sys.stderr)
         return 1

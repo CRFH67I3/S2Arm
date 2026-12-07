@@ -178,6 +178,14 @@ root_copy() {
   COPY_ERR="$clone_err / 普通复制：$copy_err"
   return 1
 }
+# root_share <说明> <源文件> <目标>：不可变的游戏输入（RomFS 镜像 romfs.std）进产物根：同 root_copy 先克隆；克隆不了（没有块克隆的盘）先建硬链接
+#   （同一份数据块，不多占盘），建不了才普通复制。macOS 照旧走 root_copy（克隆 / 克隆不了普通复制）
+# _ROOT_LINK：clonedir 克隆整根时按硬链接共享的顶层项（tools/clonedir.py --link，同上：只在没有 clonefile 的路径上生效）
+_ROOT_LINK=(--link romfs.std --link aoc)
+root_share() {
+  [ "$(uname -s)" != Darwin ] && ln "$2" "$3" 2> /dev/null && return 0
+  root_copy "$@"
+}
 _root_dir() { echo "$S2A_ROOTS/$1@$2"; }
 _ROOT_STORE=.romfs_store
 # _root_romfs_link <版本目录>：romfs 是合规的存储软链 → 打印链接原文（../.romfs_store/<本款>/<身份>）；是真目录 / 没有 → 不打印、返回 0；
@@ -292,7 +300,7 @@ root_begin() {
     # RomFS 是存储软链：克隆跳过它、照抄软链（ROOT_OWN_ROMFS=1 的阶段要改 RomFS：clonedir 跟随软链克隆出一份真目录，提交时收成新身份）
     rl=$(_root_romfs_link "$cur") || return 1
     [ -n "$rl" ] && [ -z "${ROOT_OWN_ROMFS:-}" ] && sk=romfs
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$cur" "$w.tmp" $sk || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "${_ROOT_LINK[@]}" "$cur" "$w.tmp" $sk || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
     [ -z "$sk" ] || ln -s "$rl" "$w.tmp/romfs" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 建 RomFS 存储软链失败" >&2; return 1; }
     _root_romfs_seal "$w.tmp" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 的 RomFS 设只读失败" >&2; return 1; }
     _root_resource_clone "$cur" "$w.tmp"
@@ -326,7 +334,7 @@ _root_replay() {   # _root_replay <W.tmp> <新现行> <路径…>：新现行克
   # 顶层的字面声明路径（不带 / 与通配，如 pkg）：克隆新现行时直接跳过，后面从 W 整个挪过去（W 随后就删）——原先先克隆新现行的那份、
   #   再逐文件删掉、再从 W 逐文件拷一份（0400486024DEC000 pkg/pack 18.7 万文件，各走一遍）
   local mvp=; for p in "$@"; do case $p in '!'*|*/*|*'*'*|*'?'*|*'['*|romfs) ;; *) mvp="$mvp $p";; esac; done
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$now" "$r" $sk $mvp > /dev/null || { _root_rm "$r"; return 1; }
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "${_ROOT_LINK[@]}" "$now" "$r" $sk $mvp > /dev/null || { _root_rm "$r"; return 1; }
   [ -z "$sk" ] || ln -s "$rl" "$r/romfs" || { _root_rm "$r"; return 1; }
   [ -n "$own" ] || _root_romfs_seal "$r" || { _root_rm "$r"; return 1; }
   _root_resource_clone "$now" "$r"   # 资源键交接要求此刻还没有 .root_pid（inherit_cache 的 before_owner 检查）

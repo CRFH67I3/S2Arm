@@ -139,6 +139,20 @@ with tempfile.TemporaryDirectory(prefix='romfs tail ') as t:
     ck(not (w / 'romfs.std').exists() and read(other) == read(I / 'romfs.std') and read(q / 'game.img') == read(cd / 'game.img'),
        '⑤ 镜像另有硬链接 → 那份完好（不截短）、这个名字删掉，game.img 不变')
 
+    # ⑦ 没有块克隆的盘（手机 ext4 / f2fs）：产物根、工作目录里的解包目录（seed.txt src）、资源包三处是同一份数据的硬链接（播种 / make_pack 链进来的）。
+    #   期望手写：边写边腾后这三处的 romfs.std、exefs/main.npdm、ctl/control.nacp 名字一个不剩（块真释放），game.img 与目录形态逐字节相同
+    work = T / 'consume_hardlinks'; w = work / 'roots' / 'v1'; shutil.copytree(I, w); x = work / 'extract'
+    q = T / 'pkg_img_hl'; shutil.copytree(pi / 'pack', q)
+    linked = ('romfs.std', 'exefs/main.npdm', 'ctl/control.nacp')
+    for rel in linked:
+        (x / rel).parent.mkdir(parents=True, exist_ok=True); os.link(w / rel, x / rel)
+        (q / rel).parent.mkdir(parents=True, exist_ok=True); (q / rel).unlink(missing_ok=True); os.link(w / rel, q / rel)
+    (w / 'seed.txt').write_text(f'src={x}\n')
+    img.convert(str(w), str(q), romfs_index=cmd, gid='0100000000ABC000', consume=True, work=str(work))
+    left = [str(b / rel) for rel in linked for b in (w, x, q) if os.path.lexists(b / rel)]
+    ck(not left and read(q / 'game.img') == read(cd / 'game.img'),
+       f'⑦ 三处硬链接 → 边写边腾后各名字都删掉（残留 {left}），game.img 与目录形态逐字节相同')
+
     # ⑥ 就地改的界面覆盖 + 只有镜像 → 红
     w = T / 'inplace'; shutil.copytree(I, w); shutil.rmtree(w / 'ui_overlay'); (w / 'seed.txt').write_text(f'src={D}\n')
     try:
