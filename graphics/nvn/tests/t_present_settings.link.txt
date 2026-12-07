@@ -113,6 +113,7 @@ hdr ios/pad_order_file.h
 hdr ios/s2a_l10n.h
 hdr macos/cheat_panel.h
 hdr macos/controller_view.h
+hdr macos/dock_icon.h
 hdr macos/hid_generic.h
 hdr macos/hid_pad.h
 hdr macos/hid_pro_parse.h
