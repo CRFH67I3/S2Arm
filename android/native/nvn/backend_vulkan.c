@@ -2566,7 +2566,9 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
             nanosleep(&ts, NULL);
         }
         VkResult r = VK_TIMEOUT;
-        while (!vk->stop && !vk->device_lost) {
+        // 只认驱动对这把栅栏的结论：主机侧 device_lost 标志（另一路观察到的丢失、或测试钩子）不能当「栅栏已完成」——
+        // 提前退出后下面会销毁仍在途的 fence（VUID-vkDestroyFence-fence-01120）。设备真丢了，vkWaitForFences 自己会回 DEVICE_LOST。
+        while (!vk->stop) {
             r = vkWaitForFences(vk->d, 1, &s->fence, VK_TRUE, 50ull * 1000ull * 1000ull);
             if (r != VK_TIMEOUT) break;
         }
