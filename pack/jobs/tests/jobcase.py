@@ -141,7 +141,7 @@ def fake_context(root, **override):
         begin=lambda stage, number=1, count=1, key=None, keychain=False: c.stages.append(stage),
         progress=lambda done, total: None, stage_progress=lambda path, pos, final=False: pos, redact=lambda value, **k: value,
         diagnostic=diagnostic, describe_failure=lambda error, *a, **k: dict(message=str(error)), report_failure=lambda error: None,
-        fonts_dir=lambda: None, env=lambda: dict(os.environ),
+        fonts_dir=lambda: None, env=lambda: dict(os.environ), tool_root=lambda gid=None: Path(c.work_root),   # 替身只有一个工具缓存根（真上下文按这款所在库取，#2660）
         run=loud("run"), catalog=loud("catalog"), game=loud("game"), finish=loud("finish"), stop=loud("stop"),
     )
     c.__dict__.update(override)

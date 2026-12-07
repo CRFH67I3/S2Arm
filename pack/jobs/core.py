@@ -1215,9 +1215,13 @@ class Context:
 
     @property
     def work_root(self):
-        """跨游戏的工具缓存（cache/、run/）：默认位置的 tool-cache/（游戏库结构 P3；原来库在私有目录里时 = 私有目录、否则 = 库/.s2arm-work，
-        layout._upgrade_4 搬过来）。库还没建好（setup 之前的环境检查等）退回 <私有目录>/tool-cache"""
-        return default_home(self.private, self.library) / "tool-cache"
+        """本作业的工具缓存根（cache/、run/）：请求针对某款时 = 这款所在存放位置的 tool-cache/，否则 = 默认位置的（layout.tool_root，#2660）"""
+        return self.tool_root(self.r.get("gameId"))
+
+    def tool_root(self, gid=None):
+        """这款所在存放位置的工具缓存根；gid 为空 = 默认位置的（layout.tool_root，#2660）"""
+        import layout
+        return layout.tool_root(self, gid)
 
     def env(self):
         env = dict(os.environ)
@@ -1239,6 +1243,7 @@ class Context:
         gid = self.r.get("gameId")
         if gid and self.operation in ("build", "ipa"):   # 直连缓存跟着游戏的存放位置走（外接盘时落外接盘，library.direct_cache_dir）
             import library
+            library.adopt_legacy_caches(self, gid)   # #2660 前放在这款文件夹 / 默认位置的直连、追加内容缓存挪到这款所在库的工具缓存下（同盘改名）
             env["S2A_DIRECT_CACHE"] = str(library.direct_cache_dir(self, gid))
             env["S2A_AOC_CACHE"] = str(library.aoc_cache_dir(self, gid))   # 追加内容缓存同样跟着游戏走（#1725）
         developer = self.r.get("developerDir") or self.default_developer   # 启动器传的 > 装着的最新 Xcode；都没有就不设

@@ -14,6 +14,7 @@ SDK = "A226048605D3597F90CB1067D141CD36647B90CD"
 class Ctx:
     def __init__(self, root):   # 游戏库：玩家导入的 mod 在 <库>/<款>/mods（fetch 带上 mod 代码补丁）
         self.private = root / "priv"; self.library = root / "lib"; self.work_root = root / "work"
+        self.tool_root = lambda gid=None: self.work_root   # 这款所在库的工具缓存（core.Context.tool_root）
         self.library.mkdir(parents=True, exist_ok=True)   # 库根要在（core.make_dirs 不替作业把不在的库根建出来）
 
 
