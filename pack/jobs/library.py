@@ -2653,7 +2653,7 @@ def save_container_kit(c, gid, root, dest=None):
     if not dest:
         progs.save_recipe(c, gid)   # 常驻配方（原始程序在常驻里的模块，改写产物不存、现建）
         for legacy, root in ((layout.image_ios(c, gid, create=False) / CONTAINER_KIT, layout.root_of(c, gid)),
-                             (layout.program_store(c, gid) / CONTAINER_KIT, c.library)):
+                             (layout.program_store(c, gid) / CONTAINER_KIT, layout.program_root(c, gid))):
             if legacy.is_dir():   # 旧位置的那份已被这次新存的取代
                 _rm(c, root, legacy)
     return kit
@@ -2879,6 +2879,7 @@ def delete(c):
         gdir = layout.find_game(c, gid) or layout.indexed_dir(c, gid)
         tool = c.tool_root(gid)   # 挪走游戏文件夹之前取：之后认不出这款，会退回默认位置（#2660 工具缓存跟着游戏所在库走）
         caches = game_caches(c, gid)   # 同上，删前列
+        prog_root = layout.program_root(c, gid)   # 程序常驻所在的根（#2660 跟这款的存放位置走），同上删前取
         # 先整块挪进存放位置的 .s2a-trash/（同盘改名，原子；有程序正开着里面的文件也挪得动），清单立刻去掉这款，再删挪走的那堆：
         #   原先边删边可能撞上删不掉的文件（被占用 / 有程序在写），抛出去时清单里还留着这款、目录删了一半，界面成了「找不到游戏文件」，
         #   下次再删又卡在同一个文件上（11-11 玩家反馈「删除有时生效有时不生效」，真 App 复现）。挪走的删不干净只记黄字，空闲时 sweep_trash 接着删
@@ -2902,7 +2903,8 @@ def delete(c):
                 trashed.append((tool, moved))
         drop_from_container(c, gid)
         import programs as progs   # 删除游戏 = 从库里删掉、也从各台手机记录摘掉：这款的程序常驻与缓存一并删
-        for root, d in ((c.library, layout.program_store(c, gid)), (tool, tool / "cache" / "programs" / gid.upper())):   # = progs.cache(c, gid)，删前的根
+        legacy = [(c.library, c.library / layout.PROGRAMS / gid.upper())] if Path(prog_root) != Path(c.library) else []   # 还没搬过来的旧常驻（#2660 之前在默认位置）
+        for root, d in [(prog_root, prog_root / layout.PROGRAMS / gid.upper())] + legacy + [(tool, tool / "cache" / "programs" / gid.upper())]:   # = progs.cache(c, gid)，删前的根
             if d.exists():
                 moved = _to_trash(c, root, d, gid)
                 if moved:

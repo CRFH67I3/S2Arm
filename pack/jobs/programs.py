@@ -2,7 +2,7 @@
 # Copyright 2026 S2Arm contributors
 """游戏程序常驻与现建（11-16 维护者「程序部分极致压缩」）。
 
-常驻（layout.program_store：默认位置根 .programs/<程序号>/，删游戏文件夹 / 释放空间都不碰，只有「删除游戏」才删）：
+常驻（layout.program_store：这款所在存放位置根 .programs/<程序号>/，删游戏文件夹 / 释放空间都不碰，只有「删除游戏」才删）：
   exefs.tar.zst   原始程序（exefs 里的模块与 main.npdm，sgrade.save_program 存的那份）
   recipe.tar.zst  配方：iPhone 程序件（kit）里除「原始程序各模块的改写产物」以外的全部——main.npdm、ctl/control.nacp、icon、随包表
                   （fps / widen / cpatch / cpatch_rows / cheat-src / …）、多程序合集 programs/<n>/、运行时收回的 NRO 模块等推不出来的小件。
@@ -289,6 +289,7 @@ MIGRATE_LOCK_WAIT_S = 600   # 迁移一款：压原始程序 + 按配方现建�
 
 
 def _adopt(c, gid):
+    layout.carry_programs(c, gid, c.library, layout.program_root(c, gid))   # #2660 之前常驻一律在默认位置根：搬到这款所在的存放位置
     store = layout.program_store(c, gid)
     old_exefs = [d for d in (store / layout.PROGRAM_EXEFS, layout.path(c, gid, layout.PROGRAM_EXEFS, create=False)) if (d / "main").is_file()]
     old_kits = [d for d in (store / layout.IOS_KIT, layout.image_ios(c, gid, create=False) / layout.IOS_KIT) if (d / "main.npdm").is_file()]

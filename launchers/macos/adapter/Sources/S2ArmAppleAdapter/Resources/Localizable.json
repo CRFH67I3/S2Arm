@@ -11374,5 +11374,9 @@
  {
   "source": "{0} 下了 {1} 次都没下全（每次最多 {2} 秒没有数据就放弃）：{3}: {4}",
   "en": "Couldn't fully download {0} after {1} tries (each try gives up after {2} seconds without data): {3}: {4}"
+ },
+ {
+  "source": "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。",
+  "en": "Moving this game’s program backup to {0} failed the check ({0}), so it wasn’t moved (the copy in the original location is still there)."
  }
 ]
