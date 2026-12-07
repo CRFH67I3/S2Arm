@@ -407,19 +407,65 @@ class TwoPieceTests(unittest.TestCase):
         self.assertEqual(len(c.runs), 1)
         self.assertNotIn("DOTNET", c.runs[0]["env"])
         self.assertNotIn("DOTNET_ROOT", c.runs[0]["env"])
-        if os.name != "nt":   # 自带读取器交给 oneclick.sh（同 iPhone 出包）：它见到 S2A_PREBUILT_TOOLS + S2A_NX_UNPACK 就不找 .NET SDK
+        if sys.platform == "darwin":   # Mac 自带读取器交给 oneclick.sh（同 iPhone 出包）：它见到 S2A_PREBUILT_TOOLS + S2A_NX_UNPACK 就不找 .NET SDK
             self.assertEqual(c.runs[0]["env"].get("S2A_NX_UNPACK"), "/App/Binaries/Reader/nx_unpack")
         self.assertEqual(attempt(self.adapter, self.context()), "dotnet_sdk_missing" if os.name != "nt" else "ok")   # 源码树开发构建照旧要 SDK
         # 负对照：判法恢复成旧的（不看 engineBundle，只要 SDK）→ 随包模式也报 dotnet_sdk_missing
         print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         self.addCleanup(print, '【负对照结束】', flush=True)
         src = Path(self.adapter.__file__).read_text(encoding="utf-8")
-        new = "packaged = os.name == 'nt' or bool(c.r.get('engineBundle'))"
+        new = "packaged = os.name == 'nt' or bool(c.r.get('engineBundle')) or bool(env.get('S2A_PREBUILT_TOOLS'))"
         self.assertEqual(src.count(new), 1)
         old = types.ModuleType("adapter_old_dotnet_rule")
         old.__file__ = self.adapter.__file__
         exec(compile(src.replace(new, "packaged = os.name == 'nt'"), self.adapter.__file__, "exec"), old.__dict__)
         self.assertEqual(attempt(old, self.context(engineBundle=True)), "dotnet_sdk_missing" if os.name != "nt" else "ok")
+
+
+    def test_linux_bundle_runs_python_orchestration(self):
+        """Linux 随包运行时（作业环境里有 S2A_PREBUILT_TOOLS，core.Context.env 的 Linux 分支给）：同 Windows 走 pack/orch/oneclick_win.py 的 Python 编排，
+        不落到 Mac 的 oneclick.sh、不要 .NET SDK、不塞 Mac 自带读取器；字体 / 密钥经 S2A_FONTS / S2A_KEYS 交下去。期望手写"""
+        class LinuxSys:
+            platform = "linux"
+            def __getattr__(self, key): return getattr(sys, key)
+        def attempt(module, c, sdk=(None, None)):
+            import library
+            with mock.patch.object(library, "require_game"), mock.patch.object(library, "selected_packages", return_value=[]), \
+                    self.shared_extract(), mock.patch("ipa.dotnet_sdk", return_value=sdk), \
+                    mock.patch("toolchain.reader", side_effect=AssertionError("Linux 不取 Mac 自带读取器")), \
+                    mock.patch.object(module, "sys", LinuxSys()), \
+                    mock.patch.object(module, "deliver", return_value=(Path(os.devnull), Path(os.devnull))):
+                try:
+                    module.build(c)
+                except android_export.Failure as e:
+                    return e.code
+            return "ok"
+        def context():
+            c = self.context()
+            c.env = lambda: {"PATH": os.defpath, "S2A_PREBUILT_TOOLS": "/opt/S2Arm/Engine/Binaries/Prepare"}
+            return c
+        c = context()
+        self.assertEqual(attempt(self.adapter, c), "ok")
+        cmd, env = c.runs[0]["cmd"], c.runs[0]["env"]
+        self.assertEqual(cmd[3:5], ["-m", "pack.orch.oneclick_win"])
+        self.assertFalse([x for x in cmd if x.endswith("oneclick.sh")])
+        self.assertEqual((env.get("S2A_FONTS"), env.get("S2A_KEYS")), (str(self.base), str(self.base / "keys")))
+        self.assertNotIn("DOTNET", env); self.assertNotIn("S2A_NX_UNPACK", env)
+        # 负对照：改前的分支（只有 Windows 走 Python 编排、Linux 不算随包）→ Linux 上要 .NET SDK；给了 SDK 也落到 oneclick.sh
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = Path(self.adapter.__file__).read_text(encoding="utf-8")
+        rule = " or bool(env.get('S2A_PREBUILT_TOOLS'))"
+        branch = "if os.name == 'nt' or sys.platform.startswith('linux'):"
+        self.assertEqual((src.count(rule), src.count(branch)), (1, 1))
+        old = types.ModuleType("adapter_before_linux")
+        old.__file__ = self.adapter.__file__
+        exec(compile(src.replace(rule, "").replace(branch, "if os.name == 'nt':"), self.adapter.__file__, "exec"), old.__dict__)
+        self.assertEqual(attempt(old, context()), "dotnet_sdk_missing")
+        __import__("shutil").rmtree(self.library / "Android")   # 替身一键出包每次新建交付目录：清掉上一回的
+        c2 = context()
+        self.assertEqual(attempt(old, c2, sdk=(self.base, self.base / "dotnet")), "ok")
+        self.assertTrue(c2.runs[0]["cmd"][1].endswith("oneclick.sh"))
 
 
 REASON_CASES = [   # (adb 原文, pm path 查到通用 App 没有, 期望原因)：按接口约定手写

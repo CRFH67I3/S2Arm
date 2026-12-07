@@ -1298,6 +1298,9 @@ class Context:
             env.update(win_runtime_env(runtime, self.engine, env.get("SystemRoot") or r"C:\Windows"))
             env["S2A_METAL_BIN"] = win_metal_dir(os.environ)
             return env
+        if sys.platform.startswith("linux") and (runtime / "s2arm_env.sh").is_file():   # Linux 随包运行时（launchers/linux/bundle_runtime_linux.py）
+            env.update(linux_runtime_env(runtime, self.engine))
+            return env
         # 3、4、5 都是「作业 PATH 只有 Runtime + 系统目录」的便携运行环境。4 起不再带 oead / GNU timeout；5 起不再带 .NET 运行时；
         # 旧 schema 3 仍走这条 PATH（构建侧 build_app 会因 schema / runtimeDeps 不符而重打，不在这里改 PATH）。
         schema = read(runtime / "versions.json", {}).get("runtimeSchema")
@@ -1664,6 +1667,16 @@ def win_runtime_env(runtime, engine, system_root):
                 LC_ALL="C.UTF-8",   # 机器上设了 LANG=C / en_US 时 cygpath -m 在第一个中文字符处截断路径（#85：D:/浏览器下载/… → D:/）；与 MSYS 无语言变量时的缺省相同
                 S2A_PREBUILT_TOOLS=ntpath.join(str(engine), r"Binaries\Prepare"),
                 PYTHONPATH=ntpath.join(str(engine), r"pack\orch\site"))   # 子 Python 进程的长路径处理（pack/orch/winlong.py）
+
+
+LINUX_RUNTIME_PATH = ["python/bin", "zstd"]   # 同随包 launchers/linux/s2arm_env.sh 的 PATH（tests 核两处一致）
+
+
+def linux_runtime_env(runtime, engine):
+    """Linux 出包作业的环境（同随包 s2arm_env.sh）：随包 Python / zstd + 系统目录（bash 用系统 /bin/bash；不带 .NET：C# 件是 NativeAOT 单文件），预编件在引擎 Binaries/Prepare"""
+    paths = [str(Path(runtime) / d) for d in LINUX_RUNTIME_PATH] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    return dict(PATH=os.pathsep.join(paths), S2A_BASH="/bin/bash", PYTHONUTF8="1", LC_ALL="C.UTF-8",
+                S2A_PREBUILT_TOOLS=str(Path(engine) / "Binaries/Prepare"))
 
 
 def pid_alive(pid):

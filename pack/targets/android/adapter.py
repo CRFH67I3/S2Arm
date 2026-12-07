@@ -79,9 +79,10 @@ def build(c, extra_env=None, on_line=None):
         if not game:
             raise Failure('游戏库里没有这款游戏。')
         require_game(c, game)
-        # 发版应用（请求带 engineBundle）与 Windows：C# 件随发版预编（S2A_PREBUILT_TOOLS，core.Context.env），运行不要任何 .NET SDK；
+        # 发版应用（请求带 engineBundle）、Windows 与 Linux 随包运行时：C# 件随发版预编（S2A_PREBUILT_TOOLS，core.Context.env），运行不要任何 .NET SDK；
         #   只有源码树开发构建才要外部 SDK（同 iPhone 出包 pack/jobs/ipa.py 的判法）
-        packaged = os.name == 'nt' or bool(c.r.get('engineBundle'))
+        env = c.env()
+        packaged = os.name == 'nt' or bool(c.r.get('engineBundle')) or bool(env.get('S2A_PREBUILT_TOOLS'))
         home, exe = (None, None) if packaged else dotnet_sdk()
         if not exe and not packaged:
             raise Failure('安卓出包需要 .NET 10 SDK，请先在设置中准备环境。', code='dotnet_sdk_missing')
@@ -94,7 +95,6 @@ def build(c, extra_env=None, on_line=None):
         events.parent.mkdir(parents=True, exist_ok=True)
         events.write_text('')
         try:
-            env = c.env()
             # 同 iPhone 出包（pack/jobs/ipa.py）：各平台共用解包（游戏库/cache/<程序号>/extract，校验快照对得上就复用），一键出包从这里往下（--from-extract）；
             #   解包后按真构建号查社区补丁 / 金手指（patches.prepare，按出包页「S 级优化」勾选；手机包过滤口径同 iOS），结果经环境交改写阶段（android/tools/make_pack.py）
             from build import ensure_extract
@@ -110,12 +110,12 @@ def build(c, extra_env=None, on_line=None):
                         env.pop(name)
                 env.update(DOTNET=str(exe), DOTNET_ROOT=str(home), DOTNET_MULTILEVEL_LOOKUP='0',
                            PATH=os.pathsep.join(dict.fromkeys([str(exe.parent), str(home), env['PATH']])))
-            if packaged and os.name != 'nt':   # Mac 发版应用：自带读取器（NativeAOT 单文件，同 ipa.py），oneclick.sh 见它与 S2A_PREBUILT_TOOLS 就不找 .NET SDK
+            if packaged and sys.platform == 'darwin':   # Mac 发版应用：自带读取器（NativeAOT 单文件，同 ipa.py），oneclick.sh 见它与 S2A_PREBUILT_TOOLS 就不找 .NET SDK
                 from toolchain import reader
                 env['S2A_NX_UNPACK'] = str(reader(c))
             env.update({k: v for k, v in (extra_env or {}).items() if k in ('S2A_ANDROID_ENGINE', 'S2A_ANDROID_BANNER')})
             log = c.private / 'logs' / (c.task + '-android.log')
-            if os.name == 'nt':   # Windows：同 iPhone 的 win_oneclick，原生 Python 编排（pack/orch/oneclick_win.py --target android），从引擎根按包起
+            if os.name == 'nt' or sys.platform.startswith('linux'):   # Windows / Linux：原生 Python 编排（pack/orch/oneclick_win.py --target android，同 iPhone 的 win_oneclick），从引擎根按包起
                 env.update(S2A_FONTS=str(fonts), S2A_KEYS=str(c.keys))
                 c.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--from-extract', extraction, '--target', 'android', '--out', out,
                        '--events', events], log, env=env, cwd=c.engine, on_line=on_line)

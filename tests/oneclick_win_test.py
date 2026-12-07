@@ -1029,5 +1029,71 @@ class AndroidDirect(unittest.TestCase):
         self.assertTrue(pkg.direct_enabled(self.t / 'missing.json'))   # 读不出：缺省开
         self.assertTrue(pkg.direct_enabled())   # 仓库现行声明是开的
 
+
+class LinuxAndroid(unittest.TestCase):
+    """⑫ Linux 出包机（只出安卓）走本文件的 Python 编排：解包后同 Windows 判游戏解码器 / GLSLC（没有 Mac 宿主工具模式）；直连翻译库取预编 dsx/libdsx.so、
+    没有就按 graphics/dsx/Makefile 现编 linux/libdsx.so；环境自检不核 Metal / glslang / spirv-cross（苹果离线库才用），C# 件核 dsh_vklib 不核 dsh_batch。期望手写"""
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp()); self.addCleanup(lambda: __import__('shutil').rmtree(self.t, ignore_errors=True))
+        self.saved = {n: getattr(oneclick_win, n) for n in ('WIN', 'LINUX')}
+        self.addCleanup(lambda: [setattr(oneclick_win, n, v) for n, v in self.saved.items()])
+
+    def test_decoder_gates_run_on_linux(self):
+        x = self.t / 'ex'; (x / 'exefs').mkdir(parents=True); (x / 'exefs/main').write_bytes(b'm'); (x / 'unpack.tsv').write_text('title_id\t0100abcd00000000\n')
+        def run_main(win, linux):
+            calls = []
+            stubs = dict(WIN=win, LINUX=linux, env_items=lambda target, shell: [('python', True, '')],
+                         host_decoder_gate=lambda run, x: calls.append('decoder'), glslc_gate=lambda run, x: calls.append('glslc'),
+                         stages=lambda run, game, x, src, own=False: self.t, android_chain=lambda run, game, cur, jobs, tid: (cur, None),
+                         product=lambda run, cur, dlib, w=None: self.t, android=lambda run, root: (self.t / 'program', self.t / 'pack'))
+            with contextlib.ExitStack() as st, contextlib.redirect_stdout(io.StringIO()):
+                for k, v in stubs.items(): st.enter_context(patch.object(oneclick_win, k, v))
+                rc = oneclick_win.main(['--from-extract', str(x), '--out', str(self.t / f'out{win}{linux}'), '--target', 'android'])
+            return rc, calls
+        self.assertEqual(run_main(False, True), (0, ['decoder', 'glslc']))
+        print('【负对照开始】', flush=True); self.addCleanup(print, '【负对照结束】', flush=True)
+        self.assertEqual(run_main(False, False), (0, []))   # 负对照：改前的判法（只认 WIN）= Mac 那支，Linux 上不判解码器
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX 子进程')
+    def test_direct_uses_libdsx_so(self):
+        repo = self.t / 'repo'; script = repo / 'graphics/tools/direct/direct_lib.py'; script.parent.mkdir(parents=True)
+        script.write_text('import os, sys\nopen(os.path.join(os.path.dirname(sys.argv[2]), "dsx.txt"), "w").write(os.environ.get("DSX_LIB", "无"))\n', encoding='utf-8')
+        cur = self.t / 'cur'; cur.mkdir()
+        pre = self.t / 'Prepare/dsx/libdsx.so'
+        env = {k: v for k, v in os.environ.items() if k not in ('S2A_DIRECT_CACHE_ROOT', 'S2A_DIRECT_CACHE')}
+        def direct(name, linux, prebuilt):
+            made = []
+            real_sh = oneclick_win.Run.sh
+            def sh(run, args, log, **kw):
+                if args[0] == 'make': made.append([str(a) for a in args]); return 0
+                return real_sh(run, args, log, **kw)
+            with patch.dict(os.environ, env, clear=True), patch.object(oneclick_win, 'R', repo), patch.object(oneclick_win, 'WIN', False), \
+                 patch.object(oneclick_win, 'LINUX', linux), patch.object(oneclick_win, 'prebuilt', lambda rel, ident=None: prebuilt.get(rel)), \
+                 patch.object(oneclick_win.Run, 'sh', sh), contextlib.redirect_stdout(io.StringIO()):
+                run = oneclick_win.Run(self.t / name)
+                try: oneclick_win.direct(run, cur, 'android', 1)
+                finally: run.timing.close()
+            return (run.out / 'dsx.txt').read_text(), made
+        self.assertEqual(direct('pre', True, {'dsx/libdsx.so': pre}), (str(pre), []))
+        self.assertEqual(direct('src', True, {}), (str(repo / 'build/dsx/linux/libdsx.so'),
+                                                   [['make', '-s', '-C', str(repo / 'graphics/dsx'), f'ROOT={repo}', str(repo / 'build/dsx/linux/libdsx.so')]]))
+        print('【负对照开始】', flush=True); self.addCleanup(print, '【负对照结束】', flush=True)
+        self.assertEqual(direct('mac', False, {'dsx/libdsx.so': pre}), ('无', []))   # 负对照：改前 Linux 走 Mac 那支，不给 DSX_LIB（直连库按 build/dsx/libdsx.dylib 找）
+
+    def test_env_items_android_only(self):
+        pre = self.t / 'Prepare'
+        def names(win, linux):
+            with patch.object(oneclick_win, 'WIN', win), patch.object(oneclick_win, 'LINUX', linux), patch.dict(os.environ, {'S2A_PREBUILT_TOOLS': str(pre)}):
+                return {row[0]: row[2] for row in oneclick_win.env_items('android', None)}
+        got = names(False, True)
+        self.assertEqual(set(got) & {'metal', 'glslang', 'spirv-cross', 'clang++'}, set())
+        self.assertIn('dsh_vklib', got['prebuilt-dotnet']); self.assertNotIn('dsh_batch', got['prebuilt-dotnet'])
+        self.assertIn('dsx/libdsx.so', got['clang'])
+        self.assertIn('官方源码编', got['zstd-cli'])
+        print('【负对照开始】', flush=True); self.addCleanup(print, '【负对照结束】', flush=True)
+        old = names(True, False)   # 负对照：Windows 判法（改前 Linux 只能走它或 Mac 那支）→ 苹果几项都在、核 dsh_batch 与 dsx.dll
+        self.assertTrue({'metal', 'glslang', 'spirv-cross'} <= set(old))
+        self.assertIn('dsh_batch', old['prebuilt-dotnet']); self.assertIn('dsx/dsx.dll', old['clang'])
+
 if __name__ == '__main__':
     unittest.main()
