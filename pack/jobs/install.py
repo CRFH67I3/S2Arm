@@ -3698,11 +3698,12 @@ def sources_present(c, gid):
     return False
 
 
-def refresh_local(c, gid, game_page=False):
+def refresh_local(c, gid, game_page=False, push=False):
     """把这款在电脑上的 iPhone 程序与着色器库补到本版（「更新这款」updateGame 与推到设备前共用，调用方拿着这款的程序锁）：
     着色器链变了只重编这款的着色器库（游戏库里的 game.img / 借 Mac 版），不重出整款；按本版改写器重核程序。
     做不齐照实给黄字 update_incomplete（11-21：原先静默跳过，「建议更新」点了还在）：没原料重编不了 / 宿主约定号变了要整款重出。
-    game_page = 从游戏页「更新这款」来（那里有「重新出包」「重新添加原件…」按钮）；导出 / 推送没有这两颗按钮，黄字改指去游戏页"""
+    game_page = 从游戏页「更新这款」来（那里有「重新出包」「重新添加原件…」按钮）；导出 / 推送没有这两颗按钮，黄字改指去游戏页。
+    push = 推到 iPhone（push_game）：包里的库照样能开局时不等重编，后台重编完再推（sgrade_bf.rechain_ios mode=push）"""
     import host_update, sgrade_bf
     from rewrite_refresh import refresh_ios
     repack_line, repack_no_source, shader_repack, shader_no_source = (
@@ -3716,7 +3717,7 @@ def refresh_local(c, gid, game_page=False):
         have = sources_present(c, gid)
         c.diagnostic(repack_line if have else repack_no_source, code="update_incomplete", severity="warning",
                      facts={"action": "repack" if have else "relinkSource", "why": "hostAbi"})
-    rechain = sgrade_bf.rechain_ios(c, gid)
+    rechain = sgrade_bf.rechain_ios(c, gid, mode="push" if push else "now")
     if rechain in ("no_source", "no_tools"):
         trace(c, f"{gid} 着色器链更新了，这次没重编着色器库（原因见上一行；「建议更新」照旧提示）")  # 非玩家句
         if rechain == "no_tools":
@@ -3777,7 +3778,7 @@ def push_game(c, gid, ph, steps=True):
     from rewrite_refresh import refresh_ios
     ph.pull_kept([gid])   # 机上留下的 NRO 先收回（#8be819），refresh_ios 补进程序件
     with packer.program_locks(c, [gid]):
-        refresh_local(c, gid)
+        refresh_local(c, gid, push=True)
         with tempfile.TemporaryDirectory(dir=c.private) as w:
             progs = push_programs(c, ph.client(w), [gid], rec, team, bid, signer)
     old = rec.get("games", {}).get(gid) or {}

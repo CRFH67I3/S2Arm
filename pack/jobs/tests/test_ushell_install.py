@@ -212,7 +212,7 @@ class PushGameTests(JobCase):
                 ("约定号变了·原件不在", "skip", False, host_update.HOST_ABI + 1, [install.UPDATE_NEEDS_REPACK_NO_SOURCE_ELSEWHERE], "relinkSource", "hostAbi"),
                 ("约定号变了·又没原料", "no_source", True, host_update.HOST_ABI + 1, [install.UPDATE_NEEDS_REPACK_ELSEWHERE], "repack", "hostAbi"),
                 ("都齐", "updated", True, host_update.HOST_ABI, [], None, None)):
-            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, r=rechain: r), \
+            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, mode="now", r=rechain: r), \
                     mock.patch.object(install, "sources_present", lambda c, g, h=have: h), \
                     mock.patch.object(layout, "program_info", lambda c, g, a=abi: dict(hostAbi=a)), \
                     mock.patch.object(install, "update_mac_lib", lambda c, g: False):
@@ -233,7 +233,7 @@ class PushGameTests(JobCase):
                 ("没原料·原件也不在", "no_source", False, host_update.HOST_ABI, install.UPDATE_NEEDS_SOURCE),
                 ("约定号变了", "skip", True, host_update.HOST_ABI + 1, install.UPDATE_NEEDS_REPACK),
                 ("约定号变了·原件不在", "skip", False, host_update.HOST_ABI + 1, install.UPDATE_NEEDS_REPACK_NO_SOURCE)):
-            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, r=rechain: r), \
+            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, mode="now", r=rechain: r), \
                     mock.patch.object(install, "sources_present", lambda c, g, h=have: h), \
                     mock.patch.object(layout, "program_info", lambda c, g, a=abi: dict(hostAbi=a)), \
                     mock.patch.object(install, "update_mac_lib", lambda c, g: False), \
@@ -252,7 +252,7 @@ class PushGameTests(JobCase):
                                           ("没原料·原件也不在", "no_source", False, host_update.HOST_ABI),
                                           ("约定号变了", "skip", True, host_update.HOST_ABI + 1),
                                           ("约定号变了·原件不在", "skip", False, host_update.HOST_ABI + 1)):
-            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, r=rechain: r), \
+            with self.subTest(label), mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, mode="now", r=rechain: r), \
                     mock.patch.object(install, "sources_present", lambda c, g, h=have: h), \
                     mock.patch.object(layout, "program_info", lambda c, g, a=abi: dict(hostAbi=a)), \
                     mock.patch.object(install, "update_mac_lib", lambda c, g: False):
@@ -302,7 +302,7 @@ class PushGameTests(JobCase):
         layout.save_device(self.c, self.ph.key, dict(shellId="S1", bundleId=self.ph.bid, games={}))
         for result in ("updated", "no_source"):
             order = []
-            with mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, r=result: order.append(("rechain", g)) or r), \
+            with mock.patch.object(sgrade_bf, "rechain_ios", lambda c, g, mode="now", r=result: order.append(("rechain", g)) or r), \
                     mock.patch("rewrite_refresh.refresh_ios", lambda c, gs: order.append(("refresh", list(gs)))), \
                     mock.patch.object(install, "push_programs", lambda *a, **k: order.append(("programs",)) or {GID: self.prog}):
                 r = install.push_game(self.c, GID, self.ph, steps=False)
