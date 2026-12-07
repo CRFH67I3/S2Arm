@@ -461,6 +461,8 @@ static size_t s2a_android_fatal_scene(char *out, size_t cap, const void *context
         for (int i = 0; i < 29; ++i) x[i] = u->uc_mcontext.regs[i];
         fp = u->uc_mcontext.regs[29]; lr = u->uc_mcontext.regs[30]; sp = u->uc_mcontext.sp;
         cpc = u->uc_mcontext.pc; pst = u->uc_mcontext.pstate;
+#elif defined(__linux__) && defined(__x86_64__)
+        cpc = (uint64_t)u->uc_mcontext.gregs[REG_RIP]; have = 0;   // 寄存器行只按 arm64 格式打；指令与段仍取现场 pc
 #else
         (void)u; have = 0;
 #endif
@@ -471,8 +473,8 @@ static size_t s2a_android_fatal_scene(char *out, size_t cap, const void *context
             const char *l[] = {" fp=", " lr=", " sp=", " pc=", " pst="};
             for (unsigned i = 0; i < 5; ++i) { s2a_w_raw(&w, l[i]); s2a_w_hex(&w, v[i]); }
             s2a_w_ch(&w, '\n');
-            if (cpc) pc = cpc;   // 指令与段以现场 pc 为准（调用方传的 pc 可能为 0）
         }
+        if (cpc) pc = cpc;   // 指令与段以现场 pc 为准（调用方传的 pc 可能为 0）
     }
     static const char h[] = "0123456789abcdef";
     uint64_t base = (pc >= 32 ? pc - 32 : 0) & ~3ull;

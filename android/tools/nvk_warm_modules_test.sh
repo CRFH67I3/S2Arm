@@ -73,6 +73,8 @@ prog, pipe = repo/'android/native/nvn/nvn_vk_prog_warm.c', repo/'android/native/
 OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
 cases = [
     ('no-reident', prog, [('        if (reident(dec, enc, blank, il, s.rec.stage_mask, pc_abi, closure, profile_sha, now_id)) { input_bad++; continue; }',
+                           # 只撤重算：解码与校验照留（后面还要读解码出的 dec），否则变体读未初始化的 dec，gcc -Werror 编不过
+                           '        if (s2a_input_identity_decode(blank, il, dec, NULL, 0) || !blank_check(&dec->id) || dec->id.stage_mask != s.rec.stage_mask) { input_bad++; continue; }\n'
                            '        memcpy(now_id, s.rec.identity, 32); (void)reident;')], '身份 = 本局直接编码的 SHA-256'),
     ('no-pipe-map', pipe, [('        if (nvk_prog_warm_remap && nvk_prog_warm_remap(e, ident) == 1) remapped++;\n        else memcpy(ident, e, 32);',
                             '        memcpy(ident, e, 32);')], '管线引用换成本局身份'),

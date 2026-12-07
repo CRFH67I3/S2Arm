@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
 
 
     // 数据与代码段末页共页（D-7WE4：小模块代码段只到 0x3000，数据从 0x3000 起）。改写器给 LOAD_BIAS 0x1000：映射从 base − 0x1000 起，
-    //   base + 0x3000 落在 16 KB 页边界，代码页只读可执行、数据页可写（起局重定位、游戏写全局都写这一页）
+    //   base + 0x3000 落在宿主页边界（16 KB 宿主即 16 KB 边界；4 KB 宿主 mmap 只保证 4 KB 对齐），代码页只读可执行、数据页可写（起局重定位、游戏写全局都写这一页）
     uint8_t *img = calloc(1, 0x10010);
     memset(img, 0xd5, 0x3000);
     memcpy(img + 0x3000, "shared-data", 11);
@@ -164,7 +164,7 @@ int main(int argc, char **argv) {
     write_file("shared.fixups.tsv", text, strlen(text));
     CHECK(s2a_module_map(dir, "shared", slots, &m, err, sizeof err) == 0);
     if (m.base) {
-        CHECK(m.l.load_bias == 0x1000 && m.map == m.base - 0x1000 && ((uintptr_t)(m.base + 0x3000) & 0x3fff) == 0);
+        CHECK(m.l.load_bias == 0x1000 && m.map == m.base - 0x1000 && ((uintptr_t)(m.base + 0x3000) & ((uintptr_t)sysconf(_SC_PAGESIZE) - 1)) == 0);
         CHECK(!memcmp(m.base, img, 0x3000) && !memcmp(m.base + 0x3000, "shared-data", 11) && !memcmp(m.base + 0xf000, img + 0xf000, 14));
         check_key_page(&m);
         perms(m.base, p); CHECK(!strcmp(p, "r-xp"));

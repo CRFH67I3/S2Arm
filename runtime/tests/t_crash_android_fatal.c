@@ -419,7 +419,12 @@ int main(void) {
         eq("㉓ 指令行：pc 在可读代码段，64 字节都读到（无 ??）", 0, unread);
     }
 #if defined(__linux__)
-    eq("㉓ pc 所在段是测试程序自身", 1, strstr(out, "[s2a] fatal seg pc: ") && strstr(strstr(out, "[s2a] fatal seg pc: "), "t_crash_android_fatal"));
+    {   // 按本进程可执行文件的路径认段（mk 编出 t_crash_android_fatal，CMake 编出 crash_android_fatal_test）
+        char exe[4096]; ssize_t en = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        const char *s = strstr(out, "[s2a] fatal seg pc: "), *se = s ? strchr(s, '\n') : NULL;
+        if (en > 0) exe[en] = 0;
+        eq("㉓ pc 所在段是测试程序自身", 1, en > 0 && se && (size_t)(se - s) >= (size_t)en && memmem(s, (size_t)(se - s), exe, (size_t)en) != NULL);
+    }
     eq("㉓ 故障地址 0 不在任何段", 1, strstr(out, "[s2a] fatal seg addr: 未映射\n") != NULL);
 #else
     eq("㉓ 没有 /proc/self/maps 的平台：段行如实写 maps 不可得", 1,
