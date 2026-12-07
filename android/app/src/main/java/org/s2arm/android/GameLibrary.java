@@ -111,6 +111,39 @@ final class GameLibrary {
         listener.onStatus(PlayerError.text(context, what, error));
     }
 
+    /** 删游戏的结论（在工作线程上回调）：error == null 是删掉了、bytes 是腾出的字节；GameStorage.Busy = 这款在玩 / 在导入，什么都没删。 */
+    interface Removal { void done(long bytes, IOException error); }
+
+    /** 两件套导入的 game.img 放在共享存储 getExternalMediaDirs()[0]/games/<程序号>/（TwoFileImport.install）；没有共享存储为 null */
+    private File mediaGames() {
+        File[] media = context.getExternalMediaDirs();
+        return media == null || media.length == 0 || media[0] == null ? null : new File(media[0], "games");
+    }
+
+    /** 这款的着色器 / 程序缓存（会话状态目录下 direct-cache，GameSession.statePath 只算路径）：删游戏时一并删，可重建 */
+    private File shaderCache(String titleId) {
+        return new File(GameSession.statePath(context.getFilesDir(), titleId), "direct-cache");
+    }
+
+    /** 删这款能腾出多少（确认框写）：只读，单独起一个线程算，不排在可能正忙着导入的 worker 后面。 */
+    void footprint(String titleId, java.util.function.LongConsumer out) {
+        new Thread(() -> out.accept(GameInstall.footprint(gamesDir, mediaGames(), shaderCache(titleId), titleId)), "S2Arm-footprint").start();
+    }
+
+    /** 删一款游戏（游戏库长按「删除游戏」）：排在 worker 上，和扫描 / 导入串行；存档不动（见 GameInstall.uninstall）。 */
+    void uninstall(String titleId, Removal out) {
+        worker.execute(() -> {
+            try {
+                long bytes = GameInstall.uninstall(gamesDir, mediaGames(), shaderCache(titleId), titleId);
+                tell("Uninstalled " + titleId + ": freed " + bytes + " bytes, saves kept");
+                out.done(bytes, null);
+            } catch (IOException error) {
+                tell("Uninstall " + titleId + " refused: " + error.getMessage());
+                out.done(0, error);
+            }
+        });
+    }
+
     /** Resume without an import target only reports the library. */
     void scanImports() { scanImports(null); }
 

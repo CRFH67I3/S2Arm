@@ -53,6 +53,8 @@ final class LibraryShelf extends FrameLayout {
         void importHelp();
         /** 空库卡片上的「在手机上出包（Beta）」。 */
         void packOnPhone();
+        /** 按住一张卡片不动（系统长按时长）：这一款的菜单（删除游戏，12-06 维护者；同 iOS 按住图标弹出的位置）。 */
+        void longPress(String titleId);
     }
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
@@ -84,8 +86,17 @@ final class LibraryShelf extends FrameLayout {
     private float cover = 1;       // 卡片宽（像素）
     private ValueAnimator settle;
     private VelocityTracker velocity;
-    private float downX, downOffset;
+    private float downX, downY, downOffset;
+    private boolean longPressed;   // 这次按下已经弹过长按菜单：抬起时不再当点按（不起局）
     private boolean dragging;
+    private final Runnable longPress = this::onLongPress;   // 方法引用：字段初始化时 listener 还没赋值，lambda 里直接用会编译不过
+    private void onLongPress() {
+        int hit = hit(downX, downY);
+        if (hit < 0 || dragging) return;
+        longPressed = true;
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        listener.longPress(games.get(hit).id);
+    }
     private int shown = -1;
 
     LibraryShelf(Context context, Listener listener) {
@@ -214,6 +225,17 @@ final class LibraryShelf extends FrameLayout {
         shown = -1; requestLayout();
     }
 
+    /** 删掉一款（游戏库长按「删除游戏」删完）：卡片拿掉，正中停在原位（删的是最后一张就往前一张），空了显示空库说明。 */
+    void removeGame(String titleId) {
+        for (int i = 0; i < games.size(); i++) if (games.get(i).id.equals(titleId)) {
+            if (settle != null) settle.cancel();
+            int centre = Math.round(offset);
+            deck.removeView(games.remove(i).card);
+            offset = Math.max(0, Math.min(games.size() - 1, i < centre ? centre - 1 : centre));   // 删的在正中左边：后面的左移一位，正中跟着减一，仍停在原来那款
+            shown = -1; place(); requestLayout(); return;
+        }
+    }
+
     String selectedId() { int i = selected(); return i < 0 ? null : games.get(i).id; }
 
     /** 转到这一款（刚导入的那款：导入成功直接定位过去）；不在库里不动。 */
@@ -320,8 +342,12 @@ final class LibraryShelf extends FrameLayout {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (settle != null) settle.cancel();
-                downX = e.getX(); downOffset = offset; dragging = false; return true;
+                downX = e.getX(); downY = e.getY(); downOffset = offset; dragging = false; longPressed = false;
+                removeCallbacks(longPress);
+                if (onDeck(e)) postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                return true;
             case MotionEvent.ACTION_MOVE:
+                if (Math.abs(e.getX() - downX) > touchSlop || Math.abs(e.getY() - downY) > touchSlop) removeCallbacks(longPress);   // 手指挪开了（横竖都算）就不是长按
                 if (!dragging && Math.abs(e.getX() - downX) > touchSlop) dragging = true;
                 if (dragging) {
                     float raw = downOffset - (e.getX() - downX) / (cover * 1.04f), lo = 0, hi = games.size() - 1;
@@ -330,6 +356,7 @@ final class LibraryShelf extends FrameLayout {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                removeCallbacks(longPress);
                 velocity.computeCurrentVelocity(1000);
                 float v = -velocity.getXVelocity() / (cover * 1.04f);
                 velocity.recycle(); velocity = null;
@@ -337,9 +364,10 @@ final class LibraryShelf extends FrameLayout {
                     int start = Math.round(downOffset), target = Math.round(offset + v * 0.12f);
                     target = Math.max(start - 1, Math.min(start + 1, target));   // 一次手势最多走一张（同 iOS）
                     animateTo(target);
-                } else tap(e.getX(), e.getY());
+                } else if (!longPressed) tap(e.getX(), e.getY());
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(longPress);
                 if (velocity != null) { velocity.recycle(); velocity = null; }
                 animateTo(Math.round(offset)); return true;
         }
@@ -350,6 +378,14 @@ final class LibraryShelf extends FrameLayout {
 
     // 点正中那张 = 开始玩；点旁边的 = 先把它挪到正中（同 iOS coverButton）
     private void tap(float x, float y) {
+        int hit = hit(x, y);
+        if (hit < 0) return;
+        if (hit == selected() && Math.abs(offset - hit) < 0.01f) listener.play(games.get(hit).id);
+        else animateTo(hit);
+    }
+
+    /** 这一点落在哪张卡片上（叠着的取离正中最近的那张）；-1 = 没落在卡片上 */
+    private int hit(float x, float y) {
         int hit = -1; float best = Float.MAX_VALUE;
         for (int i = 0; i < games.size(); i++) {
             View c = games.get(i).card;
@@ -358,9 +394,7 @@ final class LibraryShelf extends FrameLayout {
             float d = Math.abs(x - cx);
             if (d <= half && y >= top && y <= bottom && Math.abs(i - offset) < best) { best = Math.abs(i - offset); hit = i; }
         }
-        if (hit < 0) return;
-        if (hit == selected() && Math.abs(offset - hit) < 0.01f) listener.play(games.get(hit).id);
-        else animateTo(hit);
+        return hit;
     }
 
     private void animateTo(int index) {
