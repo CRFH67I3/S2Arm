@@ -58,7 +58,7 @@ static class Fn
                     "roll_vb_copy" => DshCompiler.RollVbCopy(S(0)),
                     "geo_tf" => DshCompiler.GeoTf("k", a[0].AsArray(), a[1].AsObject()),
                     "vin_variant" => DshVin.Variant(S(0)) is var (vb, vm2) ? new List<object> { vb, vm2 } : null,
-                    "vs_pull" => DshPull.Variant(S(0)) is var (pb, pm) ? new List<object> { pb, pm } : null,   // 拉取式顶点输入变体 _bp → [MSL 或 null, {entry, entry_z, slot, inputs} 或原因串]（t_vs_pull.py）
+                    "vs_pull" => DshPull.Variant(S(0)) is var (pb, pm) ? new List<object> { pb, pm } : null,   // 拉取式顶点输入变体 _bp → [MSL 或 null, {entry main0_d, depth runtime, slot, inputs} 或原因串]（t_vs_pull.py）
                     "tex_color_only" => DshTaint.ColorOnlyTex(S(0), a[1].AsArray()).Cast<object>().ToList(),   // 采样结果只进颜色 RGB 的贴图槽（Taint.cs）
                     "fetch_variant" => DshFetch.Variant(S(0), a[1].AsArray(), (bool)a[2]) is var (fb, fm) ? new List<object> { fb, fm } : null,
                     "ft_masks" => DshFt.Masks((PyDict)Py.FromJson(a[0]), Pairs(a[1])).Select(m => (object)new List<object> { m.U, m.S }).ToList(),

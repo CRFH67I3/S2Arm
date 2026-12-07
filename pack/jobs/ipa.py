@@ -490,12 +490,17 @@ def deliver(c, gid, root, pack_dir, ipa):
 
 
 def adopt_identity(root, want, shell_id):
-    """收产物的身份：资源包号 + 产物根各文件（路径与内容）+ 本引擎壳号。同一身份再收一次 = 什么都不会变"""
+    """收产物的身份：资源包号 + 本引擎壳号 + 收程序件要读的产物根文件（library.kit_files，同 save_container_kit 存的那份；路径、长度、内容）。
+    同一身份再收一次 = 什么都不会变。按块读、边读边算：12-06 原先对产物根 rglob 全部文件、每个整读进内存再拼成一串，
+    产物根里带 16 GB 的 romfs.std（收程序件根本不读它）时进程峰值 28 GB、卡在拼接里 20 分钟以上，心跳线程拿不到 GIL、作业事件停写"""
     import hashlib
+    from library import kit_files
     h = hashlib.sha256(f"{want}\0{shell_id}\0".encode())
-    for p in sorted(Path(root).rglob("*")):
-        if p.is_file():
-            h.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    for rel, p in kit_files(root):
+        h.update(f"{rel}\0{p.stat().st_size}\0".encode())
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
     return h.hexdigest()[:24]
 
 

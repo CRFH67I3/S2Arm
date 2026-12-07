@@ -2617,6 +2617,27 @@ def loud_if_kit_oversized(c, gid, kit):
     return True
 
 
+def kit_files(root):
+    """组装容器要读的产物根文件 → [(相对路径, 文件)]：顶层普通文件（不含点文件、.log 与资源镜像）、ctl/control.nacp、programs/<n>/ 的顶层普通文件（同样过滤）。
+    save_container_kit 按它存程序件副本，adoptProduct 的产物身份（ipa.adopt_identity）也按它算——两边同一份清单，身份覆盖的正好是收进来的东西"""
+    root, out = Path(root), []
+    def top(d, rel):
+        for p in sorted(d.iterdir()):
+            # 产物根顶层的资源镜像（RESOURCE_IMAGES：RomFS 直出的 romfs.std、资源包、原件）是游戏资源，不是程序件：不跳过就整份进程序缓存和常驻配方
+            #   （11-16 Windows 端到端实测：romfs.std 让小款配方 315 MB，组装容器本来也不读它）。不用白名单：程序件有约 30 种、读写方各不相同，漏一项升级就坏
+            if p.is_file() and not p.name.startswith(".") and p.suffix != ".log" and not is_resource_image(p.name):
+                out.append((rel + p.name, p))
+    top(root, "")
+    if (root / "ctl/control.nacp").is_file():
+        out.append(("ctl/control.nacp", root / "ctl/control.nacp"))
+    programs = root / "programs"
+    if programs.is_dir():
+        for p in sorted(programs.iterdir()):
+            if p.is_dir() and (p / "main.npdm").is_file():
+                top(p, f"programs/{p.name}/")
+    return out
+
+
 def save_container_kit(c, gid, root, dest=None):
     """把组装容器要读的文件（ship_ext.place_game / display_name / 随包表：顶层普通文件、ctl/control.nacp、programs/<n>/）存成不依赖产物根的副本。
     root 里的链接按内容拷，之后删产物根、RomFS 存储、Windows 的 work/ 都不影响装机、续签和单壳追加。没有 main.npdm 返回 None，不动旧的。
@@ -2632,22 +2653,10 @@ def save_container_kit(c, gid, root, dest=None):
     managed = c.library if dest else c.tool_root(gid)
     if temporary.exists():
         _rm(c, managed, temporary)
-    def copy_files(source, dest):
-        make_dirs(dest)
-        for p in source.iterdir():
-            # 产物根顶层的资源镜像（RESOURCE_IMAGES：RomFS 直出的 romfs.std、资源包、原件）是游戏资源，不是程序件：不跳过就整份进程序缓存和常驻配方
-            #   （11-16 Windows 端到端实测：romfs.std 让小款配方 315 MB，组装容器本来也不读它）。不用白名单：程序件有约 30 种、读写方各不相同，漏一项升级就坏
-            if p.is_file() and not p.name.startswith(".") and p.suffix != ".log" and not is_resource_image(p.name):
-                shutil.copyfile(p, dest / p.name)
-    copy_files(root, temporary)
-    if (root / "ctl/control.nacp").is_file():
-        (temporary / "ctl").mkdir()
-        shutil.copyfile(root / "ctl/control.nacp", temporary / "ctl/control.nacp")
-    programs = root / "programs"
-    if programs.is_dir():
-        for p in sorted(programs.iterdir()):
-            if p.is_dir() and (p / "main.npdm").is_file():
-                copy_files(p, temporary / "programs" / p.name)
+    make_dirs(temporary)
+    for rel, p in kit_files(root):
+        make_dirs((temporary / rel).parent)
+        shutil.copyfile(p, temporary / rel)
     loud_if_kit_oversized(c, gid, temporary)
     progs._put_dir(c, temporary, kit)   # 旧的先改名挪开、新的改名就位，两次都按 #361 退避重试（Windows 杀软 / 索引开着刚拷完的文件报 WinError 5，#50cb93 三台设备）
     if not dest:
