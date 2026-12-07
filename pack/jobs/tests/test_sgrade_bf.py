@@ -576,7 +576,7 @@ class MacRebuildCache(unittest.TestCase):
             ext = t / "外接盘" / "游戏" / "direct-cache"
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: ext), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")):
+                    patch("library.direct_cache_dir", lambda c, g: ext), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             self.assertEqual(envs, [str(ext)] * len(sgrade_bf.STAGES))
 
@@ -594,7 +594,7 @@ class MacRebuildPsoTargets(unittest.TestCase):
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
                     patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), \
-                    patch("ipa.pso_targets", lambda c, tgt: ([{"gpuArch": "applegpu_g18p", "os": 27}], 0, "paired")):
+                    patch("ipa.pso_targets", lambda c, tgt: ([{"gpuArch": "applegpu_g18p", "os": 27}], 0, "paired")), patch("patches.seed_sources", lambda c, g: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, plat, t / "w")
             return envs
 
@@ -603,6 +603,35 @@ class MacRebuildPsoTargets(unittest.TestCase):
 
     def test_mac_stages_untouched(self):
         self.assertEqual(self.run_rebuild("macos"), [None] * len(sgrade_bf.STAGES))
+
+
+class RebuildSeedSources(unittest.TestCase):
+    """12-06：重编（「更新这款」/ 推送时补库）的阶段子进程带管线种子的额外来源 S2A_PSO_SOURCES_EXTRA，同出包 patches.seed_sources。
+    原先只有出包作业设它，重编时种子阶段出空表、只在种子里的对不出基础管线。期望手写：私有目录 community-cache/games/<程序号大写>/pso/ 里有一张 .tsv →
+    iPhone、Mac 每一步都是这个目录；没有这张表 → 不设（None）"""
+    def run_rebuild(self, plat, cloud):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp); src = t / "src"; src.mkdir(); envs = []
+            done = t / "cur"; lib = done / "shaders/direct/b-new"; lib.mkdir(parents=True); (lib / "lib.idx").write_bytes(b"L"); (done / "shaders/direct/keys.tsv").write_text("k\n")
+            pso = t / "priv/community-cache/games/0100AAAA00000000/pso"
+            if cloud: pso.mkdir(parents=True); (pso / "cloud.tsv").write_text("S\ta\tb\n")
+            c = types.SimpleNamespace(engine=str(t), logs=str(t / "logs"), task="t", private=str(t / "priv"), env=lambda: {}, emit=lambda *a, **k: None,
+                                      run=lambda args, log, env, **k: envs.append(env.get("S2A_PSO_SOURCES_EXTRA")))
+            with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
+                    patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
+                    patch("layout.path", lambda c, g, *a, **k: t / "no-seen"), \
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")):
+                sgrade_bf.rebuild(c, "0100aaaa00000000", src, plat, t / "w")
+            return envs, str(pso)
+
+    def test_cloud_seed_reaches_every_stage(self):
+        for plat in ("ios", "macos"):
+            with self.subTest(plat=plat):
+                envs, want = self.run_rebuild(plat, True)
+                self.assertEqual(envs, [want] * len(sgrade_bf.STAGES))
+
+    def test_no_seed_leaves_it_unset(self):
+        self.assertEqual(self.run_rebuild("ios", False)[0], [None] * len(sgrade_bf.STAGES))
 
 
 class MacRebuildProgress(unittest.TestCase):
@@ -616,7 +645,7 @@ class MacRebuildProgress(unittest.TestCase):
                                       run=lambda args, log, env, **k: seq.append(("run", Path(str(args[1])).name)))
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")):
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             n = len(sgrade_bf.STAGES)
             want = []

@@ -77,6 +77,12 @@ def rebuild(c, gid, src_root, plat, work):
         import ipa
         for k, v in ipa.pso_env(ipa.pso_targets(c, None)[0]).items():
             env.setdefault(k, v)
+    # 管线种子的额外来源同出包（patches.seed_sources：玩家 iPhone 上真跑见过的 + 云端统一包里这款的种子，交 S2A_PSO_SOURCES_EXTRA）：原先只有出包作业经
+    #   patches 设它，重编时种子阶段没有来源、出空表，随包基础管线只剩配对表那部分（12-06 一款开放世界游戏：种子 28129 行 → 0，基础管线 13403 → 12708 对）
+    import patches
+    seed = patches.seed_sources(c, {"id": gid})
+    if seed:
+        env.setdefault("S2A_PSO_SOURCES_EXTRA", seed)
     logs = Path(c.logs) / c.task; make_dirs(logs)
     # 步与步之间报「已完成几步 / 共几步」（D-QPGF，Mac 0.6.4：更新这款重编着色器 247 秒停在第一步、done / total 一直空，按钮一直「更新中 0%」）：
     #   没有分段计划的作业按本段计数插值整单进度（pack/jobs/overall.py），只增不减；步内工具自己写的 S2A_PROGRESS 计数照常上报
