@@ -62,7 +62,10 @@ static void test_warm_fout(const char *mode) {
         return;
     }
     int count = warm_case("representative") ? 2 : 1;
-    CHECK(nvk_prog_warm_load() == count, "restore each program identity");
+    // representative 的第三份程序与第二份共用代表：按「变体」（rec.alias）单独记一条，读回排在尾档，take 不给它
+    int variants = warm_case("representative") ? 1 : 0;
+    CHECK(nvk_prog_warm_load() == count + variants, "restore each program identity");
+    CHECK(nvk_prog_warm_alias_pending() == variants, "same-content variant waits behind the representatives");
     CHECK(nvk_pipe_warm_load() == (warm_case("missing") ? 0 : warm_case("conflict") ? 2 : count), "restore pipeline recipes");
     const struct rp_prog *published[2] = {0};
     for (int i = 0; i < count; i++) {
