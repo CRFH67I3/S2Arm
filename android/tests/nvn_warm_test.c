@@ -116,9 +116,23 @@ int nvk_prog_warm_take(struct nvk_prog_rec *out) {
     out->stage_mask = 3;
     return 1;
 }
+// 同内容组的变体程序（清单 rec.alias）替身：顺序用例里开 3 条（身份首字节 0xA0 + i）。合同：代表程序与全部管线都取完之后才取；
+//   建法照程序（nvk_prog_warm_build），一次成功、不重试。g_*_frozen = 开局冻结的条数（用例中途会追加新身份）。
+static int g_alias_total, g_alias_taken, g_prog_frozen, g_pipe_frozen;
+static atomic_int g_alias_order_violation, g_alias_builds;
+int nvk_prog_warm_alias_pending(void) { return g_alias_total - g_alias_taken; }
+int nvk_prog_warm_take_alias(struct nvk_prog_rec *out) {
+    if (g_alias_taken >= g_alias_total) return 0;
+    if (g_prog_taken < g_prog_frozen || g_pipe_taken < g_pipe_frozen) atomic_store(&g_alias_order_violation, 1);
+    memset(out, 0, sizeof *out);
+    out->identity[0] = (uint8_t)(0xA0 + g_alias_taken++);
+    out->stage_mask = 3; out->alias = 1;
+    return 1;
+}
 static atomic_int g_prog_attempts[64];
 int nvk_prog_warm_build(const struct nvk_prog_rec *rec) {
     take_token();
+    if (rec->alias) { atomic_fetch_add(&g_alias_builds, 1); return 0; }
     int id = rec->identity[0];
     int n = atomic_fetch_add(&g_prog_attempts[id], 1);
     if (id == 3) return -1;                                  // 一条固定失败
@@ -252,6 +266,7 @@ static void t_order_and_counts(void) {
     g_flag = 1;
     g_prog_taken = g_pipe_taken = 0;
     const int prog0 = g_prog_total, pipe0 = g_pipe_total;
+    g_alias_total = 3; g_alias_taken = 0; g_prog_frozen = prog0; g_pipe_frozen = pipe0;
     atomic_store(&g_retry_prog, 2);
     atomic_store(&g_prog_built, 0); atomic_store(&g_prog_failed, 0);
     atomic_store(&g_pipe_built, 0); atomic_store(&g_pipe_failed, 0);
@@ -270,6 +285,8 @@ static void t_order_and_counts(void) {
     assert(g_pipe_taken == pipe0);
     assert(atomic_load(&g_prog_built) == g_prog_total - 1);  // 一条固定失败
     assert(atomic_load(&g_pipe_built) == g_pipe_total - 1);
+    assert(g_alias_taken == g_alias_total && atomic_load(&g_alias_builds) == g_alias_total);   // 变体尾档全部取走、各建一次（不重试）
+    assert(atomic_load(&g_alias_order_violation) == 0);    // 变体在代表程序与全部管线之后
     for (int i = 0; i < g_prog_total; i++)
         if (i != 3) assert(atomic_load(&g_prog_attempts[i]) >= 3);   // 在途重试确实发生过
     struct nvk_warm_totals tt;

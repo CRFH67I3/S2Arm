@@ -53,6 +53,7 @@ static int g_live;                // 线程还在跑（受 g_mu）
 static int g_on = -1;
 static int64_t g_t0;
 static _Atomic uint64_t g_prog_built, g_prog_failed, g_pipe_built, g_pipe_failed;
+static _Atomic uint64_t g_alias_built, g_alias_other;   // 变体尾档：发布了 / 没发布（交了编译服务或取不到，留给真实绘制首遇）
 static _Atomic int g_why = WHY_DONE;
 static _Atomic int g_retired;     // Stop 之后不再起线程
 // 停局路径的状态（语义见 nvk_warm_stop）：
@@ -180,7 +181,7 @@ static void warm_progress(const char *tag) {
                                  p->driver_ns, p->driver_p95_le_ns, p->wall_ns);
     }
     warm_log("nvk warm %s: 程序 载入 %llu / 记录 %llu / 建 %llu / 失败 %llu / 本局 draw 命中 %llu 自备 %llu（剩 %llu）；"
-             "管线 载入 %llu / 记录 %llu / 建 %llu / 失败 %llu / draw 命中 %llu / 标签命中 %llu（剩 %llu）；%lld 毫秒"
+             "管线 载入 %llu / 记录 %llu / 建 %llu / 失败 %llu / draw 命中 %llu / 标签命中 %llu（剩 %llu）；同内容组的变体程序 发布 %llu / 没发布 %llu（剩 %d）；%lld 毫秒"
              "；PSO feedback=%s（created/valid/no_feedback/app_hit/driver_ns/p95_le_ns/wall_ns）%s",
              tag,
              (unsigned long long)ps.loaded, (unsigned long long)ps.recorded, (unsigned long long)ps.built,
@@ -188,6 +189,7 @@ static void warm_progress(const char *tag) {
              (unsigned long long)ps.pending,
              (unsigned long long)qs.loaded, (unsigned long long)qs.recorded, (unsigned long long)qs.built,
              (unsigned long long)qs.failed, (unsigned long long)qs.draw_hits, (unsigned long long)qs.tag_hits, (unsigned long long)qs.pending,
+             (unsigned long long)atomic_load(&g_alias_built), (unsigned long long)atomic_load(&g_alias_other), nvk_prog_warm_alias_pending(),
              (long long)(g_t0 ? warm_now_ms() - g_t0 : 0), mode, line);
 }
 
@@ -327,6 +329,7 @@ static void *warm_main(void *unused) {
     // 跟它抢核（真机第二次启动：预热到 105 秒还在跑，帧率 22.6 → 18.0）。
     int prog_budget = loaded < 0 ? 0 : nvk_prog_warm_pending();
     int pipe_budget = loaded < 0 ? 0 : nvk_pipe_warm_pending();
+    int alias_budget = loaded < 0 ? 0 : nvk_prog_warm_alias_pending();   // 同内容组的变体程序（清单 rec.alias，开局冻结）：代表与管线都取完才取
     int prog_done = loaded < 0 ? 1 : 0, idle_rounds = 0, drained = 0;
     if (loaded >= 0) {   // 进度：本局预热集（开局冻结的这批）就是宿主看到的 total
         atomic_store(&g_wp_total, (long)prog_budget + pipe_budget);
@@ -388,8 +391,16 @@ static void *warm_main(void *unused) {
                 break;
             }
         }
+        // 第五遍：同内容组的变体程序（代表与管线都已取走才做，省真实绘制首遇时的读盘 + 建程序）。不重试：没发布的留给首遇自己准备。
+        if (!did && prog_done && pipe_budget <= 0 && alias_budget > 0) {
+            if (nvk_prog_warm_take_alias(&pr)) {
+                alias_budget--;
+                atomic_fetch_add(nvk_prog_warm_build(&pr) == 0 ? &g_alias_built : &g_alias_other, 1);
+                did = 1;
+            } else alias_budget = 0;
+        }
         if (!did) {
-            int more = !prog_done || prog_budget > 0 || pipe_budget > 0;
+            int more = !prog_done || prog_budget > 0 || pipe_budget > 0 || alias_budget > 0;
             int retry_left = 0;
             for (int i = 0; i < WARM_RETRY; i++) retry_left += g_pretry[i].used + g_qretry[i].used;
             if (!more && !retry_left) { drained = 1; atomic_store(&g_why, WHY_DONE); warm_progress("清单完成"); }
