@@ -1031,6 +1031,7 @@ static void res_fresh(void);   // 定义在本文件后面
 // 窗口一结束它就该能按轮转淘汰（证明窗口只在窗口内起作用，不是永久驻留）。
 static view_t vk_layer(int i) { view_t v; memset(&v, 0, sizeof v); v.set_layers = 1; v.min_layer = (uint16_t)i; v.nlayers = 1; return v; }   // 同一份存储上的第 i 种视图记录（替身不校验层号）
 static void t_view_pin(void) {
+    g_flag_vf_sets = 128;   // 钉满整组再看淘汰：按旧容量 128 组 x 8 格（1024 组时 first 那组进的插入少 8 倍，放掉记录表先记满，红不红随前面用例的状态变）
     res_fresh();
     // 本用例要放掉成千上万个视图、又要查 first 有没有被放掉：「视图放掉」记录表（g_released_id，8192 条、整个程序不清）
     //   跑到这里已被前面的用例用掉一大半，记满后 first 被放掉也记不进去。同 t_view_storage_sweep：用例内从空表记起，结束时恢复
@@ -1066,7 +1067,7 @@ static void t_view_pin(void) {
       for (int i = 0; i < M; i++) { nvn_gpu_view v = rp_view_for(&tm[i], NULL, &g_fake_cmd); if (!v || v->rid != rid[i]) rebuilt++; }
       if (rebuilt > M / 20) fprintf(stderr, "视图表：300 个目标取第二遍，重建了 %d 个（期望 ≤ %d）\n", rebuilt, M / 20);
       CHECK(rebuilt <= M / 20); }
-    res_fresh();   // 本用例建的存储不留给后面的用例（它们按 live 计数做断言）
+    g_flag_vf_sets = 1024; res_fresh();   // 本用例建的存储不留给后面的用例（它们按 live 计数做断言）；组数回到缺省
     g_nrel = saved_nrel;
 }
 
