@@ -276,6 +276,17 @@ class PushGameTests(JobCase):
         self.assertEqual(r["unpackPending"], "已送到手机，打开 S2Arm 时自动装好。", "推了程序包、App 没开：不说已装好")
 
 
+    def test_test_chain_skips_import_wait(self):
+        # 12-07：内部真机测试链（S2A_TEST_CHAIN=1）推完不等 App 导入（紧接着冷起 App，起局时核用的程序目录）。期望手写：
+        #   await_import 一次都不调；结果照实说「已送到手机」（不说装好）、带这次推的程序目录 programDir 给起局核对
+        layout.save_device(self.c, self.ph.key, dict(shellId="S1", bundleId=self.ph.bid, games={}))
+        def boom(*a, **k):
+            raise AssertionError("测试链不该等导入")
+        with mock.patch.object(install, "await_import", boom), mock.patch.dict("os.environ", {"S2A_TEST_CHAIN": "1"}):
+            r = install.push_game(self.c, GID, self.ph, steps=False)
+        self.assertEqual(r["unpackPending"], "已送到手机，打开 S2Arm 时自动装好。")
+        self.assertEqual(r["programDir"], self.prog["dir"])
+
     def test_pushes_even_when_record_says_same_pack(self):
         # 11-18 真机：记录里这款资源包号已是 P2（推过），手机上的 game.img 却不在（删 App 重装 / 手机上删过）→ 原先按记录跳过、推 0 个文件、起局卡「资源包不完整」。
         #   期望：照样交 push_pack（它按 sha256 核手机实况，只推缺的），记录仍是 P2
