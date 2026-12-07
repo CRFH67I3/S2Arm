@@ -88,7 +88,7 @@ struct dev {
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceFeatures feat;
     uint32_t sg_stages;
-    int draw_params, desc_indexing, xfb, bda, f16i8, s16;
+    int draw_params, desc_indexing, xfb, bda, f16i8, s16, exec_stats;
     const char *ext[8];
     uint32_t next;
 };
@@ -130,6 +130,7 @@ static const char *dev_open(struct dev *v, char *why, size_t wn) {
     VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
     VkPhysicalDeviceBufferDeviceAddressFeaturesKHR bda = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR};
     VkPhysicalDeviceShaderFloat16Int8FeaturesKHR f16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pex = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     void *chain = NULL;
     dp.pNext = chain; chain = &dp;
     s16.pNext = chain; chain = &s16;
@@ -139,6 +140,7 @@ static const char *dev_open(struct dev *v, char *why, size_t wn) {
     OPT_EXT(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, xfb)
     OPT_EXT(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, bda)
     OPT_EXT(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, f16)
+    OPT_EXT(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, pex)   // driver statistics of each built pipeline (instructions, registers ...)
 #undef OPT_EXT
     free(ep);
     VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = chain};
@@ -156,6 +158,7 @@ static const char *dev_open(struct dev *v, char *why, size_t wn) {
         if (!strcmp(v->ext[i], VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) v->xfb = xfb.transformFeedback;
         if (!strcmp(v->ext[i], VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) v->bda = bda.bufferDeviceAddress;
         if (!strcmp(v->ext[i], VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) v->f16i8 = f16.shaderFloat16 | f16.shaderInt8 << 1;
+        if (!strcmp(v->ext[i], VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) v->exec_stats = pex.pipelineExecutableInfo;
     }
 
     uint32_t nq = 0;
@@ -214,7 +217,50 @@ struct seg_result {
     int has_vk; VkResult vk;
     double ms;
     char detail[256];
+    char stats[2048];   // JSON object of the driver's pipeline executable statistics, empty = not captured
 };
+
+/* The driver's own statistics of a built pipeline (VK_KHR_pipeline_executable_properties): what it really compiled, after
+ * its inlining and dead-code removal, so a variant whose time drops because the driver folded the work away shows it. */
+static void exec_stats(const struct dev *v, VkPipeline pipe, char *out, size_t on) {
+    out[0] = 0;
+    if (!v->exec_stats) return;
+    PFN_vkGetPipelineExecutablePropertiesKHR props = (PFN_vkGetPipelineExecutablePropertiesKHR)vkGetDeviceProcAddr(v->d, "vkGetPipelineExecutablePropertiesKHR");
+    PFN_vkGetPipelineExecutableStatisticsKHR stats = (PFN_vkGetPipelineExecutableStatisticsKHR)vkGetDeviceProcAddr(v->d, "vkGetPipelineExecutableStatisticsKHR");
+    if (!props || !stats) return;
+    VkPipelineInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = pipe};
+    uint32_t ne = 0;
+    if (props(v->d, &pi, &ne, NULL) != VK_SUCCESS || !ne) return;
+    if (ne > 8) ne = 8;
+    VkPipelineExecutablePropertiesKHR ep[8];
+    for (uint32_t i = 0; i < ne; i++) ep[i] = (VkPipelineExecutablePropertiesKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
+    if (props(v->d, &pi, &ne, ep) != VK_SUCCESS) return;
+    size_t k = (size_t)snprintf(out, on, "{");
+    for (uint32_t e = 0; e < ne && k < on; e++) {
+        VkPipelineExecutableInfoKHR ei = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = pipe, .executableIndex = e};
+        uint32_t ns = 0;
+        if (stats(v->d, &ei, &ns, NULL) != VK_SUCCESS) continue;
+        if (ns > 64) ns = 64;
+        VkPipelineExecutableStatisticKHR st[64];
+        for (uint32_t i = 0; i < ns; i++) st[i] = (VkPipelineExecutableStatisticKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
+        if (stats(v->d, &ei, &ns, st) != VK_SUCCESS) continue;
+        for (uint32_t i = 0; i < ns && k < on; i++) {
+            char name[VK_MAX_DESCRIPTION_SIZE + 8];
+            size_t j = 0;
+            for (const char *c = st[i].name; *c && j + 2 < sizeof name; c++) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) name[j++] = *c;
+            name[j] = 0;
+            k += (size_t)snprintf(out + k, on - k, "%s\"%u:%s\":", k > 1 ? "," : "", e, name);
+            if (k >= on) break;
+            switch (st[i].format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: k += (size_t)snprintf(out + k, on - k, "%u", st[i].value.b32); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: k += (size_t)snprintf(out + k, on - k, "%lld", (long long)st[i].value.i64); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: k += (size_t)snprintf(out + k, on - k, "%llu", (unsigned long long)st[i].value.u64); break;
+            default: k += (size_t)snprintf(out + k, on - k, "%g", st[i].value.f64); break;
+            }
+        }
+    }
+    if (k + 2 < on) { out[k] = '}'; out[k + 1] = 0; } else out[0] = 0;   // truncated: drop rather than write broken JSON
+}
 
 static uint32_t *read_file_words(const char *path, uint32_t *nw) {
     FILE *f = fopen(path, "rb");
@@ -347,12 +393,14 @@ static void run_segment(const struct dev *v, const char *path, uint32_t idx, int
         VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                           .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                     .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = mod, .pName = entry},
-                                          .layout = layout};
+                                          .layout = layout,
+                                          .flags = v->exec_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0};
         double t0 = now_ms();
         VkResult r = vkCreateComputePipelines(v->d, VK_NULL_HANDLE, 1, &ci, NULL, &pipe);
         res->ms = now_ms() - t0;
         VKCHK(r, "vkCreateComputePipelines");
         res->outcome = O_OK;
+        exec_stats(v, pipe, res->stats, sizeof res->stats);
         goto out;
     }
 
@@ -439,6 +487,7 @@ static void seg_json(FILE *f, const char *key, const struct seg_result *r, int s
     fprintf(f, ",\"ms\":%.2f,\"detail\":", r->ms);
     json_str(f, r->detail);
     if (retried) fprintf(f, ",\"batch\":\"%s\"", retried == 1 ? "crashed" : "timeout");
+    if (r->stats[0]) fprintf(f, ",\"stats\":%s", r->stats);
     fprintf(f, "}\n");
 }
 
