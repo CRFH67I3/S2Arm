@@ -304,7 +304,7 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
     }
 
     // ---------------- 逐键收尾 ----------------
-    static readonly string[] VAR = { "_bv.metal", "_bv.json", "_bp.metal", "_bp.json", "_bf.metal", "_bf.json", "_ft.metal", "_ft.json" };
+    static readonly string[] VAR = { "_bv.metal", "_bv.json", "_bf.metal", "_bf.json", "_ft.metal", "_ft.json" };
     static PyDict Json(string text) => (PyDict)Py.FromJson(JsonNode.Parse(text));
     static PyDict BoJson(string key, string sfx) { var v = Json(BOM[key][sfx]); v.Remove("xfp"); return v; }
     internal static void PutJson(Side sd, string name, PyDict v) => sd.Put(name, U8.GetBytes(Py.Dumps(v)));
@@ -393,18 +393,18 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
         var srcB = have["_b.metal"]; var plain = have.GetValueOrDefault("_b.plain.metal");
         Defer[key] = plain;   // 库随它那一批编（UnityFlush）；编不过时退回逐键、再不行去掉额外入口
         MAC.Put(key + "_b.metal", U8.GetBytes(srcB));
-        return (key, "ok", "", Variants(key, refl));
+        return (key, "ok", "", Variants(key, refl, srcB));
     }
     static bool PyIn(string x, object c) => c switch { string s => s.Contains(x, StringComparison.Ordinal), PyDict d => d.ContainsKey(x), System.Collections.IList l => l.Cast<object>().Any(e => e is string es && es == x), _ => false };   // Python 的 x in c
     static bool Truthy(object v) => v switch { null => false, bool b => b, string s => s.Length > 0, PyNum n => n.Text != "0" && n.Text != "0.0", long l => l != 0, int i => i != 0, _ => true };
 
-    static PyDict Variants(string key, PyDict refl)
+    static PyDict Variants(string key, PyDict refl, string srcB)
     {
         var v = VarSrc.GetValueOrDefault(key) ?? new();
         foreach (var sfx in new[] { "_bv", "_bp", "_ft", "_bf" }) { MAC.Drop(key + sfx + ".metallib"); IOS?.Drop(key + sfx + ".metallib"); }
         refl.Remove("vin"); refl.Remove("pull"); refl.Remove("fetch");
         var st = (string)refl["stage"];
-        if (st == "vs") { VinBuild(key, refl, v); PullBuild(key, refl, v); }
+        if (st == "vs") { VinBuild(key, refl, v); PullBuild(key, refl, srcB); }
         if (st == "ps") { FtBuild(key, v); BfBuild(key, refl, v); }
         WriteRefl(key, refl);
         return refl;
@@ -424,20 +424,22 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
         Count("vin inputs", shadows.Count); Count("vin float only", shadows.Cast<object>().Count(s => !PyIn("sint", s) && !PyIn("uint", s)));
     }
     // 拉取式顶点输入库 <键>_bp（S2A.Dsh DshPull，照上游参考实现（MIT）dmsh_pull 的 pull_finish）：逐键编、与 _b 同编译参数；编过才写 refl["pull"]（宿主有它才建无顶点描述的管线）。
+    //   源码从这一键的 _b.metal（全部入口、压平后，翻译写出的原文）现生成，不进翻译缓存：它只依赖 _b.metal 与 Pull.cs，生成是几处正则改写、比翻译便宜得多；
+    //   Metal 库照旧按 MSL 内容寻址，_bp 没变就复用。12-06 前 _bp 随翻译存进缓存、Pull.cs 进翻译器指纹，改一次 Pull.cs 全部着色器重译（一款 19612 支、558 秒）。
     //   不读顶点属性的（"no stage input"）本来就没有顶点描述可变，不计；认不出形状的打 [RED]、照常出包（这支的管线一直按本笔顶点布局建）
-    static void PullBuild(string key, PyDict refl, Dictionary<string, string> v)
+    static void PullBuild(string key, PyDict refl, string srcB)
     {
-        if (!v.ContainsKey("_bp.metal"))
+        var (text, info) = DshPull.Variant(srcB);
+        if (text == null)
         {
-            var why = v.TryGetValue("_bp.json", out var pj) && Json(pj).TryGetValue("pull_fail", out var pf) ? pf as string : null;
-            if (!string.IsNullOrEmpty(why)) { Count("pull not generated"); Say($"[RED] {key}: no pulling library ({why}): its pipelines are always built for the draw's vertex layout"); }
+            if ((string)info != "no stage input") { Count("pull not generated"); Say($"[RED] {key}: no pulling library ({info}): its pipelines are always built for the draw's vertex layout"); }
             return;
         }
-        var e = VarLib(key, "_bp", v["_bp.metal"]);
+        var e = VarLib(key, "_bp", text);
         if (e != null) { Count("pull failed"); Say($"[RED] {key}: the pulling library does not compile ({Trunc(e, 120)}): its pipelines are always built for the draw's vertex layout"); return; }
-        var info = (PyDict)Json(v["_bp.json"])["pull"];
-        refl["pull"] = info;
-        Count("pull generated"); Count("pull inputs", ((System.Collections.IList)info["inputs"]).Count);
+        var pi = (PyDict)info;
+        refl["pull"] = pi;
+        Count("pull generated"); Count("pull inputs", ((System.Collections.IList)pi["inputs"]).Count);
     }
     static void FtBuild(string key, Dictionary<string, string> v)
     {

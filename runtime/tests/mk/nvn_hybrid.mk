@@ -6,7 +6,7 @@ ifeq ($(S2A_UNAME),Darwin)
 #   （aaaa…：新包一个入口 main0_d；bbbb…：-DT_OLD_PACK 旧翻译器形状 main0 / main0_z，测旧包兼容）；
 #   hybrid_fs.metallib：⑥ 随包拉取基础管线用的片元库（单测里用本机 metal-tt 按它出归档）
 NVN_HYBRID_LIB := $(BUILD)/tests/nvn_hybrid
-$(NVN_HYBRID_LIB)/pull_prelude.metal: graphics/tools/direct/dsh/Pull.cs
+$(NVN_HYBRID_LIB)/pull_prelude.metal: graphics/tools/direct/dsh/pull/Pull.cs
 	@mkdir -p $(dir $@)
 	awk '/public const string Prelude = """/{f=1;next} /^""";/{f=0} f' $< > $@.tmp && grep -q 'struct dm_vlayout' $@.tmp && grep -q 'dm_fetch' $@.tmp && mv $@.tmp $@
 $(NVN_HYBRID_LIB)/aaaaaaaaaaaaaaaa_bp.metallib: graphics/nvn/tests/t_nvn_hybrid_bp.metal $(NVN_HYBRID_LIB)/pull_prelude.metal
