@@ -128,7 +128,10 @@ static void fault_recovery(size_t pg, int local_error, int retry_error, int shar
         CK(nvn_dirty_log_read(span, ident, &cursor, record_whole_event, &event), "恢复后日志仍可读");
         CK(event.seen, "日志覆盖整个 12 页范围");
     } else if (!expect_success) {
-        CK(nvn_dirty_now() == recovery_stamp, "未恢复时全段代际不推进");
+        // 写代号在变可写之前就推（nvn_dirty.c unprotect_span_pages：空窗里别的线程的写不能落在旧代号下），失败回退时已推的不收回；
+        //   要守的是「失败后一律判脏」，不是代号不动
+        for (size_t i = 0; i < RECOVERY_PAGES; i++)
+            CK(nvn_dirty_since_span(span, mem + i * pg, 1, recovery_stamp), "未恢复时第 %zu 页判脏", i);
         CK(nvn_dirty_tracking_unreliable(), "未恢复时保守降级");
         CK(nvn_dirty_page_gens(span, mem, recovery_len, gens, RECOVERY_PAGES) == -1,
            "未恢复时代际查询不可用");
