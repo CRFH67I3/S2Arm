@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 拉取式顶点输入变体 <键>_bp（S2A.Dsh DshPull，graphics/tools/direct/dsh/Pull.cs，照上游参考实现（MIT）dmsh_pull；经 dsh_cmp --fn vs_pull 调（dshfn.py））。
+# 拉取式顶点输入变体 <键>_bp（S2A.Dsh DshPull，graphics/tools/direct/dsh/pull/Pull.cs，照上游参考实现（MIT）dmsh_pull；经 dsh_cmp --fn vs_pull 调（dshfn.py））。
 # 期望按契约手写（布局块 dm_vlayout 在顶点缓冲槽 16：16 个流 {base, stride, divisor} + 32 个 NVN 属性状态字 = 格式 8 位 | 偏移 19 位 << 8 | 流号 5 位 << 27）：
 #   ① 形状：main0_in 去掉 [[attribute]]、入口去掉 [[stage_in]]、末尾加 constant dm_vlayout& dm_lay [[buffer(16)]] 与缺的 [[vertex_id]] / [[instance_id]] / [[base_instance]]，
 #      入口开头逐输入 in.m = as_type<T>(dm_fetch(dm_lay, 属性号u, 顶点号, 实例号, 起始实例))（已有的内建参数沿用原名）；前导紧跟 using namespace metal;；

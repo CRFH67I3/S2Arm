@@ -4,8 +4,8 @@
 //     随之「带层 / 整数输出入口编不过就去掉重编」的退路（finish 的 MTL.compile 失败分支）也不做——它要编过才知道；
 //   · _bv（影子输入库，DshVin）/ _bf（读帧缓冲版，DshFetch）/ _ft（输出类型变体，DshFt）只写源码 + 元数据（<键>_bv/_bf/_ft.metal + .json，Finish 末尾），不编、_b.json 不带 vin / fetch：
 //     出包时由 Python 编排层编库并写回索引（同离线 vin_finish / fetch_finish / ft_finish）；载入端缺省时各有退路，见 DshCApi.cs 文件头；
-//   · _bp（拉取式顶点输入，DshPull）不在翻译里出：出库层 Build.cs PullBuild 拿翻译产物 _b.metal 现生成（12-06：它只依赖 _b.metal 与 Pull.cs，放在翻译缓存外，
-//     改 Pull.cs 不让全部着色器重译；Pull.cs 也因此不进翻译器指纹 Xfp，见 S2A.Dsh.csproj）；
+//   · _bp（拉取式顶点输入，DshPull）不在翻译里出：出库层 Build.cs PullBuild 拿翻译产物 _b.metal 现生成（12-06：它只依赖 _b.metal 与 Pull.cs，放在翻译缓存外、独立程序集（本程序集编译上引用不了它），
+//     改它不让全部着色器重译、也不进翻译器指纹 Xfp，见 pull/S2A.Dsh.Pull.csproj）；
 //   · json 的 chain_metal 写本库的编法（载入端不读它），source / pc_paired 取 shader_map.tsv，表里没有这个键时写 "s2a_dsh" / null。
 // 翻译器 dmsh_xlate/Program.cs 原样编进本程序集，进程内用临时目录写 job.json、反射调它的 Main。
 using System;
