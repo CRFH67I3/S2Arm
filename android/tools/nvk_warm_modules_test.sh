@@ -30,11 +30,11 @@ repo = src.parents[3]
 text = src.read_text()
 OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
 cases = [
-    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'version-4 manifest is dropped with a yellow line'),
+    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'version-5 manifest is dropped with a yellow line'),
     ('device-reject', [(OD, OD + '\n    if (other_device) { bad = "设备不同"; mismatch = 1; }')], 'manifest from another device is accepted whole'),   # 恢复按设备键 / ABI 整份拒
     ('keep-old-files', [('    if (!rc) warm_drop_old(dir);', '    (void)warm_drop_old;')], 'save drops the old-format files'),
     ('note-no-sha-check', [('    if (memcmp(sha, r->identity, 32)) { *why = "规范输入原文的 SHA-256 与身份不符"; return -1; }\n', '')], 'notes without / with a mismatching input'),
-    ('alias-not-saved', [('put_u8(&p, s->rec.alias);', 'put_u8(&p, 0);')], 'pending counts 2 representatives and 2 variants'),   # 变体标记不落盘
+    ('alias-not-saved', [('(r->alias ? REC_FLAG_ALIAS : 0u)', '0u')], 'pending counts 2 representatives and 2 variants'),   # 变体标记不落盘
     ('alias-not-tail', [('    int have = g.plan_i < g.plan_a0;', '    int have = g.plan_i < g.plan_n;')], 'take never hands out a variant'),   # take 不止步于变体尾档
     ('alias-before-reps', [('    int have = g.plan_i >= g.plan_a0 && g.plan_ai < g.plan_n;', '    int have = g.plan_ai < g.plan_n;')], 'variants wait until every representative is taken'),
     ('evict-alias-not-first', [('                if (pass == 0 && !g.v[i].rec.alias) continue;\n', '')], 'full list evicts the variant before any representative'),
