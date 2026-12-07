@@ -218,6 +218,33 @@ static int unit(void) {   // 取视图跟踪：不归备忘管的不沿用；沿
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         CHECK(g_fb[2][0].u.ts.view && g_fb[2][0].u.ts.view->of->d.d.width == 16);
     }
+    {   // 采样预绑定复用（同段、同程序、只换了常量缓冲：rp_draw.c 直接拿上一笔的槽、不经取视图）也要报给沿用跟踪：
+        //   第 1 笔完整取视图（首次上传动了代号，不发布槽）；第 2 笔只换片元常量缓冲，完整取视图并发布槽；第 3 笔再换常量缓冲，走槽复用；
+        //   之后 CPU 改写在册的 CPU 贴图（只有页脏）再画第 4 笔。跟踪里有这张 CPU 贴图，第 4 笔贴图类必须判「不同」；
+        //   漏报时第 3 笔的跟踪是空的，比对档第 4 笔判「相同」而完整路径重传了贴图 = 红
+        extern int rp_draw_same_force; void rp_view_memo_stats(uint64_t *, uint64_t *); void rp_same_stats(uint64_t *, uint64_t *);
+        pass_fresh(); g_buf_cpu_auto = 1; g_dirty_now = 100; g_dirty_written = 0; g_dirty_map = 1; g_lser = g_lpub = 0; g_lpend = -1; g_block_unreliable = 0; g_base = (uint64_t)(uintptr_t)g_pmem;
+        nvn_be_pool_add(g_pmem, sizeof g_pmem); progs(); mk_texs(); rp_draw_same_force = 2; g_same_red1[0] = 0;   // 比对档：每笔照走完整路径（才会进槽复用），同时核判定
+        uint64_t sm0[5], rd0[5], sm1[5], rd1[5], h0, m0, h1, m1;
+        nvn_be_sub_begin();
+        stream a = {0}; p_bind_program_id *id = put(&a, OP_BIND_PROGRAM, sizeof *id); id->prog = &PA; id->serial = 31; id->stages = 0x07;
+        put_set_rt(&a, &RT[0], NULL); bind_all(&a); q_draw(&a);
+        p_bind_buf *ub = put(&a, OP_BIND_UBO, sizeof *ub); ub->stage = 1; ub->index = 1; ub->addr = g_base + 2 * PG; ub->size = 256; q_draw(&a);
+        end(&a); nvn_be_exec(a.b);
+        rp_view_memo_stats(&h0, &m0);
+        stream b = {0}; ub = put(&b, OP_BIND_UBO, sizeof *ub); ub->stage = 1; ub->index = 1; ub->addr = g_base + 3 * PG; ub->size = 256; q_draw(&b); end(&b); nvn_be_exec(b.b);   // 第 3 笔
+        rp_view_memo_stats(&h1, &m1);
+        CHECK(h1 == h0 && m1 == m0);   // 第 3 笔一次取视图都没有 = 两张贴图都走了槽复用（这条用例要证的分支）
+        rp_same_stats(sm0, rd0);
+        tex_fill(1); g_dirty_written = g_dirty_now + 1; g_dirty_now += 2;   // CPU 改写在册的 CPU 贴图：只有页脏（同随机流 case 11）
+        stream d = {0}; q_draw(&d); end(&d); nvn_be_exec(d.b);   // 第 4 笔
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        rp_same_stats(sm1, rd1);
+        CHECK(sm1[3] == sm0[3]);   // 第 4 笔贴图类判「不同」
+        CHECK(rd1[3] == rd0[3] && !g_same_red1[0]);
+        if (g_same_red1[0]) printf("  %s\n", g_same_red1);
+        rp_draw_same_force = -1;
+    }
     printf("unit %d 项 %d 红\n", g_checks, g_fail); printf("%s t_nvn_draw_same：单元 %s\n", g_fail ? "✗" : "✓", g_fail ? "有红" : "全过"); return g_fail;
 }
 int main(int argc, char **argv) {
