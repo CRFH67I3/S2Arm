@@ -7366,7 +7366,7 @@ static void t_occl_first_reset_cap(void) {
         t.n = 0; q_counter(&t, OP_RESET_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, NULL); q_draw(&t);
         q_counter(&t, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, report); end(&t);
         nvn_be_exec(t.b); nvn_be_sub_commit();
-        const int counted = NVK_ANDROID_SPLIT_LIMITS && !exhaust;
+        const int counted = !exhaust;
         CHECK(g_gdraws == 62 && (g_occ_slots_decl > 0) == counted);
         CHECK(nvn_unimpl_count("occl", "first_reset_not_counted") == (uint64_t)!counted);
         static const uint64_t samples[] = {7};

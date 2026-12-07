@@ -508,7 +508,7 @@ static uint64_t present_impl_(const tex_t *t, double period_s, const int crop[4]
                         uint64_t dc = __atomic_load_n(&g_nvn_discard_col, __ATOMIC_RELAXED), dd = __atomic_load_n(&g_nvn_discard_ds, __ATOMIC_RELAXED);
                         char db[160]; snprintf(db, sizeof db, "分时（游戏发的丢弃）：每帧丢颜色 %.1f 次、丢深度模板 %.1f 次", (double)(dc - dc0) / f, (double)(dd - dd0) / f);
                         nvn_plat_log(NVN_PLAT_LOG_INFO, "present", db); dc0 = dc; dd0 = dd; } }
-                if (NVK_ANDROID_SPLIT_LIMITS && (pf[RP_PERF_SPLIT_RESERVED] || pf[RP_PERF_SUB_MID_EXHAUSTED])) {
+                if ((pf[RP_PERF_SPLIT_RESERVED] || pf[RP_PERF_SUB_MID_EXHAUSTED])) {
                     char msg[192];
                     snprintf(msg, sizeof msg, "分时（提交中间值）：保留余量而未切段 %llu 次，落回或遮挡复位无可用中间值 %llu 次",
                              (unsigned long long)pf[RP_PERF_SPLIT_RESERVED], (unsigned long long)pf[RP_PERF_SUB_MID_EXHAUSTED]);

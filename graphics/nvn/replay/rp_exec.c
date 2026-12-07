@@ -56,9 +56,7 @@ struct occ_ev { uint32_t pos; uint32_t report; uint64_t addr; };   // 遮挡计�
 struct gw_ev { uint64_t pool_key, id, readback_plus_one; };   // 本段里 GPU 写进池的一段（rp_buf_gpu_write_note 的登记）
 struct sub { struct ts_segment *ts_head, *ts_current; uint32_t refs; /* 录制者/末段回调持一引用，每个 mid 回调另持一引用。 */
              struct post *p; int n, cap, nfx; /* nfx：p 里时间戳报告以外的条数 */ uint64_t t_commit, frame; struct occ_ev *oe; int noe, oecap; uint64_t fence; struct gw_ev *gw; int ngw, gwcap; uint64_t readback_bytes;
-#if NVK_ANDROID_SPLIT_LIMITS
     unsigned idle_cuts;   // 本次客体提交已用的空闲早交次数，随 sub 分配清零
-#endif
     uint64_t *oc; uint32_t noc, occ_base; int gw_incomplete;   // oc：中途交过段的提交，各段的遮挡槽结果按整次提交的槽号攒在这里（没拆过为 NULL）；occ_base：最后一段的第一个槽号
     struct sub_cb { void (*fn)(void *arg, int ok); void *arg; } *cb; int ncb, cbcap; int cb_ok; };   // cb：整次提交做完后要跑的回调（rp_sub_defer）；cb_ok：提交成功（sub_done 记）
 // 分时读数（上屏那边每 5 秒取走一次清零）：一次队列提交里回放花的、交给后端花的、游戏等围栏花的、段从提交到完成隔了多久
@@ -289,7 +287,7 @@ uint64_t rp_pre_flush(void) {
     struct rp_rec *const R = rp_rec_cur;
     if (!g_pre || !g_cmd || !g_sub) return 0;
     if (g_mid >= SUB_STEP - 4) {
-        if (NVK_ANDROID_SPLIT_LIMITS) pf_add(RP_PERF_SUB_MID_EXHAUSTED, 1);
+        pf_add(RP_PERF_SUB_MID_EXHAUSTED, 1);
         return 0;
     }
     nvn_gpu_err err = {0};
@@ -557,7 +555,7 @@ static nvn_gpu_cmd occ_first_reset_cut(nvn_gpu_cmd c) {
     struct rp_rec *const R = rp_rec_cur;
     if (g_occ_seg || !g_sub || !c || c != g_cmd) return c;
     if (g_mid >= SUB_STEP - 4) {
-        if (NVK_ANDROID_SPLIT_LIMITS) pf_add(RP_PERF_SUB_MID_EXHAUSTED, 1);
+        pf_add(RP_PERF_SUB_MID_EXHAUSTED, 1);
         nvn_unimpl("occl", "first_reset_not_counted", NULL); return c;
     }
     rp_pass_flush(c);
@@ -682,7 +680,6 @@ static void sub_split(void) {
     struct rp_rec *const R = rp_rec_cur;
     int thr = nvn_plat_flag("nvk_split", rp_split_draws);
     if (thr <= 0 || !g_cmd || !g_sub || rp_pass_is_open()) return;
-    if (!NVK_ANDROID_SPLIT_LIMITS && g_mid >= SUB_STEP - 4) return;
     uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns);
     const int early = nd - g_split_base < (uint64_t)thr;
     if (early) {
@@ -690,8 +687,7 @@ static void sub_split(void) {
         static int idle_thr = -1; if (idle_thr < 0) idle_thr = nvn_plat_flag("nvk_split_idle", NVK_SPLIT_IDLE_DEFAULT);
         if (idle_thr <= 0 || nd - g_split_base < (uint64_t)idle_thr || !gpu_idle()) return;
     }
-#if NVK_ANDROID_SPLIT_LIMITS
-    // 常规切段和空闲早交都先交待发的前置段。两段各占一个值，最后 16 个留给落回和遮挡复位。
+    // 常规切段和空闲早交都先交待发的前置段。两段各占一个值，最后 16 个留给落回和遮挡复位（各平台都生效）。
     if (g_mid + (g_pre != NULL) >= SUB_STEP - 16) {
         pf_add(RP_PERF_SPLIT_RESERVED, 1);
         return;
@@ -700,7 +696,6 @@ static void sub_split(void) {
         if (g_sub->idle_cuts >= 8) return;
         ++g_sub->idle_cuts;
     }
-#endif
     if (early) pf_add(RP_PERF_SPLIT_IDLE, 1);
     g_split_base = nd;
     pf_add(RP_PERF_SEG_CUT_DRAWS, 1);

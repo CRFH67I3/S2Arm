@@ -20,6 +20,11 @@ native-test-nvn_replay:
 	@bad=$$($(NVN_REPLAY_SCAN) | grep -nE '\b(MTL[A-Za-z0-9_]*|CAMetal[A-Za-z]*|Vk[A-Z][A-Za-z0-9]*|VK_[A-Z0-9_]+|vk[A-Z][A-Za-z]*|ANativeWindow|AHardwareBuffer|OHNativeWindow|__system_property_get|getenv)\b|#(include|import) *[<"](Metal|QuartzCore|vulkan|android|jni|hilog)' || true); \
 	  if [ -n "$$bad" ]; then echo "【红】 回放核心出现图形 API / 平台专有内容（注释外）：$$bad"; exit 1; fi; \
 	  echo "分层扫描：回放核心注释外图形 API / 平台专有 0 处"
+	@sd='-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -I$(NVN_REPLAY_DIR) -fsyntax-only graphics/nvn/tests/t_split_default.c'; \
+	  $(CC) $$sd -DT_EXPECT_SPLIT=300 && $(CC) $$sd -DS2A_TEST_ANDROID_SPLIT -DT_EXPECT_SPLIT=64 || { echo '【红】交段笔数缺省：非安卓应为 300、安卓应为 64'; exit 1; }; \
+	  echo '【负对照开始】交段笔数缺省期望写反'; \
+	  if $(CC) $$sd -DT_EXPECT_SPLIT=64 2>/dev/null; then echo '【红】负对照没红：非安卓期望写成 64 也编过了'; exit 1; fi; \
+	  echo '【负对照结束】期望写反编不过（应有的红）'; echo '交段笔数缺省：非安卓 300 / 安卓 64'
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-draws
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-idle
 	timeout 30 $(BUILD)/tests/t_nvn_replay docs/直连_Vulkan回放接线表.tsv
