@@ -48,7 +48,9 @@ public static class UpdateClient
     /// 超时 / 读失败时连子进程树一起结束：不然超时的下载还在后台跑，玩家点重试会再起一份同时写同一个暂存目录。</summary>
     internal static async Task<JsonElement?> RunScriptAsync(LauncherPaths paths, string script, IEnumerable<string> command, Action<JsonElement>? onEvent, TimeSpan limit)
     {
-        var python = Path.Combine(Path.GetFullPath(paths.Runtime), "python", "python.exe");
+        var python = OperatingSystem.IsLinux()   // 随包 Python 的布局：Linux 是 python/bin/python3（launchers/linux 打包），其余照 Windows 的 python/python.exe（门禁在 Mac 上也按这个布局测）
+            ? Path.Combine(Path.GetFullPath(paths.Runtime), "python", "bin", "python3")
+            : Path.Combine(Path.GetFullPath(paths.Runtime), "python", "python.exe");
         var scriptPath = Path.Combine(Path.GetFullPath(paths.Engine), "pack", "jobs", script);
         JsonElement? last = null;
         using var cancel = new CancellationTokenSource(limit);

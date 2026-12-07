@@ -322,6 +322,7 @@
   "export.platform.ohos": "HarmonyOS",
   "export.note.ios": "Une app pour iPhone et iPad",
   "export.note.mac_only": "Uniquement sur Mac",
+  "export.note.apple_not_linux": "Indisponible sous Linux : utilisez un Mac ou un PC Windows",
   "export.note.tvos_win": "Exporte un programme d'installation Apple TV (.ipa, ressources du jeu incluses) : signez-le avec votre propre outil et installez-le sur le téléviseur",
   "export.done.tvos_win": "Le programme d'installation Apple TV (.ipa) est prêt dans le dossier « S2Arm Apple TV Export » de la bibliothèque, avec les ressources du jeu : signez-le avec votre propre outil et installez-le sur l'Apple TV pour jouer. Signer des jeux Switch 2 nécessite un compte développeur payant.",
   "export.soon": "Prévu",
@@ -4701,6 +4702,15 @@
   "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。": "Le jeu fonctionne normalement, mais les scènes rencontrées pour la première fois doivent être compilées sur l'appareil : le début saccade un peu et consomme plus (ce qui est compilé est mémorisé). Cochez l'appareil d'installation lors de l'exportation, ou connectez-le une fois à cet ordinateur, puis exportez à nouveau pour les inclure.",
   "没带上随包管线": "Pipelines précompilés non inclus",
   "第一次遇到的画面要手机现编，开头会卡一下、更费电。": "Les scènes rencontrées pour la première fois sont compilées sur l'appareil : le début saccade un peu et consomme plus.",
-  "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。": "Le déplacement de la sauvegarde du programme de ce jeu vers {0} a échoué à la vérification ({0}) ; rien n’a été déplacé (la copie d’origine est toujours là)."
+  "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。": "Le déplacement de la sauvegarde du programme de ce jeu vers {0} a échoué à la vérification ({0}) ; rien n’a été déplacé (la copie d’origine est toujours là).",
+  "Linux 64 位宿主": "Hôte Linux 64 bits",
+  "{0} / {1}（随包预编的工具只有 x86_64 Linux 版）": "{0} / {1} (les outils précompilés fournis n'existent qu'en version Linux x86_64)",
+  "{0}（要 ≥ 3.12）": "{0} (3.12 ou plus récent requis)",
+  "{0} 份 .bfttf（要 7 份）": "{0} fichiers .bfttf (7 requis)",
+  "zstd 命令行": "Outil en ligne de commande zstd",
+  "PATH 上没有 zstd": "zstd est introuvable dans le PATH",
+  "磁盘空间": "Espace disque",
+  "可用 {0} 字节": "{0} octets disponibles",
+  "，需要 {0} 字节": ", {0} octets nécessaires"
  }
 }

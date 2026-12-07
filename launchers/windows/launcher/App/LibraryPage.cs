@@ -541,7 +541,7 @@ public sealed partial class EnvironmentWindow
         if (target.Length == 0 || !Path.IsPathFullyQualified(target) || target.Contains('"') || !Directory.Exists(target)) return false;
         try
         {
-            using var process = Process.Start(new ProcessStartInfo("explorer.exe", select ? "/select,\"" + target + "\"" : "\"" + target + "\"") { UseShellExecute = false });
+            LauncherReveal.Show(target, select);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         { librarySummary = "library.failed"; libraryDiagnostics = T("process.start_failed") + " " + error.Message; Render(); }
@@ -563,8 +563,7 @@ public sealed partial class EnvironmentWindow
         link.PointerExited += (_, _) => { text.TextDecorations = null; text.Foreground = Brush.Parse("#A8A6A1"); };
         link.Click += (_, _) =>
         {
-            if (!OperatingSystem.IsWindows()) return;
-            try { using var process = Process.Start(new ProcessStartInfo("explorer.exe", isDir ? "\"" + path + "\"" : "/select,\"" + path + "\"") { UseShellExecute = false }); }
+            try { LauncherReveal.Show(path, !isDir); }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { }
         };
         return link;

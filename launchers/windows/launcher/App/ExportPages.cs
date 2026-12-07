@@ -154,7 +154,7 @@ public sealed partial class EnvironmentWindow
 
     private const string PlatformIos = "ios";
     private const string PlatformTv = "tvos";
-    private bool exportIos = true;
+    private bool exportIos = !OperatingSystem.IsLinux();   // Linux 不出 iPhone / Apple TV 包（Apple 编译工具只许在 Apple 电脑上用，Windows 走的预编路线 Linux 上没有）：缺省只勾安卓
     /// <summary>出包页勾了 Apple TV（11-16 维护者：Windows 出 Apple TV 包后导出安装包 .ipa，玩家自己签名装到电视）</summary>
     private bool exportTv;
     // 安卓（开关后，缺省关：作业层 androidDevices 回报 enabled 才开卡，pack/jobs/android_export.py）：出 APK，选了手机就接着装（adb 序列号）
@@ -528,7 +528,8 @@ public sealed partial class EnvironmentWindow
         var tiles = new UniformGrid { Columns = 5 };
         foreach (var platform in new[] { PlatformIos, PlatformTv, "mac", "android", "ohos" })
         {
-            var open = platform == PlatformIos || platform == PlatformTv || (platform == "android" && androidEnabled);   // Apple TV 不藏不锁（维护者 11-16）：安装包没带 tvOS 预编壳时出包作业照实报
+            var apple = platform == PlatformIos || platform == PlatformTv;
+            var open = (apple && !OperatingSystem.IsLinux()) || (platform == "android" && androidEnabled);   // Apple TV 不藏不锁（维护者 11-16）：安装包没带 tvOS 预编壳时出包作业照实报
             var on = open && (platform == PlatformTv ? exportTv : platform == "android" ? exportAndroid : exportIos);
             var tile = new StackPanel { Spacing = 10 };
             var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -544,6 +545,7 @@ public sealed partial class EnvironmentWindow
             tile.Children.Add(top);
             tile.Children.Add(Muted(T(platform switch
             {
+                PlatformIos or PlatformTv when OperatingSystem.IsLinux() => "export.note.apple_not_linux",
                 PlatformIos => "export.note.ios", PlatformTv => "export.note.tvos_win",
                 "mac" => "export.note.mac_only", "android" when androidEnabled => "export.note.android", _ => "export.soon"
             })));
@@ -1128,8 +1130,9 @@ public sealed partial class EnvironmentWindow
         var platforms = new List<string>();
         var only = androidOnly.Remove(game.Id, out var onlySerial);   // 导出确认页 / 总控台起的「只出安卓」
         var forExport = !only && ExportRunPacking(game.Id) ? exportRuns[game.Id] : null;   // 导出确认页起的：只出 iPhone（出包页勾的平台不带进来）
-        if (!only && (exportIos || forExport is not null)) platforms.Add("iphone");
-        if (!only && exportTv && forExport is null) platforms.Add("appletv");
+        var apple = !OperatingSystem.IsLinux();
+        if (apple && !only && (exportIos || forExport is not null)) platforms.Add("iphone");
+        if (apple && !only && exportTv && forExport is null) platforms.Add("appletv");
         if (only || (exportAndroid && androidEnabled && forExport is null)) platforms.Add("android");
         var plan = ExportStream.InlinePlan(game.Id, game.Name, platforms, packLocation, spaceOverride);
         if (platforms.Contains("android") && (only ? onlySerial : AndroidPhone) is { Length: > 0 } serial) plan["androidSerial"] = serial;   // 出好接着装到这台安卓手机（export_plan → installSerial）
@@ -1886,7 +1889,7 @@ public sealed partial class EnvironmentWindow
         revealProblem = "";
         try
         {
-            if (OperatingSystem.IsWindows()) Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { folder } })?.Dispose();
+            LauncherReveal.Show(folder);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         { packDiagnostics += "\n" + T("process.start_failed") + "\n" + error.Message; Render(); }
@@ -1901,7 +1904,7 @@ public sealed partial class EnvironmentWindow
         try
         {
             // Explorer selects the file; the path goes in as one argument, never through a shell.
-            if (OperatingSystem.IsWindows()) Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select," + path } })?.Dispose();
+            LauncherReveal.Show(path, true);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         { packDiagnostics += "\n" + T("process.start_failed") + "\n" + error.Message; Render(); }
