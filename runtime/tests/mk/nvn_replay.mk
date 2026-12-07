@@ -24,7 +24,7 @@ native-test-nvn_replay:
 	  $(CC) $$sd -DT_EXPECT_SPLIT=300 && $(CC) $$sd -DS2A_TEST_ANDROID_SPLIT -DT_EXPECT_SPLIT=64 || { echo '【红】交段笔数缺省：非安卓应为 300、安卓应为 64'; exit 1; }; \
 	  echo '【负对照开始】交段笔数缺省期望写反'; \
 	  if $(CC) $$sd -DT_EXPECT_SPLIT=64 2>/dev/null; then echo '【红】负对照没红：非安卓期望写成 64 也编过了'; exit 1; fi; \
-	  echo '【负对照结束】期望写反编不过（应有的红）'; echo '交段笔数缺省：非安卓 300 / 安卓 64'
+	  echo '【负对照结束】期望写反编不过（应有的红）'; echo '✓ t_split_default：交段笔数缺省 非安卓 300 / 安卓 64'
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-draws
 	timeout 30 $(BUILD)/tests/t_nvn_replay --split-idle
 	timeout 30 $(BUILD)/tests/t_nvn_replay docs/直连_Vulkan回放接线表.tsv
