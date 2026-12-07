@@ -1048,8 +1048,9 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
     // 几何段：每种输入图元一份（DshVk.CompileGeometry），_vg<t>.json 种类 112+t / _vg<t>.spv 种类 120+t
     const unsigned kjson = gs ? LP_K_VGJSON + (unsigned)gs_topology : LP_K_BJSON, kspv = gs ? LP_K_VGSPV + (unsigned)gs_topology : LP_K_BSPV;
     const char *jname = contract->json_name, *sname = contract->spv_name;
-    snprintf(contract->json_name, sizeof contract->json_name, gs ? "_vg%d.json" : "_b.json", gs_topology);
-    snprintf(contract->spv_name, sizeof contract->spv_name, gs ? "_vg%d.spv" : "_b.spv", gs_topology);
+    const char topo = (char)('0' + (gs ? gs_topology : 0));   // 几何段上面已核 0..4：按一个字符写，名字长度编译期就定（GCC -Wformat-truncation 认 %d 可到 10 位）
+    snprintf(contract->json_name, sizeof contract->json_name, gs ? "_vg%c.json" : "_b.json", topo);
+    snprintf(contract->spv_name, sizeof contract->spv_name, gs ? "_vg%c.spv" : "_b.spv", topo);
     uint8_t *jb = NULL, *spv = NULL; size_t jn = 0, sn = 0;
     char gw[192] = "";
     int rc = s2a_libpack_get(lp, key, kjson, &jb, &jn, gw, sizeof gw);
