@@ -223,6 +223,9 @@ void rp_pool_stats_end(void) {
 void nvn_gpu_pass_store_take(uint64_t out[12]) __attribute__((weak));   // 后端推迟定存储（backend_vulkan.c）的读数，取走即清零；各项含义见该函数
 // 弱链接[replay]：nvn_gpu_thin_take
 void nvn_gpu_thin_take(uint64_t out[12]) __attribute__((weak));   // 后端薄通道（backend_vulkan.c「薄通道」）的读数，取走即清零；各项含义见该函数
+// 后端回写暂存自动选择（android/native/nvn/backend_vulkan_land_auto.inc）：每次上屏交一次取图 / 上屏耗时与累计绘制笔数；没有这个后端的平台地址为空就不调。
+// 弱链接[replay]：nvn_gpu_land_auto_present
+void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present, uint64_t draws, int target, double period_s) __attribute__((weak));
 // 逐帧帧日志（android/native/nvn/nvn_vk_frame_log.c，debug.s2a.frame_log，缺省关；#1501 D①）：成功上屏记一条，带取图 / 交上屏的 CPU 耗时。
 //   原先只有旧层（mtl_vk_shim.c）在上屏点调，新回放层这里不调，nvk 直连下帧日志整份是空的。
 //   弱引用：回放核心宿主单测与鸿蒙不链帧日志，地址为空就不调；开关关着时函数里只判一次缓存标志。
@@ -284,7 +287,7 @@ static void tex_fold_log_window(void) {
 #if defined(__ANDROID__)
 int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 #endif
-static uint64_t present_impl(const tex_t *t, const int crop[4], int *accepted);
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted);
 // 弱链接[replay]：nvk_warm_gate_wait（android/native/nvn/nvn_warm.c，首次预热：贵的计算管线建完再出第一帧；放行后只读一个标志）
 void nvk_warm_gate_wait(void) __attribute__((weak));
 uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
@@ -304,17 +307,17 @@ uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
         s2a_adpf_frame_end(ns > 0 && ns < 9.0e18 ? (int64_t)ns : 0, seq);
     }
     int accepted = 0;
-    const uint64_t ticket = present_impl(t, crop, &accepted);
+    const uint64_t ticket = present_impl(t, period_s, crop, &accepted);
     if (surf && seq && s2a_adpf_present_result) s2a_adpf_present_result(seq, accepted);
     const uint64_t next = atomic_fetch_add_explicit(&g_adpf_seq, 1, memory_order_relaxed) + 1;
     if (surf && s2a_adpf_work_begin) s2a_adpf_work_begin(next);
     return ticket;
 }
-static uint64_t present_impl_(const tex_t *t, const int crop[4], int *accepted);
-static uint64_t present_impl(const tex_t *t, const int crop[4], int *accepted) {
-    static long n; RP_TC("s2a.frame", ++n); RP_TB("s2a:present"); uint64_t r = present_impl_(t, crop, accepted); RP_TE(); return r;
+static uint64_t present_impl_(const tex_t *t, double period_s, const int crop[4], int *accepted);
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted) {
+    static long n; RP_TC("s2a.frame", ++n); RP_TB("s2a:present"); uint64_t r = present_impl_(t, period_s, crop, accepted); RP_TE(); return r;
 }
-static uint64_t present_impl_(const tex_t *t, const int crop[4], int *accepted) {
+static uint64_t present_impl_(const tex_t *t, double period_s, const int crop[4], int *accepted) {   // period_s：交给回写暂存自动选择（nvn_gpu_land_auto_present）
     rp_pool_stats_frame();   // 池统计（开关 pool_stats；关着每帧只读一次开关，回放与池查找路径不动）
     rp_tm_frame_end();   // 一帧结束：刚结束的是采样帧就记一帧，再定下一帧要不要逐步计时（分时抽样，#1103）
     pthread_mutex_lock(&g_pmu);
@@ -337,7 +340,14 @@ static uint64_t present_impl_(const tex_t *t, const int crop[4], int *accepted) 
     if (!nvn_gpu_ok(r)) {
         on_shown(NULL, &drop); g_n_dropped++;
         pthread_mutex_unlock(&g_pmu);
-        if (r.code != NVN_GPU_E_TIMEOUT && nvn_unimpl("present", "acquire_failed", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "present", err.why);
+        if (r.code == NVN_GPU_E_DEVICE) {
+            // 设备丢失：之后每帧都取不到图。不能和「没空闲图」一样悄悄丢——首次与 2 的幂次报红、带累计帧数，计数进未接表（present / device_lost）
+            uint64_t k = nvn_unimpl("present", "device_lost", t);
+            if (k && !(k & (k - 1))) {
+                char b[320]; snprintf(b, sizeof b, "设备已丢失，本帧不上屏（累计第 %llu 帧）：%s", (unsigned long long)k, err.why);
+                nvn_plat_log(NVN_PLAT_LOG_RED, "present", b);
+            }
+        } else if (r.code != NVN_GPU_E_TIMEOUT && nvn_unimpl("present", "acquire_failed", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "present", err.why);
         return ticket;
     }
     { extern uint64_t g_rp_present_fence, g_rp_present_prev_fence; extern uint64_t nvn_be_last_fence(void);
@@ -414,6 +424,10 @@ static uint64_t present_impl_(const tex_t *t, const int crop[4], int *accepted) 
         }
         {   // 分时读数：每 5 秒一行（帧率低的时候「每 600 帧」等不到）
             static uint64_t t_last, n_last, d_last; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+            if (nvn_gpu_land_auto_present) {
+                nvn_gpu_land_auto_present(now, acquire_ns, present_ns, rp_present_draw_count(),
+                                          atomic_load_explicit(&g_tgt_itv, memory_order_relaxed), period_s);
+            }
             if (!t_last) t_last = now;
             { const uint64_t cpu = tc_thread_cpu_ns(); if (cpu) rp_present_tc_note(now, cpu); }
             rp_perf_add(rp_sub_tid() == (long)(uintptr_t)pthread_self() ? RP_PERF_SUB_TID_SAME : RP_PERF_SUB_TID_OTHER, 1);   // 三条时间线：最近一次提交是不是也在上屏这条线程上
@@ -639,6 +653,7 @@ static uint64_t present_impl_(const tex_t *t, const int crop[4], int *accepted) 
             }
         }
         rp_sync_lag_present();   // 开关 nvk_sync_lag=3：补一次「本帧只放行一次同步等待」的额度
+        rp_lrw_present();        // 开关 nvk_lwb_readwait：每 600 帧一行读数（缺省关直接返回）
         frame_gap_note();
         rp_capture_on_present(g_n_shown + 1);   // 调试开关 nvk_capture_frame：缺省关，先读开关就返回
         if (!g_n_shown++ || g_n_shown % 600 == 0) {   // 首帧一行，之后每 600 帧一行

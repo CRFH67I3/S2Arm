@@ -270,6 +270,11 @@
     <string name="game_language_restart">下次開啟這款遊戲時生效。</string>
     <string name="game_language_fallback">這款不支援%1$s，啟動時用%2$s。</string>
     <string name="game_language_got_it">我知道了</string>
+    <!-- 游戏音量（GameVolumeSettings，文案同 iOS vpad.menu.volume / vpad.volume.mute） -->
+    <string name="game_volume">聲音</string>
+    <string name="game_volume_item">聲音：%1$s</string>
+    <string name="game_volume_mute">靜音</string>
+    <string name="game_volume_save_failed">這款的聲音設定沒存下來。</string>
     <string name="cheats_title">金手指</string>
     <string name="cheats_import">匯入 txt</string>
     <string name="cheats_footer">逐條開啟，約 1 秒生效，不需重新啟動。金手指可能影響存檔，建議先備份。</string>
@@ -373,4 +378,6 @@
     <string name="odpack_cancelled">已取消</string>
     <string name="odpack_notification">正在出包</string>
     <string name="odpack_channel">出包</string>
+    <string name="game_session_channel">遊戲工作階段</string>
+    <string name="game_session_active">遊戲執行中，切到背景保持執行</string>
 </resources>

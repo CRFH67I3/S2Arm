@@ -105,6 +105,22 @@ static int map_sb(const char *fields, nvn_gpu_layout_ent *e, char *why, size_t c
     return ok;
 }
 
+// 一个 fs 阶段 uniform 绑定（slot = 现编器给的常量库号）：真实解析 + 生产 layout_ent
+static int map_ub(int slot, nvn_gpu_layout_ent *e, char *why, size_t cap) {
+    char json[4096];
+    int n = snprintf(json, sizeof json,
+        "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+        "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
+        "\"bindings\":[{\"stage\":\"fs\",\"kind\":\"uniform\",\"set\":0,\"binding\":1,\"count\":1,\"slot\":%d}]}}",
+        S2A_TEST_VERT_1, S2A_TEST_FRAG_1, slot);
+    struct fd_program p; memset(&p, 0, sizeof p); memset(e, 0, sizeof *e); why[0] = 0;
+    if (n <= 0 || (size_t)n >= sizeof json) return 0;
+    int rc = nvn_vk_program_parse_graphics((const uint8_t *)json, (size_t)n, &p, why, cap);
+    int ok = !rc && p.binding_count == 1 && layout_ent(&p.bindings[0], e);
+    nvn_vk_program_free(&p);
+    return ok;
+}
+
 // 真实解析 + 生产布局映射（不经 build）。返回 1 = 解析并映射成功；*tex = 解析器给的 tex_slot
 static int map_img(int slot, int count, const char *extra, uint32_t dim, nvn_gpu_layout_ent *e, int *tex, char *why, size_t cap) {
     const struct img_decl d[1] = {{1, dim, 33}};
@@ -180,6 +196,37 @@ int main(int argc, char **argv) {
         int ok = map_img(76, 1, "\"source\":\"buffer-image\"", 5, &e, &tex, why, sizeof why);
         CHECK(ok && tex == 2 && e.cls == NVN_GPU_RES_IMAGE_TBUF && e.src_kind == NVN_RB_IMG && e.src_reg == 2, "buffer image maps to IMAGE_TBUF on image slot 2");
     }
+    // NVN2 推常量槽 k = 常量库 c[24 + k]（nvn2_cmd.h NVN2_PUSH_BANK = 24、8 槽）：uniform slot 24..31 → NVN_RB_PUSH、src_reg = k；
+    //   用户常量缓冲 3..18 照旧 CBUF（slot 3 → reg 0）；19..23 与 32 不在任何一张表里，照旧具名拒（程序整份失败，不猜）
+    for (int k = 0; k < 8; k++) {
+        char what[160];
+        int ok = map_ub(24 + k, &e, why, sizeof why);
+        snprintf(what, sizeof what, "push slot %d maps to NVN_RB_PUSH reg %d (ok=%d kind=%d reg=%d why=%s)", 24 + k, k, ok, e.src_kind, e.src_reg, why);
+        CHECK(ok && e.cls == NVN_GPU_RES_UBO && e.src_kind == NVN_RB_PUSH && e.src_reg == k && e.count == 1 && e.access == NVN_GPU_ACC_R, what);
+    }
+    CHECK(map_ub(3, &e, why, sizeof why) && e.src_kind == NVN_RB_CBUF && e.src_reg == 0, "uniform slot 3 stays NVN_RB_CBUF reg 0");
+    // 存储缓冲的地址在 NVN2 推常量槽 k 内（c[24 + k]，现编器写 pushSlot / pushOffset）→ NVN_RB_SBUFQ、src_reg = k、src_off = 偏移；rw 带写位。
+    //   cbSlot / cbOffset 对不上、地址伸出 256 字节槽、槽 8、只给一半：解析整份拒（不猜）
+    {
+        int parsed = 0;
+        int ok = map_sb("\"rw\":false,\"cbSlot\":25,\"cbOffset\":16,\"pushSlot\":1,\"pushOffset\":16", &e, why, sizeof why, &parsed);
+        CHECK(ok && e.cls == NVN_GPU_RES_SSBO && e.src_kind == NVN_RB_SBUFQ && e.src_reg == 1 && e.src_off == 16 && e.access == NVN_GPU_ACC_R,
+              "push slot 1 + 16 storage maps to NVN_RB_SBUFQ reg 1 off 16 (read-only)");
+        ok = map_sb("\"rw\":true,\"cbSlot\":31,\"cbOffset\":240,\"pushSlot\":7,\"pushOffset\":240", &e, why, sizeof why, &parsed);
+        CHECK(ok && e.src_kind == NVN_RB_SBUFQ && e.src_reg == 7 && e.src_off == 240 && e.access == (NVN_GPU_ACC_R | NVN_GPU_ACC_W),
+              "push slot 7 + 240 writable storage maps to NVN_RB_SBUFQ with the write bit");
+        static const char *const badq[] = {
+            "\"rw\":false,\"cbSlot\":26,\"cbOffset\":16,\"pushSlot\":1,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":20,\"pushSlot\":1,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":252,\"pushSlot\":1,\"pushOffset\":252",
+            "\"rw\":false,\"cbSlot\":32,\"cbOffset\":16,\"pushSlot\":8,\"pushOffset\":16",
+            "\"rw\":false,\"cbSlot\":25,\"cbOffset\":16,\"pushSlot\":1" };
+        for (unsigned k = 0; k < sizeof badq / sizeof badq[0]; k++) {
+            char what[96]; snprintf(what, sizeof what, "push storage source %u is refused at parse", k);
+            CHECK(!map_sb(badq[k], &e, why, sizeof why, &parsed) && !parsed, what);
+        }
+    }
+    { static const int off[] = {19, 23, 32}; for (unsigned k = 0; k < 3; k++) { char what[96]; snprintf(what, sizeof what, "uniform slot %d is refused", off[k]); CHECK(!map_ub(off[k], &e, why, sizeof why), what); } }
     // 2) 表达不了的不猜槽位：tex_slot 保持 -1，layout_ent 具名拒（程序整份失败，不是静默绑到别的槽）
     static const struct { int slot, count; const char *what; } bad[] = {
         {73, 1, "odd word 73"}, {71, 1, "word 71 below the image table"}, {88, 1, "word 88 above the image table"},

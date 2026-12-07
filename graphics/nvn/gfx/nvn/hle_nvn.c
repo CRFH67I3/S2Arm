@@ -4275,9 +4275,12 @@ void nvn_present_itv_cap(int cap) {
     if (cap < 0) cap = 0;
     if (atomic_exchange(&g_itv_cap, cap) != cap) LOG("[nvn] 出图间隔上限 %d（%s）", cap, cap ? "社区帧率补丁开着（改 sdk 里驱动交帧的一类，或 FPSLocker 配置：真机 NX-FPS 插件锁游戏设的间隔），直连层按补丁意图交帧" : "不封，跟游戏设的间隔");
 }
+// FPSLocker 条件锁帧（runtime/src/cpatch.c s2a_cpatch_itv_cond，#2580）：补丁作者要的「过场退回 30」此刻成立时回那条的间隔，否则 0；没链运行时（图形单测）为 0
+__attribute__((weak)) int s2a_cpatch_itv_cond(void) { return 0; }
 static int game_itv(const win_t *o) {
     int v = o->interval > 0 ? o->interval : 1, cap = atomic_load(&g_itv_cap);
-    return cap > 0 && v > cap ? cap : v;
+    int r = cap > 0 && v > cap ? cap : v, c = s2a_cpatch_itv_cond();
+    return c > r ? c : r;   // 条件成立：按补丁要的低帧率交（不比游戏自己设的更快）
 }
 static int present_itv(const win_t *o) {   // vsyncs per frame that presentation follows
     int c = fps_step_cap(), k = atomic_load(&g_fs_k);

@@ -22,6 +22,10 @@ public sealed record LauncherPaths(string Engine, string Runtime, string Shell)
 
 public sealed record ProbeOutput(int ExitCode, string StandardOutput, string StandardError);
 
+/// <summary>S2Arm.exe 旁边没有 Engine / Runtime\s2arm_env.cmd（没完整解压、或被杀毒软件删了）：所有作业都起不来。
+/// 单独一个类型，界面据此给「要先解压」那句，不把英文原文甩给玩家（#2591：添加游戏页红字是这句英文，诊断包也传不了）</summary>
+public sealed class BundleIncompleteException() : DirectoryNotFoundException("Configured engine/runtime or s2arm_env.cmd is missing.");
+
 public static class EnvironmentProbe
 {
     public static ProcessStartInfo StartInfo(LauncherPaths paths, string requestFile)
@@ -29,7 +33,7 @@ public static class EnvironmentProbe
         paths = new(Path.GetFullPath(paths.Engine), Path.GetFullPath(paths.Runtime), paths.Shell);
         if (!Directory.Exists(paths.Engine) || !Directory.Exists(paths.Runtime) ||
             !File.Exists(Path.Combine(paths.Runtime, "s2arm_env.cmd")))
-            throw new DirectoryNotFoundException("Configured engine/runtime or s2arm_env.cmd is missing.");
+            throw new BundleIncompleteException();
         // The fixed command expands each path once, inside quotes. No CALL (double expansion).
         var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"))
         {

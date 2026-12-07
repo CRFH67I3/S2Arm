@@ -338,6 +338,15 @@ public sealed partial class EnvironmentWindow
     /// 这款现在能不能动（选、出包、移动、清缓存、删除）：只问作业登记（JobSlots.cs FrontJob.Blocks）——游戏库 / 导入 / 出包 / 释放空间在跑时都不能；
     /// 装机在跑时只锁正在装的那款（玩家装一款大游戏的十几分钟里别的照常用）。原先漏了导入：导入中还能点出包（启动器剃刀 W20）
     private bool BusyFor(LibraryGame game) => jobs.Any(j => j.Blocks(game.Id));
+    /// <summary>挡着这款的第一个作业的种类（小写，ExportChoice.BlockReasonKey 的 job；0.7.3）；only = 只看入口置灰判据里的那几种。没有为 null</summary>
+    private string? BlockingJob(LibraryGame game, Func<FrontJob, bool>? only = null) =>
+        jobs.FirstOrDefault(j => j.Blocks(game.Id) && (only?.Invoke(j) ?? true))?.Kind.ToString().ToLowerInvariant();
+    /// <summary>入口为什么灰（entry.blocked.*）挂成悬停提示（同 BusyHint：置灰的控件缺省不弹，打开 ShowOnDisabled）；key 为 null = 不灰，什么都不挂</summary>
+    private void BlockHint(Control c, string? key)
+    {
+        if (key is null) return;
+        ToolTip.SetTip(c, T(key)); ToolTip.SetShowOnDisabled(c, true);
+    }
     /// <summary>这款的手机作业（装机 / 导出已出好的）现在点不了：出包和别的手机作业不挡（排队），导入 / 游戏库 / 释放空间等照旧挡；已排上的也灰</summary>
     private bool PhoneBlockedFor(LibraryGame game) => jobs.Any(j => j.Kind is not (JobKind.Pack or JobKind.Phone or JobKind.Update) && j.Blocks(game.Id)) || PhoneQueued(game.Id);   // 更新这款在跑：推的那单排在它后面（PackHolds）
     private LibraryGame? SelectedGame => catalog?.Games.FirstOrDefault(g => g.Id == selectedGame && !g.Hidden);

@@ -174,7 +174,7 @@ READER_RECIPE = "aot1"  # 读取器发布方式（NativeAOT 单文件）的配�
 def reader_key(c):
     c.require_source()
     return hashlib.sha256(
-        (tree_hash(c.engine, ["pack/nx_unpack", "compat/packages"]) + READER_RECIPE).encode()
+        (tree_hash(c.engine, ["pack/nx_unpack", "compat/packages", "Directory.Build.props"]) + READER_RECIPE).encode()
     ).hexdigest()[:24]
 
 

@@ -236,7 +236,11 @@ def rewrite(exefs, staging):
         work = os.path.join(tmp, 'cpatch') if community else None
         if work:
             os.makedirs(work)
-            os.symlink(os.path.abspath(exefs), os.path.join(work, 'exefs'))
+            if os.name == 'nt':   # Windows 普通用户建符号链接要特权（WinError 1314）；目录联接不要，cpatch 只读这份 exefs（同 pack/orch/oneclick_win.py junction）
+                import _winapi
+                _winapi.CreateJunction(os.path.abspath(exefs), os.path.join(work, 'exefs'))
+            else:
+                os.symlink(os.path.abspath(exefs), os.path.join(work, 'exefs'))
             if fps_table.is_file():
                 shutil.copy2(fps_table, os.path.join(work, 'fps.tsv'))
             if sites:
@@ -475,7 +479,7 @@ def recaps(root, table, out_dir):
     if widen(content) != before:
         sys.exit(f'【红】能力清单按社区补丁表重判后满屏值 {before} → {widen(content)}：宽屏点已按旧值改写，不出包')
     out = os.path.join(out_dir, 's2a_caps.tsv')
-    with open(out, 'w', encoding='utf-8') as f:
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:   # 进包：Windows 上也写 LF，同 caps_policy 出的那份
         f.write(content)
     print('能力清单：按进包的社区补丁表重判 ' + ' / '.join(l for l in content.splitlines() if l.startswith(('widen\t', 'fps60\t'))))
     return out

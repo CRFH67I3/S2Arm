@@ -572,3 +572,35 @@ class WindowsRebuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WinDirectTemp(unittest.TestCase):
+    """#2590 / D-N5HQ：Windows「更新这款」重编直连库（_rebuild_win 起的 WIN_DIRECT 脚本）编库临时文件要跟工作目录走，不落系统盘 %TEMP%。
+    真跑 WIN_DIRECT（oneclick_win.direct 换成记下当时 TMP / TEMP / TMPDIR 的桩），期望手写：三者都 = <工作目录>/tmp，且目录已建；
+    负对照（脚本里没有 work_temp 那行）：三者仍是调用方给的原值"""
+    def run_script(self, script, work, tmp0):
+        import subprocess, sys
+        repo = Path(__file__).resolve().parents[3]
+        probe = ("import os, json, sys\nfrom pathlib import Path\nfrom pack.orch import oneclick_win as ow\n"
+                 "def fake(run, root, plat, j, tid):\n"
+                 "    Path(sys.argv[2], 'env.json').write_text(json.dumps({k: os.environ.get(k) for k in ('TMP', 'TEMP', 'TMPDIR')}))\n"
+                 "    return None\n"
+                 "ow.direct = fake\n") + script
+        env = dict(os.environ, TMP=tmp0, TEMP=tmp0, TMPDIR=tmp0)
+        env.pop('S2A_KEEP_SYSTEM_TEMP', None)
+        subprocess.run([sys.executable, '-c', probe, str(work / 'root'), str(work), '0100F2C0115B6000'], cwd=repo, env=env, check=True)
+        return json.loads((work / 'env.json').read_text())
+
+    def test_work_temp_before_direct(self):
+        with tempfile.TemporaryDirectory() as t:
+            work = Path(t).resolve() / 'w'; work.mkdir(); (work / 'root').mkdir(); tmp0 = str(Path(t) / 'systemp')
+            got = self.run_script(sgrade_bf.WIN_DIRECT, work, tmp0)
+            want = str(work / 'tmp')
+            self.assertEqual(got, {'TMP': want, 'TEMP': want, 'TMPDIR': want}, '编库临时目录要在工作目录下（不落系统 Temp）')
+            self.assertTrue((work / 'tmp').is_dir())
+            print('【负对照开始】')
+            old = sgrade_bf.WIN_DIRECT.replace('ow.work_temp(work)', 'pass')   # 负对照：改前的脚本
+            self.assertNotEqual(old, sgrade_bf.WIN_DIRECT)
+            (work / 'env.json').unlink()
+            self.assertEqual(self.run_script(old, work, tmp0), {'TMP': tmp0, 'TEMP': tmp0, 'TMPDIR': tmp0}, '负对照：不设就沿用调用方的系统 Temp')
+            print('【负对照结束】')

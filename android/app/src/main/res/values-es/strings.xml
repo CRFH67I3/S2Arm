@@ -270,6 +270,11 @@
     <string name="game_language_restart">Se aplicará la próxima vez que abras este juego.</string>
     <string name="game_language_fallback">Este juego no tiene %1$s; se inicia en %2$s.</string>
     <string name="game_language_got_it">Entendido</string>
+    <!-- 游戏音量（GameVolumeSettings，文案同 iOS vpad.menu.volume / vpad.volume.mute） -->
+    <string name="game_volume">Sonido</string>
+    <string name="game_volume_item">Sonido: %1$s</string>
+    <string name="game_volume_mute">Silenciar</string>
+    <string name="game_volume_save_failed">No se pudo guardar el ajuste de sonido de este juego.</string>
     <string name="cheats_title">Trucos</string>
     <string name="cheats_import">Importar .txt</string>
     <string name="cheats_footer">Activa las entradas una por una; cada una tarda aproximadamente un segundo en aplicarse, sin necesidad de reiniciar. Los trucos pueden afectar las partidas guardadas, así que haz una copia de seguridad primero.</string>
@@ -373,4 +378,6 @@
     <string name="odpack_cancelled">Cancelado</string>
     <string name="odpack_notification">Empaquetando un juego</string>
     <string name="odpack_channel">Empaquetado</string>
+    <string name="game_session_channel">Sesiones de juego</string>
+    <string name="game_session_active">Juego en curso; sigue activo en segundo plano</string>
 </resources>

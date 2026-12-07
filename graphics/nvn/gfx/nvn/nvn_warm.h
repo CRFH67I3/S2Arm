@@ -16,6 +16,7 @@ typedef struct {
     long done;       // 已完成的行数
     double rate;     // 本机实测速率：最近 WARM_RATE_WIN_NS 内每秒完成几行（窗口内样本不足时按已有样本算，没有样本 0）
     double elapsed;  // 预热开始以来的秒数
+    long pending_first;  // 首遇在编（#502 局内菜单「+ 首遇 n」）：清单之外、已派到后台还没编完的支数——首遇管线、归约 / 顶点补齐 / 高级混合变体、云端种子按需建；与 phase 无关，没有清单时也照填
 } s2a_warm_state;
 enum { WARM_NONE, WARM_FRONT, WARM_BG, WARM_DONE };
 enum { WARM_WHY_NONE, WARM_WHY_PLAYER, WARM_WHY_STALL, WARM_WHY_LIMIT, WARM_WHY_CONFIG, WARM_WHY_TAIL, WARM_WHY_LATER, WARM_WHY_FRONT };   // FRONT（11-28）：加载页前端放行（原因在它自己的「加载页：不再等预热（…）」行：首装开局那一段到点 / 长时间没进展等），原先一律记成 PLAYER   // LATER（11-27）：之后的启动、前端说本包已完整预热过，首帧前不等（nvn_mtl.m warm_prepare）；TAIL（11-06）：清单都已领走、只剩在编的几条，不再挡首帧（nvn_mtl.m warm_prepare）；CONFIG：DM_PSO_PREPARE=0（11-05 起缺省开、上限 15 s；11-02–11-05 曾缺省不开）一开始就在后台

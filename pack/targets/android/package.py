@@ -228,6 +228,9 @@ BUILD_ENV_ALLOWED = frozenset({
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
     'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+    # 随包 Python：模块路径已由嵌入版 ._pth 定死、不读注册表（launchers/windows/bundle_runtime_win.py module_paths），PYTHONHOME 留着无害；
+    #   PYTHONNOUSERSITE 仍要（用户 site 只有它 / -s / -I 关得掉）。D-JSCG：当初滤掉 PYTHONHOME 的子进程读注册表混载玩家另装 3.12.1 的 _ctypes.pyd 崩
+    'PYTHONHOME', 'PYTHONNOUSERSITE',
 })
 
 
@@ -381,6 +384,25 @@ def announce(root):
     return Ticker(STEP, PHASES, every=0)
 
 
+_DIRRENAME = []
+
+
+def rename_dir(src, dst):
+    """目录改名：pack/orch/dirrename.py（#361 同一套，按文件路径加载、只依赖标准库）。Windows 上目录里任何一个文件有句柄开着
+    （杀软 / 索引程序扫刚写完、刚读过的文件）目录改名就报 WinError 5，扫完会放开：退避重试约 1 分钟，仍被拒照实报哪个目录、怎么办；其它系统直接改名"""
+    return dirrename().rename_dir(src, dst)
+
+
+def dirrename():
+    """pack/orch/dirrename.py 模块（载一次）"""
+    if not _DIRRENAME:
+        spec = importlib.util.spec_from_file_location('s2a_dirrename', Path(__file__).resolve().parents[3] / 'pack/orch/dirrename.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _DIRRENAME.append(module)
+    return _DIRRENAME[0]
+
+
 def load_img():
     """pack/img.py（IMG v1 的唯一实现，iOS 出包同一份），按文件路径加载"""
     spec = importlib.util.spec_from_file_location('s2a_pack_img', ROOT / 'pack/img.py')
@@ -425,7 +447,7 @@ def split_program(pack, program):
         file = pack / path
         if file.is_symlink() or not file.is_file() or file.stat().st_size != int(size) or sha256(file) != digest:
             raise ValueError(f'{path} 与 index.tsv 不符')
-    os.replace(pack / 'modules', program)
+    rename_dir(pack / 'modules', program)   # 刚逐个读过模块算摘要：Windows 上杀软 / 索引还开着里面文件时整目录改名报 WinError 5（#2651），按 #361 退避
     _bind(pack, sorted(r for r in rows if not r[0].startswith('modules/')))
     return modules
 
@@ -597,8 +619,8 @@ def package(root, out, engine=None):
             old = out / f'.{DELIVERY}.old'
             shutil.rmtree(old, ignore_errors=True)
             if delivery.exists():
-                os.replace(delivery, old)
-            os.replace(stage, delivery)
+                rename_dir(delivery, old)
+            rename_dir(stage, delivery)   # 本轮刚写完 game.img 等整棵交付目录：同上，Windows 上被扫着的文件会让目录改名报 WinError 5
             shutil.rmtree(old, ignore_errors=True)
     return dict(program=str(delivery / 'program'), pack=str(delivery / 'pack'))
 

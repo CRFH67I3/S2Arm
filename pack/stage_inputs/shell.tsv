@@ -2,6 +2,7 @@
 #   生成：缓存都指空目录冷出壳，S2A_SHELL_CLOSURE_SUGGEST=<文件> bash pack/shell_build.sh <壳目录>；之后每次出壳都核（pack/shell/closure.py check），读到表外文件即红
 #   iOS 游戏库界面（runtime/build.mk S2A_SHELLUI）：本表有「入	shell」行 = 出壳编进库界面（pack/shell_build.sh 只按这行定开关）；11-07 起带上（多款容器要库界面；单款包不调库界面，弱链接不影响）
 入	.editorconfig
+入	Directory.Build.props
 入	Directory.Build.rsp
 入	Makefile
 入	graphics/vulkan/cache/ComputeTranslationProfile.cs

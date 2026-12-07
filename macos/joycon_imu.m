@@ -102,12 +102,13 @@ static void decode_imu(int slot, int product_id, const uint8_t *s, s2a_pad_motio
     float gx = rd16(s + 6) * 0.06103f;
     float gy = rd16(s + 8) * 0.06103f;
     float gz = rd16(s + 10) * 0.06103f;
-    // 同向竖握时，左右 Joy-Con 的原始 Y、Z 轴符号相反。按右手柄的轴向输出。
-    if (product_id == JC_PID_L) {
+    // 左 Joy-Con 与 Pro 的传感器同向；右 Joy-Con 原始 Y、Z 两轴反号（同 SDL hidapi_switch.c SendSensorUpdate「Right Joy-Con flips some axes」）。
+    //   #1671：原先反过来套（右用 Pro 的式子、左用翻转式），两只的长轴 Y 都对、X 与 Z 同时反号 = 绕长轴转 180°，玩家要按键朝下倒扣着拿方向才对
+    if (product_id == JC_PID_R) {
         out->acceleration_x = ay; out->acceleration_y = ax; out->acceleration_z = -az;
         out->gyro_x = gy; out->gyro_y = gx; out->gyro_z = -gz;
     } else {
-        // Joy-Con (R) / Pro
+        // Joy-Con (L) / Pro
         out->acceleration_x = -ay; out->acceleration_y = ax; out->acceleration_z = az;
         out->gyro_x = -gy; out->gyro_y = gx; out->gyro_z = gz;
     }

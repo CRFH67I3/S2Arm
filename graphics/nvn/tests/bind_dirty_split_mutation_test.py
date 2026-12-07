@@ -28,7 +28,7 @@ mutations = [
      (' && (d->size != 0) == (b->size != 0);', ';'),
      'g_resolves == want_resolves'),
     ('推送常量退回重取程序', STATE,
-     ('else memset(rp_bind_dirty, 1, 5);', 'else memset(rp_args_dirty, 1, 5);'),
+     ('else LIVE(memset(rp_bind_dirty, 1, 5));', 'else LIVE(memset(rp_args_dirty, 1, 5));'),
      'g_resolves == want_resolves'),
 ]
 srcs = ['graphics/nvn/tests/t_nvn_replay.c', 'graphics/nvn/tests/nvn_clear_view_unused.c',

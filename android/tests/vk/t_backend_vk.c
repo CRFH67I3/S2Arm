@@ -449,6 +449,7 @@ extern uint32_t nvn_gpu_vk_test_cmd_refseen_hits(nvn_gpu_cmd c);   // #1194：�
 extern void nvn_gpu_vk_test_ref_seen(int on);               // #1194：对照档：0 = 备忘关（每次都走原路径），1 = 产品行为
 extern void nvn_gpu_vk_test_emit_counts(nvn_gpu_cmd c, uint32_t out[9]);   // #708：管线、视口、裁剪、混合常量、模板、深度偏移、顶点缓冲、索引缓冲、push 各录了几次
 extern void nvn_gpu_vk_test_set_fault(int mode);
+extern void nvn_gpu_vk_test_device_lost(int on);
 extern void nvn_gpu_vk_test_diag_timing(int on, uint64_t draw_log_ns);   // C207：直接开 / 关诊断计时，并改逐笔读数的周期（0 = 还原 5 秒）
 extern void nvn_gpu_vk_test_fail_fence(uint64_t signal);
 extern void nvn_gpu_vk_test_delay_segment(uint64_t signal, uint32_t ms);
@@ -1673,6 +1674,12 @@ static void c71_present(void) {
         while (nanosleep(&pause, &pause) && errno == EINTR) {}
     }
 
+    // 设备丢失：取图返回 E_DEVICE（终态），不能当「没有空闲图」的 E_TIMEOUT——上屏层按超时会悄悄丢帧、一行报错都没有
+    { nvn_gpu_drawable dl; memset(&dl, 0, sizeof dl);
+      nvn_gpu_vk_test_device_lost(1);
+      r = nvn_gpu_drawable_acquire(sf, 1000000000ull, NULL, &dl, &e);
+      nvn_gpu_vk_test_device_lost(0);
+      CHECK(r.code == NVN_GPU_E_DEVICE && !dl.token, "C71 设备丢失后取图应 E_DEVICE，得 %d %s", r.code, e.why); }
     // 取了不呈现：交回后下一次取到的是同一张
     nvn_gpu_drawable a, b; memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
     CHECK(OK(nvn_gpu_drawable_acquire(sf, 1000000000ull, NULL, &a, &e)), "C71 acquire 2：%d %s", e.rc.code, e.why);

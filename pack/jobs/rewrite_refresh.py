@@ -37,8 +37,9 @@ MODULE = re.compile(r"(main|sdk|subsdk[0-9])")
 SGRADE_TABLES = ("cpatch.tsv", "cpatch_rows.tsv", "cpatch_excluded.tsv")   # 随包表（runtime/src/cpatch.c 读 cpatch.tsv）+ 改写用的补丁行表：一起换，kit 里的配方才与产物一致（按配方现建 kit 要用它，11-16）；另有 cheat-src.*（金手指原文随包）
 OUTPUTS = ("patched.bin", "fixups.tsv", "gates.tsv", "sites.tsv", "gaps.tsv", "widen.tsv", "code_patch.tsv")
 # 受这次（或往后）改写器修复影响的必改点类别：x18_spdyn（11-11 栈指针动态改写修复）、pacga（11-17 确定性指针认证：较新 Switch 2 SDK
-#   切纤程把 pacga 校验值存进内存，宿主密钥每进程不同，即时快照换进程恢复后校验不过；改写器把它换成固定密钥实现）
-AFFECTED = re.compile(r"'(?:x18_spdyn|pacga)':\s*(\d+)")
+#   切纤程把 pacga 校验值存进内存，宿主密钥每进程不同，即时快照换进程恢复后校验不过；改写器把它换成固定密钥实现）、
+#   pac_* / ldra（12-06 指针认证去密钥 #2542 / #2612：签名 / 认证 / 带认证的返回跳转取数全部换成不依赖密钥的普通指令）
+AFFECTED = re.compile(r"'(?:x18_spdyn|pacga|pac_[a-z_]+|ldra)':\s*(\d+)")
 # 分配器初始化闸（11-20，改写器 sdk_sainit，宿主 svc_mem.c s2a_sainit_gate）：sdk 里 StandardAllocator 初始化入口挂门，窗口放不下
 #   开局大区时宿主把预留压小。几乎每款 sdk 都有这几个导出，但只有出包静态认出开局大区的款（addr_need.tsv「别名区GB」> 0）用得上：
 #   只有这些款算受影响、换 sdk 产物，并按同一套识别重出地址表（多一行「大区来源」，宿主据此不弹「地址不够」页）；其余款不换

@@ -800,6 +800,7 @@ static void t_res_bc_byte_equal(int enabled) {
     const uint64_t pending = rp_buf_gpu_write_note((uintptr_t)bc1.mem, sizeof opaque, &pool_key);
     CHECK(pending != 0);
     bc_neighbor_write(0, 10, 0x4d);
+    // #286：传过的贴图遇到在途 GPU 写被推迟时，先用已有存储画（返回非空、不重传、快照数不变），落地后下一次再按游戏内存重传
     CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) != NULL && g_bc1_snapshots == snapshots + 1);
     rp_buf_gpu_write_land(pool_key, pending, 0);
     CHECK(rp_tex_resolve(&bc1, &g_fake_cmd) != NULL && g_bc1_snapshots == snapshots + 2);

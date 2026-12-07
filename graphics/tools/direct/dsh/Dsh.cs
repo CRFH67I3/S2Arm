@@ -46,7 +46,7 @@ namespace S2A.Dsh
         public static HashSet<string> PackMslKeep;   // 出包：要留的那些名字（<片元键>_b.metal，配对表第二列）；null = 全留   // 出包批量进程（batch/Program.cs）置真：另写 <键>_b.plain.metal 与变体源码 _bv / _bf / _ft（编译归出包编排层；设备现编不出变体）
         /// <summary>翻译器指纹（S2A.Dsh.csproj DshXfpHash：本库与所引翻译器工程源码的哈希）：现编结果 json 带它，宿主比 s2a_dsh_xfp() 不等就不复用（链号不随翻译器变，兜底目录跨 App 更新保留）</summary>
         public static string Xfp => DshChain.Xfp;
-        static readonly string[] Stages = { "vs", "ps", "cs", "gs", "ts", "ms" };   // C 导出的阶段号：4 / 5 = NVN2 任务 / 网格（dsh_miss.inc dsh_stage）
+        static readonly string[] Stages = { "vs", "ps", "cs", "gs", "ts", "ms", "hs", "ds" };   // C 导出的阶段号：4 / 5 = NVN2 任务 / 网格，6 / 7 = Switch 1 曲面外壳 / 域（dsh_miss.inc dsh_stage）
         public static string StageName(int stage) => stage >= 0 && stage < Stages.Length ? Stages[stage] : null;
 
         // NVN 驱动常量段布局（dmsh_build.py 同名常量）
@@ -63,7 +63,7 @@ namespace S2A.Dsh
         public static (string Key, byte[] Spv, JsonObject Res, byte[] C1) TranslateForVulkan(
             string stage, byte[] code, byte[] ctl, string workRoot = null, bool imgLoadRaw = false)
         {
-            if (Array.IndexOf(Stages, stage) < 0) throw new DshError("bad stage", "阶段 " + stage + " 不支持（只认 vs / ps / cs / gs）");
+            if (Array.IndexOf(Stages, stage) is < 0 or > 5) throw new DshError("bad stage", "阶段 " + stage + " 不支持（只认 vs / ps / cs / gs）");   // 安卓 Vulkan 不接曲面阶段（hs / ds）
             if (ctl == null || ctl.Length < 0x880) throw new DshError("bad record", $"控制段只有 0x{ctl?.Length ?? 0:x} 字节（要 0x880）");
             string key = Convert.ToHexStringLower(Sha256.HashData(ctl.AsSpan(0, 0x880)))[..16];
             string w = Path.Combine(workRoot ?? Path.GetTempPath(), "dshvk_" + key + "_" + Guid.NewGuid().ToString("N")[..8]);
@@ -85,8 +85,8 @@ namespace S2A.Dsh
         public static List<string> Compile(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, string workRoot = null, bool bindlessUniformHandles = true)
         {
             if (!Regex.IsMatch(key ?? "", @"\A[0-9a-f]{16}\z")) throw new DshError("bad key", "键不是 16 位小写十六进制：" + key);
-            if (Array.IndexOf(Stages, stage) < 0 && !(PackOut && (stage == "hs" || stage == "ds")))   // 曲面外壳 / 域只在出包（dsh_batch）翻：设备首遇现编不支持曲面阶段（宿主没有曲面现编路径）
-                throw new DshError("bad stage", "阶段 " + stage + " 不支持（只认 vs / ps / cs / gs / ts / ms）");
+            // 曲面外壳 / 域出包与设备首遇现编都翻（D-KZH5：包里没有曲面着色器的款，设备上遇到就现编；外壳没有本款域表时 TessDomains 三种域都出）
+            if (Array.IndexOf(Stages, stage) < 0) throw new DshError("bad stage", "阶段 " + stage + " 不支持（只认 vs / ps / cs / gs / ts / ms / hs / ds）");
             var t = DshTables.Get(tablesDir);
             // 工作文件（翻译器的作业、机器码、SPIR-V、反射）在本线程的内存表里（XIo，dmsh_xlate/Program.cs），不落临时目录；出包（PackOut）连产物也留内存（PackFiles）
             string w = Path.Combine(workRoot ?? Path.GetTempPath(), "dsh_" + key + "_" + Guid.NewGuid().ToString("N")[..8]);
@@ -110,7 +110,7 @@ namespace S2A.Dsh
 
         public static IEnumerable<string> OutNames(string key)
         {
-            foreach (var s in new[] { "_b", "_bg0", "_bg1", "_bg2", "_bg3", "_bg4", "_bgv", "_bgs0", "_bgs1", "_bgs2", "_bgs3", "_bgs4", "_bgc" })
+            foreach (var s in new[] { "_b", "_b_t0", "_b_t1", "_b_t2", "_bg0", "_bg1", "_bg2", "_bg3", "_bg4", "_bgv", "_bgs0", "_bgs1", "_bgs2", "_bgs3", "_bgs4", "_bgc" })   // _b_t<域>：曲面外壳的其余域（TessFinish）
                 foreach (var e in new[] { ".metal", ".json" }) yield return key + s + e;
         }
 
@@ -1903,6 +1903,14 @@ namespace S2A.Dsh
             if (ty != 3) foreach (var x in words) if (x * 4 >= SAMP_BASE && Slot(x, SAMP_BASE, sb) != null) { s = Slot(x, SAMP_BASE, sb); break; }
             return (t, s, ty);
         }
+        // 绑定式纹理（tcb，c2）的单字组合句柄落在分离采样器表（SAMP_BASE 起 128 项、8 字节一项）：回那个字的字节偏移，否则 null
+        internal static long? SampTableTex(string name)
+        {
+            var m = MatchStart(@"[a-z]+_t\w*?_tcb_([0-9A-F]+)$", name);
+            if (!m.Success) return null;
+            long h = Hex(m.Groups[1].Value), w = (h & 0x3fff) * 4;
+            return h >> 14 == 0 && w >= SAMP_BASE && w < SAMP_BASE + 8 * 128 && (w - SAMP_BASE) % 8 == 0 ? w : null;
+        }
         internal static long? ConstSampler(string name)
         {
             var m = MatchStart(@"[a-z]+_t\w*?_(?:cb(\d+)|tcb)_([0-9A-F]+)", name);
@@ -2016,6 +2024,9 @@ namespace S2A.Dsh
                     e.Set("kind", "samp_ubo").Set("reg", us.Reg).Set("off", us.Off);
                     if (us.Sid) e["sid"] = true;
                 }
+                // 绑定式取样（句柄是指令里的立即数）读到 c2 分离采样器表里的字（D-8B28：一款 Unity 游戏 30 支片元着色器读 0x568 / 0x570 / 0x578 / 0x5b8，原先无槽号整支拒载）：
+                //   硬件把那一个字当组合句柄（低 20 位纹理号、高 12 位采样器号），宿主按 c2 字节偏移取同一个字（TEXA / SAMPA，c2_handle），出单元素 tex_c2a / samp_c2a
+                else if (SampTableTex(nm.EndsWith("Smplr", StringComparison.Ordinal) ? nm[..^5] : nm) is long c2s) e.Set("kind", nm.EndsWith("Smplr", StringComparison.Ordinal) ? "samp_c2a" : "tex_c2a").Set("off", c2s);
                 else if (nm.EndsWith("Smplr", StringComparison.Ordinal))
                 {
                     var d = DecodeTex(nm[..^5]) ?? throw new DshError("reflect failed", "cannot unpack the handle of " + nm);   // 离线链此处 TypeError

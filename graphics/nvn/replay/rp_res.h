@@ -4,6 +4,7 @@
 #pragma once
 #include "nvn_obj.h"
 #include "nvn_backend.h"
+#include <stdio.h>   // FILE（帧回放帧末对照 rp_frec_end_compare）
 #include <string.h>
 
 // 贴图对象 → 后端贴图。首次使用时建；内容来自游戏内存的，在 c 这一段里上传 / 脏了重传。NULL = 取不到（已经 nvn_unimpl 记账）。线程：[提交]。
@@ -18,6 +19,20 @@ int rp_tex_afbc_take(uint64_t counts[4]);
 // 一次提交的回放由 rp_exec.c 开关；窗口外要录后端命令的（ReadTexels）自己开关，须持提交锁。
 void rp_tex_hold_begin(void);
 void rp_tex_hold_end(void);
+// 帧回放：录下的「只在 GPU 上」的贴图内容直接传进后端存储并归 GPU（不经游戏内存，见 rp_res.c）。不在提交里、持提交锁调；0 = 成功
+int rp_res_frec_tex_put(const tex_t *t, unsigned level, unsigned layer, const NVNcopyRegion *r, const void *src, size_t row, size_t img);
+uint64_t rp_res_frec_share_miss(void);
+void rp_res_frec_pass_reset(uint32_t out[3]);   // 帧回放每遍开始前清掉上一遍留下的 GPU 内容待落回账（见 rp_res.c）
+uint64_t rp_res_reg_changes(void);   // 贴图 / 采样器登记真变了的累计处数（帧录量帧开头到第 1 次提交之间的变化）
+// 帧录写序：on = 1 开新一轮（录制那一帧开头 / 回放每遍载回之后），0 = 停。回放按录制的对象查同一份存储的本轮写序（1 = 本轮被 GPU 写过；rd 回填回放里指着它的对象）；帧末按本轮写过的存储逐个回调
+void rp_res_frec_epoch(int on);
+int rp_res_frec_wstamp(const tex_t *t, uint32_t *wev, uint64_t *fw_draw, uint64_t *lw_draw, tex_t *rd);
+int rp_res_frec_written_each(void (*cb)(void *ctx, const tex_t *t, uint32_t wev, uint64_t fw_draw, uint64_t lw_draw), void *ctx);
+// 帧回放帧末对照（rp_frec.inc）：gpu_end.bin 一条一项。st：0 = 比过（diff / texels 是不同的块数 / 总块数）、1 = 录制写过、回放本遍没写、2 = 回放读不回
+struct rp_frec_endres { uint64_t serial, texels, diff, rfw, rlw, pfw, plw; int fmt, target, st; uint32_t w, h, d, ly, rwev, pwev; };
+uint64_t rp_frec_texel_diff(const uint8_t *a, const uint8_t *b, uint64_t n, uint32_t bpb);
+int rp_frec_end_compare(FILE *f, struct rp_frec_endres *res, uint32_t cap, uint32_t *n);
+int rp_frec_first_split(const struct rp_frec_endres *r, uint32_t n, uint32_t pct);   // 帧回放核对：本局有几次「与载回的存储同址同描述却另建了一份」
 void rp_res_xfer_aborted(uint64_t sub);
 void rp_res_byte_upload_failed(void);
 // 宿主整段读贴图存储的入口：整段在它的内存池里 → t->mem；伸出池子（真机：存储偏移 -1）→ 副本，池内照拷、池外按 0，*part 交调用方 free。
@@ -167,6 +182,7 @@ nvn_gpu_pool_table rp_pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t n, 
 void rp_tex_mark_gpu_written(const tex_t *t);
 // 提交末尾（这次提交里的 GPU 写都录完之后，rp_exec.c 交主段前）：GPU 写进「CPU 可见」贴图的内容要落回游戏内存的，各级拷进暂存缓冲（rp_res.c gland_*）。线程：[提交]
 void rp_tex_gland_flush(nvn_gpu_cmd c);
+void rp_tex_mark_gpu_written_multi(const tex_t *const *ts, int n);   // 一次持锁标记通道里的全部附件
 // 提交末尾（同上，在 rp_tex_gland_flush 之前、g_sub 还在时）：GPU 写过的线性小渲染目标拷进池镜像、登记成 GPU 写，由缓冲落地写回游戏内存（rp_res.c linear_wb_*）。
 //   NULL 段 = 这次做不了，留到下次提交再试（最多 8 次）。线程：[提交]
 void rp_tex_flush_linear_writes(nvn_gpu_cmd c);
@@ -191,4 +207,5 @@ void nvn_be_pool_gpu_written(const void *pool);                    // 这个池�
 int nvn_be_tex_gpu_owned_since(uint64_t serial, uint64_t stamp);   // 脏页轮询：这张贴图的内容自 stamp 起是否归 GPU
 int rp_tex_debug_state(uint64_t serial);   // 调试取证（逐笔日志用）
 uint64_t rp_tex_reg_gen(void);   // 贴图登记表的代号：登记 / 注销 / 清空各加一
+uint64_t rp_tex_ser_gen(void);   // 「序号 → 存储」映射的代号：新建 / 换存储 / 释放 / 清空各加一
 uint64_t rp_tex_fact_sig(const uint64_t *handles, int n, int tex_base, int tex_pool_n);   // 一组贴图槽的编译事实摘要（着色器来源的快路径用）

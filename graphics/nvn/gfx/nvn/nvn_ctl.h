@@ -21,6 +21,14 @@ static inline uint32_t nvn_ctl_c1_need(int v2) { return v2 ? 0x48u : 0x708u; }
 static inline void nvn_ctl_c1(const void *control, int v2, uint32_t *c1o, uint32_t *c1e) {
     *c1o = nvn_ctl_u32(control, v2 ? 0x40 : 0x700); *c1e = nvn_ctl_u32(control, v2 ? 0x44 : 0x704);
 }
+// 计算阶段的线程组 local[3] 与共享内存字节（未对齐）：NVN1 +0x748 / +0x74c / +0x750、+0x754；NVN2 +0x58 / +0x5c / +0x60、+0x64（translator/ns2_shaders.py compute_facts，
+//   同 C# graphics/tools/direct/nvn2/Nvn2Control.cs Compute）。两种布局都是「线程组三字 + 共享内存一字」连排；控制段要读得到 nvn_ctl_cs_need 字节
+static inline uint32_t nvn_ctl_cs_need(int v2) { return v2 ? 0x68u : 0x758u; }
+static inline void nvn_ctl_cs(const void *control, int v2, uint32_t local[3], uint32_t *shared) {
+    uint32_t at = v2 ? 0x58u : 0x748u;
+    local[0] = nvn_ctl_u32(control, at); local[1] = nvn_ctl_u32(control, at + 4); local[2] = nvn_ctl_u32(control, at + 8);
+    *shared = nvn_ctl_u32(control, at + 12);
+}
 // 只有 n 字节控制段、没有进程平台标志时认 NVN2：魔数 / 版本对、长度落在 NVN2 段的范围（NVN1 控制段至少 0x760 字节，不会认成 NVN2）
 static inline int nvn_ctl_v2_bytes(const void *control, uint32_t n) { return control && n >= NVN2_CTL_MIN && n <= NVN2_CTL_COPY && nvn2_ctl(control); }
 

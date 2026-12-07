@@ -418,6 +418,7 @@ int nvn_be_fps_target(void) { return dm_fps_setting && dm_fps_setting() == 30 ? 
 // 弱链接[replay]：s2a_window_get
 // 弱链接[replay]：s2a_hle_cmdshadow_list
 // 弱链接[replay]：nvn_gva_snapshot
+// 弱链接[replay]：s2a_source_pin_key   // rp_frec.inc 载回源快照逐条 pin（#331）；宿主单测不链接 hle 时为空
 // 弱链接[replay]：hle_snap_save
 // 弱链接[replay]：s2a_hle_pk_save
 // 弱链接[replay]：hle_snap_restore

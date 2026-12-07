@@ -10780,6 +10780,22 @@
   "en": "Direct library · padded vertex variants {0}"
  },
  {
+  "source": "直连库·采样模拟变体改写 {0}",
+  "en": "Direct library · rewriting sampler emulation variants {0}"
+ },
+ {
+  "source": "直连库·顶点补齐变体改写 {0}",
+  "en": "Direct library · rewriting padded vertex variants {0}"
+ },
+ {
+  "source": "直连库·编批库准备·摘要 {0}",
+  "en": "Direct library · preparing batch libraries · digests {0}"
+ },
+ {
+  "source": "直连库·编批库准备·查缓存 {0}",
+  "en": "Direct library · preparing batch libraries · checking cache {0}"
+ },
+ {
   "source": "直连库·计算管线 {0}",
   "en": "Direct library · compute pipelines {0}"
  },
@@ -11350,5 +11366,13 @@
  {
   "source": "把这两个文件传进连着的安卓手机，并打开 S2Arm 导入。",
   "en": "Copies the two files to the connected Android phone and opens S2Arm to import them."
+ },
+ {
+  "source": "只收到 {0} / {1} 字节，连接就断了",
+  "en": "Got only {0} of {1} bytes before the connection dropped"
+ },
+ {
+  "source": "{0} 下了 {1} 次都没下全（每次最多 {2} 秒没有数据就放弃）：{3}: {4}",
+  "en": "Couldn't fully download {0} after {1} tries (each try gives up after {2} seconds without data): {3}: {4}"
  }
 ]

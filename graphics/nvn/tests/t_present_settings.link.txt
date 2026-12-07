@@ -172,6 +172,7 @@ hdr runtime/src/as_type.h
 hdr runtime/src/det_mring.h
 hdr runtime/src/dev_facilities.h
 hdr runtime/src/far_slow.h
+hdr runtime/src/fatal_pipe_ring.inc
 hdr runtime/src/guest_main.h
 hdr runtime/src/imgpack.h
 hdr runtime/src/loader.h
@@ -185,6 +186,7 @@ hdr runtime/src/snapfile.h
 hdr runtime/src/snapfmt.h
 hdr runtime/src/span_seed.inc
 hdr runtime/src/thread_wait_diag.inc
+hdr runtime/src/xs_frame.h
 lib graphics/dsx/gal_colorround.c
 lib graphics/dsx/gal_colorround.h
 lib graphics/dsx/gal_spill.c
@@ -243,6 +245,7 @@ lib graphics/nvn/gfx/nvn/nvn2.c
 lib graphics/nvn/gfx/nvn/nvn2.h
 lib graphics/nvn/gfx/nvn/nvn2_cmd.h
 lib graphics/nvn/gfx/nvn/nvn2_codec.c
+lib graphics/nvn/gfx/nvn/nvn2_vi.c
 lib graphics/nvn/gfx/nvn/nvn_advblend.inc
 lib graphics/nvn/gfx/nvn/nvn_advblend_gen.inc
 lib graphics/nvn/gfx/nvn/nvn_backend.h

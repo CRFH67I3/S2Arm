@@ -11,6 +11,7 @@
 // ⑥ 线程名：主线程登记后名为「nx-<GetThreadId 返回的 id>」（能耗 / sample 拆账按线程名对上线程表）。
 #define S2A_LOGCAP_IMPL   // 本单测给 s2a_log_out 强定义：照常写出，另把现场导出的「同步调用」行截下来判（㉙）
 #include "../src/native.h"
+void s2a_thread_set_npdm(int def_core, int main_prio);   // thread.c（D-X7FR 例设缺省核）
 #include <string.h>
 #include <stdatomic.h>
 static char g_cap[65536]; static size_t g_capn; static _Atomic int g_cap_on;
@@ -1114,6 +1115,18 @@ int main(void) {
         uint64_t q4[31] = {0, 0, a[1]}; svc_thread(0x0E, q4);
         CHECK(s6[0] == 0xE801 && (int32_t)q4[1] == -1 && q4[2] == 0x2, "-3、原理想核 -1 → InvalidCombination 0xE801 且不改：rc %#llx、读回核 %d 掩码 %#llx",
               (unsigned long long)s6[0], (int32_t)q4[1], (unsigned long long)q4[2]);
+        // D-X7FR：建线程给理想核 -2（进程缺省核）→ 建时就换成 NPDM 缺省核（本例设成 1）；随后（-3, 0x7）缺省核在掩码里 → 成功。期望按 Horizon / Ryujinx 手写，
+        //   修前存 -2、读回 -2，（-3, 0x7）拿 -2 查第 62 位 → 0xE801（玩家起局即 Break）
+        s2a_thread_set_npdm(1, 44);   // 缺省核设成 1（不是 0，读回 0 分得出是不是换了）
+        uint64_t d[31] = {0, (uint64_t)reader, 0, 0, 44, (uint64_t)(int64_t)-2}; svc_thread(0x08, d);
+        uint64_t q5[31] = {0, 0, d[1]}; svc_thread(0x0E, q5);
+        uint64_t s7[31] = {d[1], (uint64_t)(int64_t)-3, 0x7}; svc_thread(0x0F, s7);
+        CHECK(d[0] == 0 && (int32_t)q5[1] == 1 && s7[0] == 0, "建线程理想核 -2 → 读回缺省核 1（实得 %d）、随后（-3, 0x7）成功（rc %#llx）",
+              (int32_t)q5[1], (unsigned long long)s7[0]);
+        uint64_t s8[31] = {b[1], (uint64_t)(int64_t)-2, 0x7}; svc_thread(0x0F, s8);
+        uint64_t q6[31] = {0, 0, b[1]}; svc_thread(0x0E, q6);
+        CHECK(s8[0] == 0 && (int32_t)q6[1] == 1, "SetThreadCoreMask 理想核 -2 → 理想核改成缺省核 1（实得 %d，rc %#llx）", (int32_t)q6[1], (unsigned long long)s8[0]);
+        { uint64_t c[31] = {d[1]}; svc_thread(0x16, c); } s2a_thread_set_npdm(0, 44);
         { uint64_t c[31] = {a[1]}; svc_thread(0x16, c); } { uint64_t c[31] = {b[1]}; svc_thread(0x16, c); }   // 没启动，关掉
         g_case = "① 条件变量";
     }

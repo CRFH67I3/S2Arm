@@ -439,6 +439,8 @@ public class MainActivity extends Activity
                 // 游戏库给这款选的游戏语言（库页起局时放进 intent）：选了才设 S2A_SYSTEM_LANGUAGE、记下语言标签，一个进程只设一次。
                 // 这一局的 BootSpec 由 onResume 里游戏库的 scanImports 起头去建（GameLibrary 里 applyTo 换标签），在这之后
                 GameLanguageSettings.apply(getIntent());
+                // 这款的游戏音量（同 iOS 按款 0–100）：不是 100 才设 S2A_AUDIO_VOLUME（共用 runtime/src/game_volume.c），一个进程只设一次
+                GameVolumeSettings.apply(this, getIntent());
                 // 金手指（同 iOS 面板，四指菜单进入）：起宿主前登记金手指宿主、设这款的金手指目录；服务层 Cheats.cs 的线程只在登记过的宿主上起
                 cheatsDir = CheatsPanel.configure(getFilesDir(), getIntent().getStringExtra(GameActivity.TITLE_EXTRA));
             }
@@ -669,6 +671,7 @@ public class MainActivity extends Activity
             if (gameSession.bootTiming != null && gameSession.bootTiming.readyNanos != 0)
                 Log.d("S2ArmBootTiming", "phase=ready_to_accepted ns="
                     + (System.nanoTime() - gameSession.bootTiming.readyNanos));
+            GameSessionService.begin(this);
             gameLifecycle("started");
             saveAtomicProbe.postDelayed(saveAtomicSample, 1000);   // 存档原子提交判定（共用 direct_prompt.c）
             panel.setVisibility(android.view.View.GONE);
@@ -731,6 +734,7 @@ public class MainActivity extends Activity
     private void stopGame(String why, boolean normal, boolean cleanEnd) {
         if (!gameMode || gameStopping) return;
         gameStopping = true;
+        GameSessionService.end();
         if (cleanEnd && host != 0) sessionMark(LastSession.ENDING);
         if (frameRate != null) frameRate.setResumed(false);
         saveAtomicProbe.removeCallbacks(saveAtomicSample);
@@ -1406,6 +1410,13 @@ public class MainActivity extends Activity
         }
         if (gameMode && cheatsDir != null) {   // 金手指（同 iOS 齿轮菜单「金手指」）：开着游戏逐条开关，约 1 秒生效
             labels.add(getString(R.string.cheats_title)); actions.add(this::showCheats);
+        }
+        if (gameMode) {   // 游戏音量（同 iOS 齿轮菜单「声音」）：一行五档，按款存、当场生效
+            String titleId = getIntent() != null ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null;
+            if (GameVolume.file(getFilesDir(), titleId) != null) {
+                labels.add(GameVolumeSettings.item(this, titleId));
+                actions.add(() -> GameVolumeSettings.showInGame(this, titleId));
+            }
         }
         if (phoneFeedback != null) {   // 手机当掌机的六轴 / 震动（同 iOS 设置里的「手机陀螺仪」「手机震动」，缺省开，存下来下次照用）
             PhoneFeedback feedback = phoneFeedback;

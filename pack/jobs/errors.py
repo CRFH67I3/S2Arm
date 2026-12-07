@@ -828,6 +828,11 @@ def classify_failure(phase, log, texts=()):
     if hit[0]:
         code, label, line, why = hit
         return code, "归因 %s：%s 里「%s」%s；读过 %s" % (code, label, line, "（" + why + "）" if why else "", read)  # 非玩家句
+    # 解包工具（.NET）自己崩了（12-06 诊断#24fb13 / D-TK5G 等：0.7.2 Windows 解包「Unhandled exception. System.InvalidOperationException:
+    #   'overlapped' has already been freed」，退出码 0xC0000409）：原先按阶段落 content_invalid「文件结构校验没通过」，玩家被告知原件坏了，
+    #   原件其实好好的。日志里认不出更确凿的原因（上面写满 / 内存 / 盘坏等先判）时，未处理异常 = 我们的工具出错，按 package_failed 让玩家复制错误摘要发给我们
+    if phase == "unpack" and any(re.search(r"(?m:^Unhandled exception\. System\.)", text) for _, text in chunks):
+        return "package_failed", "归因 package_failed：解包工具未处理异常崩溃（不是原件内容问题）；读过 %s" % read  # 非玩家句
     code = STAGE_CODES.get(phase, "package_failed")
     return code, "归因 %s：按阶段 %s；%s读过 %s" % (code, phase or "未识别", "".join(r + "；" for r in hit[1]), read)  # 非玩家句
 

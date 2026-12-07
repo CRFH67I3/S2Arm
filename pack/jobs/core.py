@@ -12,6 +12,7 @@ import filelock
 import winproc
 import overall as overall_progress
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from progress_activity import BatchActivity
 from errors import Failure, device_of, estimate_low, explain, failure_summary, last_output_lines, recovery, library_lock_failure
@@ -558,6 +560,28 @@ def packed_by(engine):
     → {packed_by_version: 界面版本字（display_version）, packed_by_build: 提交号前 9 位}；取不到的项不写"""
     out = dict(packed_by_version=display_version(engine), packed_by_build=engine_commit(engine))
     return {k: v for k, v in out.items() if v}
+
+DOWNLOAD_TIMEOUT = 60   # 秒：连接、以及两次收到数据之间最多等多久（不是整份的总时长：大文件慢慢下照常，连上不给字节的在这么久后报错）
+DOWNLOAD_TRIES = 3      # 网络错（超时 / 断开 / 半截）重下的次数，每次从头写
+
+
+def download(url, dest, timeout=DOWNLOAD_TIMEOUT, tries=DOWNLOAD_TRIES):
+    """打包机取固定来源的件（随包 Python launchers/shared/runtime_cache.py、Impactor、rcodesign 共用）：下全才算，半截删掉；tries 次都失败抛最后一次的 OSError（带地址和原因）。
+    原先用 urllib.request.urlretrieve，它不设超时：12-06 Windows 出包机组装时连上了却一个字节不给，.part 停在 0 字节一直挂着"""
+    dest = Path(dest)
+    for attempt in range(1, tries + 1):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "S2Arm-build"}), timeout=timeout) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+                want, got = r.headers.get("Content-Length"), f.tell()
+                if want and want.isdigit() and got != int(want):   # read(n) 遇对方提前断开只返回已收的、不报错：按声明长度核
+                    raise OSError(f"只收到 {got} / {want} 字节，连接就断了")
+            return dest
+        except (OSError, http.client.HTTPException) as error:   # 超时 / 连不上 / 中途断开（IncompleteRead 不是 OSError）
+            dest.unlink(missing_ok=True)
+            if attempt == tries:
+                raise OSError(f"{url} 下了 {tries} 次都没下全（每次最多 {timeout} 秒没有数据就放弃）：{type(error).__name__}: {error}") from error
+
 
 def digest(path, progress=None):
     h = _sha256()

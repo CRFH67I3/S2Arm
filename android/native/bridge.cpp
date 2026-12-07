@@ -1034,6 +1034,14 @@ Java_org_s2arm_android_NativeBridge_configureCheats(JNIEnv *env, jclass, jstring
 #endif
 }
 
+// 游戏音量（同 iOS 齿轮菜单「声音」）：局中改，当场生效。共用 runtime/src/game_volume.c 两种包都链（android/core-link/LinkSources.cmake），
+//   安卓输出层 android/cs/audio/AAudioHardwareDeviceSession.cs 每次写环前取 s2a_audio_volume()
+extern "C" void S2A_AudioSetVolume(int percent);   // runtime/src/game_volume.c
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_setGameVolume(JNIEnv *, jclass, jint percent) {
+    S2A_AudioSetVolume(static_cast<int>(percent));
+}
+
 // 金手指面板页脚与版本对照：本局主程序构建号（装载前、诊断包是空串）
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_s2arm_android_NativeBridge_mainBuildId(JNIEnv *env, jclass) {

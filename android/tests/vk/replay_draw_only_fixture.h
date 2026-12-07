@@ -17,3 +17,5 @@ void rp_buf_thread_log2(uint64_t *evin, uint64_t *a, uint64_t *b, uint64_t *cur0
 void rp_buf_thread_log3(uint64_t *prev_ser, uint64_t *gap) { *prev_ser = 0; *gap = 0; }
 void rp_buf_thread_log_mark(void) {}
 uint64_t rp_buf_thread_ev_ser(void) { return 0; }
+// 虚拟池连续物理别名（rp_buf.c）：本夹具不链 rp_buf.c，没有别名
+int rp_buf_has_aliases(void) { return 0; }

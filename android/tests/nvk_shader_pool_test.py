@@ -62,6 +62,33 @@ def main():
         host_link.run(base + list(extra_flags) + [str(p) for p in src] + [strip, '-lm', '-o', str(exe)], check=True, timeout=60)
         return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=30, env=env)
 
+    if sys.argv[1:] == ['--binding-index']:
+        exe = out/'binding-index'
+        tests = ROOT/'android/tests'
+        host_link.run(base + ['-include', str(tests/'spirv_index_alloc.h'), str(tests/'spirv_binding_index_test.c'),
+                              *map(str, libs), str(native/'nvn/nvn_vk_program_result.c'), strip, '-lm', '-o', str(exe)],
+                      check=True, timeout=60)
+        corpus = sorted((ROOT/'compat/tree/src').rglob('*.spv'))
+        assert corpus, "missing checked-in SPIR-V corpus"
+        result = subprocess.run([str(exe), *map(str, corpus)], capture_output=True, timeout=30)
+        (out/'binding-index.txt').write_bytes(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        if result.returncode:
+            return result.returncode
+        assert result.stdout == (tests/'golden/spirv_binding_build.txt').read_bytes()
+        return 0
+
+    if sys.argv[1:] == ['--fill-facts']:
+        identity = out/'fill-facts.bin'
+        result = run('fill-facts', ROOT/'android/tests/fill_facts_test.c',
+                     args=('--fill-facts', str(identity)), extra_flags=('-DS2A_TEST_FILL_FACTS',))
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        if result.returncode:
+            return result.returncode
+        assert identity.read_bytes() == bytes.fromhex((ROOT/'android/tests/golden/fill_facts_identity.hex').read_text(encoding='ascii'))
+        return 0
+
     if sys.argv[1:] == ['--fu-reflection']:
         import base64
         exe = out/'graphics-fu-reflection'
@@ -475,6 +502,15 @@ def main():
              'UBO slot/offset storage maps to NVN_RB_UBOA'),
             ('build-ubop-slot-unmapped', 'shader', '        e->src_kind = NVN_RB_UBOP;', '        e->src_kind = NVN_RB_SBUFP;',
              'uboPtr storage maps to NVN_RB_UBOP'),
+            # NVN2 推常量槽：c[24 + k] 的映射撤掉 / 槽号错一位，push slot 用例必红
+            ('build-push-unmapped', 'shader', '{ e->src_kind = NVN_RB_PUSH; e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'return 0;',
+             'push slot 24 maps to NVN_RB_PUSH reg 0'),
+            ('build-push-storage-unmapped', 'shader', '        e->src_kind = NVN_RB_SBUFQ;\n', '        e->src_kind = NVN_RB_UBOA;\n',
+             'push slot 1 + 16 storage maps to NVN_RB_SBUFQ reg 1 off 16'),
+            ('parse-push-storage-unchecked', 'parse', '(has_cb_slot && cb_slot != 24 + push_slot) || ', '',
+             'push storage source 0 is refused at parse'),
+            ('build-push-reg-off', 'shader', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK); }', 'e->src_reg = (uint16_t)(b->slot - NVN2_PUSH_BANK + 1); }',
+             'push slot 24 maps to NVN_RB_PUSH reg 0'),
         ]
         for name, which, old, new, expected in cases:
             text = parse_text if which == 'parse' else shader_text
@@ -549,10 +585,10 @@ def main():
             result = subprocess.run([str(exe), path, *extra], capture_output=True, text=True, timeout=30)
             assert result.returncode == 1 and 'FAIL: BUFFER layout must be TBUF' in result.stderr, result.stderr
         print('NEGATIVE CONTROL PASS: removing TBUF layout fails graphics and compute assertions')
-        type_anchor = 'else if (dim == 5 && !arrayed && !ms) target = NVN_TEXTURE_TARGET_BUFFER;'
+        type_anchor = 'case 5: target = NVN_TEXTURE_TARGET_BUFFER; break;'
         assert code.count(type_anchor) == 1
         mutated = out/'tbuf-withdraw-type.c'
-        mutated.write_text(code.replace(type_anchor, type_anchor.replace('dim == 5', '0 && dim == 5')))
+        mutated.write_text(code.replace(type_anchor, 'case 5: return;'))
         for mode, path in [('--execute-tbuf', gfx_result), ('--execute-compute-tbuf', cs_result)]:
             result = run('tbuf-withdraw-type', mutated, args=(mode, profile, closure, src_dir, path))
             assert result.returncode == 1 and 'FAIL: real' in result.stderr and 'declared TBUF layout' in result.stderr, result.stderr

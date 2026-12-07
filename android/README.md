@@ -64,6 +64,20 @@ language is not in the game's list, a line says which one the game starts in
 (same fallback as the host: wanted, then English, then the game's first
 language). Takes effect at the next launch; not verified on a device.
 
+"Sound" sets the game's own volume, 0–100, per game, as on iOS (#1186); the
+phone's system volume and other apps are not touched. The library panel has a
+slider for the selected game (applies at the next launch); the in-game
+four-finger menu has five steps (Mute, 25, 50, 75, 100) that apply at once. The
+value lives in `game_volume/<title id>` in the app's private files (no file =
+100), because the library and the `:game` process both change it and
+preferences do not refresh across processes. At launch the `:game` process sets
+`S2A_AUDIO_VOLUME` when the value is not 100; the in-game menu calls
+`S2A_AudioSetVolume` through JNI. Both go to the shared
+`runtime/src/game_volume.c`, which the single library links, and the AAudio
+session (`android/cs/audio/AAudioHardwareDeviceSession.cs`) multiplies by it
+before every write to the ring. 100 is a factor of exactly 1, so output is
+unchanged when it was never set. Not verified on a device.
+
 Cheats work as on iOS, from the in-game four-finger menu ("Cheats"); the library
 has no cheats entry (the maintainers keep the game page to Update and Export).
 Before the host starts, the `:game` process registers as a cheats host

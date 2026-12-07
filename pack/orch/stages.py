@@ -1276,6 +1276,7 @@ class Stages:
         inputs = [p for p in [*sorted(source.glob('*.cs')), *sorted(source.glob('*.csproj'))] if not p.name.startswith('._')]
         if not inputs:
             raise StageError('缺nx_unpack源码')
+        inputs.append(REPO / 'Directory.Build.props')   # 仓根共用编译属性（同 oneclick_win.nx_unpack_id：身份规则两处一致，预编件 .src_digest 才对得上）
         identity = hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()[:12]
         dest = self._run_root() / 's2arm/bin' / ('nx_unpack_' + identity)
         name = 'nx_unpack.exe' if os.name == 'nt' else 'nx_unpack'

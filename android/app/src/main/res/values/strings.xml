@@ -296,6 +296,11 @@
     <string name="game_language_restart">Takes effect the next time you open this game.</string>
     <string name="game_language_fallback">This game doesn\'t have %1$s; it starts in %2$s.</string>
     <string name="game_language_got_it">Got it</string>
+    <!-- 游戏音量（GameVolumeSettings，文案同 iOS vpad.menu.volume / vpad.volume.mute） -->
+    <string name="game_volume">Sound</string>
+    <string name="game_volume_item">Sound: %1$s</string>
+    <string name="game_volume_mute">Mute</string>
+    <string name="game_volume_save_failed">Could not save the sound setting for this game.</string>
     <!-- 金手指面板（CheatsPanel，同 iOS ios/vpad_cheats.m）：逐字同 iOS ios/l10n 的 cheats.*（%@ 写成 %1$s、%2$s），cheats_delete 同 common.delete -->
     <string name="cheats_title">Cheats</string>
     <string name="cheats_import">Import .txt</string>
@@ -395,4 +400,6 @@
     <string name="odpack_cancelled">Cancelled</string>
     <string name="odpack_notification">Packing a game</string>
     <string name="odpack_channel">Packing</string>
+    <string name="game_session_channel">Game sessions</string>
+    <string name="game_session_active">Game running; stays active in background</string>
 </resources>

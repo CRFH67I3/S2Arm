@@ -47,9 +47,8 @@ struct s2a_libpack;   // 不透明句柄（lp_pack 本体在 .c 里，句柄由 
 int s2a_libpack_open(struct s2a_libpack **out, const char *dir);
 void s2a_libpack_close(struct s2a_libpack *lp);
 
-// 单段读取：键 + 种类 → malloc 的字节副本（对齐安全，调用方 free）。POSIX 段：分片按页对齐
-//   mmap 这一段、memcpy 出来、munmap——不像 Apple 段那样常驻映射（每段一份拷贝随取随放，
-//   SPIR-V 建 module / json 解析都要求字节对齐，且安卓侧段小）。
+// 单段读取：键 + 种类 → 调用方 free 的独立对齐副本。分片在打开时只读映射到关库；未映射的片仍可按段读取。
+// 同一打开句柄可并发读。关库前由调用方结束所有读取；已返回的副本可在关库后继续使用。
 // 返回 0 hit / 1 miss（键或种类不在）/ -1 reject（容器/分片/越界坏）。
 int s2a_libpack_get(const struct s2a_libpack *lp, const uint8_t key[8], unsigned kind,
                     uint8_t **bytes, size_t *len, char *why, size_t why_size);

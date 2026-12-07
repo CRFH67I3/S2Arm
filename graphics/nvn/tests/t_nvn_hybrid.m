@@ -151,7 +151,9 @@ static int run(int hybrid) {
     // 精确那条后台编译先闸住（g_pp_test_hold）：② / ③ 判「精确那条还在编」时它一定没编完。原先靠编译慢：门禁机上归档 / 系统缓存热时 kick 后几微秒就编好，
     //   ② 不走拉取管线判红（11-22 main d354d4f0a / b577e8c1c 两次，本机冷缓存 3/3 绿）
     if (hybrid) g_pp_test_hold = dispatch_semaphore_create(0);
+    s2a_warm_state wf; s2a_warm_progress(&wf); long pf0 = wf.pending_first;   // 首遇在编（#502）：闸住前的读数
     uint64_t made0 = g_hy_made; id ps2 = pso_get_(pr, nil); int pull2 = g_pso_pull, st2 = pso_pend_state(&k2);
+    s2a_warm_progress(&wf); long pf2 = wf.pending_first;
     if (!hybrid) { VERIFY(ps2 && !pull2, "反证 DM_PSO_HYBRID=0：② 拿到精确管线 %d、g_pso_pull %d（期望 0）", ps2 != nil, pull2); return 0; }
     VERIFY(ps2 && pull2 && ps2 != ps1 && (st2 == 1 || st2 == 2) && g_hy_made - made0 == 1, "② 基础管线已建好的首遇：拉取管线 g_pso_pull %d（期望 1）、拿到管线 %d（期望 1）、与 ① 同一条 %d（期望 0）、精确那条在后台表里（状态 %d，期望 1 / 2）、特化 +%llu（期望 1）",
            pull2, ps2 != nil, ps2 == ps1, st2, (unsigned long long)(g_hy_made - made0));
@@ -159,9 +161,14 @@ static int run(int hybrid) {
     id ps3 = pso_get_(pr, nil); int pull3 = g_pso_pull;
     if (pull3) VERIFY(ps3 == ps2 && g_hy_made - made0 == 1, "③ 精确那条还在编：与 ② 同一条拉取管线 %d（期望 1）、不再特化（特化 +%llu，期望 1）", ps3 == ps2, (unsigned long long)(g_hy_made - made0));
     VERIFY(pull3, "③ 闸住期间同键再取：仍给拉取管线（g_pso_pull %d，期望 1）", pull3);
+    // ⑨ 首遇在编计数（#502 菜单「+ 首遇 n」）：精确那条闸在后台 → 比闸住前多 1（期望手算：② 只踢了这一条首遇管线）；同键再取（③）不重复计
+    s2a_warm_progress(&wf);
+    VERIFY(pf2 == pf0 + 1 && wf.pending_first == pf0 + 1, "⑨ 首遇在编：闸住前 %ld、② 之后 %ld、③ 之后 %ld（期望后两个都是 %ld）", pf0, pf2, wf.pending_first, pf0 + 1);
     dispatch_semaphore_signal(g_pp_test_hold); g_pp_test_hold = nil;   // 放行：精确那条开始编
     int waited = 0; for (; waited < 3000 && pso_pend_state(&k2) != 2; waited++) usleep(10000);   // 等精确那条后台编好，兜底 30 秒（原 5 秒）；等不到下一行判红
     int st4 = pso_pend_state(&k2); id ps4 = pso_get_(pr, nil);
+    { int w8 = 0; for (; w8 < 3000 && (s2a_warm_progress(&wf), wf.pending_first) != pf0; w8++) usleep(10000);   // 后台块出口减 1 在置 done 之后，稍等
+      VERIFY(wf.pending_first == pf0, "⑨ 首遇在编：精确那条编完后回到 %ld（实际 %ld，等了约 %d ms）", pf0, wf.pending_first, w8 * 10); }
     VERIFY(ps4 && !g_pso_pull && ps4 != ps2, "③ 精确那条编好后：给精确管线（g_pso_pull %d，期望 0）、拿到管线 %d（期望 1）、仍是 ② 那条拉取管线 %d（期望 0）；取之前后台状态 %d（期望 2）、等了约 %d ms",
            g_pso_pull, ps4 != nil, ps4 == ps2, st4, waited * 10);
     // ④ 布局块（手算）
