@@ -185,7 +185,7 @@ class PutApp(unittest.TestCase):
             return ipa, [g], sid
         with patch.object(install, "ios_pack", lambda c, g: self.pack), patch.object(packer, "assemble", assemble), \
                 patch.object(packer, "program_locks", lambda c, g: contextlib.nullcontext()), patch.object(rewrite_refresh, "refresh_ios", lambda c, g: None), \
-                patch.object(sgrade_bf, "rechain_ios", lambda c, g: "skip"), patch.object(install, "push_mods", lambda c, ph, g, m: {"m1": "fp"}), \
+                patch.object(sgrade_bf, "rechain_ios", lambda c, g, mode="now": "skip"), patch.object(install, "push_mods", lambda c, ph, g, m: {"m1": "fp"}), \
                 patch.object(install, "snapshot_phone_saves", lambda c, ph, g: self.calls["snap"].append((ph.bid, ph.standalone, g)) or
                              ({g[0]: self.saves[ph.bid]} if ph.bid in self.saves else {})), \
                 patch.object(install, "installed_s2arm", lambda c, ph: [dict(bundleId=b, team=TEAM) for b in self.others]), \
