@@ -420,6 +420,8 @@ def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, c
         if not os.path.isfile(src): raise Red(f'资源包清单里的 {rel} 不在 {pack_dir}')
         others.append((rel, src))
     rom, tmp = orig_romfs(root, os.path.dirname(os.path.abspath(out_path)))
+    if rom is None and os.path.isfile(os.path.join(pack_dir, 'romfs.std')):   # 产物根不带 RomFS（adoptProduct 收的程序件根）：资源包里的库内镜像是产物根原版 romfs.std 的硬链（pack/romfs_image.py），同一份原版
+        rom = os.path.join(pack_dir, 'romfs.std')
     try:
         if consume and rom: free_clones(root, rom, pack_dir, work)
         return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume and bool(rom))
