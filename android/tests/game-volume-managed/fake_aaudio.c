@@ -26,6 +26,7 @@ aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { (void)b; re
 int AAudioStream_getFormat(AAudioStream *s) { (void)s; return format; }
 #define GETTER(name, value) int AAudioStream_get##name(AAudioStream *s) { (void)s; return value; }
 GETTER(SampleRate, 48000) GETTER(ChannelCount, 2) GETTER(FramesPerBurst, 128) GETTER(XRunCount, 0) GETTER(BufferSizeInFrames, 256) GETTER(SharingMode, 0)
+GETTER(BufferCapacityInFrames, 1024) GETTER(PerformanceMode, AAUDIO_PERFORMANCE_MODE_POWER_SAVING)
 int AAudioStream_close(AAudioStream *s) { (void)s; return 0; }
 int AAudioStream_setBufferSizeInFrames(AAudioStream *s, int n) { (void)s; return n; }
 int AAudioStream_requestStart(AAudioStream *s) { (void)s; return 0; }

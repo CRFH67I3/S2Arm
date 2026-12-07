@@ -8,7 +8,7 @@
 #   ③ 局中 S2A_AudioSetVolume（四指菜单走的 JNI）25 / 0 / 100：下一个缓冲就是四分之一 / 静音 / 原样。
 # 负对照（各自要让 ② 红）：会话送数那一处去掉游戏音量系数；单库不链 game_volume.c（会话取不到导出按 100）。
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd -P)   # 物理路径：MSBuild 按相对路径找工程，经软链（macOS 的 /tmp、/var）会算错层数
 # 替身头 android/tests/aaudio_stubs/aaudio/AAudio.h 经 #include_next 引 NDK 真头（同 tests/android_audio_focus_test.sh）
 . "$root/android/tools/ndk_toolchain.sh"
 ndk=$(s2a_ndk_resolve)
@@ -16,6 +16,7 @@ tag=$(s2a_ndk_prebuilt_tag "$ndk")
 inc="$ndk/toolchains/llvm/prebuilt/$tag/sysroot/usr/include"
 test -f "$inc/aaudio/AAudio.h"
 out=$(mktemp -d "${S2A_CONTRIB_TMP:-${S2A_HOST_OUT_ROOT:-${TMPDIR:-/tmp}}}/s2a-game-volume.XXXXXXXX")
+out=$(cd "$out" && pwd -P)   # 同上：缺省 TMPDIR 在 /var/folders（/var 是软链），负对照拷出的音频工程按 ../ 回仓库会落空
 trap 'rm -rf "$out"' EXIT
 shared=(-shared); suffix=so
 if [ "$(uname -s)" = Darwin ]; then shared=(-dynamiclib); suffix=dylib; fi
