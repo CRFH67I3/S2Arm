@@ -1265,6 +1265,9 @@ static uint32_t g_dset_cap = DSET_MAX_SETS;   // 总量上限（持 g_dset_mu �
 // （binding 编号不同、类型 / 数量 / 阶段任何一项不同都是不同的布局）；散列表按条数翻倍（装填因子 ≤ 1），不会因为满了而退化。
 // 表项归布局表所有，会话收尾（所有管线销毁之后）才销毁布局；管线里只借用句柄。
 struct dset_lb { uint32_t binding, type, count, stages; };
+// 一组（set）最多几条绑定：等于整条管线的合并上限（建管线时「描述符项超过 64」），一组装满全部也放得下。
+// 原来写死 32，比合并上限小：vs+fs 合起来 33–64 条落在同一组的管线被拒建、整笔跳过（一款 3D 游戏真机日志「单 set 描述符项超过 32」）。
+#define DSET_MAX_BINDINGS 64
 struct dset_lay {
     struct dset_lay *all_next, *hnext;   // all_next：全部表项（收尾销毁、翻倍重排用）；hnext：散列桶链
     uint64_t hash;
@@ -5730,10 +5733,10 @@ static void destroy_pipe_objects(struct nvn_gpu_pipe_s *p) {
     free(p);
 }
 
-// 取一组的布局（#1096）：先按结构在布局表里找，找到就共用，没有才向驱动建一个。b[0..nb) 是这一组的全部绑定（nb ≤ 32），顺序随意，这里按 binding 升序排好再比。
+// 取一组的布局（#1096）：先按结构在布局表里找，找到就共用，没有才向驱动建一个。b[0..nb) 是这一组的全部绑定（nb ≤ DSET_MAX_BINDINGS），顺序随意，这里按 binding 升序排好再比。
 // 返回表项（句柄在 ->dsl）；NULL = 失败：*oom = 1 是主机内存不够，0 是驱动不给建。调用方持有的只是借用，不销毁。
 static struct dset_lay *dlay_get(const VkDescriptorSetLayoutBinding *b, uint32_t nb, int *oom) {
-    struct dset_lb k[32];
+    struct dset_lb k[DSET_MAX_BINDINGS];
     uint64_t h = 1469598103934665603ull ^ nb;
     *oom = 0;
     for (uint32_t i = 0; i < nb; i++) {
@@ -5761,7 +5764,7 @@ static struct dset_lay *dlay_get(const VkDescriptorSetLayoutBinding *b, uint32_t
     }
     struct dset_lay *e = calloc(1, sizeof *e + nb * sizeof k[0]);
     if (!e) { pthread_mutex_unlock(&g_dlay_mu); *oom = 1; return NULL; }
-    VkDescriptorSetLayoutBinding sb[32];
+    VkDescriptorSetLayoutBinding sb[DSET_MAX_BINDINGS];
     for (uint32_t i = 0; i < nb; i++) {
         memset(&sb[i], 0, sizeof sb[i]);
         sb[i].binding = k[i].binding; sb[i].descriptorType = (VkDescriptorType)k[i].type;
@@ -6015,7 +6018,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     if (dyn_n) __atomic_fetch_add(&g_dyn_pipes[1], 1, __ATOMIC_RELAXED);
     if (ubo_dyn) __atomic_fetch_add(&g_dyn_pipes[0], 1, __ATOMIC_RELAXED);
     for (uint32_t set = 0; set < p->nset; set++) {
-        VkDescriptorSetLayoutBinding b[32];
+        VkDescriptorSetLayoutBinding b[DSET_MAX_BINDINGS];
         uint32_t nb = 0;
         if (ubo_dyn) {   // 本组每条动态 UBO 的组内动态序号：按 binding 升序累加个数（Vulkan 按这个顺序消费动态偏移）
             for (uint32_t i = 0; i < nm; i++) {
@@ -6029,7 +6032,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         }
         for (uint32_t i = 0; i < nm; i++) {
             if (m[i].set != set) continue;
-            if (nb == 32) { free(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "契约：单 set 描述符项超过 32"); }
+            if (nb == DSET_MAX_BINDINGS) { free(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "契约：单 set 描述符项超过 %d", DSET_MAX_BINDINGS); }
             memset(&b[nb], 0, sizeof b[nb]);
             b[nb].binding = m[i].binding;
             b[nb].descriptorType = m[i].dbase >= 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : vk_desc_type(m[i].cls);
@@ -6746,11 +6749,11 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
     if (sh->nent && maxset >= 4) { destroy_pipe_objects(p); return fail(err, NVN_GPU_E_LAYOUT, "契约：set %u 超过四 set 上限", maxset); }
     p->nset = sh->nent ? maxset + 1 : 0;
     for (uint32_t set = 0; set < p->nset; set++) {
-        VkDescriptorSetLayoutBinding b[32];
+        VkDescriptorSetLayoutBinding b[DSET_MAX_BINDINGS];
         uint32_t nb = 0;
         for (uint32_t i = 0; i < sh->nent; i++) {
             if (sh->ents[i].set != set) continue;
-            if (nb == 32) { destroy_pipe_objects(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "契约：单 set 描述符项超过 32"); }
+            if (nb == DSET_MAX_BINDINGS) { destroy_pipe_objects(p); return fail(err, NVN_GPU_E_UNSUPPORTED, "契约：单 set 描述符项超过 %d", DSET_MAX_BINDINGS); }
             memset(&b[nb], 0, sizeof b[nb]);
             b[nb].binding = sh->ents[i].binding;
             b[nb].descriptorType = vk_desc_type(sh->ents[i].cls);
@@ -11525,8 +11528,8 @@ uint64_t nvn_vk_dbg_dset_stat(int which) {
 // 用例（只给宿主单测）：直接按结构取一个布局（不经管线），k4 = nb 条 {binding, 类型, 数量, 阶段} 四元组；返回布局句柄的数值，0 = 失败。会话开着才能用；布局归布局表，会话收尾销毁。
 uint64_t nvn_vk_dbg_dlay_get(const uint32_t *k4, uint32_t nb);
 uint64_t nvn_vk_dbg_dlay_get(const uint32_t *k4, uint32_t nb) {
-    VkDescriptorSetLayoutBinding b[32];
-    if (nb > 32) return 0;
+    VkDescriptorSetLayoutBinding b[DSET_MAX_BINDINGS];
+    if (nb > DSET_MAX_BINDINGS) return 0;
     for (uint32_t i = 0; i < nb; i++) {
         memset(&b[i], 0, sizeof b[i]);
         b[i].binding = k4[4 * i]; b[i].descriptorType = (VkDescriptorType)k4[4 * i + 1]; b[i].descriptorCount = k4[4 * i + 2]; b[i].stageFlags = (VkShaderStageFlags)k4[4 * i + 3];

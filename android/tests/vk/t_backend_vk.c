@@ -6644,6 +6644,14 @@ static void c204_arm(const char *dir, int arm) {
                 for (int i = 0; i < MANY; i++) { const uint32_t k1[4] = {100u + (uint32_t)i, T_SSBO, 1, S_CS}; if (nvn_vk_dbg_dlay_get(k1, 1) != hm[i]) same = 0; }
                 CHECK(same, "C204 臂 N ① 翻倍重排之后按同样的结构再取：句柄应逐个相同");
                 C204_EQ("① 再取 300 次：全部命中", nvn_vk_dbg_dset_stat(21) - hit_before, MANY); C204_EQ("① 再取 300 次：布局表项不再增加", nvn_vk_dbg_dset_stat(19) - n1, 6 + MANY);
+                // ② 一组装多于 32 条：上限与整条管线的合并上限同为 64（原来写死 32，vs+fs 合起来 33–64 条落在同一组的管线被拒建）
+                {
+                    uint32_t kb[65 * 4];
+                    for (uint32_t i = 0; i < 65; i++) { kb[4 * i] = i; kb[4 * i + 1] = i < 8 ? T_UBO : T_SSBO; kb[4 * i + 2] = 1; kb[4 * i + 3] = S_VS | S_FS; }
+                    const uint64_t h33 = nvn_vk_dbg_dlay_get(kb, 33), h64 = nvn_vk_dbg_dlay_get(kb, 64), h65 = nvn_vk_dbg_dlay_get(kb, 65);
+                    CHECK(h33 != 0 && h64 != 0 && h33 != h64, "C204 臂 N ② 一组 33 条 / 64 条都应建得出、且是不同句柄：%llx / %llx", (unsigned long long)h33, (unsigned long long)h64);
+                    CHECK(h65 == 0, "C204 臂 N ② 一组 65 条超过上限应拒：%llx", (unsigned long long)h65);
+                }
             }
         } else if (arm == 7) {
             nvn_vk_dbg_dset_cap(15);
