@@ -14,7 +14,9 @@
  * Usage: pipeprobe [--lower device|<mask> | --no-lower] [--timeout <s>] [--per-proc <n>] <dir>
  *   <dir>         holds <16-hex key>.spv files (one SPIR-V module each)
  *   --lower       device (default): VkPhysicalDeviceSubgroupProperties.supportedStages of this device, as the
- *                 product does; <mask>: that supportedStages mask instead; --no-lower: hand the module unchanged
+ *                 product does; <mask>: that supportedStages mask instead; --no-lower: hand the module unchanged.
+ *                 Lowering runs the product's whole chain: subgroup helpers inlined first (nvn_vk_sg_inline.h), then
+ *                 the subgroup-stage rewrite, so --both device on a device is "as shipped before" vs "with the fix".
  *   --timeout     per-segment limit in seconds (default 30); the child is killed and the segment reported timeout
  *   --per-proc    segments per child process (default 1: every segment in its own process with its own device).
  *                 Larger values reuse one device for speed on whole-library runs; a segment whose child crashes
@@ -52,6 +54,7 @@
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
+#include "nvn_vk_sg_inline.h"
 #include "nvn_vk_subgroup_stage.h"
 #include "pipeprobe_spv.h"
 
@@ -206,8 +209,8 @@ static void dev_line(FILE *f, const struct dev *v, uint32_t mask, int lower) {
 /* ------------------------------------------------------------------ one segment (child only) */
 
 struct seg_result {
-    int outcome, stage, lower_status;
-    uint32_t lowered;
+    int outcome, stage, lower_status, inline_status;
+    uint32_t lowered, inlined;
     int has_vk; VkResult vk;
     double ms;
     char detail[256];
@@ -253,7 +256,7 @@ static void run_segment(const struct dev *v, const char *path, uint32_t idx, int
     res->stage = S_UNKNOWN;
     struct pp_mod m;
     memset(&m, 0, sizeof m);
-    uint32_t nw = 0, *orig = read_file_words(path, &nw), *low = NULL, *vs = NULL;
+    uint32_t nw = 0, *orig = read_file_words(path, &nw), *low = NULL, *inl = NULL, *vs = NULL;
     VkShaderModule mod = VK_NULL_HANDLE, vmod = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl[32] = {0};
     uint32_t nset = 0;
@@ -276,10 +279,15 @@ static void run_segment(const struct dev *v, const char *path, uint32_t idx, int
     mark("S", idx, res->stage, 0);
     const uint32_t *code = orig;
     uint32_t code_nw = nw;
-    if (lower) {
+    if (lower) {   // the product's order (backend_vulkan.c): subgroup helpers inlined first, then the subgroup-stage lowering
+        uint32_t inw = 0, sites = 0;
+        int ist = 0;
+        inl = nvn_vk_sg_inline(orig, nw, &inw, &sites, &ist);
+        res->inline_status = ist;
+        if (ist == NVK_SGI_INLINED && inl) { code = inl; code_nw = inw; res->inlined = sites; }
         uint32_t onw = 0, cnt = 0;
         int st = 0;
-        low = nvn_vk_subgroup_stage(orig, nw, mask, &onw, &cnt, &st);
+        low = nvn_vk_subgroup_stage(code, code_nw, mask, &onw, &cnt, &st);
         res->lower_status = st;
         if (st == NVK_SG_REWRITTEN && low) { code = low; code_nw = onw; res->lowered = cnt; }
     }
@@ -416,14 +424,15 @@ out:
     pp_free(&m);
     free(vs);
     free(low);
+    free(inl);
     free(orig);
 }
 
 static void seg_json(FILE *f, const char *key, const struct seg_result *r, int signal, int retried) {
     fprintf(f, "{\"key\":");
     json_str(f, key);
-    fprintf(f, ",\"stage\":\"%s\",\"lowered\":%u,\"lowerStatus\":%d,\"outcome\":\"%s\",\"vkResult\":",
-            STAGE[r->stage], r->lowered, r->lower_status, OUTCOME[r->outcome]);
+    fprintf(f, ",\"stage\":\"%s\",\"inlined\":%u,\"inlineStatus\":%d,\"lowered\":%u,\"lowerStatus\":%d,\"outcome\":\"%s\",\"vkResult\":",
+            STAGE[r->stage], r->inlined, r->inline_status, r->lowered, r->lower_status, OUTCOME[r->outcome]);
     if (r->has_vk) fprintf(f, "%d", (int)r->vk); else fprintf(f, "null");
     fprintf(f, ",\"signal\":");
     if (signal) fprintf(f, "%d", signal); else fprintf(f, "null");

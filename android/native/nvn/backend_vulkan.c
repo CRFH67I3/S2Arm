@@ -5085,6 +5085,7 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 
 #include "nvn_vk_array_query.h"
 #include "nvn_vk_subgroup_stage.h"
+#include "nvn_vk_sg_inline.h"
 // 数组采样层坐标改写（nvn_vk_array_query.h）的缺省值按设备定：规范要求驱动自己把层号夹到视图的层范围，合规驱动上这段改写结果不变、
 //   只是每次数组采样多一次尺寸查询和一次夹取，所以只对实测需要的驱动缺省开。目前只有华为 Maleoon 一族（vendorID 0x19E5、驱动名以 Maleoon 开头；
 //   实测 Maleoon 920，驱动名 "Maleoon 920"、driverID 9、驱动版本 3104880233）。nvk_array_query 显式设 0 / 1 仍能强制。
@@ -5220,6 +5221,30 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
                 if (__atomic_fetch_add(&array_logs, 1, __ATOMIC_RELAXED) < 16) {
                     char line[128]; snprintf(line, sizeof line, "array-query stage=%u samples=%u words=%u", (unsigned)s->stage, array_count, array_words);
                     nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                }
+            }
+        }
+        // 含子组运算的被调函数内联进调用处（nvn_vk_sg_inline.h）：发射器把 SHFL 生成成辅助函数，Adreno 7xx 编译器
+        //   （libllvm-qgl.so，732 / 750 多个驱动构建）建这类管线时空指针崩（D-D3EH 族）；内联后语义不变、入口外不再有子组运算。
+        //   离线库与现编都走这里，已出的包不用重出。形状不认识的原样交驱动，记红（首次）。nvk_sg_inline=0 可关（只作定因对照）。
+        if (nvn_plat_flag("nvk_sg_inline", 1) && ci.codeSize / 4 <= UINT32_MAX) {
+            uint32_t in_words = 0, in_sites = 0;
+            int in_status = NVK_SGI_UNCHANGED;
+            uint32_t *in_code = nvn_vk_sg_inline(ci.pCode, (uint32_t)(ci.codeSize / 4), &in_words, &in_sites, &in_status);
+            if (in_code) {
+                free(array_code);   // 链式改写：前面改写的结果已复制进 in_code
+                array_code = in_code;
+                ci.pCode = in_code; ci.codeSize = (size_t)in_words * 4;
+                static unsigned in_logs;
+                if (__atomic_fetch_add(&in_logs, 1, __ATOMIC_RELAXED) < 16) {
+                    char line[160]; snprintf(line, sizeof line, "sg-inline stage=%u sites=%u words=%u", (unsigned)s->stage, in_sites, in_words);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                }
+            } else if (in_status == NVK_SGI_UNSUPPORTED) {
+                static unsigned in_said;
+                if (!__atomic_fetch_add(&in_said, 1, __ATOMIC_RELAXED)) {
+                    char line[200]; snprintf(line, sizeof line, "【红】阶段 %u 的模块有含子组运算的被调函数、形状不认识没内联：原样交驱动", (unsigned)s->stage);
+                    nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
                 }
             }
         }
