@@ -875,7 +875,7 @@ def app_running(c, ident, bid):
 
 def bring_front(c, ident, bid):
     """把手机上这个包名的 App 调到前台（devicectl 起已在跑的 App = 激活，不杀进程）→ True 调起了 / False 调不起（锁屏、断连等）。
-    推完程序包后用（await_import）：App 退到后台几秒就被系统挂起，盯导入文件夹的回调不跑，原先「进程在」就按开着等满上限（测试机 24 次推送 8 次白等 300 秒）"""
+    推完程序包后用（await_import）：App 退到后台几秒就被系统挂起，盯导入文件夹的回调不跑，原先「进程在」就按开着等满上限（实机 24 次推送 8 次白等 300 秒）"""
     from diag import devicectl
     rc, _, _ = devicectl(c, "device", "process", "launch", "--device", ident, bid, timeout=60)
     return rc == 0
