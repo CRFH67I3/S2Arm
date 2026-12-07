@@ -71,6 +71,12 @@ def rebuild(c, gid, src_root, plat, work):
     import library
     env.update(S2A_ROOTS=str(roots), S2A_ROOTS_SHARED=str(work / "never-shared"), S2A_ROOTS_PRIV=str(work / "roots-private"), S2A_PACK_PLAT=plat,
                S2A_DIRECT_CACHE=str(library.direct_cache_dir(c, gid)))
+    if plat == "ios":
+        # 随包管线（计算 / 基础）的目标设备，同出包（ipa.pso_targets：连着 / 配对过的那几台，都没有 = 常见机型表）。作业层 c.env() 清掉了全部 S2A_* 变量，
+        #   发版引擎又不带我方真机表：不补这一项，direct_cpso 推不出目标架构只打黄、新库没有 pipelines.ios*，换进资源包后连原先那份也一起没了（12-06 读码 + 实测 archs.py 退 2）
+        import ipa
+        for k, v in ipa.pso_env(ipa.pso_targets(c, None)[0]).items():
+            env.setdefault(k, v)
     logs = Path(c.logs) / c.task; make_dirs(logs)
     # 步与步之间报「已完成几步 / 共几步」（D-QPGF，Mac 0.6.4：更新这款重编着色器 247 秒停在第一步、done / total 一直空，按钮一直「更新中 0%」）：
     #   没有分段计划的作业按本段计数插值整单进度（pack/jobs/overall.py），只增不减；步内工具自己写的 S2A_PROGRESS 计数照常上报

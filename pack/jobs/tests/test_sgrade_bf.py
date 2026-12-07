@@ -576,9 +576,33 @@ class MacRebuildCache(unittest.TestCase):
             ext = t / "外接盘" / "游戏" / "direct-cache"
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: ext):
+                    patch("library.direct_cache_dir", lambda c, g: ext), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             self.assertEqual(envs, [str(ext)] * len(sgrade_bf.STAGES))
+
+
+class MacRebuildPsoTargets(unittest.TestCase):
+    """12-06：iPhone 重编（「更新这款」/ 推送时补库）的阶段子进程带随包管线目标 S2A_PSO_PAIRS，同出包 ipa.pso_targets → pso_env。
+    原先 c.env() 清掉 S2A_*、发版引擎没有我方真机表，direct_cpso 推不出架构，重编出的库没有 pipelines.ios*。
+    期望手写：配对过一台 applegpu_g18p / iOS 27 → 每一步都是 "applegpu_g18p:27"（pack/pso_targets.tsv 里 ios 27 g18p 是「出」）；Mac 重编（plat macos）不设"""
+    def run_rebuild(self, plat):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp); src = t / "src"; src.mkdir(); envs = []
+            done = t / "cur"; lib = done / "shaders/direct/b-new"; lib.mkdir(parents=True); (lib / "lib.idx").write_bytes(b"L"); (done / "shaders/direct/keys.tsv").write_text("k\n")
+            c = types.SimpleNamespace(engine=str(t), logs=str(t / "logs"), task="t", env=lambda: {}, emit=lambda *a, **k: None,
+                                      run=lambda args, log, env, **k: envs.append(env.get("S2A_PSO_PAIRS")))
+            with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
+                    patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), \
+                    patch("ipa.pso_targets", lambda c, tgt: ([{"gpuArch": "applegpu_g18p", "os": 27}], 0, "paired")):
+                sgrade_bf.rebuild(c, "0100aaaa00000000", src, plat, t / "w")
+            return envs
+
+    def test_ios_stages_get_device_pairs(self):
+        self.assertEqual(self.run_rebuild("ios"), ["applegpu_g18p:27"] * len(sgrade_bf.STAGES))
+
+    def test_mac_stages_untouched(self):
+        self.assertEqual(self.run_rebuild("macos"), [None] * len(sgrade_bf.STAGES))
 
 
 class MacRebuildProgress(unittest.TestCase):
@@ -592,7 +616,7 @@ class MacRebuildProgress(unittest.TestCase):
                                       run=lambda args, log, env, **k: seq.append(("run", Path(str(args[1])).name)))
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g):
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             n = len(sgrade_bf.STAGES)
             want = []
