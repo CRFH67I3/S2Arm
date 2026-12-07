@@ -179,8 +179,9 @@ int main(void) { @autoreleasepool {
           "temporary absence of a selected public profile does not switch the chosen HID backend");
     before = writes; TestController *third = controller(YES); update(@[third],YES);
     CHECK(third.motion.sensorsActive && writes == before, "handoff to native control never sends raw disable after public enable");
-    attach_device(dev(4)); CHECK(writes==before+2 && output_dev[before]==4 && output_cmd[before]==0x40 && output_arg[before]==1 && output_cmd[before+1]==3,
-          "unmanaged Pro retains raw initialization even while another Pro uses native control");
+    // #2697：系统不认的 0x2009 先发一笔子命令 0x02 问机身（第三方分体手柄两半都报 0x2009），再照旧开六轴 / 全报告
+    attach_device(dev(4)); CHECK(writes==before+3 && output_dev[before]==4 && output_cmd[before]==0x02 && output_cmd[before+1]==0x40 && output_arg[before+1]==1 && output_cmd[before+2]==3,
+          "unmanaged Pro asks device info, then retains raw initialization even while another Pro uses native control");
     before=writes; attach_device(dev(3)); CHECK(writes==before+2 && output_pid[before]==0x2006, "legacy Joy-Con raw initialization remains independent of Pro ownership");
     before = writes; s2a_joycon_imu_set_enabled(0); update(@[third],NO);
     BOOL only_legacy=writes==before+4;
