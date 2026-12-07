@@ -20,9 +20,22 @@ public final class WarmLineTest {
 
     private static String xml(Path res, String dir, String name) throws Exception {
         String s = new String(Files.readAllBytes(res.resolve(dir).resolve("strings.xml")), StandardCharsets.UTF_8);
-        Matcher m = Pattern.compile("<string name=\"" + name + "\">\"([^\"<]*)\"</string>").matcher(s);
-        if (!m.find()) throw new AssertionError(dir + " has no quoted " + name);
-        return m.group(1);
+        Matcher m = Pattern.compile("<string name=\"" + name + "\">([^<]*)</string>").matcher(s);
+        if (!m.find()) throw new AssertionError(dir + " has no " + name);
+        return androidText(m.group(1));
+    }
+    /** 照 Android 资源的读法还原字串：外层引号可有可无（有就去掉），反斜杠转义解开（反斜杠加 u 加 4 位十六进制是一个字符，其余反斜杠加一个字符就是那个字符；字串首尾的空格写成反斜杠 u0020 才保得住）。 */
+    static String androidText(String raw) {
+        String v = raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"") ? raw.substring(1, raw.length() - 1) : raw;
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c != '\\' || i + 1 >= v.length()) { b.append(c); continue; }
+            char n = v.charAt(++i);
+            if (n == 'u' && i + 4 < v.length()) { b.append((char) Integer.parseInt(v.substring(i + 1, i + 5), 16)); i += 4; }
+            else b.append(n);
+        }
+        return b.toString();
     }
     private static String ios(Path l10n, String lproj, String key) throws Exception {
         String s = new String(Files.readAllBytes(l10n.resolve(lproj).resolve("S2ArmHost.strings")), StandardCharsets.UTF_8);

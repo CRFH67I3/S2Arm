@@ -322,6 +322,7 @@
   "export.platform.ohos": "HarmonyOS",
   "export.note.ios": "Una app para iPhone y iPad",
   "export.note.mac_only": "Solo en Mac",
+  "export.note.apple_not_linux": "No disponible en Linux: usa un Mac o un PC con Windows",
   "export.note.tvos_win": "Exporta un instalador para Apple TV (.ipa, con los recursos del juego): fírmalo con tu propia herramienta e instálalo en el televisor",
   "export.done.tvos_win": "El instalador para Apple TV (.ipa) está listo en la carpeta \"S2Arm Apple TV Export\" de la biblioteca, con los recursos del juego dentro: fírmalo con tu propia herramienta e instálalo en el Apple TV para jugar. Firmar juegos de Switch 2 requiere una cuenta de desarrollador de pago.",
   "export.soon": "Planificado",
@@ -4701,6 +4702,15 @@
   "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。": "El juego funciona con normalidad, pero las escenas que ves por primera vez se compilan en el dispositivo, así que al principio hay tirones y más consumo (lo compilado se recuerda). Marca el dispositivo en el que vas a instalar al exportar, o conéctalo una vez a este ordenador, y vuelve a exportar para incluirlos.",
   "没带上随包管线": "Pipelines precompilados no incluidos",
   "第一次遇到的画面要手机现编，开头会卡一下、更费电。": "Las escenas vistas por primera vez se compilan en el dispositivo, así que al principio hay tirones y más consumo.",
-  "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。": "Al mover la copia del programa de este juego a {0} la comprobación no coincidió ({0}), así que no se movió (la copia en la ubicación original sigue ahí)."
+  "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。": "Al mover la copia del programa de este juego a {0} la comprobación no coincidió ({0}), así que no se movió (la copia en la ubicación original sigue ahí).",
+  "Linux 64 位宿主": "Equipo Linux de 64 bits",
+  "{0} / {1}（随包预编的工具只有 x86_64 Linux 版）": "{0} / {1} (las herramientas precompiladas incluidas solo existen para Linux x86_64)",
+  "{0}（要 ≥ 3.12）": "{0} (se requiere 3.12 o posterior)",
+  "{0} 份 .bfttf（要 7 份）": "{0} archivos .bfttf (se requieren 7)",
+  "zstd 命令行": "Herramienta de línea de comandos zstd",
+  "PATH 上没有 zstd": "zstd no está en el PATH",
+  "磁盘空间": "Espacio en disco",
+  "可用 {0} 字节": "{0} bytes disponibles",
+  "，需要 {0} 字节": ", se necesitan {0} bytes"
  }
 }

@@ -840,7 +840,8 @@ class EnvironmentTests(unittest.TestCase):
         import library
         stubs = [patch.object(library, "_unpacked_on_disk", lambda c, g: False),
                  patch.object(library, "_pack_paths", lambda c, g: (Path(c.library), Path(c.library))),   # 存放位置与工具缓存同在夹具游戏库（同卷：合成一项）
-                 patch.object(library, "_volume", lambda _: "fixture-volume")]
+                 patch.object(library, "_volume", lambda _: "fixture-volume"),
+                 patch.object(library, "volume_format", lambda _: "")]   # 卷格式固定为读不到：期望按平台手算，不随门禁机真实盘（Linux ext4 会按不能克隆多算一份）
         if need:
             stubs.append(patch.object(library, "pack_need_bytes", need))
         for stub in stubs:
