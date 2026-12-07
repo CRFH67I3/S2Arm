@@ -1309,7 +1309,7 @@ static void alias_rmdir(const char *dir) {
 }
 // c1 整段（八方旅人调色 LUT 的片元读 c1 到第 2304 字节；原先程序对象只拷前 0x100，后段读 0 → 场景整幅黑）。
 // 期望值手算：c1 段 0x100 字节、全填 0x33 → 程序对象三个阶段 c1_len = 0x100、内容全 0x33，预热清单收下 1 条；
-// c1 段 0x200 字节、全填 0x44 → c1_len = 0x200、第 0 与第 0x1ff 字节都是 0x44，预热清单同样收下 1 条（清单按整段记 c1；
+// c1 段 0x200 字节、全填 0x44 → c1_len = 0x200、第 0 与第 0x1ff 字节都是 0x44；它与前一份同内容组，按变体记：代表加一次使用 + 自己进清单，记录数 +2（清单按整段记 c1；
 // 整段落盘 / 读回见 nvn_vk_prog_warm_test.c「c1 整段往返」）。
 static void graphics_c1_full_test(void) {
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
@@ -1332,7 +1332,9 @@ static void graphics_c1_full_test(void) {
     if (p) { int ok = (p->c1_ok & 7) == 7; for (int st = 0; st < 3 && ok; st++) ok = p->c1_len[st] == 0x200 && p->c1[st][0] == 0x44 && p->c1[st][0x1ff] == 0x44;
              CHECK(ok, "c1 full: 0x200 c1 kept whole (not cut at 0x100)"); }
     nvk_prog_warm_stats(&w2);
-    CHECK(w2.recorded == w1.recorded + 1, "c1 full: long-c1 program is recorded in the warm manifest too (%llu -> %llu)", (unsigned long long)w1.recorded, (unsigned long long)w2.recorded);
+    // 0x200 那份与 0x100 那份同内容组（warm_identity 指回 0x100 那份）：按变体记——代表那条加一次使用 +1、自己按 rec.alias 进清单 +1，共 +2
+    CHECK(w2.recorded == w1.recorded + 2, "c1 full: long-c1 variant touches its representative and is recorded itself (%llu -> %llu)", (unsigned long long)w1.recorded, (unsigned long long)w2.recorded);
+    if (p) CHECK(nvk_prog_warm_contains(p->identity), "c1 full: long-c1 program itself is in the warm manifest");
 }
 
 static void graphics_alias_test(int flag_on) {
