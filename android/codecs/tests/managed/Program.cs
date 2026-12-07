@@ -405,6 +405,25 @@ static class Program
             }
         }
         Console.WriteLine("PASS failure recovery: broken frame 5 red+false, frames 6.."+(idr-1)+" false, IDR "+idr+".."+(aus.Length-1)+" match FFmpeg");
+        // 先低估、后超过定值：vectors/refs/mmco-under 真实 max_num_ref_frames=2，前 8 帧 MMCO1 只留 1 个参考（探测定值 1），
+        //   第 8 帧 MMCO5 后滑窗持有 2 个、P 帧引用前两帧。定值后参考数超过当前值必须重回 16 再找顶（与苹果端同一判据），否则第 11 帧起缺参考
+        using var under=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"mmco-under.json"))); var u=under.RootElement;
+        byte[] ubytes=File.ReadAllBytes(Path.Combine(directory,u.GetProperty("file").GetString()!));
+        var uframes=u.GetProperty("frames").EnumerateArray().ToArray();
+        var uinfos=uframes.Select(f=>CallPath.Metadata(Info(u),f.GetProperty("dpb_ref_frames").GetInt32()).Convert()).ToArray();
+        Check(uinfos.Select(x=>(int)x.DpbRefFrames).SequenceEqual(uframes.Select(f=>f.GetProperty("dpb_ref_frames").GetInt32())) && uinfos.Max(x=>x.DpbRefFrames)==2 && uinfos[9].DpbRefFrames==1,"mmco-under reference counts rise after settling");
+        using(var decoder=new AvcH264Decoder())
+        using(var surface=(AvcSurface)decoder.CreateSurface(width,height))
+        {
+            for(int i=0;i<uframes.Length;i++)
+            {
+                var f=uframes[i];
+                Check(decoder.Decode(ref uinfos[i],surface,StripHeaders(ubytes.AsSpan(f.GetProperty("offset").GetInt32(),f.GetProperty("length").GetInt32()))),"under frame "+i+" decodes");
+                Check(new[]{Hash(surface.YPlane,width,height,surface.Stride),Hash(surface.UPlane,width/2,height/2,surface.UvStride),Hash(surface.VPlane,width/2,height/2,surface.UvStride)}
+                    .SequenceEqual(f.GetProperty("planes_sha256").EnumerateArray().Select(x=>x.GetString()!)),"under frame "+i+" pixels");
+            }
+        }
+        Console.WriteLine("PASS reference underestimate: "+uframes.Length+"/"+uframes.Length+" frames match FFmpeg after settling at 1 and rising to 2 (back to 16, refind)");
     }
     static int Main(string[] args)
     {

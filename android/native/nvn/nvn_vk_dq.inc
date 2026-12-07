@@ -58,14 +58,14 @@ static uint64_t g_dq_recs, g_dq_drains, g_dq_direct;   // records queued, drains
 static _Atomic uint32_t g_dq_cur_op;                   // 录制线程正在做 / 刚开始做的那条的 op（清空等超时的自报红里指出卡在哪一类调用）
 static pthread_t g_dq_rec_th;                          // 录制线程（读它的 CPU 时间用，见 nvn_vk_dbg_dq_thread_cpu_ns）
 
-// 录制线程怎么等活（调试开关，开会话时读、之后每 64 次提交再读；缺省都是原行为）：
+// 录制线程怎么等活（调试开关，开会话时读、之后每 64 次提交再读；通过同一套开关调节）：
 //   nvk_dq_spin     没活时先 sched_yield 自旋几次再睡。缺省 200；0 = 直接睡。
 //   nvk_dq_poll_us  睡法：0 = 睡到被叫醒；>0 = 定时醒（起始间隔这么多微秒，醒来没活就翻倍退避，封顶 DQ_POLL_MAX_US），靠定时醒把积压的活取走。
 //   nvk_dq_wake_kb  生产者何时叫醒睡着的录制线程：0 = 每发布一条记录都叫；>0 = 积压不到这么多 KB 不叫（清空、环满、定时醒不受此限，积压最多等到下一次定时醒 / 过线 / 清空）。
 static _Atomic int g_dq_spin = 200;
 static _Atomic int g_dq_poll_us;
 static _Atomic uint64_t g_dq_wake_bytes;
-// 低功耗优化开关 debug.s2a.nvk_dq_opt（缺省开；0 = 退回旧 sched_yield / 逐条唤醒 / 逐条 seq_cst 便于真机 A/B）
+// 低功耗优化开关 debug.s2a.nvk_dq_opt（缺省开；0 = 生产者用 sched_yield、默认逐条唤醒、逐条发布读指针 便于真机 A/B）
 static _Atomic int g_dq_opt = 1;
 static int dq_read_opt_flag(void) { return nvn_plat_flag("nvk_dq_opt", 1) != 0; }   // 调试门同 nvn_plat_flag：玩家包只用缺省值
 static inline void dq_cpu_pause(void) {
@@ -124,9 +124,10 @@ static void vk_dq_drain(void) {
     __atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED); dq_wake();
     if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
         for (int i = 0; i < 64 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) dq_cpu_pause();
-    } else {
-        for (int i = 0; i < 2000 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; i++) sched_yield();   // the recorder is usually a few calls behind
     }
+    // Let the recorder run before paying the condition-wait cost for a short backlog.
+    for (int i = 0; i < 2000 && atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w; ++i)
+        sched_yield();
     if (atomic_load_explicit(&g_dq_rd, memory_order_acquire) >= w) goto done;
     pthread_mutex_lock(&g_dq_mu); atomic_fetch_add(&g_dq_draining, 1);
     while (atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w) { pthread_cond_signal(&g_dq_cv);
@@ -355,12 +356,9 @@ static void *dq_recorder_main(void *arg) {
         uint64_t pub = atomic_load(&g_dq_pub);
         if (r == pub) {
             const int spin = atomic_load_explicit(&g_dq_spin, memory_order_relaxed);
-            if (atomic_load_explicit(&g_dq_opt, memory_order_relaxed)) {
-                const int uspin = spin > 48 ? 48 : spin;
-                for (int i = 0; i < uspin && (pub = atomic_load_explicit(&g_dq_pub, memory_order_acquire)) == r; i++) dq_cpu_pause();
-            } else {
-                for (int i = 0; i < spin && (pub = atomic_load(&g_dq_pub)) == r; i++) sched_yield();   // the producer usually queues the next call within microseconds
-            }
+            // Give the producer a scheduling opportunity before entering the condition wait.
+            for (int i = 0; i < spin && (pub = atomic_load(&g_dq_pub)) == r; ++i)
+                sched_yield();
             if (pub == r) {
                 int wait_us = 0, tmo = 0;   // wait_us：这一觉的定时醒间隔，每次进睡眠从 nvk_dq_poll_us 起，醒来没活就翻倍
                 pthread_mutex_lock(&g_dq_mu);
@@ -486,9 +484,11 @@ static DQ_U int fb_img_written_since_locked(VkImage i, uint64_t since) {
 // 写的命令记进「此前还没对顶点阶段可见的写」（backend_vulkan.c pd_note_cb，通道外部依赖只挡片元后用）：按命令种类分，包装开关开不开都记
 static DQ_U uint32_t dq_pd_kind(int op) {
     switch (op) {
-    case OP_vkCmdCopyBuffer: case OP_vkCmdCopyBufferToImage: case OP_vkCmdCopyImageToBuffer: case OP_vkCmdCopyImage: case OP_vkCmdBlitImage:
-    case OP_vkCmdFillBuffer: case OP_vkCmdUpdateBuffer: case OP_vkCmdClearColorImage: case OP_vkCmdClearDepthStencilImage: case OP_vkCmdResolveImage:
+    case OP_vkCmdCopyBuffer: case OP_vkCmdCopyImageToBuffer: case OP_vkCmdFillBuffer: case OP_vkCmdUpdateBuffer:
         return NVK_PD_W_XFER;
+    case OP_vkCmdCopyBufferToImage: case OP_vkCmdCopyImage: case OP_vkCmdBlitImage:
+    case OP_vkCmdClearColorImage: case OP_vkCmdClearDepthStencilImage: case OP_vkCmdResolveImage:
+        return NVK_PD_W_XFER_IMG;
     case OP_vkCmdDispatch: case OP_vkCmdDispatchIndirect: return g_pd_replay_dispatch ? 0 : NVK_PD_W_COMPUTE;   // 回放派发不记（backend_vulkan.c g_pd_replay_dispatch）
     case OP_vkCmdEndRenderPass: case OP_vkCmdEndRendering: return NVK_PD_W_ATTACH;
     case OP_vkCmdEndTransformFeedbackEXT: return NVK_PD_W_GSTORE;
@@ -650,9 +650,7 @@ static void dq_tune(void) {
     atomic_store_explicit(&g_dq_spin, nvn_plat_flag("nvk_dq_spin", 200), memory_order_relaxed);
     const int poll_us = nvn_plat_flag("nvk_dq_poll_us", 0);
     if (atomic_exchange_explicit(&g_dq_poll_us, poll_us, memory_order_relaxed) != poll_us) dq_wake();   // 睡法变了：叫醒睡着的录制线程，它每圈重读睡法，醒来就按新的睡
-    int kb = -1;
-    if (kb < 0) kb = nvn_plat_flag("nvk_dq_wake_kb", -1);
-    if (kb < 0) kb = opt ? 32 : 0;   // 批量唤醒阈值（32 KiB）：降低无效唤醒频次，commit/present 仍立即唤醒零延迟
+    const int kb = nvn_plat_flag("nvk_dq_wake_kb", 0);
     atomic_store_explicit(&g_dq_wake_bytes, kb > 0 ? (uint64_t)kb << 10 : 0, memory_order_relaxed);
     static int logged = 0;
     if (!logged || prev_opt != opt) {

@@ -61,14 +61,17 @@ namespace Ryujinx.Graphics.Nvdec.Android
         // 真值来自游戏侧驱动的参考表（元数据 dpb[16] 里标为参考的条目数 = 真实解码过程当前持有的参考帧数，DpbRefFrames）：
         //   滑窗只在参考帧数到上限时淘汰，所以「上一帧是参考帧、这一帧的参考数却没涨」那一刻就看到了上限（被 MMCO 提前淘汰时看到的
         //   最大值同样与真值等价：真实过程从没超过它）。看到之前两边都还没淘汰过、按 16 解与按真值解逐帧相同；看到时从 IDR 起按真值
-        //   重解缓存的帧（最多 Probe 帧），只交这一帧。参考表全空（驱动没填）时保持 16、打一行
-        private const int ProbeFrames = 33, SafeRefFrames = 16;
-        private readonly byte[][] _probeAu = new byte[ProbeFrames][];
-        private readonly int[] _probeLength = new int[ProbeFrames];
-        private readonly H264PictureInfo[] _probeInfo = new H264PictureInfo[ProbeFrames];
-        private int _probeCount = -1;
-        private uint _refFrames = SafeRefFrames, _maxDpb, _lastDpb;
-        private bool _lastReference, _noDpbLogged;
+        //   重解缓存的帧（整个 GOP，上限 GopCap），只交这一帧。定值后参考数又超过当前值（自适应标记把参考数压低、探测低估了）就重回 16、
+        //   重新找顶。判据逐条与苹果端（VideoToolboxH264Decoder.DpbStep）同一判据，两端同一套算法。参考表全空（驱动没填）时保持 16、打一行
+        private const int ProbeFrames = 33, SafeRefFrames = 16, GopCap = 16 << 20;
+        private byte[] _gop = Array.Empty<byte>();
+        private int[] _gopEnds = Array.Empty<int>();
+        private H264PictureInfo[] _gopInfo = Array.Empty<H264PictureInfo>();
+        private int _gopLen, _gopCount;
+        private bool _gopValid;
+        private DpbProbe _dpb;
+        private uint _refFrames = SafeRefFrames;
+        private bool _noDpbLogged;
         // 一帧解失败只毁掉当前上下文：IDR 重建全部解码状态，等到下一个 IDR 用新上下文接着解，不让一帧坏掉整段视频
         private bool _waitIdr, _inputLogged;
         public bool IsHardwareAccelerated => false;
@@ -110,7 +113,7 @@ namespace Ryujinx.Graphics.Nvdec.Android
                 Logger.Error?.Print(LogClass.Nvdec, $"【红】Nvdec H264 backend=libavc stage={diagnostic.Stage} reason={reason} rid={RuntimeInformation.RuntimeIdentifier} code={diagnostic.Code} status={diagnostic.Status} error=0x{diagnostic.Error:x} consumed={diagnostic.Consumed} decoded={diagnostic.Decoded} output={diagnostic.Output} token={diagnostic.InputToken}/{diagnostic.OutputToken} size={diagnostic.Width}x{diagnostic.Height} refs={_refFrames}，等下一个 IDR 重建");
             }
             _waitIdr = true;
-            _probeCount = -1;
+            _gopValid = false;
             _refFrames = SafeRefFrames;
             nint handle = _handle; _handle = 0;
             if (handle != 0)
@@ -184,43 +187,22 @@ namespace Ryujinx.Graphics.Nvdec.Android
                     if (!idr) { _failures++; return false; }
                     _waitIdr = false;
                 }
-                if (idr) { _probeCount = 0; _maxDpb = 0; }
-                if (_probeCount >= 0)
+                if (idr) { _dpb = default; _gopLen = _gopCount = 0; _gopValid = true; }
+                if (_gopValid) Remember(ref info, bitstream);
+                int target = DpbStep(ref _dpb, info.DpbRefFrames, IsReference(bitstream), (int)_refFrames);
+                if (_dpb.Count == ProbeFrames && _dpb.Max == 0 && !_noDpbLogged)
                 {
-                    byte[] slot = _probeAu[_probeCount];
-                    if (slot == null || slot.Length < bitstream.Length) _probeAu[_probeCount] = slot = new byte[bitstream.Length];
-                    bitstream.CopyTo(slot);
-                    _probeLength[_probeCount] = bitstream.Length;
-                    _probeInfo[_probeCount] = info;
-                    int count = ++_probeCount;
-                    uint dpb = info.DpbRefFrames, target = 0;
-                    if (count > 1)
+                    _noDpbLogged = true;
+                    Logger.Warning?.Print(LogClass.Nvdec, $"Nvdec H264：IDR 起 {ProbeFrames} 帧元数据参考表都是空的，参考帧数取不到，按 {_refFrames} 解");
+                }
+                // 换参数集只能从 IDR 重来：缓存第 0 帧就是 IDR，按新值把前面的帧重解一遍（不出图），这一帧照常出图。
+                //   GOP 超过 GopCap 没缓存全就不换（与苹果端一致：这一段维持原值，下一个 IDR 起重新探测）
+                if (target != 0 && _gopValid)
+                {
+                    _refFrames = (uint)target;
+                    for (int i = 0, start = 0; i < _gopCount - 1; start = _gopEnds[i++])
                     {
-                        _maxDpb = Math.Max(_maxDpb, dpb);
-                        if (_lastReference && dpb <= _lastDpb && _maxDpb != 0) target = Math.Min(_maxDpb, SafeRefFrames);
-                        else if (_maxDpb > _refFrames) target = SafeRefFrames;
-                    }
-                    _lastReference = IsReference(bitstream);
-                    _lastDpb = dpb;
-                    bool done = target != 0 && target == _maxDpb || count == ProbeFrames;
-                    if (count == ProbeFrames && target == 0)
-                    {
-                        target = _maxDpb == 0 ? SafeRefFrames : _refFrames;
-                        if (_maxDpb == 0 && !_noDpbLogged)
-                        {
-                            _noDpbLogged = true;
-                            Logger.Warning?.Print(LogClass.Nvdec, $"Nvdec H264：IDR 起 {ProbeFrames} 帧元数据参考表都是空的，参考帧数取不到，按 {SafeRefFrames} 解");
-                        }
-                    }
-                    if (done) _probeCount = -1;
-                    if (target != 0 && target != _refFrames)
-                    {
-                        // 换参数集只能从 IDR 重来：缓存第 0 帧就是 IDR，按新值把前面的帧重解一遍（不出图），这一帧照常出图
-                        _refFrames = target;
-                        for (int i = 0; i < count - 1; i++)
-                        {
-                            if (!Submit(_probeInfo[i], _probeAu[i].AsSpan(0, _probeLength[i]), surface, false)) return false;
-                        }
+                        if (!Submit(_gopInfo[i], _gop.AsSpan(start, _gopEnds[i] - start), surface, false)) return false;
                     }
                 }
                 return Submit(info, bitstream, surface, true);
@@ -257,6 +239,55 @@ namespace Ryujinx.Graphics.Nvdec.Android
             if (s2a_avc_planes(_handle, token, ref view, ref diagnostic) != 0 || !surface.Attach(in view, token)) return Drop("output view", diagnostic);
             _bound = surface;
             return true;
+        }
+
+        // 缓存 IDR 起的整个 GOP（码流 + 元数据），缓冲只在不够时翻倍，稳态零分配；超过 GopCap 就放弃这一段的重解
+        private void Remember(ref H264PictureInfo info, ReadOnlySpan<byte> bitstream)
+        {
+            if (_gopLen + bitstream.Length > GopCap) { _gopValid = false; return; }
+            if (_gopLen + bitstream.Length > _gop.Length) Array.Resize(ref _gop, Math.Max(Math.Max(_gop.Length * 2, 0x40000), _gopLen + bitstream.Length));
+            if (_gopCount == _gopEnds.Length)
+            {
+                int size = Math.Max(_gopEnds.Length * 2, 64);
+                Array.Resize(ref _gopEnds, size);
+                Array.Resize(ref _gopInfo, size);
+            }
+            bitstream.CopyTo(_gop.AsSpan(_gopLen));
+            _gopLen += bitstream.Length;
+            _gopInfo[_gopCount] = info;
+            _gopEnds[_gopCount++] = _gopLen;
+        }
+
+        // 参考表探测：IDR 起逐帧喂「这一帧解码时驱动参考表里的参考帧数」和「这一帧本身是不是参考帧」，返回新定的参考帧数（0 = 不变）。
+        //   与苹果端同一判据（VideoToolboxH264Decoder.DpbStep 逐条对齐）：参考数最大值超过当前值 → 回 16（还没淘汰过，与真值等价）并重新找顶，
+        //   定值后也照判（自适应标记压低参考数造成的低估由此纠正）；未定值时上一帧是参考帧而参考数没涨 → 到顶，最大值就是真值
+        internal struct DpbProbe
+        {
+            public uint Max, Last;
+            public bool LastRef, Done;
+            public int Count;
+        }
+
+        internal static int DpbStep(ref DpbProbe p, uint dpb, bool reference, int current)
+        {
+            int target = 0;
+            if (p.Count++ > 0)
+            {
+                p.Max = Math.Max(p.Max, dpb);
+                if (p.Max > current)
+                {
+                    target = SafeRefFrames;
+                    p.Done = false;
+                }
+                else if (!p.Done && p.LastRef && dpb <= p.Last && p.Max != 0)
+                {
+                    target = (int)Math.Min(p.Max, SafeRefFrames);
+                    p.Done = true;
+                }
+            }
+            p.LastRef = reference;
+            p.Last = dpb;
+            return target == current ? 0 : target;
         }
 
         private static bool NextNal(ReadOnlySpan<byte> bs, ref int pos, out ReadOnlySpan<byte> nal)

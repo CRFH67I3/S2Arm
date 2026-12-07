@@ -129,6 +129,95 @@ def main():
         print('PASS: loaded image read, store, atomic across live and LibPack graphics programs (+ default negative control)')
         return 0
 
+    if sys.argv[1:] in (['--warm-fout'], ['--warm-fout-mutants']):
+        shader = ROOT/'android/tests/vk/shaders/libpack_warm_fout.frag'
+        binary = out/'warm-fout.spv'
+        cmd = ['glslc', '--target-env=vulkan1.1'] if shutil.which('glslc') else ['glslangValidator', '-V', '--target-env', 'vulkan1.1']
+        subprocess.run([*cmd, str(shader), '-o', str(binary)], check=True)
+        c1 = out/'warm-fout-c1.spv'
+        subprocess.run([*cmd, '-DTEST_C1=1', str(shader), '-o', str(c1)], check=True)
+        unsupported = out/'warm-fout-unsupported.spv'
+        subprocess.run([*cmd, '-DTEST_UNSUPPORTED=1', str(shader), '-o', str(unsupported)], check=True)
+        pipe = native/'nvn/nvn_vk_pipe_warm.c'
+
+        def build_warm(exe, shader_src, pipe_src):
+            host_link.run(base + ['-DS2A_TEST_WARM_FOUT', str(ROOT/'android/tests/nvk_shader_pool_test.c'),
+                                  str(shader_src), *map(str, libs), str(pipe_src),
+                                  strip, '-lm', '-o', str(exe)], check=True, timeout=60)
+
+        def warm_run(exe, case, mode, env, **kwargs):
+            module = c1 if case == 'c1' else binary
+            if case == 'incompatible' and mode == 'load':
+                module = unsupported
+            return subprocess.run([str(exe), '--warm-fout', str(module), mode, case],
+                                  env=env, timeout=30, **kwargs)
+
+        exe = out/'warm-fout'
+        build_warm(exe, original, pipe)
+        cases = ('mixed', 'signed', 'partial', 'zero', 'points', 'triangles', 'c1',
+                 'missing', 'conflict', 'topology-conflict', 'representative', 'incompatible')
+        for case in cases:
+            with tempfile.TemporaryDirectory(dir=out) as cache:
+                env = dict(os.environ, S2A_PW_TEST_DIR=cache)
+                for mode in ('save', 'load'):
+                    print(f'warm-fout {case} {mode}', flush=True)
+                    warm_run(exe, case, mode, env, check=True)
+        if sys.argv[1] == '--warm-fout':
+            return 0
+
+        # Save with the real producer; only the next process loads the mutated implementation.
+        mutants = (
+            (pipe, 'if (nvk_warm_topology(d.prim) != draw->topology) goto done;', '',
+             'topology-conflict', 'foreign topology cannot prove a write mask'),
+            (pipe, 'found = g.by_program && lo && !memcmp(g.by_program[lo - 1]->prog_identity, identity, 32);',
+             'found = 1;', 'missing', 'absent recipe cannot prove a zero write mask'),
+            (pipe, 'if (found) *writes = mask;', 'if (found) *writes = mask;\n    found = found && mask;',
+             'zero', 'recorded zero write mask is proved'),
+            (pipe, 'mask |= channels;', 'mask |= 15u << (4 * i);',
+             'partial', 'recipe preserves the exact written components'),
+            (pipe, '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) goto done;',
+             '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) continue;',
+             'conflict', 'contradictory numeric classes invalidate all matching recipes'),
+            (original, '} else libpack_mark_bad(rec->identity,', '    libpack_mark_bad(rec->identity, NULL);\n        } else libpack_mark_bad(rec->identity,',
+             'incompatible', 'first draw retries the library after warm rejection'),
+            (original, 'return lib_check_outputs(e, writes, types, 0);', 'return lib_check_outputs(e, writes, types, 1);',
+             'incompatible', 'warm rejection does not report a foreground output mismatch'),
+            (original, 'return lib_check_outputs(e, writes, types, 0);',
+             'return lib_check_outputs(e, writes, types, 0) || e->prog.lib_sourced;',
+             'incompatible', 'known Uint recipe refuses a float module that cannot be adapted'),
+            (original, 'draw = &rec->draw;', 'draw = NULL;',
+             'mixed', 'startup module has the expected output classes'),
+            (original, 'draw->sint_slots & bit ? "Sint" : "Float"', 'draw->sint_slots & bit ? "Uint" : "Float"',
+             'signed', 'publish saved program at startup'),
+            (original, 'struct warm_rep_key key = {.draw = e->draw};',
+             'struct warm_rep_key key = {.draw = {.topology = e->draw.topology}};',
+             'representative', 'same handles with different numeric classes retain separate representatives'),
+            (original, 'if (rec->c1_ok & (1u << st)) { views[st].c1', 'if (0) { views[st].c1',
+             'c1', 'publish saved program at startup'),
+        )
+        for source, before, after, case, expected in mutants:
+            src = source.read_text()
+            if src.count(before) != 1:
+                raise AssertionError(f'{case}: mutation anchor changed in {source.name}: {before}')
+            with tempfile.TemporaryDirectory(dir=out) as cache:
+                folder = Path(cache)
+                mutated = folder/source.name
+                mutated.write_text(src.replace(before, after))
+                mutant_exe = folder/'mutant'
+                build_warm(mutant_exe, mutated if source == original else original,
+                           mutated if source == pipe else pipe)
+                env = dict(os.environ, S2A_PW_TEST_DIR=cache)
+                warm_run(exe, case, 'save', env, check=True)
+                result = warm_run(mutant_exe, case, 'load', env, capture_output=True, text=True)
+                if result.returncode != 1 or f'FAIL: {expected}' not in result.stderr.splitlines():
+                    raise AssertionError(f'{case}: expected "{expected}", got rc={result.returncode}\n'
+                                         f'{result.stdout}{result.stderr}')
+                print('【负对照开始】', flush=True)
+                print(f'{case} load rc={result.returncode}, 命中断言：FAIL: {expected}', flush=True)
+                print('【负对照结束】', flush=True)
+        print(f'PASS: {len(cases)} warm save/load cases and {len(mutants)} targeted mutations')
+        return 0
+
     if sys.argv[1:] == ['--lp-output']:
         shader = ROOT/'android/tests/vk/shaders/libpack_mrt_outputs.frag'
         compiler = shutil.which('glslc')
@@ -296,7 +385,7 @@ def main():
         for name, old, new, expected in (
             ('mask-0x3', 'lrc = s2a_libpack_program_v1(lp, keys, stages, &g,', 'lrc = s2a_libpack_program_v1(lp, keys, 0x3, &g,',
              'hit from the library, compiler not called'),
-            ('no-topology', '.topology = facts ? facts->gfx.topology : NULL,', '.topology = NULL,',
+            ('no-topology', '.topology = draw ? nvk_topology_name(draw->topology) : NULL,', '.topology = NULL,',
              'hit from the library, compiler not called'),
             # 取库入口的闸（nvk_shader.c libpack_fetch）：放 0x1 / 0x3 / 0x7。去掉 0x7u：三段（含几何）程序被挡在库外，必须红；
             #   去掉 0x1u：只有顶点的深度程序被挡在库外，必须红在 VS-only 那一例
