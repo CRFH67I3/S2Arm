@@ -20,6 +20,7 @@ from unittest import mock
 R = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(R)); sys.path.insert(0, str(R / 'translator')); sys.path.insert(0, str(R / 'graphics/tools')); sys.path.insert(0, str(R / 'graphics/widen/scan')); sys.path.insert(0, str(R / 'graphics/tools/shbake'))
 from pack.orch import oneclick_win, stages   # noqa: E402
+oneclick_win.LINUX = False   # 本文件的用例按 Windows / Mac 两支写（门禁机是 Linux 也一样）；Linux 出包机的用例自己显式打开（LinuxAndroid）
 from pack import rewriter   # noqa: E402
 import spvc_inproc, nxfmt, ui_lyt, dsh_batch, nxsh_extract   # noqa: E402
 

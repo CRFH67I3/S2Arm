@@ -28,6 +28,7 @@ from unittest.mock import patch
 R = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(R))
 from pack.orch import oneclick_win, install_win   # noqa: E402
+oneclick_win.LINUX = False   # 本文件的用例按 Windows / Mac 两支写（门禁机是 Linux 也一样）；Linux 出包机的用例自己显式打开（LinuxAndroid）
 
 
 def pkg(t, base, name, ver=0, isa='aarch64', size=1, disp='1.0'):
