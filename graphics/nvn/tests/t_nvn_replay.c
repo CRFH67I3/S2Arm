@@ -2110,6 +2110,12 @@ static void t_linear_cpu_no_access_upload(void) {
     { int same = g_nup == n0 + 1 && g_up[n0].pitch == 8 && g_up[n0].img == 32;
       for (int y = 0; y < 4 && same; y++) for (int x = 0; x < 8; x++) same &= g_up[n0].first[y * 8 + x] == (uint8_t)(0x10 + y * 8 + x);
       CHECK(same); }
+    // 视频解码的线性贴图内容归宿主解码器：不因线性准入改按游戏内存传（负对照：内容非零也只填零）
+    tex_t v = mk_tex(9333, 0xC000, NVN_FORMAT_R8, 8, 4, 1, NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_VIDEO_DECODE);
+    v.d.stride = 8; nvn_tex_layout(&v.d, &v.L); v.mem = g_tmem + v.off;
+    memset(v.mem, 0x77, (size_t)v.L.size);
+    { const int nv = g_nup;
+      CHECK(rp_tex_resolve(&v, &g_fake_cmd) != NULL && (g_nup == nv || g_up[nv].first[0] == 0)); }
     g_tp.flags |= NVN_MEMORY_POOL_FLAGS_VIRTUAL;
     tex_t b = mk_tex(9332, 0x8000, NVN_FORMAT_R8, 8, 4, 1, NVN_TEXTURE_FLAGS_LINEAR);
     b.d.stride = 8; nvn_tex_layout(&b.d, &b.L); b.mem = g_tmem + b.off;
@@ -2118,7 +2124,7 @@ static void t_linear_cpu_no_access_upload(void) {
     CHECK(rp_tex_resolve(&b, &g_fake_cmd) != NULL && g_nup == n1 + 1);
     CHECK(g_up[n1].first[0] == 0);   // 填零，没读镜像内容
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
-    nvn_be_tex_release(&a); nvn_be_tex_release(&b); res_fresh();
+    nvn_be_tex_release(&a); nvn_be_tex_release(&v); nvn_be_tex_release(&b); res_fresh();
 }
 // 主动落回（nvk_gland_eager）：GPU 写过、没人读的项提交末尾主动暂存，完成回调里当场落回游戏内存（游戏 CPU 直接读就能读到 GPU 内容）；
 //   每项最多每 30 帧主动一次；开关关掉时照旧不动游戏内存。期望值同 t_tex_gpu_land：gpu_byte 线性内容经 nvn_swizzle 排进空白存储，不经被测实现
