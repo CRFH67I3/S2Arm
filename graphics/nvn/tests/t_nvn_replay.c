@@ -63,6 +63,7 @@ static int g_flag_land_merge = 1;  // 用例设：开关 nvk_land_merge 的值�
 static int g_flag_buf_dirtylog = -1, g_dirtylog_dflt = -1;   // 用例设：开关 nvk_buf_dirtylog（-1 = 没设，取产品写的缺省；--dirtylog-off 整套以 0 跑一遍）。受跟踪的池都有替身日志，见「脏页追加日志替身」
 static int g_flag_land_noresync = -1;
 static int g_flag_vf_key = 1;      // 用例设：开关 nvk_vf_key 的值（缺省同产品：视图表按存储认视图）；每 256 次取视图重读一次，换值后要用 vf_push() 推一下
+static int g_flag_vf_sets = 1024;   // 用例设：视图表组数（复位时读；钉满整表的用例设 128 = 旧容量，3000 个视图才填得满）
 static int g_flag_ub_steal = -1;   // 用例设：开关 nvk_ub_fill_steal（-1 = 缺省）；rp_draw 缓存它，换值后要 pass_fresh（会话重开清缓存）
 static int g_flag_plan_full;
 static int g_flag_misc_fast = -1;
@@ -112,6 +113,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_pool_memo")) return g_flag_pool_memo;
     if (!strcmp(name, "nvk_land_merge")) return g_flag_land_merge;
     if (!strcmp(name, "nvk_vf_key")) return g_flag_vf_key;
+    if (!strcmp(name, "nvk_vf_sets")) return g_flag_vf_sets;
     if (!strcmp(name, "nvk_finish_lag")) return g_flag_finish_lag;
     if (!strcmp(name, "nvk_sync_lag")) return g_flag_sync_lag;
     if (!strcmp(name, "nvk_sync_mid")) { const char *e = getenv("T_SYNC_MID"); return e ? atoi(e) : dflt; }   // --sync-mid 用例按它跑开 / 关两档
@@ -1669,6 +1671,26 @@ static void vf_push(int on) {   // 开关每 256 次取视图重读一次：换�
     tex_t pr = mk_tex(83999, 0x7F000, NVN_FORMAT_RGBA8, 16, 16, 1, 0); nvn_be_tex_init(&pr);
     for (int i = 0; i < 300; i++) (void)rp_view_for(&pr, NULL, &g_fake_cmd);
     nvn_be_tex_release(&pr);
+}
+// 视图表容量（12-06）：同一份存储上 1500 种视图记录同时在用——超过旧表 128 组 × 8 路 = 1024 格，组内来回换出、每轮重建（安卓真机长帧段每帧新建视图 820–1206 个，
+//   没见过的序号只有 84–94 个）。期望：第一轮建 1500 个，第二轮全部命中、一个不建；存储放掉时 1500 个全放（计数短路不提前停）。两臂：按存储 / 按序号（各走一种计数）。
+static void t_view_table_capacity(void) {
+    enum { NV = 1500 };
+    for (int arm = 1; arm >= 0; arm--) {
+        res_fresh();
+        const int c0 = g_view_creates, r0 = g_view_releases;   // 整臂的账（含 vf_push 的探针视图，池放掉时一起放）
+        vf_push(arm);
+        tex_t a = mk_tex(84101, 0, NVN_FORMAT_RGBA8, 16, 16, 1, 0); nvn_be_tex_init(&a);
+        const int ca = g_view_creates;
+        for (int i = 0; i < NV; i++) { view_t v = vk_layer(i); (void)rp_view_for(&a, &v, &g_fake_cmd); }
+        CHECK(g_view_creates == ca + NV);
+        const int cb = g_view_creates;
+        for (int i = 0; i < NV; i++) { view_t v = vk_layer(i); (void)rp_view_for(&a, &v, &g_fake_cmd); }
+        if (g_view_creates != cb) fprintf(stderr, "view table capacity arm %d: second round rebuilt %d of %d views\n", arm, g_view_creates - cb, NV);
+        CHECK(g_view_creates == cb);
+        nvn_be_tex_release(&a); nvn_be_alias_drop_pool(&g_tp);
+        CHECK(g_view_creates - c0 == g_view_releases - r0);
+    }
 }
 static void t_view_storage_key(void) {
     for (int arm = 1; arm >= 0; arm--) {
@@ -5286,6 +5308,7 @@ static void t_view_ways(void) {
 //   真机帧回放：句柄表对账逐槽一侧每遍 74 条「存储不同」，逐槽视图指到别的贴图（只有 4 级）或没有存储——都是放掉后被复用的内存。
 int rp_view_pin_pending(void);   // rp_res.c：待放链里还挂着几项
 static void t_view_memo_tmp(void) {
+    g_flag_vf_sets = 128;   // 钉满整表：按旧容量 128 组 x 8 格
     nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(64);
     tex_t a = mk_tex(8801, 0x10000, NVN_FORMAT_RGBA8, 16, 16, 1, 0), f = mk_tex(8802, 0x20000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
     nvn_be_reg_tex(40, &a, NULL);
@@ -5307,13 +5330,14 @@ static void t_view_memo_tmp(void) {
     if (!stale) CHECK(v2 && v2->of == rp_tex_backend_by_serial(8801) && !was_view_released(v2->rid));
     rp_view_pin_end();
     printf("view memo tmp: stale=%d tmp=%d\n", stale, tmp);
-    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); res_fresh();
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); g_flag_vf_sets = 1024; res_fresh();
 }
 // 钉住临时视图归建它的线程（12-06 vivo 停帧：「release 之后仍在使用」来源 钉住临时、放于 rp_view_pin_end）：
 //   本线程窗口开着、临时视图已取到、还没 pass_begin 登记引用时，别的线程多收一次窗口（全局深度 1 → 0）不许把它放掉；
 //   本线程自己收窗口时才放。期望不跑被测实现即可写出：别人多收后 released=0，本线程收后 released=1、待放链回到原数。
 static void *pin_extra_end_thread(void *arg) { (void)arg; rp_view_pin_end(); return NULL; }
 static void t_pin_tmp_owner(void) {
+    g_flag_vf_sets = 128;   // 钉满整表：按旧容量 128 组 x 8 格
     nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(64);
     tex_t a = mk_tex(8811, 0x10000, NVN_FORMAT_RGBA8, 16, 16, 1, 0), f = mk_tex(8812, 0x20000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
     nvn_be_reg_tex(41, &a, NULL);
@@ -5334,7 +5358,7 @@ static void t_pin_tmp_owner(void) {
     CHECK(late);     // 本线程窗口收到 0 层：放掉
     CHECK(rp_view_pin_pending() == pend_base);
     printf("pin tmp owner: early=%d late=%d tmp=%d\n", early, late, tmp);
-    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); res_fresh();
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0); g_flag_vf_sets = 1024; res_fresh();
 }
 static void t_view_memo_probe(void) {
     nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset(); nvn_be_set_tex_pool_n(0);
@@ -12053,6 +12077,7 @@ int main(int argc, char **argv) {
     t_framelog_fence();
     t_view_pin();
     t_view_storage_key();
+    t_view_table_capacity();
     t_view_storage_fields();
     t_view_storage_sweep();
     t_view_storage_pixels();

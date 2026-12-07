@@ -56,6 +56,7 @@ struct rp_tex {
     uint8_t gl;                // 按需落回的项（gland_*）：0 = 没记，GL_CAND = GPU 写过、未落回（GPU 再写直接返回），其余 = 暂存过 / 落过
     uint8_t sparse;            // 虚拟池里的压缩贴图（sparse_cpu_tex）：内容按页表读；没有跟踪区间（span 恒空），按映射代号 + 背后物理页的写代号判脏
     int nreg;                  // 登记表（g_treg）里视图建在这份存储上的项数：存储放掉时据此决定要不要扫登记表（见 tex_free）
+    int nvf;                   // 按目标取视图的表（g_vf）里指着这份存储的项数：存储放掉时据此决定要不要扫那张表（见 vf_drop_of）
     struct tex_byte_cache *byte_cache;
     uint64_t byte_upload_sub, byte_upload_epoch;
     uint64_t bc1_upload_sub;  // 记录整图上传的提交号，前置段失败时下次重录
@@ -2396,16 +2397,22 @@ int rp_tex_ensure_view_format(const tex_t *t, const view_t *v, nvn_gpu_cmd c, in
 // 每次都是新序号，但共用表（g_alias）查到的是同一份存储；按序号认视图，这些目标的视图每帧作废重建，按视图记的帧缓冲也跟着每帧重建（真机每帧约 28 个新序号、
 // 新建视图约 32 个、新建帧缓冲约 38 个）。按存储认：同一份存储换了序号，视图与帧缓冲照用；存储放掉时（tex_unref / alias_take_over / 池销毁）它名下的项一并放。
 // 存储用创建序号（uid，只增不回收）认，不用指针：存储释放后新分配可能落在同一地址。
-enum { VF_WAYS = 8, VF_N = 128 * VF_WAYS };
+// 容量 1024 组（12-06）：128 组时安卓真机一款游戏长帧段每帧新建视图 820–1206 个、没见过的序号只有 84–94 个——同时在用的（存储，视图记录）
+//   远超 1024 格，组内 8 路来回换出、每帧重建视图（帧缓冲跟着重建）。表不扩容搬家：格号被备忘 / 逐笔沿用记着、读者不持锁立记号（g_vf_seen），
+//   搬格会让记号落到别的格。存储放掉 / 序号销毁时的整表扫描靠计数短路（rp_tex.nvf / g_vf_nk0），表大了不变慢。
+//   实际组数 g_vf_sets 只在复位（表已清空）时读调试开关 nvk_vf_sets：单测设 128 复现「整表钉满走临时视图」的场景，运行中不变。
+enum { VF_WAYS = 8, VF_SETS_MAX = 1024, VF_N = VF_SETS_MAX * VF_WAYS };
+static uint32_t g_vf_sets = VF_SETS_MAX;
 static uint32_t vf_base(uint64_t key, const view_t *v) {
     uint64_t h = key * 0x9E3779B97F4A7C15ull;
     if (v) { const uint8_t *p = (const uint8_t *)v; for (size_t i = 0; i < sizeof *v; i++) h = (h ^ p[i]) * 0x100000001B3ull; }
-    return (uint32_t)((h >> 20) % (VF_N / VF_WAYS)) * VF_WAYS;
+    return (uint32_t)((h >> 20) % g_vf_sets) * VF_WAYS;
 }
 static int vf_key_storage(void) { static int on = -1; static unsigned k; if (on < 0 || !(++k & 255)) on = nvn_plat_flag("nvk_vf_key", 1) != 0; return on; }   // 调试开关，缺省 1 = 按存储；0 = 按序号（A/B 与负对照）
 // kmode：这一项是按哪种键记的（开关中途改了也不会把两种键的项混着认）；key：按存储时是 of_uid，按序号时是 serial
 static struct { uint64_t serial, key, of_uid; view_t v; uint8_t has_v, kmode; nvn_gpu_view view; struct registered_view *owned; struct rp_tex *of; } g_vf[VF_N];
 static int g_vf_next;
+static int g_vf_nk0;                   // 按序号记的项（kmode 0，调试开关 nvk_vf_key=0）数：序号销毁时据此决定要不要扫整表
 static uint32_t g_vf_seen[VF_N];       // 本轮取用记号：等于 g_pin_token 的项已交给调用方，轮转不能放
 static uint32_t g_pin_token;
 // 窗口内取用数超过环容量时的溢出视图（生产上界：8 颜色 + 深度 + 影子 ≤ 12；这里只是防御）。
@@ -2558,6 +2565,8 @@ int rp_sample_pin_end(const struct rp_sample_stamp *stamp, struct rp_sample_slot
 int rp_view_pin_pending(void) { pthread_mutex_lock(&g_rmu); int n = g_npin_tmp; for (struct registered_view *p = g_pinned_registered_views; p; p = p->next) n++; for (struct pinned_samp *p = g_pinned_samps; p; p = p->next) n++; pthread_mutex_unlock(&g_rmu); return n; }   // 读数 / 用例：待放链里还挂着几项
 static void vf_drop(int i) {   // Hold g_rmu; invalidation must preserve handed-out views too.
     if (g_vf[i].view) {
+        if (g_vf[i].of && g_vf[i].of->nvf > 0) g_vf[i].of->nvf--;   // 项活着时存储一定还在（存储放掉之前先放它名下的项）
+        if (!g_vf[i].kmode && g_vf_nk0 > 0) g_vf_nk0--;
         // 先作废备忘、再看本轮记号（两步都是顺序一致）：备忘命中那边先立记号、再核作废代号（见 rp_view_by_id_decl），
         // 两边至少有一边看得到对方——要么这里看见记号、挂到窗口结束再放，要么那边看见作废、重取。
         __atomic_fetch_add(&g_memo_gen, 1, __ATOMIC_SEQ_CST); rev_uid(g_vf[i].of_uid);
@@ -2568,8 +2577,9 @@ static void vf_drop(int i) {   // Hold g_rmu; invalidation must preserve handed-
     }
     memset(&g_vf[i], 0, sizeof g_vf[i]);
 }
-static void vf_drop_of(const struct rp_tex *x) { for (int i = 0; i < VF_N; i++) if (g_vf[i].view && g_vf[i].of_uid == x->uid) vf_drop(i); }   // 持 g_rmu；按存储的 uid 认，两种键的项都放
+static void vf_drop_of(const struct rp_tex *x) { for (int i = 0; i < VF_N && x->nvf > 0; i++) if (g_vf[i].view && g_vf[i].of_uid == x->uid) vf_drop(i); }   // 持 g_rmu；按存储的 uid 认，两种键的项都放
 static void vf_drop_serial(uint64_t serial) {   // 持 g_rmu。serial = 0：全放。否则只放按序号记的项——按存储记的项跟着存储走，序号销毁不放（存储还在共用表里，下一个同描述的新序号接着用）
+    if (serial && !g_vf_nk0) return;   // 没有按序号记的项：没有要放的
     for (int i = 0; i < VF_N; i++) if (g_vf[i].view && (!serial || (!g_vf[i].kmode && g_vf[i].serial == serial))) vf_drop(i);
 }
 nvn_gpu_view rp_view_for_attach(const tex_t *t, const view_t *v, nvn_gpu_cmd c) { g_attach_intent = 1; nvn_gpu_view o = rp_view_for(t, v, c); g_attach_intent = 0; return o; }
@@ -2650,7 +2660,7 @@ static nvn_gpu_view view_for(const tex_t *t, const view_t *v, nvn_gpu_cmd c, int
             pthread_mutex_unlock(&g_rmu); return NULL;
         }
         rp_perf_add(RP_PERF_RES_VIEWMAKE, 1);
-        if (nvn_gpu_ok(view_make(g_attach_intent ? VTAG_VF_ATT : VTAG_VF, x->g, v, &g_vf[slot].view, &err))) { owned->view = g_vf[slot].view; g_vf[slot].owned = owned; g_vf[slot].serial = t->serial; g_vf[slot].key = key; g_vf[slot].kmode = km; g_vf[slot].has_v = v != NULL; if (v) g_vf[slot].v = *v; g_vf[slot].of = x; g_vf[slot].of_uid = x->uid; out = g_vf[slot].view; if (g_pin_depth > 0) __atomic_store_n(&g_vf_seen[slot], __atomic_load_n(&g_pin_token, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST); g_vm_slot = slot; }
+        if (nvn_gpu_ok(view_make(g_attach_intent ? VTAG_VF_ATT : VTAG_VF, x->g, v, &g_vf[slot].view, &err))) { owned->view = g_vf[slot].view; g_vf[slot].owned = owned; g_vf[slot].serial = t->serial; g_vf[slot].key = key; g_vf[slot].kmode = km; g_vf[slot].has_v = v != NULL; if (v) g_vf[slot].v = *v; g_vf[slot].of = x; g_vf[slot].of_uid = x->uid; x->nvf++; if (!km) g_vf_nk0++; out = g_vf[slot].view; if (g_pin_depth > 0) __atomic_store_n(&g_vf_seen[slot], __atomic_load_n(&g_pin_token, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST); g_vm_slot = slot; }
         else { free(owned); g_vf[slot].view = NULL; if (nvn_unimpl("gpu", "view_create", t) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", err.why); }
         }
     }
@@ -3629,6 +3639,7 @@ void rp_res_reset(void) {
     while (g_ngst) gland_drop(g_ngst - 1);   // 按需落回的项：会话收尾一并丢（在途的回调认不出序号，自己放缓冲）
     for (int i = 0; i < g_ntreg; i++) treg_drop_view(&g_treg[i]);
     vf_drop_serial(0);
+    { int s = nvn_plat_flag("nvk_vf_sets", VF_SETS_MAX); g_vf_sets = s < 1 ? 1u : s > VF_SETS_MAX ? (uint32_t)VF_SETS_MAX : (uint32_t)s; }   // 表空了才换组数（格号不跨复位）
     for (int target = 0; target <= NVN_TEXTURE_TARGET_BUFFER; target++) for (int cls = 0; cls < 4; cls++) {
         if (g_zero[target][cls].view) nvn_gpu_view_release(g_zero[target][cls].view);
         if (g_zero[target][cls].tex) nvn_gpu_tex_release(g_zero[target][cls].tex);
