@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -68,7 +69,7 @@ static const char *env_get(char *const envp[], const char *key) {   /* key inclu
 }
 
 /* Guest variables of this process, captured at load (static storage: the rewrite may run between vfork() and exec). */
-static const char *const GUEST_KEYS[] = {"S2A_LDSO=", "S2A_LDSO_BOOT=", "LD_PRELOAD=", "LD_LIBRARY_PATH="};
+static const char *const GUEST_KEYS[] = {"S2A_LDSO=", "S2A_LDSO_BOOT=", "LD_PRELOAD=", "LD_LIBRARY_PATH=", "S2A_SRC_FDS="};
 #define N_GUEST (sizeof GUEST_KEYS / sizeof GUEST_KEYS[0])
 static char guest_vars[N_GUEST][2 * PATH_MAX + 32];
 
@@ -79,11 +80,12 @@ static void capture_guest_env(char *const envp[]) {
         guest_vars[i][0] = 0;
         if (v && *v && kl + vl < sizeof guest_vars[i]) { memcpy(guest_vars[i], GUEST_KEYS[i], kl); memcpy(guest_vars[i] + kl, v, vl + 1); }
     }
-    if (!guest_vars[0][0]) guest_vars[0][0] = guest_vars[1][0] = guest_vars[2][0] = guest_vars[3][0] = 0;   /* no S2A_LDSO: not a guest */
+    if (!guest_vars[0][0]) for (size_t i = 0; i < N_GUEST; i++) guest_vars[i][0] = 0;   /* no S2A_LDSO: not a guest */
 }
 
+static void src_load(const char *list);
 #ifndef S2A_EXECLD_TEST
-__attribute__((constructor)) static void capture_at_load(void) { capture_guest_env(environ); }
+__attribute__((constructor)) static void capture_at_load(void) { capture_guest_env(environ); src_load(getenv("S2A_SRC_FDS")); }
 #endif
 
 /* envp, or (when it lacks S2A_LDSO and this process is a guest) envp plus the captured guest keys it lacks, in buf. */
@@ -429,3 +431,174 @@ char *realpath(const char *p, char *resolved) {
     const char *s = is_self_exe(p) ? self_exe() : NULL;
     return real(s ? s : p, resolved);
 }
+
+/* ---- 原件按描述符读（手机出包「玩家自选目录、原地读」） --------------------------------------------------------
+ * 原件在玩家用系统目录选择器选的目录里：App 经 ContentResolver 打开，fd_exec.py 收下描述符、设成可继承，在暂存目录建
+ * <stage>/<相对路径> → /proc/self/fd/N 的软链，并设 S2A_SRC_FDS="N1,N2,…"（整棵 guest 树继承同号描述符与这个变量）。
+ * 按路径再开这份文件安卓一律拒：vivo 12-06 探针两份原件，/proc/self/fd/N 重开与真实路径 open 全是 EACCES
+ * （FUSE 按本 App 的 uid 判，App 没有存储权限），描述符本身直读成功。所以只读 open / stat / access 按路径失败、且路径
+ * 指向这些描述符之一（/proc/self/fd/N、/proc/thread-self/fd/N、/dev/fd/N，它的真实路径，或直接指向这些名字的软链）时，
+ * 改用描述符本身：open → dup 出新号（读写位置拨回 0；与同树其它 dup 共用位置，nx_unpack 走 pread 不受影响，
+ * 同一份原件两个进程同时顺序读会互相拨乱——出包流程里没有这种读法），stat → fstat，access（不含写）→ 成功。
+ * 只在按路径失败之后才查，正常路径零开销；没设 S2A_SRC_FDS 的进程（桌面）行为不变。
+ * glibc 的 fopen 走内部 __open（插不进去），所以 fopen 也接；旧 glibc 链出来的程序（dotnet）调 __xstat* 兼容入口，一并接。 */
+#define MAX_SRC 256
+static int src_n, src_fd[MAX_SRC];
+static char src_real[MAX_SRC][PATH_MAX];   /* /proc/self/fd/N 指向的真实路径（载入时读，可能为空串） */
+
+__attribute__((unused)) static void src_load(const char *list) {
+    src_n = 0;
+    for (const char *s = list; s && *s && src_n < MAX_SRC;) {
+        char *end;
+        long v = strtol(s, &end, 10);
+        if (end == s || v < 0 || v > 1 << 20) break;
+        if (fcntl((int)v, F_GETFD) >= 0) {
+            char p[48];
+            snprintf(p, sizeof p, "/proc/self/fd/%ld", v);
+            ssize_t l = syscall(SYS_readlinkat, AT_FDCWD, p, src_real[src_n], PATH_MAX - 1);
+            src_real[src_n][l > 0 ? l : 0] = 0;
+            src_fd[src_n++] = (int)v;
+        }
+        if (*end != ',') break;
+        s = end + 1;
+    }
+}
+
+static int src_by_name(const char *p) {
+    static const char *const pre[] = {"/proc/self/fd/", "/proc/thread-self/fd/", "/dev/fd/"};
+    for (size_t k = 0; k < sizeof pre / sizeof pre[0]; k++) {
+        size_t l = strlen(pre[k]);
+        if (strncmp(p, pre[k], l) || !p[l]) continue;
+        char *end;
+        long v = strtol(p + l, &end, 10);
+        if (*end) return -1;
+        for (int i = 0; i < src_n; i++) if (src_fd[i] == v) return src_fd[i];
+        return -1;
+    }
+    for (int i = 0; i < src_n; i++) if (src_real[i][0] && !strcmp(p, src_real[i])) return src_fd[i];
+    return -1;
+}
+
+/* 按路径失败之后：路径（或它直接指向的名字）是原件描述符 → 那个号，否则 -1。errno 保持不动。 */
+static int src_match(int dirfd, const char *p, int err) {
+    if (!src_n || !p || !*p || (err != EACCES && err != EPERM && err != ENOENT)) return -1;
+    int fd = src_by_name(p);
+    if (fd >= 0) return fd;
+    char t[PATH_MAX];
+    ssize_t l = syscall(SYS_readlinkat, dirfd, p, t, sizeof t - 1);
+    if (l <= 0) return -1;
+    t[l] = 0;
+    return src_by_name(t);
+}
+
+static int src_ro(int flags) { return (flags & O_ACCMODE) == O_RDONLY && !(flags & (O_CREAT | O_TRUNC | O_DIRECTORY)); }
+
+static int src_dup(int fd, int cloexec) {
+    int n = fcntl(fd, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
+    if (n >= 0) lseek(n, 0, SEEK_SET);
+    return n;
+}
+
+#define REAL(name, type) static type real_##name; if (!real_##name) real_##name = (type)dlsym(RTLD_NEXT, #name)
+
+static int open_fallback(int r, int dirfd, const char *p, int flags) {
+    if (r >= 0 || !src_ro(flags)) return r;
+    int e = errno, fd = src_match(dirfd, p, e);
+    if (fd < 0) { errno = e; return r; }
+    return src_dup(fd, flags & O_CLOEXEC);
+}
+
+typedef int (*open_fn)(const char *, int, ...);
+typedef int (*openat_fn)(int, const char *, int, ...);
+typedef int (*open2_fn)(const char *, int);
+typedef int (*openat2_fn)(int, const char *, int);
+static mode_t open_mode(int flags, va_list ap) { return (flags & (O_CREAT | O_TMPFILE)) == 0 ? 0 : (mode_t)va_arg(ap, int); }
+
+int open(const char *p, int flags, ...) {
+    va_list ap; va_start(ap, flags); mode_t m = open_mode(flags, ap); va_end(ap);
+    REAL(open, open_fn);
+    return open_fallback(real_open(p, flags, m), AT_FDCWD, p, flags);
+}
+int open64(const char *p, int flags, ...) {
+    va_list ap; va_start(ap, flags); mode_t m = open_mode(flags, ap); va_end(ap);
+    REAL(open64, open_fn);
+    return open_fallback(real_open64(p, flags, m), AT_FDCWD, p, flags);
+}
+int openat(int d, const char *p, int flags, ...) {
+    va_list ap; va_start(ap, flags); mode_t m = open_mode(flags, ap); va_end(ap);
+    REAL(openat, openat_fn);
+    return open_fallback(real_openat(d, p, flags, m), d, p, flags);
+}
+int openat64(int d, const char *p, int flags, ...) {
+    va_list ap; va_start(ap, flags); mode_t m = open_mode(flags, ap); va_end(ap);
+    REAL(openat64, openat_fn);
+    return open_fallback(real_openat64(d, p, flags, m), d, p, flags);
+}
+int __open_2(const char *p, int flags) { REAL(__open_2, open2_fn); return open_fallback(real___open_2(p, flags), AT_FDCWD, p, flags); }
+int __open64_2(const char *p, int flags) { REAL(__open64_2, open2_fn); return open_fallback(real___open64_2(p, flags), AT_FDCWD, p, flags); }
+int __openat_2(int d, const char *p, int flags) { REAL(__openat_2, openat2_fn); return open_fallback(real___openat_2(d, p, flags), d, p, flags); }
+int __openat64_2(int d, const char *p, int flags) { REAL(__openat64_2, openat2_fn); return open_fallback(real___openat64_2(d, p, flags), d, p, flags); }
+
+typedef FILE *(*fopen_fn)(const char *, const char *);
+static FILE *fopen_fallback(FILE *f, const char *p, const char *mode) {
+    if (f || !mode || mode[0] != 'r' || strchr(mode, '+')) return f;
+    int e = errno, fd = src_match(AT_FDCWD, p, e);
+    if (fd < 0) { errno = e; return f; }
+    int n = src_dup(fd, strchr(mode, 'e') != NULL);
+    if (n < 0) return NULL;
+    FILE *g = fdopen(n, mode);
+    if (!g) { e = errno; close(n); errno = e; }
+    return g;
+}
+FILE *fopen(const char *p, const char *mode) { REAL(fopen, fopen_fn); return fopen_fallback(real_fopen(p, mode), p, mode); }
+FILE *fopen64(const char *p, const char *mode) { REAL(fopen64, fopen_fn); return fopen_fallback(real_fopen64(p, mode), p, mode); }
+
+/* stat 家族：跟随软链的才回退（不跟随的看的是暂存目录里的软链本身，按路径就成）。 */
+static int stat_fallback(int r, int dirfd, const char *p, int nofollow, struct stat *st) {
+    if (r == 0 || nofollow) return r;
+    int e = errno, fd = src_match(dirfd, p, e);
+    if (fd < 0) { errno = e; return r; }
+    return fstat(fd, st);
+}
+typedef int (*stat_fn)(const char *, struct stat *);
+typedef int (*fstatat_fn)(int, const char *, struct stat *, int);
+typedef int (*statx_fn)(int, const char *, int, unsigned int, struct statx *);
+int stat(const char *restrict p, struct stat *restrict st) { REAL(stat, stat_fn); return stat_fallback(real_stat(p, st), AT_FDCWD, p, 0, st); }
+int stat64(const char *restrict p, struct stat64 *restrict st) { REAL(stat64, stat_fn); return stat_fallback(real_stat64(p, (struct stat *)st), AT_FDCWD, p, 0, (struct stat *)st); }
+int fstatat(int d, const char *restrict p, struct stat *restrict st, int fl) {
+    REAL(fstatat, fstatat_fn);
+    return stat_fallback(real_fstatat(d, p, st, fl), d, p, fl & AT_SYMLINK_NOFOLLOW, st);
+}
+int fstatat64(int d, const char *restrict p, struct stat64 *restrict st, int fl) {
+    REAL(fstatat64, fstatat_fn);
+    return stat_fallback(real_fstatat64(d, p, (struct stat *)st, fl), d, p, fl & AT_SYMLINK_NOFOLLOW, (struct stat *)st);
+}
+/* 旧入口只剩兼容版本（dlsym 按缺省版本找不到），aarch64 上 ver 恒为 0、结构同 struct stat：直接走 stat / fstatat。 */
+int __xstat(int v, const char *p, struct stat *st) { (void)v; return stat(p, st); }
+int __xstat64(int v, const char *p, struct stat *st) { (void)v; return stat(p, st); }
+int __fxstatat(int v, int d, const char *p, struct stat *st, int fl) { (void)v; return fstatat(d, p, st, fl); }
+int __fxstatat64(int v, int d, const char *p, struct stat *st, int fl) { (void)v; return fstatat(d, p, st, fl); }
+int statx(int d, const char *restrict p, int fl, unsigned int mask, struct statx *restrict sx) {
+    REAL(statx, statx_fn);
+    int r = real_statx(d, p, fl, mask, sx);
+    if (r == 0 || (fl & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))) return r;
+    int e = errno, fd = src_match(d, p, e);
+    if (fd < 0) { errno = e; return r; }
+    return real_statx(fd, "", fl | AT_EMPTY_PATH, mask, sx);
+}
+
+typedef int (*access_fn)(const char *, int);
+typedef int (*faccessat_fn)(int, const char *, int, int);
+static int access_fallback(int r, int dirfd, const char *p, int mode, int nofollow) {
+    if (r == 0 || (mode & (W_OK | X_OK)) || nofollow) return r;
+    int e = errno;
+    if (src_match(dirfd, p, e) < 0) { errno = e; return r; }
+    return 0;
+}
+int access(const char *p, int mode) { REAL(access, access_fn); return access_fallback(real_access(p, mode), AT_FDCWD, p, mode, 0); }
+int faccessat(int d, const char *p, int mode, int fl) {
+    REAL(faccessat, faccessat_fn);
+    return access_fallback(real_faccessat(d, p, mode, fl), d, p, mode, fl & AT_SYMLINK_NOFOLLOW);
+}
+int euidaccess(const char *p, int mode) { REAL(euidaccess, access_fn); return access_fallback(real_euidaccess(p, mode), AT_FDCWD, p, mode, 0); }
+int eaccess(const char *p, int mode) { REAL(eaccess, access_fn); return access_fallback(real_eaccess(p, mode), AT_FDCWD, p, mode, 0); }

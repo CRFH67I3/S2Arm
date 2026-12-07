@@ -26,7 +26,7 @@
 #                                        android/builder/prebuilt_host.sh) + .src_digest
 #   tool/nx_unpack/         nx_unpack publish dir (linux-arm64, framework-dependent)
 #   tool/bin/               zstd, xxd (the rootfs has neither; both run on the rootfs's libraries)
-#   tool/tools/             patch_interp.py, fix_globalization.py
+#   tool/tools/             patch_interp.py, fix_globalization.py, guest_fix.py, two_piece.py, fd_exec.py（手机出包从 App 收原件描述符）
 #   s2a-fonts/              the shared fonts (*.bfttf)
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
@@ -580,7 +580,7 @@ mkdir -p "$work/tool/perl5/Digest" "$work/tool/perl5/auto/Digest/SHA"
 cp "$PAYLOAD_BIN/perl5/Digest/SHA.pm" "$work/tool/perl5/Digest/"
 cp "$PAYLOAD_BIN/perl5/auto/Digest/SHA/SHA.so" "$work/tool/perl5/auto/Digest/SHA/"
 cp android/builder/payload-tools/patch_interp.py android/builder/payload-tools/fix_globalization.py \
-   android/builder/payload-tools/guest_fix.py android/builder/payload-tools/two_piece.py "$work/tool/tools/"
+   android/builder/payload-tools/guest_fix.py android/builder/payload-tools/two_piece.py android/builder/payload-tools/fd_exec.py "$work/tool/tools/"
 # the launcher's prebuilt tools + engine snapshot (no git / dotnet build / make in the guest):
 #   Binaries/Prepare/Tzdata  make_tzdata.sh's BUNDLED path (no zic compile)
 #   Binaries/Prepare/romfs   romfs_index.sh's S2A_PREBUILT_TOOLS path (NativeAOT, no dotnet build)

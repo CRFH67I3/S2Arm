@@ -215,8 +215,14 @@ public final class PackService extends Service {
             if (pkg[1] != null && !pkg[1].delete()) listener.line("[环境] 删不掉下载的环境包：" + pkg[1]);
         }
         PackEnv env = envOf(payload, apk);
-        return OnDevicePack.pack(payload, media, new File(files, "pack-out"), System.currentTimeMillis(),
-            (program, args, lines) -> guest(payload, env, guest, program, args, lines::line), listener);
+        android.net.Uri tree = PackSource.tree(this);
+        if (tree == null) throw new OnDevicePack.Failure(getString(R.string.odpack_no_folder));
+        listener.line("[原件目录] " + PackSource.shown(tree));
+        PackSource.Scan scan = PackSource.scan(getContentResolver(), tree);
+        try (PackSource source = new PackSource(this, scan, PackSource.keysDoc(this))) {
+            return OnDevicePack.pack(payload, source, media, new File(files, "pack-out"), System.currentTimeMillis(),
+                (program, args, lines) -> guest(payload, env, guest, program, args, lines::line), listener);
+        }
     }
 
     /** 执行内核的环境（环境包解开之后才齐）。 */
@@ -244,7 +250,7 @@ public final class PackService extends Service {
         }
     }
 
-    /** 出包日志的位置（媒体目录，与「放这里出包」同级）。 */
+    /** 出包日志的位置（媒体目录，与「放这里导入」同级）。 */
     static File logFile(Context context) {
         return new File(context.getExternalMediaDirs()[0], LOG);
     }

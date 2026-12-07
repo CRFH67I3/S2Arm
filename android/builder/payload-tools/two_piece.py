@@ -25,6 +25,8 @@ def main():
     ap.add_argument('--engine', required=True, help='Binaries/Android/engine（packed_by 读 engine.json）')
     ap.add_argument('--out', required=True, help='两件套落点目录（buildOut/delivery）')
     ap.add_argument('--name', default='', help='卡名（构建源文件名；App 侧显示与重建记忆的口径）')
+    ap.add_argument('--img', default='', help='game.img 所在（oneclick.sh --img-dir 直接写到落点那块盘上的，取 result 事件的 img）；缺省 <pack>/game.img。'
+                    '要与 --out 同一挂载：两件套的 .img 由它同目录改名而来，不拷字节')
     a = ap.parse_args()
 
     tool = Path(a.tool).resolve()
@@ -55,7 +57,8 @@ def main():
     c.catalog = lambda: {'games': [{'id': gid, 'name': name}]}
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    s2arm, img = adapter.deliver(c, gid, {'id': gid, 'name': name}, out, Path(a.program).resolve(), pack)
+    s2arm, img = adapter.deliver(c, gid, {'id': gid, 'name': name}, out, Path(a.program).resolve(), pack,
+                                 Path(a.img).resolve() if a.img else None)
     # 回执落盘（<名字>.json）：app 交付层（PlacementState.readSidecar）从这里读 titleId /
     # 两件套路径 / packId——stdout 那份给 runner 状态机，这份给交付层，两份内容一致。
     receipt = out / f'{s2arm.name}.json'

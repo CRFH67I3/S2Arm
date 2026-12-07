@@ -178,6 +178,16 @@ root_copy() {
   COPY_ERR="$clone_err / 普通复制：$copy_err"
   return 1
 }
+# root_share <说明> <源文件> <目标>：不可变的游戏输入（RomFS 镜像 romfs.std）进产物根。一键出包 --consume（S2A_CONSUME=1：输出目录用完即弃，源在里面、
+#   交付完整个删）下建指向源真实路径的绝对软链，各版本克隆时照抄软链（clonedir），整次出包只有解包那一份：手机盘没有块克隆，安卓 App 又建不了硬链接
+#   （SELinux 拒 app_data_file 的 link，12-06 vivo 实测 Permission denied），原先每个版本整份实拷、峰值到原件 9.6 倍。没设照旧 root_copy（克隆 / 普通复制）
+root_share() {
+  [ "${S2A_CONSUME:-0}" = 1 ] || { root_copy "$@"; return; }
+  ln -s "$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")" "$3" || { COPY_ERR="建软链失败"; return 1; }
+}
+# _root_std_link <版本目录>：--consume 下它的 romfs.std 是 root_share 建的软链 → 打印链接原文。克隆版本时同 romfs 存储软链：clonedir 跳过、照抄软链
+#   （clonedir 跟随顶层软链，不跳过就又整份拷成真文件）
+_root_std_link() { [ "${S2A_CONSUME:-0}" = 1 ] && [ -L "$1/romfs.std" ] && readlink "$1/romfs.std"; return 0; }
 _root_dir() { echo "$S2A_ROOTS/$1@$2"; }
 _ROOT_STORE=.romfs_store
 # _root_romfs_link <版本目录>：romfs 是合规的存储软链 → 打印链接原文（../.romfs_store/<本款>/<身份>）；是真目录 / 没有 → 不打印、返回 0；
@@ -283,7 +293,7 @@ _root_resource_publish() {
   "${S2A_PYTHON:-${S2A_PY:-python3}}" "$helper" --root-publish "$1" > /dev/null 2>&1 || :
 }
 root_begin() {
-  local g=${1:?款} c=${2:?提交} w cur rl sk=
+  local g=${1:?款} c=${2:?提交} w cur rl sk= sl
   _root_shared && { _root_tree_ok "$g" || return 1; }
   w=$(_root_dir "$g" "$c"); mkdir -p "$S2A_ROOTS"
   [ -e "$w" ] && { echo "【红】产物根 $w 已存在：已提交的版本不许原地重写" >&2; return 1; }
@@ -292,13 +302,16 @@ root_begin() {
     # RomFS 是存储软链：克隆跳过它、照抄软链（ROOT_OWN_ROMFS=1 的阶段要改 RomFS：clonedir 跟随软链克隆出一份真目录，提交时收成新身份）
     rl=$(_root_romfs_link "$cur") || return 1
     [ -n "$rl" ] && [ -z "${ROOT_OWN_ROMFS:-}" ] && sk=romfs
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$cur" "$w.tmp" $sk || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
+    sl=$(_root_std_link "$cur")
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$cur" "$w.tmp" $sk ${sl:+romfs.std} || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
     [ -z "$sk" ] || ln -s "$rl" "$w.tmp/romfs" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 建 RomFS 存储软链失败" >&2; return 1; }
+    [ -z "$sl" ] || ln -s "$sl" "$w.tmp/romfs.std" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 照抄 romfs.std 软链失败" >&2; return 1; }
     _root_romfs_seal "$w.tmp" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 的 RomFS 设只读失败" >&2; return 1; }
     _root_resource_clone "$cur" "$w.tmp"
     _root_shards "$w.tmp" "克隆现行(root_begin)"
-    # 安全阀：除 romfs 那一条合规的存储软链外不许有软链（克隆后写入会顺链改到别处，旧库 10-18 改坏过原版 romfs）
-    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
+    # 安全阀：除 romfs 那一条合规的存储软链外不许有软链（克隆后写入会顺链改到别处，旧库 10-18 改坏过原版 romfs）；
+    #   --consume 下 romfs.std 与 aoc/ 里的软链是共享的不可变输入（root_share、clonedir --link），没有阶段写它们（追加内容阶段先整个删掉 aoc/ 再建）
+    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | { [ "${S2A_CONSUME:-0}" = 1 ] && grep -vxF -- "$w.tmp/romfs.std" | grep -vF -- "$w.tmp/aoc/" || cat; } | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
   else mkdir -p "$w.tmp"; fi
   ( cd "$w.tmp" && for f in .stage_*; do [ -f "$f" ] && printf '%s\t%s\n' "$f" "$(cat "$f")"; done ) > "$w.tmp/.root_base_stages" 2> /dev/null   # 开工时各阶段键（root_commit 判别的树动没动过同一阶段）
   _root_owner > "$w.tmp/.root_pid"   # 持有者（root_gc 只删持有者已死的 .tmp；10-23 排烘焙道 2 小时的 .tmp 被按时间删掉、出包中途失败）
@@ -319,15 +332,17 @@ _root_replay() {   # _root_replay <W.tmp> <新现行> <路径…>：新现行克
   #   !<路径>：声明路径里套着的、别的阶段的产物（着色器阶段的 shaders/ 里有直连阶段的 shaders/direct）——换完之后这一块恢复成新现行的。
   #   10-25 测试设备1 0100152000022000：着色器阶段提交时把整个 shaders/ 换成开工时克隆的那份，烘的几分钟里直连阶段刚提交的新库被退回旧版
   #   （旧版顶层表少、b-<链>/ 同名还在，.stage_direct 戳却是新的、没人再出库），推包时机上 9 个顶层表被当旧文件清掉，直连起手即 abort
-  local w=$1 now=$2 r=$1.rb p m rl sk= own=; shift 2; _root_rm "$r"
+  local w=$1 now=$2 r=$1.rb p m rl sk= own= sl; shift 2; _root_rm "$r"
   # 本阶段声明的产物在 RomFS 里（romfs 或 romfs/<路径>）：新现行的 RomFS 克隆成自己的真目录再换（同 ROOT_OWN_ROMFS=1），提交时收成新身份；否则照抄存储软链
   for p in "$@"; do case ${p#!} in romfs|romfs/*) own=1;; esac; done
   rl=$(_root_romfs_link "$now") || return 1; [ -z "$rl" ] || [ -n "$own" ] || sk=romfs
   # 顶层的字面声明路径（不带 / 与通配，如 pkg）：克隆新现行时直接跳过，后面从 W 整个挪过去（W 随后就删）——原先先克隆新现行的那份、
   #   再逐文件删掉、再从 W 逐文件拷一份（0400486024DEC000 pkg/pack 18.7 万文件，各走一遍）
   local mvp=; for p in "$@"; do case $p in '!'*|*/*|*'*'*|*'?'*|*'['*|romfs) ;; *) mvp="$mvp $p";; esac; done
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$now" "$r" $sk $mvp > /dev/null || { _root_rm "$r"; return 1; }
+  sl=$(_root_std_link "$now")
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$now" "$r" $sk ${sl:+romfs.std} $mvp > /dev/null || { _root_rm "$r"; return 1; }
   [ -z "$sk" ] || ln -s "$rl" "$r/romfs" || { _root_rm "$r"; return 1; }
+  [ -z "$sl" ] || ln -s "$sl" "$r/romfs.std" || { _root_rm "$r"; return 1; }
   [ -n "$own" ] || _root_romfs_seal "$r" || { _root_rm "$r"; return 1; }
   _root_resource_clone "$now" "$r"   # 资源键交接要求此刻还没有 .root_pid（inherit_cache 的 before_owner 检查）
   _root_owner > "$r/.root_pid"   # 重放也要持有者记录：root_gc 只按它判死在途的 .tmp.rb（没有记录的一律不碰）

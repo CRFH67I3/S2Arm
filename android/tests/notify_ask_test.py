@@ -3,7 +3,7 @@
 # Copyright 2026 S2Arm contributors
 """出包前问一次通知权限（NotifyAsk + PackActivity 接线），宿主跑、不碰设备：
 - 编译跑 NotifyAskTest（判定本身：已授权直接开始、只问一次、等回答才开始、答什么都开始、回答前重建不重复请求、进程被杀后不再问）。
-- 读 PackActivity 源码核接线：「开始出包」只交给 NotifyAsk、onRequestPermissionsResult 交回答、实例状态存取「在等」、偏好记问过、
+- 读 PackActivity 源码核接线：「开始出包」补齐游戏目录 / prod.keys 后只交给 NotifyAsk、onRequestPermissionsResult 交回答、实例状态存取「在等」、偏好记问过、
   通知权限请求只经 NotifyAsk.Host.request 发。
 负对照（改坏后必须红在对应那一条 / 那个用例）：请求后立刻开始；去掉「拒绝后不再问」；重建不恢复「在等」；
 点击里绕过 NotifyAsk 直接开始；不接回答；不存实例状态。
@@ -58,7 +58,9 @@ def method(code, head):
 def wiring_problems(activity):
     bad = []
     code = strip_comments(activity)
-    if 'start.setOnClickListener(v -> ask.startClicked());' not in code:
+    start = method(code, 'private void startClicked(')   # 「开始出包」先补齐目录 / prod.keys（PackSource），再交给 NotifyAsk
+    if ('start.setOnClickListener(v -> startClicked());' not in code or start is None or 'ask.startClicked()' not in start
+            or 'PackService.start' in start):
         bad.append('activity: start button goes through NotifyAsk only')
     res = method(code, 'public void onRequestPermissionsResult(')
     if res is None or 'ask.answered()' not in res:
@@ -114,8 +116,8 @@ class NotifyAskTest(unittest.TestCase):
         self.addCleanup(print, '【负对照结束】', flush=True)
         src = ACTIVITY.read_text(encoding='utf-8')
         cases = [
-            ('start.setOnClickListener(v -> ask.startClicked());',
-             'start.setOnClickListener(v -> { ask.startClicked(); PackService.start(this); });',
+            ('else if (p == null) ask.startClicked();',
+             'else if (p == null) { ask.startClicked(); PackService.start(PackActivity.this); }',
              'activity: start button goes through NotifyAsk only'),
             ('if (request == ASK_NOTIFICATIONS) ask.answered();', '', 'activity: permission answer reaches NotifyAsk'),
             ('out.putBoolean(WAITING_ANSWER, ask.waiting());', '', 'activity: waiting state saved'),

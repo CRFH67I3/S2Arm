@@ -194,7 +194,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         (out / 'game-build-artifact.json').write_text(json.dumps({'titleId': '0100000000000000'}))
         (out / 'manifest.json').write_text('{}')
 
-    def run_package(self, product, engine=None, backend='docker', **env):
+    def run_package(self, product, engine=None, backend='docker', img_dir=None, consume=False, **env):
         """package() 全程：子进程换替身（make_pack 出同形包、describe 写描述符），pack/img.py 用真的"""
         repo = self.base / 'repo'; repo.mkdir(exist_ok=True)
         calls = []; exported = []
@@ -213,8 +213,22 @@ class AndroidDeliveryTest(unittest.TestCase):
              patch.object(mod, 'build_backend', return_value=backend), patch.object(mod, 'packed_by', return_value=PACKED_BY), \
              patch.object(mod, 'load_img', return_value=img), patch.dict(os.environ, env), \
              patch.object(mod.subprocess, 'run', side_effect=run):
-            result = mod.package(product, self.base / 'out', engine)
+            result = mod.package(product, self.base / 'out', engine, img_dir, consume)
         return result, calls, exported
+
+    def test_img_dir_writes_image_in_place_with_same_bytes(self):
+        # 手机上出包（--img-dir + --consume）：game.img 直接写进给定目录（交付在那里同目录改名，不再拷），pack/ 里不再有它；
+        #   期望手写：两次出包的 game.img 逐字节相同、result 的 img 指向给定目录，边写边腾后 pack/ 里不剩原始资源
+        product = self.product()
+        first, _, _ = self.run_package(product)
+        want = Path(first['img']).read_bytes()
+        target = self.base / 'media/.importing'
+        result, _, _ = self.run_package(product, img_dir=target, consume=True)
+        pack = Path(result['pack'])
+        self.assertEqual(result['img'], str(target.resolve() / 'game.img'))
+        self.assertEqual(Path(result['img']).read_bytes(), want)
+        self.assertEqual(sorted(p.relative_to(pack).as_posix() for p in pack.rglob('*') if p.is_file()),
+                         ['game-build-artifact.json', 'index.tsv', 'manifest.json', 's2a_caps.tsv'])
 
     def product(self):
         product = self.base / 'out/roots/product'; product.mkdir(parents=True, exist_ok=True)
@@ -227,7 +241,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         result, calls, exported = self.run_package(product, S2A_REWRITE_SPIN='1', S2A_CPATCH_TSV='/malicious/patch', S2A_REWRITER='python',
                                                    S2A_REWRITER_C='/malicious/rewrite', PYTHONPATH='/malicious/imports')
         delivery = (self.base / 'out/android-delivery').resolve()
-        self.assertEqual(result, {'program': str(delivery / 'program'), 'pack': str(delivery / 'pack')})
+        self.assertEqual(result, {'program': str(delivery / 'program'), 'pack': str(delivery / 'pack'), 'img': str(delivery / 'pack/game.img')})
         self.assertEqual(sorted(p.name for p in delivery.iterdir()), ['pack', 'program'])   # 上一轮的交付整份换掉，不留旧文件
         self.assertEqual(sorted(p.relative_to(delivery / 'program').as_posix() for p in (delivery / 'program').rglob('*') if p.is_file()),
                          ['main.fixups.tsv', 'main.patched.bin'])   # program/ 直放模块：手机导入落到版本目录 modules/

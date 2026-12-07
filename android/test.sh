@@ -211,6 +211,8 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackPayloadTest
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror "$android_dir/tests/execld_shim_test.c" -o "$out/execld-shim-test" -ldl
     s2a_gate_step "$out/execld-shim-test"
+    # 手机出包原地读：原件按路径打不开、只有 App 交下来的描述符时，垫片把只读 open / stat / access 改走描述符（含负对照）
+    s2a_gate_step python3 "$android_dir/tests/execld_srcfd_test.py"
 fi
 # #1456 capprobe 进程模型（宿主，无设备）：父进程另一线程持锁跑探测，posix_spawn
 # 经系统 linker 起的助手仍在限时内出合同行；同场景下 fork 出的子进程拿不到锁
@@ -577,13 +579,15 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.GamePackTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameInstallTest
 # 两件套导入（.s2arm + .img）App 侧：扫导入文件夹、配对、.img 同卷改名、版本目录 game.img 链接、起局按头核资源包号
 s2a_gate_step java -cp "$out/java" org.s2arm.android.TwoFileImportTest
-# 在手机上出包（OnDevicePack，宿主，无设备）：prod.keys 查找、全新出包目录、oneclick / two_piece 参数、桩 guest 走整条流程进「放这里导入」、
-#   失败不放半个包、断点续传下载（本机 HttpServer）、R2 → GitHub 顺序；TwoFileImport 不扫「放这里出包」（负对照：放进导入文件夹就扫到）
+# 在手机上出包（OnDevicePack，宿主，无设备）：全新出包目录、出包命令（fd_exec.py 收原件后 exec oneclick.sh）/ two_piece 参数、
+#   桩原件来源 + 桩 guest 走整条流程进「放这里导入」、prod.keys 拷进本次目录、失败不放半个包、断点续传下载（本机 HttpServer）、R2 → GitHub 顺序
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/Json.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/OnDevicePack.java" \
     "$android_dir/tests/OnDevicePackTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.OnDevicePackTest
+# 手机出包从 App 收原件描述符（fd_exec.py）：socketpair + SCM_RIGHTS，软链名 / 指向 / 可继承，清单不符、路径外跳、对端早断都报错
+s2a_gate_step "$PY" "$android_dir/tests/fd_exec_test.py"
 # 出包前问一次通知权限（NotifyAsk + PackActivity 接线）：只问一次、等回答才开始、答什么都开始、回答前重建不重复请求；负对照各红在对应用例
 s2a_gate_step "$PY" "$android_dir/tests/notify_ask_test.py"
 # 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）

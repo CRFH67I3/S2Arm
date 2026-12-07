@@ -72,6 +72,10 @@ def rewrite_command():
         sys.exit('【红】Android 改写器：' + str(error))
 
 
+# --consume 下软链进资源包的原始游戏输入（GB 级、image_pack 写进 game.img 后即删）；其余一律实拷
+RAW_LINK = ('romfs.std', 'romfs/', 'aoc/')
+
+
 def validate_module(directory, name, diagnostics=False):
     """Reject incomplete/wrong-platform output before replacing any old package."""
     required = ['patched.bin', 'fixups.tsv', 'gates.tsv']
@@ -779,7 +783,10 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None, pack
         dst = os.path.join(out, rel)
         # copy_file gives a private copy (APFS/FICLONE where available). On a hit
         # hash provenance is the unchanged, previously verified source identity.
-        copy_file(src, dst, progress=tk.step)
+        # link：out 刚整个新建、源是已提交的产物根 / 本次暂存，两边此后都不原地改写——--consume 下软链过去，不再把原始资源整份多拷一遍（filecopy）；
+        #   只链要写进 game.img、写完即腾的大块原始输入（RAW_LINK）；派生件照拷：modules/ 要整个挪成 program/（split_program 只认真文件），
+        #   shaders/ 直连库由 direct_library.py 逐个核「必须是普通文件」（防软链指到包外的库、哈希照样对得上）
+        copy_file(src, dst, progress=tk.step, link=rel.startswith(RAW_LINK))
         size = os.path.getsize(dst)
         tracked = layer is not None and layer.tracked(rel, src)
         if hit:

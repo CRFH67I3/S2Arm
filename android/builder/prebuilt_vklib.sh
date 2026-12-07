@@ -164,6 +164,7 @@ chmod 755 "$OUT/shmredirect/libshmredirect.so"
 # 安卓 targetSdk ≥ 29 不许 execve App 数据目录里的文件；垫片把 guest 的 execve / posix_spawn 改写成「经跳板起 ld.so +
 # 目标」（android/builder/execld/libs2a_execld.c 头注）。build_payload.sh 放进 rootfs/usr/lib/s2a/（App 的 PackEnv 按这个
 # 路径找、GlibcProcess 以 S2A_GLD_PRELOAD 交给顶层进程）。只依赖 libc（glibc 2.34 起 dlsym 在 libc 里）。
+# 末段另接只读 open / stat / access：手机出包原地读时原件按路径打不开，改走 App 交下来的描述符（S2A_SRC_FDS）。
 EXECLDSRC=$(cd "$(dirname "$0")/execld" && pwd -P)/libs2a_execld.c
 [[ -f $EXECLDSRC ]] || { echo "缺垫片源码: $EXECLDSRC" >&2; exit 1; }
 rm -rf "$OUT/execld" && mkdir -p "$OUT/execld"
@@ -177,7 +178,8 @@ file "$OUT/execld/libs2a_execld.so" | grep -q "ELF 64-bit LSB shared object, ARM
 NEED=$("$CLANG/llvm-readelf" -d "$OUT/execld/libs2a_execld.so" | grep -c "NEEDED")
 NEED_C=$("$CLANG/llvm-readelf" -d "$OUT/execld/libs2a_execld.so" | grep -c "NEEDED.*libc\.so\.6")
 [[ $NEED == 1 && $NEED_C == 1 ]] || { echo "libs2a_execld.so 动态依赖不对（只许 libc）" >&2; exit 1; }
-for sym in execve execv execvp execvpe execl execlp execle posix_spawn posix_spawnp readlink readlinkat realpath; do
+for sym in execve execv execvp execvpe execl execlp execle posix_spawn posix_spawnp readlink readlinkat realpath \
+           open open64 openat openat64 fopen fopen64 stat stat64 fstatat fstatat64 statx __xstat64 access faccessat; do
     "$CLANG/llvm-nm" -D --defined-only "$OUT/execld/libs2a_execld.so" | grep -q " $sym\$" \
         || { echo "libs2a_execld.so 缺导出: $sym" >&2; exit 1; }
 done

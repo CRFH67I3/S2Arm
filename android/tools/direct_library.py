@@ -1276,6 +1276,9 @@ def build(capture_dir, out_dir, descriptor_path, title_id,
     }
 
 
+RAW_LINK = ('romfs.std', 'romfs/', 'aoc/')   # 与 android/tools/make_pack.py RAW_LINK 同一份前缀
+
+
 def describe_pack(pack_root, descriptor_path, identity, byte_check=True):
     """Derive a descriptor from an existing, verified offline library without writing the pack.
 
@@ -1301,8 +1304,14 @@ def describe_pack(pack_root, descriptor_path, identity, byte_check=True):
     rows = read_index(index_path); row_map = rows_map(rows)
     if manifest.get('files') != len(rows) or manifest.get('total') != sum(size for _, size, _ in rows):
         _fail('pack manifest file count or byte total mismatch')
+    # 一键出包 --consume（S2A_CONSUME=1）下 make_pack 把要进 game.img 的原始输入软链进包（android/tools/make_pack.py RAW_LINK，
+    #   同一作业刚写、不再重读字节）：只这几类行的最后一级许是软链，上级目录与其余各行（直连库、派生件）照旧一律不许
+    shared_raw = not byte_check and os.environ.get('S2A_CONSUME') == '1'
     for rel, size, digest in rows:
-        _reject_linked_path(pack_root, rel, 'pack indexed file')
+        if shared_raw and rel.startswith(RAW_LINK):
+            _reject_linked_path(pack_root, os.path.dirname(rel), 'pack indexed file')
+        else:
+            _reject_linked_path(pack_root, rel, 'pack indexed file')
         path = os.path.join(pack_root, rel)
         if not byte_check:
             try:
