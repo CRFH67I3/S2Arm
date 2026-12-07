@@ -815,7 +815,7 @@ class Lib:
         if BTX: st['btx'].append(BTX)
         os.makedirs(BT, exist_ok=True)
         log = W + '/build.log'
-        bcmd = [PY, self.TR + '/dsh_batch.py', 'build', *BA]; brc = self.nostall([MS, OUT], bcmd, log, env=dict(os.environ, TMPDIR=BT))
+        bcmd = [PY, self.TR + '/dsh_batch.py', 'build', *BA]; brc = self.nostall([MS, OUT], bcmd, log, env=dict(os.environ, TMPDIR=BT, TMP=BT, TEMP=BT))   # Windows 上 .NET 的 Path.GetTempPath 认 TMP / TEMP、不认 TMPDIR（#2660）
         DF = rc127_note(brc, log, [BT, C])
         if brc != 0:
             un = all_untranslatable(log) if brc == 1 else None
