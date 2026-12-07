@@ -336,6 +336,7 @@ def store_meta(c, ids=None, budget=STORE_BUDGET):
             return 0
         try:
             with c.lock():
+                layout.reload_index(c)   # 联网那段可能有十几秒，期间别的作业可能建 / 搬了这款的文件夹：以盘上的索引为准
                 cat = c.catalog()
                 for g in cat["games"]:
                     gid = str(g.get("id", "")).upper()
