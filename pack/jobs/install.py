@@ -873,6 +873,14 @@ def app_running(c, ident, bid):
     return any(e == u + main for e in exe for u in urls)
 
 
+def bring_front(c, ident, bid):
+    """把手机上这个包名的 App 调到前台（devicectl 起已在跑的 App = 激活，不杀进程）→ True 调起了 / False 调不起（锁屏、断连等）。
+    推完程序包后用（await_import）：App 退到后台几秒就被系统挂起，盯导入文件夹的回调不跑，原先「进程在」就按开着等满上限（测试机 24 次推送 8 次白等 300 秒）"""
+    from diag import devicectl
+    rc, _, _ = devicectl(c, "device", "process", "launch", "--device", ident, bid, timeout=60)
+    return rc == 0
+
+
 def main_executable(c):
     """装到手机上的容器 App 的主程序文件名：游戏库根 S2Arm.ipa（layout.phone_ipa，装机时组装的那份）里 Info.plist 的 CFBundleExecutable；
     读不到（还没装过 / 文件坏）→ 壳的缺省名 S2Arm"""
@@ -2140,6 +2148,9 @@ class MacPhone:
     def app_running(self):
         return app_running(self.c, self.dev["id"], self.bid) if self.bid else None
 
+    def bring_front(self):
+        return bool(self.bid) and bring_front(self.c, self.dev["id"], self.bid)
+
     def pull_kept(self, games):
         """这几款在手机上留下的 NRO 都收回游戏库（pull_kept_nros，#8be819）→ 新收的个数；收不到不挡装机"""
         n = 0
@@ -3037,9 +3048,13 @@ def program_imported(cl, gid, inbox, want, work):
 
 def await_import(c, ph, gid, want):
     """推完程序包后照实报（11-19 维护者定）：App 开着就等它用导入那条代码解开、清单换上再报完成；App 没开、查不清又没等到、等到上限还没换上
-    → PROGRAM_SENT（作业结果 unpackPending，两端完成页显示这句、不说「已推到 iPhone」）。→ None（已装好）/ 那句话"""
+    → PROGRAM_SENT（作业结果 unpackPending，两端完成页显示这句、不说「已推到 iPhone」）。→ None（已装好）/ 那句话。
+    进程在不等于在前台：退到后台的 App 被系统挂起、不导入。等之前先把它调到前台（玩家刚在电脑上点了推送）；调不起（锁屏等）照实报 PROGRAM_SENT，不白等上限"""
     running = ph.app_running()
     if running is False:
+        return PROGRAM_SENT
+    front = getattr(ph, "bring_front", None)
+    if running and front and not front():
         return PROGRAM_SENT
     with tempfile.TemporaryDirectory(dir=c.private) as w:
         try:
