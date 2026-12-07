@@ -115,6 +115,8 @@ static void *host_participant(void *a){(void)a;
 // 宿主锁等待（#2495：NVN 提交锁 g_sub_mu）：持锁者（回放）在宿主安全点停驻时仍持着锁，另一条客体线程等这把锁。
 //   mode 9 = 持锁后每圈过安全点；10 = 拿不到先登记宿主安全等待再阻塞（修后形状）；11 = 直接阻塞在锁上（修前形状）
 static pthread_mutex_t g_tm = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_tm_held, g_tm_got;
+// 驱动里编管线（nvn_plat_host_block_* → 宿主安全等待）：mode 13 = 登记后忙着编、直到放行（中间先嵌套登记再撤一层，外层须仍有效）；14 = 不登记忙着编（修前形状）
+static _Atomic int g_cb_in, g_cb_out;
 static void guest_body(void){if(job->mode==4){s2a_thread_test_fault(job->page);atomic_store(&job->phase,3);}s2a_thread_test_loop(job);}
 static void *worker(void *arg){job=arg;thr_t*t=calloc(1,sizeof*t);job->thread=t;t->pt=pthread_self();t->started=1;atomic_store(&t->in_svc,1);t->prio=44;t->mask=7;pthread_cond_init(&t->cv,NULL);glock();t->all=g_all;g_all=t;pthread_mutex_unlock(&G);
     thread_bind_host(t); // real entry barrier, TSD + guest TLS initialization
@@ -130,6 +132,8 @@ static void *worker(void *arg){job=arg;thr_t*t=calloc(1,sizeof*t);job->thread=t;
     else if(job->mode==9){pthread_mutex_lock(&g_tm);atomic_store(&g_tm_held,1);while(!atomic_load(&job->release)){s2a_android_guest_host_safepoint();atomic_fetch_add(&job->count,1);usleep(100);}atomic_store(&g_tm_held,0);pthread_mutex_unlock(&g_tm);}
     else if(job->mode==10){if(pthread_mutex_trylock(&g_tm)){s2a_android_guest_host_wait_begin();pthread_mutex_lock(&g_tm);s2a_android_guest_host_wait_end();}atomic_store(&g_tm_got,1);pthread_mutex_unlock(&g_tm);}
     else if(job->mode==11){pthread_mutex_lock(&g_tm);atomic_store(&g_tm_got,1);pthread_mutex_unlock(&g_tm);}
+    else if(job->mode==13){s2a_android_guest_host_wait_begin();s2a_android_guest_host_wait_begin();s2a_android_guest_host_wait_end();atomic_store(&g_cb_in,1);while(!atomic_load(&job->release))atomic_fetch_add(&job->count,1);s2a_android_guest_host_wait_end();atomic_store(&g_cb_out,1);}
+    else if(job->mode==14){atomic_store(&g_cb_in,1);while(!atomic_load(&job->release))atomic_fetch_add(&job->count,1);atomic_store(&g_cb_out,1);}
     else if(job->mode==5){while(!atomic_load(&job->release))usleep(100);glock();t->closed=1;pthread_mutex_unlock(&G);thread_exit(t);}
     else if(job->mode==3){glock();atomic_store(&job->phase,2);while(!atomic_load(&job->release))usleep(100);pthread_mutex_unlock(&G);android_vm_barrier(t);}
     if(job->mode==4){job->page_size=(size_t)sysconf(_SC_PAGESIZE);job->page=mmap(NULL,job->page_size,PROT_READ,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);}
@@ -332,6 +336,16 @@ static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(
      atomic_store(&g_tm_got,0);ht=start(&holder,9);WAITC(atomic_load(&g_tm_held),"lock holder holds again");lt=start(&lw,11);usleep(5000);
      begin=plat_now_ns();check(s2a_android_guest_writers_begin()==ETIMEDOUT,"plain lock waiter times out the epoch");check(plat_now_ns()-begin<2500000000ull,"plain lock waiter timeout bounded");check(!atomic_load(&android_vm_epoch),"plain lock waiter cancel clears epoch");
      atomic_store(&holder.release,1);WAITC(atomic_load(&g_tm_got),"plain lock waiter acquires after release");until(&holder.phase,3);until(&lw.phase,3);stop(&holder,ht);stop(&lw,lt);}
+    // 驱动编一条管线超过 2 秒停稳预算（1s 局现场：线程在 nvn_gpu_cpipe_get 里，2 秒到期整局主动中止）：登记过宿主阻塞段 → 停世界 0.5 秒内完成、
+    //   事务持续到编译超过预算也不撤；编完撤销登记时事务还在 → 停到事务结束才继续。没登记 → 按预算超时（修前形状）
+    {struct job cb;atomic_store(&g_cb_in,0);atomic_store(&g_cb_out,0);pthread_t cbt=start(&cb,13);WAITC(atomic_load(&g_cb_in),"compiling thread in host block");
+     begin=plat_now_ns();int bw=s2a_android_guest_writers_begin();check(!bw,"compiling thread quiesces (nested inner end keeps outer)");check(plat_now_ns()-begin<500000000ull,"compiling thread census within 0.5 s");
+     uint64_t c0=atomic_load(&cb.count);usleep(2200000);check(atomic_load(&cb.count)>c0,"compile keeps running in epoch past the 2 s budget");check(atomic_load(&android_vm_epoch)!=0,"epoch survives the long compile");
+     atomic_store(&cb.release,1);usleep(5000);check(!atomic_load(&g_cb_out),"finished compile parks in epoch");
+     if(!bw)s2a_android_guest_writers_end();WAITC(atomic_load(&g_cb_out),"compile resumes after epoch");until(&cb.phase,3);stop(&cb,cbt);
+     atomic_store(&g_cb_in,0);atomic_store(&g_cb_out,0);cbt=start(&cb,14);WAITC(atomic_load(&g_cb_in),"unregistered compile running");
+     begin=plat_now_ns();check(s2a_android_guest_writers_begin()==ETIMEDOUT,"unregistered compile times out the epoch");check(plat_now_ns()-begin<2500000000ull,"unregistered compile timeout bounded");check(!atomic_load(&android_vm_epoch),"unregistered compile cancel clears epoch");
+     atomic_store(&cb.release,1);WAITC(atomic_load(&g_cb_out),"unregistered compile finishes");until(&cb.phase,3);stop(&cb,cbt);}
     // 停驻前收尾：① 不带收尾的安全点停驻时，交出去的宿主读者照样在读（现有窗口：录制线程拷常量缓冲）；② 带收尾时停世界期间没有读者在读、事务结束后恢复；
     //   ③ 收尾卡住：本线程不确认，停世界按预算超时（不死锁），放开后线程照常前进。
     {pthread_t rd;check(!pthread_create(&rd,NULL,async_reader,NULL),"async reader");
