@@ -330,5 +330,48 @@ class RealFilesTest(unittest.TestCase):
         self.assertEqual(sorted(n for _, _, names in os.walk(root) for n in names), ["file.txt", "moved.txt"])
 
 
+class OverwriteHiddenTest(unittest.TestCase):
+    """#2665：Samba 共享把点开头的文件标成隐藏，Windows 上 open(..., 'w') 覆盖隐藏文件被拒（Errno 13）。
+    期望手写：写模式不截断地打开再截成 0 字节——内容同覆盖写，不带 O_TRUNC 打开"""
+
+    def test_truncating_create_opens_without_trunc_then_truncates(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".root_base")
+            Path(p).write_text("old-and-longer\n")
+            seen = []
+            real = os.open
+            with patch.object(winlong.os, "open", lambda path, flags, mode=0o777: seen.append(flags) or real(path, flags, mode)):
+                with builtins_open(p, "w", opener=winlong._open_keep_attrs) as f:
+                    f.write("new\n")
+            self.assertEqual(Path(p).read_text(), "new\n")
+            self.assertTrue(seen and not seen[0] & os.O_TRUNC and seen[0] & os.O_CREAT)
+
+    def test_non_truncating_flags_pass_through(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x")
+            with builtins_open(p, "x", opener=winlong._open_keep_attrs) as f:
+                f.write("a")
+            with builtins_open(p, "a", opener=winlong._open_keep_attrs) as f:
+                f.write("b")
+            self.assertEqual(Path(p).read_text(), "ab")
+
+    @unittest.skipUnless(os.name == "nt", "要 Windows 的隐藏属性")
+    def test_installed_open_overwrites_hidden_file(self):
+        import subprocess
+        winlong.install()
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / ".root_base"
+            p.write_text("a\n")
+            subprocess.run(["attrib", "+h", str(p)], check=True)
+            p.write_text("b\n")
+            self.assertEqual(p.read_text(), "b\n")
+            self.assertTrue(os.stat(p).st_file_attributes & 0x2)   # 隐藏属性照留
+
+
+def builtins_open(*args, **kwargs):
+    import builtins
+    return builtins.open(*args, **kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()
