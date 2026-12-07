@@ -361,6 +361,7 @@
   "export.fail.android.reason.other": "沒認出具體原因。也可以按下面三步手動把兩個檔案拷進手機，或複製錯誤摘要發給我們。",
   "export.note.ios": "一個包，iPhone 和 iPad 都能裝",
   "export.note.mac_only": "僅 Mac 可出",
+  "export.note.apple_not_linux": "Linux 上不能出：請用 Mac 或 Windows",
   "export.soon": "計畫中",
   "export.hint": "大遊戲第一次出包要幾十分鐘，請插上電源、別讓電腦睡眠。可以一次放進多款遊戲，連續出包。",
   "export.block.no_platform": "先勾選要出包的平臺。",
@@ -1539,6 +1540,15 @@
   "confirm.alternate.exportNewPackage": "去匯出新版"
  },
  "text": {
+  "Linux 64 位宿主": "Linux 64 位元主機",
+  "{0} / {1}（随包预编的工具只有 x86_64 Linux 版）": "{0} / {1}（隨包預編的工具只有 x86_64 Linux 版）",
+  "{0}（要 ≥ 3.12）": "{0}（需要 ≥ 3.12）",
+  "{0} 份 .bfttf（要 7 份）": "{0} 份 .bfttf（需要 7 份）",
+  "zstd 命令行": "zstd 命令列",
+  "PATH 上没有 zstd": "PATH 上沒有 zstd",
+  "磁盘空间": "磁碟空間",
+  "可用 {0} 字节": "可用 {0} 位元組",
+  "，需要 {0} 字节": "，需要 {0} 位元組",
   "会顶掉手机上的另一个 App": "會頂掉手機上的另一個 App",
   "系统能给 App 的地址范围不够这款游戏": "系統能給 App 的位址範圍不夠這款遊戲",
   "游戏文件夹不在了": "遊戲資料夾不在了",

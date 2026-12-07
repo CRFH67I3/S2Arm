@@ -32,10 +32,12 @@ public static class EnvironmentProbe
     {
         paths = new(Path.GetFullPath(paths.Engine), Path.GetFullPath(paths.Runtime), paths.Shell);
         if (!Directory.Exists(paths.Engine) || !Directory.Exists(paths.Runtime) ||
-            !File.Exists(Path.Combine(paths.Runtime, "s2arm_env.cmd")))
+            !File.Exists(Path.Combine(paths.Runtime, EnvScript)))
             throw new BundleIncompleteException();
         // The fixed command expands each path once, inside quotes. No CALL (double expansion).
-        var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"))
+        var info = new ProcessStartInfo(OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe")
+            : "/bin/sh")
         {
             WorkingDirectory = paths.Engine, UseShellExecute = false, CreateNoWindow = true,
             // stdin is a pipe the launcher closes at once (EOF), never inherited: S2Arm.exe is a GUI process whose own stdin handle
@@ -44,9 +46,9 @@ public static class EnvironmentProbe
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        // cmd.exe does not use CommandLineToArgvW: ArgumentList would add C-style quote escapes.
-        // This is constant shell code; user paths enter only through environment variables.
-        info.Arguments = "/d /v:off /s /c \"\"%S2A_UI_RUNTIME%\\s2arm_env.cmd\" && cd /d \"%S2A_UI_ENGINE%\" && python -X utf8 pack/jobs/winenv.py --json --request \"%S2A_UI_REQUEST%\"\"";
+        info.Arguments = Arguments(
+            "python -X utf8 pack/jobs/winenv.py --json --request \"%S2A_UI_REQUEST%\"",
+            "python3 -X utf8 pack/jobs/linuxenv.py --json --request \"$S2A_UI_REQUEST\"");
         info.Environment["S2A_UI_RUNTIME"] = paths.Runtime;
         info.Environment["S2A_UI_ENGINE"] = paths.Engine;
         info.Environment["S2A_UI_REQUEST"] = Path.GetFullPath(requestFile);
@@ -57,9 +59,20 @@ public static class EnvironmentProbe
         return info;
     }
 
+    /// <summary>Runtime 里先跑的环境脚本：Windows 是 s2arm_env.cmd，Linux 是 s2arm_env.sh（launchers/linux 打包时放进去）。</summary>
+    private static string EnvScript => OperatingSystem.IsWindows() ? "s2arm_env.cmd" : "s2arm_env.sh";
+
+    /// <summary>作业命令行：先跑 Runtime 的环境脚本、进引擎目录，再跑 body。用户路径只经环境变量进来，这里只有固定的 shell 代码。
+    /// Windows：cmd.exe 不走 CommandLineToArgvW，用 ArgumentList 会多出 C 风格的引号转义，所以整段手拼；Linux：/bin/sh -c 一整段。
+    /// 两段 body 只差解释器名（python / python3）和变量写法（%X% / $X）。</summary>
+    public static string Arguments(string windowsBody, string linuxBody) =>
+        OperatingSystem.IsWindows()
+            ? "/d /v:off /s /c \"\"%S2A_UI_RUNTIME%\\s2arm_env.cmd\" && cd /d \"%S2A_UI_ENGINE%\" && " + windowsBody + "\""
+            : "-c \". \\\"$S2A_UI_RUNTIME/s2arm_env.sh\\\" && cd \\\"$S2A_UI_ENGINE\\\" && " + linuxBody + "\"";
+
     /// <summary>引擎或运行时不在：通常是在压缩包里直接打开了 S2Arm.exe，系统只解出了这一个文件。</summary>
     public static bool BundleIncomplete(LauncherPaths paths) =>
-        !Directory.Exists(Path.GetFullPath(paths.Engine)) || !File.Exists(Path.Combine(Path.GetFullPath(paths.Runtime), "s2arm_env.cmd"));
+        !Directory.Exists(Path.GetFullPath(paths.Engine)) || !File.Exists(Path.Combine(Path.GetFullPath(paths.Runtime), EnvScript));
 
     public static async Task<ProbeOutput> RunAsync(LauncherPaths paths, CancellationToken cancellationToken)
     {

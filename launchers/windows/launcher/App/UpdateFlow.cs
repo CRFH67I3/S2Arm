@@ -344,6 +344,11 @@ public sealed partial class EnvironmentWindow
 
     private async Task DownloadUpdateAsync()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            Fail("update_failed", "Linux 版还不能在应用里自动更新：请到发布页下载新版。");   // 应用内更新只接了 Windows 的安装包（NetSparkle）
+            return;
+        }
         if (updateProgress.Length > 0) return;
         updateFailure = ""; updateFailureMessage = ""; updateProgress = T("update.downloading").Replace("{0}", "0"); Render();
         SaveUpdateNotes();

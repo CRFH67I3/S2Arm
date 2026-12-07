@@ -194,6 +194,7 @@ AndroidResultCases.Run(Check);
 BackendTextCases.Run(Check);
 await WindowsLibraryCases.Run(Check);
 await WindowsProbeCases.Run(Check);
+await UnixProbeCases.Run(Check);
 await ControlPortCases.Run(Check);
 await UpdateClientCases.Run(Check);
 InstallerYieldCases.Run(Check);

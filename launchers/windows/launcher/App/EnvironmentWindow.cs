@@ -600,7 +600,7 @@ public sealed partial class EnvironmentWindow : Window
     private void OpenFolder(string folder)
     {
         if (!Directory.Exists(folder)) return;
-        try { if (OperatingSystem.IsWindows()) Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { folder } })?.Dispose(); }
+        try { LauncherReveal.Show(folder); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         { diagnostics = T("process.start_failed") + "\n" + error.Message; Render(); }
     }

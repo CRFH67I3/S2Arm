@@ -11378,5 +11378,41 @@
  {
   "source": "把这款的程序备份搬到 {0} 后核对不一致（{0}），没有搬（原位置的还在）。",
   "en": "Moving this game’s program backup to {0} failed the check ({0}), so it wasn’t moved (the copy in the original location is still there)."
+ },
+ {
+  "source": "Linux 64 位宿主",
+  "en": "64-bit Linux host"
+ },
+ {
+  "source": "{0} / {1}（随包预编的工具只有 x86_64 Linux 版）",
+  "en": "{0} / {1} (the bundled prebuilt tools are x86_64 Linux only)"
+ },
+ {
+  "source": "{0}（要 ≥ 3.12）",
+  "en": "{0} (3.12 or later required)"
+ },
+ {
+  "source": "{0} 份 .bfttf（要 7 份）",
+  "en": "{0} .bfttf files (7 required)"
+ },
+ {
+  "source": "zstd 命令行",
+  "en": "zstd command-line tool"
+ },
+ {
+  "source": "PATH 上没有 zstd",
+  "en": "zstd is not on PATH"
+ },
+ {
+  "source": "磁盘空间",
+  "en": "Disk space"
+ },
+ {
+  "source": "可用 {0} 字节",
+  "en": "{0} bytes free"
+ },
+ {
+  "source": "，需要 {0} 字节",
+  "en": ", {0} bytes needed"
  }
 ]
