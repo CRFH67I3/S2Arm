@@ -479,6 +479,9 @@ LOG_CAUSES = (
     #   文件不在 / 起来了没打版本 → 缺少 Windows 版 Metal 工具（去苹果开发者下载页装 / 重装）。原先落笼统的「出包未完成」加一句开发者口吻的 --update-lock 提示
     (r"metal_(?:macosx|iphoneos): lock .{0,120}? / actual missing \(start blocked", "app_control_blocked"),  # 非玩家句
     (r"metal_(?:macosx|iphoneos): lock .{0,120}? / actual missing", "win_metal_missing"),  # 非玩家句
+    # 直连库开编前试编 metal.exe 起不来，退出码是系统加载器的（#2693 / D-SEEQ：0xC0000135 缺 DLL；0xC000007B 位数不符；0xC0000139 入口缺失，
+    #   Build.cs 按十进制打，有符号 / 无符号两种写法）：工具装坏或缺运行库，同上归缺少 Windows 版 Metal 工具，不落笼统的「出包未完成」
+    (r"Metal 编译工具没能运行（[^）\n]{0,80}?退出码 (?:-1073741515|-1073741701|-1073741511|3221225781|3221225595|3221225785)）", "win_metal_missing"),  # 非玩家句
     # 解包读原件时路径不在（pack/nx_unpack 打的分类行；诊断#24fb13：原先按阶段落成 content_invalid「文件没下完整」，原件其实是挪走了 / 盘没连上）
     (r"【原因 source_missing】", "input_missing"),  # 非玩家句
     # 随包 bash 起子进程刚建就退（#1762：MSYS 原文「dofork: child -1 - forked process … died unexpectedly, retry 0, exit code 0xC0000142」，连试 6 次）：
