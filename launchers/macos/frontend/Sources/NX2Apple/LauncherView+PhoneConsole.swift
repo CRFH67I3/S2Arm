@@ -30,6 +30,7 @@ extension LauncherView {
             return seen.map { sx("console.status.notConnected", $0.formatted(.relative(presentation: .named)), kind) } ?? sx("console.status.notConnectedNever", kind)
         case .chooseApp: return sx("console.status.chooseApp")
         case .externalApp: return sx("console.status.externalApp")
+        case .sameAccountApp: return sx("console.status.sameAccountApp")
         case .notInstalled: return sx("console.status.notInstalled")
         case .appOutdated: return sx("console.status.appOutdated")
         case .expired: return sx("console.status.expired")
@@ -208,7 +209,7 @@ extension LauncherView {
                 }
             }
             if phone.installedBy == .external {
-                Text(sx("console.external.note")).font(.manrope(12)).foregroundStyle(.white.opacity(0.65)).fixedSize(horizontal: false, vertical: true)
+                Text(sx(phone.sameAccount ? "console.sameAccount.note" : "console.external.note")).font(.manrope(12)).foregroundStyle(.white.opacity(0.65)).fixedSize(horizontal: false, vertical: true)
             }
             if let app {
                 HStack(spacing: 12) {
