@@ -7,8 +7,10 @@
 
 原件在玩家用系统目录选择器选的目录里（App 用 ContentResolver 打开；guest 按路径读不到）。App 端
 （android/app/.../PackSource.java）在抽象命名空间的本地 socket 上等一个连接，发一行 JSON（相对路径表）并用
-SCM_RIGHTS 带上同样顺序的描述符。这里把描述符设成可继承、在 <目录>/<相对路径> 建软链指向 /proc/self/fd/<号>：
-exec 之后整棵 guest 树（oneclick.sh 的 find -L、nx_unpack…）在各自进程里都有同号描述符，软链对谁都指向同一份原件。
+SCM_RIGHTS 带上同样顺序的描述符。这里把描述符设成可继承、在 <目录>/<相对路径> 建软链指向 /proc/self/fd/<号>，
+并设 S2A_SRC_FDS=<号,号,…>：exec 之后整棵 guest 树（oneclick.sh 的 find -L、nx_unpack…）在各自进程里都有同号描述符。
+按路径再开这份文件安卓会拒（vivo 12-06 探针：/proc/self/fd 重开与真实路径都 EACCES，描述符直读成功），
+所以真正的读走 execve 垫片（android/builder/execld/libs2a_execld.c 末段）：按路径打开 / stat 失败且路径指向这些号时改用描述符本身。
 """
 import json
 import os
@@ -75,6 +77,7 @@ def main(argv):
     except (OSError, ValueError) as error:
         print(f'【红】从 App 收原件失败：{error}', file=sys.stderr)
         return 1
+    os.environ['S2A_SRC_FDS'] = ','.join(str(fd) for _, fd in pairs)
     print(f'原件 {len(pairs)} 份已从 App 收到（原地读，不拷）', flush=True)
     os.execv(cmd[0], cmd)
 

@@ -211,6 +211,8 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.pack.PackPayloadTest
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror "$android_dir/tests/execld_shim_test.c" -o "$out/execld-shim-test" -ldl
     s2a_gate_step "$out/execld-shim-test"
+    # 手机出包原地读：原件按路径打不开、只有 App 交下来的描述符时，垫片把只读 open / stat / access 改走描述符（含负对照）
+    s2a_gate_step python3 "$android_dir/tests/execld_srcfd_test.py"
 fi
 # #1456 capprobe 进程模型（宿主，无设备）：父进程另一线程持锁跑探测，posix_spawn
 # 经系统 linker 起的助手仍在限时内出合同行；同场景下 fork 出的子进程拿不到锁
