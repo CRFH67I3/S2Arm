@@ -689,39 +689,49 @@ static void test_adaptive_60fps_headroom(void) {
     uint64_t t = 1000000000ULL;
     const int64_t p60 = 16666667LL;
     const int64_t tight60 = 12500000LL;
-    const int64_t calm60 = p60 / 16 * 15 + p60 % 16 * 15 / 16;   // 15,625,000 ns
-    // First 59 smooth frames stay on tight 3/4 headroom (12.5 ms).
-    for (uint64_t seq = 1; seq <= 59; seq++) {
+    const int64_t calm60 = p60 / 32 * 31 + p60 % 32 * 31 / 32;   // 31/32：520833 * 31 + 11 * 31 / 32 = 16,145,833 ns
+    // 测试里线程 CPU 时间恒为 0（S2A_ADPF_TEST），重帧判据退回墙钟 elapsed；重帧线 = 9/10 周期 = 15 ms，迟到线 = 周期 + 4 ms。
+    // 前 29 个平稳帧（6 ms 工作、帧间隔正好一个周期）保持紧的 3/4（12.5 ms）。
+    for (uint64_t seq = 1; seq <= 29; seq++) {
         clock_ns = t; s2a_adpf_work_begin(seq);
         clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, seq);
         t += (uint64_t)p60;
     }
     CHECK(creates == 1 && created_target == tight60 && updates == 0);
-    // 60th smooth frame relaxes target to 15/16 (15.625 ms).
-    clock_ns = t; s2a_adpf_work_begin(60);
-    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 60);
+    // 第 30 个平稳帧放宽到 31/32。
+    clock_ns = t; s2a_adpf_work_begin(30);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 30);
     t += (uint64_t)p60;
     CHECK(updates == 1 && updated_target == calm60);
-    // Single heavy work frame (>9/10 period = 15 ms) snaps immediately back to tight 3/4.
-    clock_ns = t; s2a_adpf_work_begin(61);
-    clock_ns = t + 15500000ULL; s2a_adpf_frame_end(p60, 61);
+    // 单个重帧（15.5 ms 工作，帧结束仍踩在周期节拍上、不迟到）不收紧；连续第 2 个重帧才收回 3/4。
+    clock_ns = t + 6000000ULL - 15500000ULL; s2a_adpf_work_begin(31);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 31);
+    t += (uint64_t)p60;
+    CHECK(updates == 1);
+    clock_ns = t + 6000000ULL - 15500000ULL; s2a_adpf_work_begin(32);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 32);
     t += (uint64_t)p60;
     CHECK(updates == 2 && updated_target == tight60);
-    // Holds tight 3/4 across 180 burst frames + 59 calm warmup frames, then relaxes again on frame 240.
-    for (uint64_t i = 0; i < 239; i++) {
-        uint64_t seq = 62 + i;
+    // 收紧后 90 帧保持 + 29 个热身平稳帧仍是 3/4，第 120 帧再放宽。
+    for (uint64_t i = 0; i < 119; i++) {
+        uint64_t seq = 33 + i;
         clock_ns = t; s2a_adpf_work_begin(seq);
         clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, seq);
         t += (uint64_t)p60;
     }
     CHECK(updates == 2);
-    clock_ns = t; s2a_adpf_work_begin(301);
-    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 301);
+    clock_ns = t; s2a_adpf_work_begin(152);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 152);
     CHECK(updates == 3 && updated_target == calm60);
-    // Late wall interval (>period + 1.5 ms) also snaps immediately back to tight 3/4.
+    // 帧间隔多 2.5 ms（周期 + 4 ms 以内的抖动）不收紧。
     t += (uint64_t)p60 + 2500000ULL;
-    clock_ns = t; s2a_adpf_work_begin(302);
-    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 302);
+    clock_ns = t; s2a_adpf_work_begin(153);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 153);
+    CHECK(updates == 3);
+    // 帧间隔多 4.5 ms（超过周期 + 4 ms）立即收回 3/4。
+    t += (uint64_t)p60 + 4500000ULL;
+    clock_ns = t; s2a_adpf_work_begin(154);
+    clock_ns = t + 6000000ULL; s2a_adpf_frame_end(p60, 154);
     CHECK(updates == 4 && updated_target == tight60);
 }
 
