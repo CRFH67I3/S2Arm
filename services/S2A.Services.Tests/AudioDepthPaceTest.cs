@@ -295,9 +295,11 @@ namespace S2A.Services.Tests
             p6.Stop();
             chain6.Dispose();
 
-            // ⑦ 离散整拍交还（Apple AudioQueue 每 5 ms 扣 240 帧，不按单样本递减）：buffered == 1440 时旧版只睡 (1440-1440+1)/48k = 20.8 µs，
-            //   稳态每 5 ms 周期都要空转 ~240 次唤醒（~48k/s）；加半拍（increment / 2）下限后每拍最多睡 ≤ 2 次（40 拍 ≤ 80 次）
-            var drv7 = new FakeDriver(false, 1.0, quantum: 240);
+            // ⑦ 离散交还（输出后端按整块扣在途帧，不按单样本递减）：buffered == 1440 且仍早于虚拟钟时，旧版只睡 (1440-1440+1)/48k = 20.8 µs，
+            //   在途要等下一整块交还才变，期间按单样本粒度空转；加半拍（increment / 2）下限后 40 拍 ≤ 80 次。
+            //   步长取 1440 帧（= 目标深度）：虚拟钟下 240 / 480 帧步长的稳态碰不到「恰等于目标深度且早于虚拟钟」，撤掉下限也只睡 20 次，测不出改动；
+            //   1440 帧步长撤掉下限 1214 次、有下限 29 次
+            var drv7 = new FakeDriver(false, 1.0, quantum: 1440);
             var p7 = new AudioProcessor();
             IHardwareDeviceDriver chain7 = Chain(drv7);
             p7.Start(chain7);
