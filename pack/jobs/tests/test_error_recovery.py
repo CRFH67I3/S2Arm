@@ -401,6 +401,15 @@ raise SystemExit(main.main())
                 code, why = errors.classify_failure("ipa", None, [head + lock + tail])
                 self.assertEqual(code, want, why)
         self.assertEqual(errors.player_reason("win_metal_missing"), "缺少Windows版Metal工具：未找到能报告有效版本的官方Windows版Metal编译器。")
+        # #2693 / D-SEEQ（Windows 0.7.2）：直连库开编前试编，metal.exe 起不来（系统加载器 0xC0000135 缺 DLL，日志里是十进制 -1073741515），
+        #   原先落笼统的 package_failed「出包未完成」。加载器三码（缺 DLL / 位数不符 / 入口缺失）都归 win_metal_missing
+        red = "【红】direct_lib.log：rc=1；[直连库] 🔴 Metal 编译工具没能运行（ios，metal 那一步，退出码 {}）：先装好 / 修好它再出包；没开始翻译编译。"
+        for rc in ("-1073741515", "-1073741701", "-1073741511", "3221225781"):
+            with self.subTest(rc):
+                code, why = errors.classify_failure("direct", None, [red.format(rc)])
+                self.assertEqual(code, "win_metal_missing", why)
+        # 反证：编译器起来了、别的退出码（如 1）不归缺工具
+        self.assertNotEqual(errors.classify_failure("direct", None, [red.format("1")])[0], "win_metal_missing")
         # 反证：版本不同（不是 missing）不归这两个码
         self.assertNotIn(errors.classify_failure("ipa", None, [head + lock + "Apple metal version 32100.1 (metalfe-32100.1)"])[0], ("win_metal_missing", "app_control_blocked"))
 
