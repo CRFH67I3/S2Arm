@@ -196,6 +196,7 @@ class ProgramStoreTests(unittest.TestCase):
         # 12-07：测试链 orch 产物是文件形态（romfs.std，推时现拼 romfs.img），玩家出包是 IMG 形态（game.img）；同一款两种来源在手机上来回换，
         #   15–19 GB 镜像整份重推。期望手写：v2 来源（产物根不带 RomFS、资源包带库内镜像 romfs.std）收进库后 ① 库里资源包是 IMG 形态：有 game.img、
         #   没有 romfs.std、清单 format=img、资源包号不再是来源的 P1 ② 来源目录一个文件不少（romfs.std 还在）③ 同一份来源再收 → skipped、资源包号同 ①
+        #   ④ 装机重编着色器库换了资源包号（ios.pack 跟着换）→ 同一来源再收仍 skipped
         import struct
         def tiny_std(name, payload):   # 同 tests/img_test.py ⑯：按标准 RomFS 公开格式手写的最小镜像
             nm = name.encode(); nmp = nm + b"\0" * (-len(nm) % 4)
@@ -227,6 +228,11 @@ class ProgramStoreTests(unittest.TestCase):
         self.assertEqual(sorted(str(p.relative_to(src)) for p in src.rglob("*")), before, "② 来源不动")
         r2 = go()
         self.assertTrue(r2.get("skipped"), "③ 同一份来源再收应跳过"); self.assertEqual(r2["packId"], man["index_sha256"])
+        # ④ 装机按 game.img 重编了着色器库（资源包号换成 R2、记进 ios.pack）→ 同一来源再收仍跳过，保留重编结果（不换回产物里的旧库）
+        (pack / "manifest.json").write_text(json.dumps(dict(man, index_sha256="R2")))
+        layout.update_info(self.c, GID, ios=dict(layout.game_info(self.c, GID)["ios"], pack="R2"))
+        r3 = go()
+        self.assertTrue(r3.get("skipped"), "④ 装机重编过着色器库后同一来源再收应跳过"); self.assertEqual(r3["packId"], "R2")
 
     def test_recipe_and_rebuild_only_trust_original_of_same_build(self):
         # 12-05：原始程序与程序件按游戏号各存一份，换了版本会错配（测试链两款：手机跑上一版程序配这一版资源）。期望手写：

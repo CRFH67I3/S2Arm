@@ -522,10 +522,12 @@ def adopt_product(c):
     #   原先每次整份重收、把记录整份换掉，补丁记号丢了，装机时同一程序每局整份重改（12-03 一局 523 秒），收产物本身也几分钟
     ident = adopt_identity(root, want, current_shell_id(c))
     ios = layout.game_info(c, gid).get("ios") or {}
-    if (ios.get("adoptedFrom") == ident and layout.has_ios_kit(c, gid) and ios.get("adoptedPack")
-            and read(layout.ios_pack(c, gid) / "manifest.json", {}).get("index_sha256") == ios.get("adoptedPack")):   # 库里那份 = 上次收进来转好的 IMG（转后资源包号不再等于来源的 want）
+    # 库里那份是上次收进来转好的 IMG（adoptedPack 在）且没写坏（清单号 = 记录的 ios.pack）。不比 adoptedPack 本身：装机时按 game.img 重编着色器库会换资源包号、
+    #   同步记进 ios.pack（12-07 真机：比 adoptedPack 每局都重收，把重编好的着色器库换回产物里的旧库，下一次装机又整份重编，install 596 秒）
+    if (ios.get("adoptedFrom") == ident and layout.has_ios_kit(c, gid) and ios.get("adoptedPack") and ios.get("pack")
+            and read(layout.ios_pack(c, gid) / "manifest.json", {}).get("index_sha256") == ios.get("pack")):
         trace(c, f"adoptProduct：同一份产物（{ident}）已收过，程序件 / 资源包 / 记录原样留着，跳过")  # 非玩家句
-        return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=ios["adoptedPack"], skipped=True)
+        return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=ios["pack"], skipped=True)
     import time
     marks, t = [], time.time()
     def lap(name):   # 各步耗时记进日志（12-03 一次收资源包 11 分钟、锁里换包 8 分钟，没有分步计时，定不了卡在哪一步）
