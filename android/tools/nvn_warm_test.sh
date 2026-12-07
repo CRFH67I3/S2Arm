@@ -28,7 +28,9 @@ NVK_WARM_SLOW_SAVE_US=3000000 "$tmp/t"        # ⑤ 慢落盘：Stop 必须有�
 NVK_WARM_OFF=1 NVK_WARM_SLOW_SAVE_US=3000000 "$tmp/t"   # ⑥ 没有预热线程 + 慢落盘
 NVK_TEST_PROGRESS=1 "$tmp/t"                 # ⑧ 进度读数
 "$cc_bin" "${CFLAGS[@]}" -g -fsanitize=thread -o "$tmp/tsan" "$android/tests/nvn_warm_test.c" "$android/native/nvn/nvn_warm.c"
-TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_PROGRESS_RACE=1 "$tmp/tsan"   # ⑨ 读进度与预热并发：有告警就以 66 退出
+# Linux 上关地址随机化再跑：mmap_rnd_bits 调高的内核（WSL2 为 32）上 TSan 的影子内存映射会撞上，程序起不来；只改本进程，不动系统设置
+tsan_run=(); [ "$(uname -s)" = Linux ] && tsan_run=(setarch "$(uname -m)" -R)
+TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_PROGRESS_RACE=1 ${tsan_run[@]+"${tsan_run[@]}"} "$tmp/tsan"   # ⑨ 读进度与预热并发：有告警就以 66 退出
 
 # ---- 负对照：done 漏数失败的程序行（⑧ 第二批含固定失败的 3 号，done 停在 5 等不到 6，必须变红）----
 python3 - "$android/native/nvn/nvn_warm.c" "$tmp/nvn_warm_done_neg.c" <<'PY'

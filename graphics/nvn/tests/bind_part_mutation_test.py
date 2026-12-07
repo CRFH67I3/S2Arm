@@ -66,14 +66,21 @@ def main():
             red_exit('正对照没过 %s' % t, pos)
     print('正对照：三档全绿', flush=True)
     print('【负对照开始】', flush=True)
+    # 失败先收口负对照块再报红：真红不能落在【负对照开始】…【负对照结束】里被当成预期的红
+    def fail(msg, proc=None):
+        print('【负对照结束】', flush=True)
+        if proc is not None:
+            red_exit(msg, proc)
+        raise SystemExit(msg)
     for i, (name, old, new) in enumerate(mutations):
-        assert base.count(old) == 1, (name, '变异锚点')
+        if base.count(old) != 1:
+            fail('%s：变异锚点命中 %d 处（要 1 处）' % (name, base.count(old)))
         runs = [[run('m%d_%d' % (i, n), RES, base.replace(old, new), t) for _ in range(3)] for n, t in enumerate(TIERS)]
         reds = [[x.returncode for x in row] for row in runs]   # 各跑 3 次：红得不稳不算拦住
         if any(reds[0]):
-            red_exit(name + '：关那档也红了', next(x for x in runs[0] if x.returncode))
+            fail(name + '：关那档也红了', next(x for x in runs[0] if x.returncode))
         if not any(all(x) for x in reds[1:]):
-            raise SystemExit(name + '：变异体居然通过了')
+            fail(name + '：变异体居然通过了')
         print('  %s：已拦住' % name, flush=True)
     print('【负对照结束】', flush=True)
     print("PASS: 部分沿用共 %d 个变异体全部被单测拦住" % len(mutations))

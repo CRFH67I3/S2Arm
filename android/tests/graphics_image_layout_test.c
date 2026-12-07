@@ -199,7 +199,7 @@ int main(int argc, char **argv) {
     // NVN2 推常量槽 k = 常量库 c[24 + k]（nvn2_cmd.h NVN2_PUSH_BANK = 24、8 槽）：uniform slot 24..31 → NVN_RB_PUSH、src_reg = k；
     //   用户常量缓冲 3..18 照旧 CBUF（slot 3 → reg 0）；19..23 与 32 不在任何一张表里，照旧具名拒（程序整份失败，不猜）
     for (int k = 0; k < 8; k++) {
-        char what[160];
+        char what[sizeof why + 128];   // 前缀约 80 字节 + why 整串，放得下不截断
         int ok = map_ub(24 + k, &e, why, sizeof why);
         snprintf(what, sizeof what, "push slot %d maps to NVN_RB_PUSH reg %d (ok=%d kind=%d reg=%d why=%s)", 24 + k, k, ok, e.src_kind, e.src_reg, why);
         CHECK(ok && e.cls == NVN_GPU_RES_UBO && e.src_kind == NVN_RB_PUSH && e.src_reg == k && e.count == 1 && e.access == NVN_GPU_ACC_R, what);
@@ -272,7 +272,7 @@ int main(int argc, char **argv) {
             strcat(bind, one);
         }
         int n = make_json(json, sizeof json, d, 4, bind);
-        struct s2a_source_entry_view views[3]; memset(views, 0, sizeof views);
+        struct s2a_source_entry_view views[RP_PROG_STAGES]; memset(views, 0, sizeof views);   // build() 的形参按 RP_PROG_STAGES 声明
         uint8_t identity[32]; memset(identity, 7, sizeof identity);
         g_loads = 0; memset(g_got_nent, 0, sizeof g_got_nent);
         struct entry *en = build((const uint8_t *)json, (size_t)n, views, 3u, identity, 0);
@@ -303,7 +303,7 @@ int main(int argc, char **argv) {
         static const struct img_decl d[1] = {{1, 1, 33}};
         char json[8192], bind[256];
         int n = make_json(json, sizeof json, d, 1, img_binding(bind, sizeof bind, 0, bb[k].slot, bb[k].count, ""));
-        struct s2a_source_entry_view views[3]; memset(views, 0, sizeof views);
+        struct s2a_source_entry_view views[RP_PROG_STAGES]; memset(views, 0, sizeof views);   // build() 的形参按 RP_PROG_STAGES 声明
         uint8_t identity[32]; memset(identity, 9, sizeof identity);
         struct entry *en = build((const uint8_t *)json, (size_t)n, views, 3u, identity, 0);
         char what[320];
@@ -317,7 +317,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < 2; k++) {
             char json[8192], bind[256];
             int n = make_json(json, sizeof json, d, 1, img_binding(bind, sizeof bind, nums[k], 72, 1, ""));
-            struct s2a_source_entry_view views[3]; memset(views, 0, sizeof views);
+            struct s2a_source_entry_view views[RP_PROG_STAGES]; memset(views, 0, sizeof views);   // build() 的形参按 RP_PROG_STAGES 声明
             uint8_t identity[32]; memset(identity, 11, sizeof identity);
             g_last_red[0] = 0;
             struct entry *en = build((const uint8_t *)json, (size_t)n, views, 3u, identity, 0);
@@ -363,7 +363,7 @@ int main(int argc, char **argv) {
             "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
             "\"bindings\":[{\"stage\":\"vs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,\"rw\":false,\"cbSlot\":5,\"cbOffset\":160,\"uboSlot\":2,\"uboOffset\":160}]}}",
             S2A_TEST_VERT_1, S2A_TEST_FRAG_1);
-        struct s2a_source_entry_view views[3]; memset(views, 0, sizeof views);
+        struct s2a_source_entry_view views[RP_PROG_STAGES]; memset(views, 0, sizeof views);   // build() 的形参按 RP_PROG_STAGES 声明
         uint8_t identity[32]; memset(identity, 13, sizeof identity);
         g_got_nent[0] = 0;
         struct entry *en = build((const uint8_t *)json, (size_t)n, views, 3u, identity, 0);
