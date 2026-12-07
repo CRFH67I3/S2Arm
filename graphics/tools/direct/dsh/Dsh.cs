@@ -24,6 +24,7 @@ using static S2A.Dsh.Py;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("dsh_cmp")]   // 对拍工具的逐函数对照（t_dsh_fn.py）
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("dsh_batch")]   // 出包批量进程（batch/Program.cs）：设本款曲面模式表
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("S2A.Dsh.Pull")]   // 拉取版生成（pull/S2A.Dsh.Pull.csproj）用本程序集的 Py 工具；它引用本程序集，本程序集引用不了它
 
 namespace S2A.Dsh
 {
