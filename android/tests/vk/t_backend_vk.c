@@ -10292,6 +10292,7 @@ static void c697_bc4_3d(void) {
                                       NVN_GPU_TEX_SAMPLED | NVN_GPU_TEX_CPU_UPLOAD);
     nvn_gpu_tex plain = NULL; nvn_gpu_buf rb = NULL;
     if (!bc) return; // 基线必须红在真实 tex_create，不继续使用空句柄。
+    bc_track_reset(); g_bc_track = 1;   // 数段内解码临时图：注入循环前要等第 1 段把它们放回复用池再清掉（见下）
     plain = make_tex_3d_levels(7, 5, 4, 3, NVN_FORMAT_R8, NVN_GPU_TEX_SAMPLED);
     rb = make_buf(436, NVN_GPU_MEM_SHARED, NULL);
     if (!plain || !rb) goto done;
@@ -10319,6 +10320,9 @@ static void c697_bc4_3d(void) {
     if (!OK(rc)) goto done;
     rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(rc), "C697 BC4 3D wait：%s", e.why); if (!OK(rc)) goto done;
+    // 第 1 段的临时资源由工作线程在段释放时放回复用池，这一步晚于 fence：fence_wait 返回后立刻清池可能清个空，
+    //   随后它们才进池，下面第一轮上传池命中、不新建临时图，注入点落空（12-06 main 红：只红第 2 片、第 3 片照常）。等临时图归零（每轮清池）再进循环。
+    CHECK(bc_track_wait_drained(), "C697 BC4 第 1 段的解码临时资源 2 秒内没放回复用池，剩 %d", g_bc_img_live);
     // 后片分配失败：前面切片的解码与目标图拷贝都还在待提交段中，abort 不得改旧内容。
     //   每轮先清复用池：前面几段的临时资源在池里，不清的话后面切片池命中、不新建，注入点（第 N 张临时图）落空。
     for (int fail_at = 2; fail_at <= 3; fail_at++) {
@@ -10422,6 +10426,7 @@ static void c697_bc4_3d(void) {
         if (cmp) nvn_gpu_buf_release(cmp, NULL, NULL);
     }
 done:
+    g_bc_track = 0;
     if (bc) nvn_gpu_tex_release(bc);
     if (plain) nvn_gpu_tex_release(plain);
     if (rb) nvn_gpu_buf_release(rb, NULL, NULL);
