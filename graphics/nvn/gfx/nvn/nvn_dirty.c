@@ -415,6 +415,12 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last, enu
         dirty_log *lg = atomic_load_explicit(&r->log, memory_order_acquire);
         if (lg) log_append(lg, begin, end);
     }
+    // 写代号在变可写之前发布：mprotect 落地后别的线程写这页不再缺页，若代号等到之后才推，空窗里的写就在「代号没变」时已进内存——
+    //   查询（nvn_dirty_since_span 不看 BUSY）说没写过，打包贴图后台哈希据此定 PH_OK、哈希收进了新字节，之后按哈希判「没变」不重传，GPU 一直是旧内容（无声坏图）。
+    //   提前推只会让失败回退的这段多一次保守重传。
+    const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+    for (uintptr_t k = first; k <= last; k++) atomic_store(&r->gen[k], g);
+    last_max(r, g);
     int error = mp(begin, end - begin, PROT_READ | PROT_WRITE, cause);
     if (error) {
         const int retry = cause == MP_FAULT && error == ENOMEM &&
@@ -435,9 +441,7 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last, enu
         atomic_fetch_sub(&g_local_fault_unprotects, 1);
         return recovered;
     }
-    const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
-    for (uintptr_t k = first; k <= last; k++) { atomic_store(&r->gen[k], g); atomic_store(&r->state[k], PG_NONE); }
-    last_max(r, g);
+    for (uintptr_t k = first; k <= last; k++) atomic_store(&r->state[k], PG_NONE);
     return 1;
 }
 // mprotect 作用于宿主页，而页代际属于各自的槽。共享范围只解除本次请求的页，
