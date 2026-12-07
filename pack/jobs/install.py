@@ -3484,6 +3484,23 @@ def s2arm_owner(c, udid, rec):
     return ("launcher" if own and bid.lower() == own else "external"), bid
 
 
+def login_team(c):
+    """这台电脑装 S2Arm 用的 Apple ID 团队号（Windows：Impactor 账号存档；Mac：随包 plumesign 的账号存档，同 mac_plume）。用证书签名 / 没登录 / 读不出 → None"""
+    if devcert.active(c):
+        return None
+    if os.name != "nt":
+        plume_home(c)
+    return win_install_mod(c).impactor.selected_team()
+
+
+def same_account_app(c, bid):
+    """别的工具装的这份 S2Arm 其实是同一个 Apple ID 用启动器装的（另一台电脑上，#2461，12-07 维护者「放开」）：包名正好是这台电脑现在会装的那个
+    （container_bundle_id(登录团队)，大小写也一样）。是 → 在这台电脑上「更新 S2Arm」是同包名原地覆盖（install_shell 先备份存档、keep_installed_team 接着用这个团队），
+    存档不丢。AltStore / SideStore 接的是大写团队号、换了 Apple ID 是别的团队，都不算"""
+    team = login_team(c) if bid else None
+    return bool(team) and bid == container_bundle_id(team, c)
+
+
 def s2arm_candidates(c, udid, rec):
     """总控台让玩家选的候选（s2arm_owner 判 choose 时列）：手机上装着的每个 S2Arm → [{bundleId, team, byThisLauncher, identityTeam}]，按包名排序；
     byThisLauncher = 这台电脑的启动器装的（设备记录的壳号与包名），identityTeam = 这个 S2Arm 导入的签名证书的团队（没导入为 None）。列不出 → []"""

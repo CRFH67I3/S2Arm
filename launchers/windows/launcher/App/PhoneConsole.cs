@@ -487,7 +487,7 @@ public sealed partial class EnvironmentWindow
             cur.Children.Add(Action("console.choose.change", () => { consoleChooseError = ""; consoleRechoose = true; Render(); }));
             app.Children.Add(cur);
         }
-        if (phone.External) app.Children.Add(WrappedMuted(T("console.external.note"), 12));
+        if (phone.External) app.Children.Add(WrappedMuted(T(phone.SameAccount ? "console.sameAccount.note" : "console.external.note"), 12));
         if (actions.FirstOrDefault(a => a is PhoneOverview.Act.InstallShell or PhoneOverview.Act.UpdateShell or PhoneOverview.Act.RenewShell or PhoneOverview.Act.ExportShellIpa) is { } appAction)
         {
             var appRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
