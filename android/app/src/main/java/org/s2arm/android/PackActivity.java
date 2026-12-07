@@ -221,6 +221,9 @@ public final class PackActivity extends Activity {
         pick.setVisibility(s.running ? View.GONE : View.VISIBLE);
         start.setVisibility(s.running ? View.GONE : View.VISIBLE);
         cancel.setVisibility(s.running ? View.VISIBLE : View.GONE);
+        // 出包期间屏幕常亮：有的系统（vivo fast_freezer）把不可见的 App 连同子进程整个冻住，前台服务与唤醒锁都不豁免，熄屏也算不可见
+        if (s.running) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         export.setVisibility(!s.running && s.error != null ? View.VISIBLE : View.GONE);
         bar.setVisibility(s.running ? View.VISIBLE : View.GONE);
         bar.setIndeterminate(s.percent < 0);

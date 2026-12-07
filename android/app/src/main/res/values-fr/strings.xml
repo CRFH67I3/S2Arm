@@ -369,7 +369,7 @@
     <string name="guide_art_code_hint">Collez ce code dans le groupe de discussion ou une issue GitHub</string>
     <string name="odpack_entry">Empaqueter sur ce téléphone (Beta)</string>
     <string name="odpack_beta_note">Beta : à essayer d\u2019abord par les développeurs. Vos retours sont les bienvenus pour l\u2019améliorer ensemble.</string>
-    <string name="odpack_how">Choisissez le dossier du téléphone qui contient les fichiers du jeu (NSP / XCI : jeu de base, mise à jour et DLC) et votre prod.keys. Ils sont lus sur place, rien à déplacer. Cela prend des dizaines de minutes et continue en arrière-plan. Le jeu terminé est importé automatiquement dans la bibliothèque.</string>
+    <string name="odpack_how">Choisissez le dossier du téléphone qui contient les fichiers du jeu (NSP / XCI : jeu de base, mise à jour et DLC) et votre prod.keys. Ils sont lus sur place, rien à déplacer. Cela prend des dizaines de minutes et l\'écran reste allumé. Certains téléphones (vivo, par exemple) le mettent en pause quand S2Arm passe en arrière-plan et il reprend à votre retour ; pour qu\'il continue en arrière-plan, autorisez S2Arm à fonctionner en arrière-plan dans les réglages du système. Le jeu terminé est importé automatiquement dans la bibliothèque.</string>
     <string name="odpack_folder">Dossier des jeux : %1$s</string>
     <string name="odpack_folder_none">Aucun dossier de jeux choisi</string>
     <string name="odpack_pick_folder">Choisir le dossier des jeux</string>

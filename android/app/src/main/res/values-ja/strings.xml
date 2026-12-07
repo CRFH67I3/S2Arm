@@ -369,7 +369,7 @@
     <string name="guide_art_code_hint">このコードをグループチャットまたは GitHub の Issue に貼り付けてください</string>
     <string name="odpack_entry">このスマホでパック作成（Beta）</string>
     <string name="odpack_beta_note">Beta：まずは開発者向け。改善のためのフィードバックを歓迎します</string>
-    <string name="odpack_how">ゲームファイル（NSP / XCI：本体・アップデート・DLC）と prod.keys を入れているスマホのフォルダーを選んでください。ファイルはその場で読み込むので、移動は不要です。数十分かかり、バックグラウンドでも続きます。完成したゲームは自動でライブラリに取り込まれます。</string>
+    <string name="odpack_how">ゲームファイル（NSP / XCI：本体・アップデート・DLC）と prod.keys を入れているスマホのフォルダーを選んでください。ファイルはその場で読み込むので、移動は不要です。数十分かかり、その間は画面がつけたままになります。一部のスマホ（vivo など）ではバックグラウンドに回すとシステムが一時停止し、この画面に戻ると再開します。バックグラウンドでも続けるには、システム設定で S2Arm のバックグラウンド実行を許可してください。完成したゲームは自動でライブラリに取り込まれます。</string>
     <string name="odpack_folder">ゲームフォルダー：%1$s</string>
     <string name="odpack_folder_none">ゲームフォルダーがまだ選ばれていません</string>
     <string name="odpack_pick_folder">ゲームフォルダーを選ぶ</string>
