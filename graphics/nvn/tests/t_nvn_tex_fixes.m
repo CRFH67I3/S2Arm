@@ -583,6 +583,71 @@ static void test_eager_land_no_stale_cooldown(void) {
     API(nvnTextureFinalize)(&ta);
 }
 
+static void test_alias_usage_remember(void) {
+    // ⑭ 同一池+偏移+描述（alias_key）升级出 PixelFormatView 后即使被动态分辨率 / 同存储接管挤出 g_alias，
+    //   下次同描述贴图按 alias_key 重建时直接自带学到的用途（不反复触发 tex_upgrade 与 D-67FG 告警），且池销毁时清理记录
+    uint8_t *m2 = NULL; REQUIRE(!posix_memalign((void **)&m2, 65536, 1 << 20)); memset(m2, 0, 1 << 20);
+    NVNmemoryPoolBuilder pb2; API(nvnMemoryPoolBuilderSetDefaults)(&pb2); API(nvnMemoryPoolBuilderSetDevice)(&pb2, &device);
+    API(nvnMemoryPoolBuilderSetStorage)(&pb2, m2, 1 << 20);
+    API(nvnMemoryPoolBuilderSetFlags)(&pb2, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    NVNmemoryPool p2 = {0}; REQUIRE(API(nvnMemoryPoolInitialize)(&p2, &pb2));
+
+    NVNtextureBuilder ba; API(nvnTextureBuilderSetDefaults)(&ba); API(nvnTextureBuilderSetDevice)(&ba, &device);
+    API(nvnTextureBuilderSetTarget)(&ba, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&ba, 64, 64);
+    API(nvnTextureBuilderSetLevels)(&ba, 1);
+    API(nvnTextureBuilderSetFormat)(&ba, NVN_FORMAT_RGBA8);
+    API(nvnTextureBuilderSetFlags)(&ba, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+    API(nvnTextureBuilderSetStorage)(&ba, &p2, 0);
+    NVNtexture ta = {0}; REQUIRE(API(nvnTextureInitialize)(&ta, &ba));
+    nvn_be_sub_begin();
+    id<MTLTexture> m1 = tex_mtl((const tex_t *)&ta);
+    REQUIRE(m1 != nil && !(m1.usage & MTLTextureUsagePixelFormatView));
+    uint64_t u0 = g_pfv_upgrades;
+    id<MTLTexture> m2u = tex_upgrade_pfv((const tex_t *)&ta, m1, MTLPixelFormatR32Uint);
+    uint64_t u1 = g_pfv_upgrades;
+    REQUIRE(m2u != nil && (m2u.usage & MTLTextureUsagePixelFormatView) && u1 == u0 + 1);
+    uint64_t f0 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f0, 10000000000ull));
+    API(nvnTextureFinalize)(&ta);
+
+    // 推进 16 次提交跨过 ALIAS_IDLE，再在同一偏移建一张不同尺寸贴图 tc 接管存储把原 g_alias 挤掉
+    for (int i = 0; i < ALIAS_IDLE + 2; i++) { nvn_be_sub_begin(); uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); }
+    NVNtextureBuilder bc; API(nvnTextureBuilderSetDefaults)(&bc); API(nvnTextureBuilderSetDevice)(&bc, &device);
+    API(nvnTextureBuilderSetTarget)(&bc, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&bc, 128, 64);
+    API(nvnTextureBuilderSetLevels)(&bc, 1);
+    API(nvnTextureBuilderSetFormat)(&bc, NVN_FORMAT_RGBA8);
+    API(nvnTextureBuilderSetStorage)(&bc, &p2, 0);
+    NVNtexture tc = {0}; REQUIRE(API(nvnTextureInitialize)(&tc, &bc));
+    nvn_be_sub_begin(); REQUIRE(tex_mtl((const tex_t *)&tc) != nil);
+    uint64_t fc = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fc, 10000000000ull));
+    API(nvnTextureFinalize)(&tc);
+    for (int i = 0; i < ALIAS_IDLE + 2; i++) { nvn_be_sub_begin(); uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); }
+
+    // 用相同描述重建 tb：首次建图就应直接带 PixelFormatView，不再进 tex_upgrade
+    NVNtexture tb = {0}; REQUIRE(API(nvnTextureInitialize)(&tb, &ba));
+    nvn_be_sub_begin();
+    id<MTLTexture> m3 = tex_mtl((const tex_t *)&tb);
+    uint64_t fb = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fb, 10000000000ull));
+    uint64_t u2 = g_pfv_upgrades;
+    int reborn_has_pfv = m3 != nil && (m3.usage & MTLTextureUsagePixelFormatView) != 0 && u2 == u1;
+    API(nvnTextureFinalize)(&tb);
+
+    // 验证池销毁时同步清理该池在 g_alias_usage 中的条目
+    pthread_mutex_lock(&g_smu);
+    size_t n_before = g_alias_usage.n;
+    pthread_mutex_unlock(&g_smu);
+    API(nvnMemoryPoolFinalize)(&p2);
+    free(m2);
+    pthread_mutex_lock(&g_smu);
+    size_t n_after = g_alias_usage.n;
+    pthread_mutex_unlock(&g_smu);
+
+    CHECK(reborn_has_pfv && n_before > 0 && n_after < n_before,
+          "⑭ 别名键升级用途记忆：被挤出后重建自带 PixelFormatView=%d（upgrades=%llu==%llu）、池销毁清理条目(%zu→%zu)",
+          reborn_has_pfv, (unsigned long long)u2, (unsigned long long)u1, n_before, n_after);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -611,6 +676,7 @@ int main(void) { @autoreleasepool {
     test_overlap_gpu_content();
     test_eager_land();
     test_eager_land_no_stale_cooldown();
+    test_alias_usage_remember();
 
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory);
