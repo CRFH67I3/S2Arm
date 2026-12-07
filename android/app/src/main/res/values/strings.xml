@@ -159,11 +159,11 @@
     <!-- Touch controls: the four-finger menu and the edit bar -->
     <string name="touch_menu_title">Touch controls</string>
     <!-- 局内菜单最上面的后台预热行（#502，同 iOS vpad.warm.*）：WarmLine 拼，编完整行消失 -->
-    <string name="warm_progress">"Warming up shaders %1$s/%2$s"</string>
-    <string name="warm_title">"Warming up shaders"</string>
-    <string name="warm_eta_seconds">", about %d s"</string>
-    <string name="warm_eta_minutes">", about %d min"</string>
-    <string name="warm_first">" + %d first-use"</string>
+    <string name="warm_progress">Warming up shaders %1$s/%2$s</string>
+    <string name="warm_title">Warming up shaders</string>
+    <string name="warm_eta_seconds">, about %d s</string>
+    <string name="warm_eta_minutes">, about %d min</string>
+    <string name="warm_first">\u0020+ %d first-use</string>
     <!-- In-game gear (top left) that opens this menu; accessibility name only (iOS common.settings) -->
     <string name="ingame_settings">Settings</string>
     <string name="touch_menu_edit_positions">Edit button positions</string>

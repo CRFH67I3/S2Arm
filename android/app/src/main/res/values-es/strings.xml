@@ -140,11 +140,11 @@
     <string name="console_mode_switched">Modo de consola cambiado.</string>
     <string name="console_mode_saved">Modo de consola guardado. Se aplicará la próxima vez que se inicie el juego.</string>
     <string name="touch_menu_title">Controles táctiles</string>
-    <string name="warm_progress">"Preparando sombreadores %1$s/%2$s"</string>
-    <string name="warm_title">"Preparando sombreadores"</string>
-    <string name="warm_eta_seconds">", unos %d s"</string>
-    <string name="warm_eta_minutes">", unos %d min"</string>
-    <string name="warm_first">" + %d de primer uso"</string>
+    <string name="warm_progress">Preparando sombreadores %1$s/%2$s</string>
+    <string name="warm_title">Preparando sombreadores</string>
+    <string name="warm_eta_seconds">, unos %d s</string>
+    <string name="warm_eta_minutes">, unos %d min</string>
+    <string name="warm_first">\u0020+ %d de primer uso</string>
     <string name="touch_menu_edit_positions">Editar posición de los botones</string>
     <string name="touch_menu_restore_default">Restaurar disposición predeterminada</string>
     <string name="touch_menu_show_pad">Mostrar botones en pantalla</string>
