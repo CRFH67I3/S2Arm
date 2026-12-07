@@ -64,6 +64,7 @@ extern "C" int s2a_android_services_request_applet_exit(uint64_t session);
 extern "C" int s2a_gfx_mode(void);
 #endif
 #include "tsd.h"
+#include "../../graphics/nvn/gfx/nvn/s2a_warm.h"   // s2a_warm_progress（native/nvn/nvn_warm.c 实现，结构与 iOS 同一份；诊断 / 游戏两种构建都要）
 #include "direct/s2a_direct.h"
 #include "direct/selection.h"
 
@@ -1465,6 +1466,19 @@ Java_org_s2arm_android_NativeBridge_guestBackingBytes(JNIEnv *, jclass) {
 #else
     return -1;
 #endif
+}
+// 后台着色器预热进度（局内菜单「后台预热 a/b，约 N 秒 + 首遇 n」）：s2a_warm_progress 的字段按结构顺序摊成 long[7]：
+//   [phase, why, total, done, rate×1000（每秒完成行数的千分之一）, elapsed 毫秒, pending_first]。任何线程、O(1)，不碰出图线程
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_org_s2arm_android_NativeBridge_warmProgress(JNIEnv *env, jclass) {
+    s2a_warm_state w{};
+    s2a_warm_progress(&w);
+    const jlong v[7] = {w.phase, w.why, static_cast<jlong>(w.total), static_cast<jlong>(w.done),
+                        static_cast<jlong>(w.rate * 1000.0 + 0.5), static_cast<jlong>(w.elapsed * 1000.0 + 0.5),
+                        static_cast<jlong>(w.pending_first)};
+    jlongArray out = env->NewLongArray(7);
+    if (out) env->SetLongArrayRegion(out, 0, 7, v);
+    return out;
 }
 // #48 P8：PowerStateSampler 每秒推一次（变化时），共用层经 dm_thermal_now / dm_low_power_now 读
 extern "C" JNIEXPORT void JNICALL

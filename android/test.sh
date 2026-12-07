@@ -542,6 +542,11 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/FpsCapNotice.java" \
     "$android_dir/tests/FpsCapNoticeTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.FpsCapNoticeTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
+# 局内菜单的后台预热行（WarmLine，#502：「后台预热 35k/40k，约 N 秒 + 首遇 n」、编完消失），用例同 iOS t_warm_line.m，文案逐字对 iOS vpad.warm.*
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/WarmLine.java" \
+    "$android_dir/tests/WarmLineTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.WarmLineTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 # 局内 FPS 浮层「NN 帧 · X.X GB」（PerfBrief / PssSampler，#528 第 15 项第二片）：核对匿名常驻量、客体背板、周期与失败显示，文案对 s2a_ui_text.h
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/PerfBrief.java" \

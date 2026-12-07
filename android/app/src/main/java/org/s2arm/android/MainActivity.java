@@ -1378,11 +1378,22 @@ public class MainActivity extends Activity
 
     private void toast(String text) { android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show(); }
 
+    /** 后台预热行（#502，同 iOS 齿轮菜单 vpad.warm）：清单没编完或首遇还在编才有，否则 null；没起游戏 / 取不到进度也是 null。 */
+    private String warmLine() {
+        if (!gameMode || host == 0) return null;
+        long[] p;
+        try { p = NativeBridge.warmProgress(); } catch (UnsatisfiedLinkError e) { return null; }
+        return WarmLine.line(p, getString(R.string.warm_progress), getString(R.string.warm_title),
+            getString(R.string.warm_eta_seconds), getString(R.string.warm_eta_minutes), getString(R.string.warm_first));
+    }
+
     /** Four-finger hold, controller + held 1.5 s, or the gear: the in-game touch menu (iOS: same). No adb needed for any of it. */
     private void showTouchMenu() {
         if (touchPad == null || touchPad.editing() || isFinishing()) return;
         java.util.List<String> labels = new java.util.ArrayList<>();
-        java.util.List<Runnable> actions = new java.util.ArrayList<>();
+        java.util.List<Runnable> actions = new java.util.ArrayList<>();   // null = 只显示、不可点（预热行）
+        String warm = warmLine();   // 第一行、置灰；菜单开着时每秒刷新，编完且首遇为 0 就删掉这一行（见下面 tick）
+        if (warm != null) { labels.add(warm); actions.add(null); }
         labels.add(getString(R.string.touch_menu_edit_positions)); actions.add(this::beginTouchEdit);
         labels.add(getString(R.string.touch_appearance_opacity)); actions.add(this::showTouchOpacity);
         // 接了手柄时虚拟手柄自动收起；玩家随时能叫回来或收起（不替玩家决定，本局有效）
@@ -1439,11 +1450,28 @@ public class MainActivity extends Activity
             labels.add(getString(R.string.pad_face_item, getString(faceNames[gamepad.face()])));
             actions.add(this::showPadFace);
         }
-        new android.app.AlertDialog.Builder(this)
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<String>(this, android.R.layout.select_dialog_item, labels) {
+            @Override public boolean areAllItemsEnabled() { return false; }
+            @Override public boolean isEnabled(int i) { return actions.get(i) != null; }
+            @Override public android.view.View getView(int i, android.view.View convert, android.view.ViewGroup parent) {
+                android.view.View v = super.getView(i, convert, parent); v.setEnabled(isEnabled(i)); return v;
+            }
+        };
+        android.app.AlertDialog menu = new android.app.AlertDialog.Builder(this)
             .setTitle(R.string.touch_menu_title)
-            .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
+            .setAdapter(adapter, (dialog, which) -> { Runnable a = actions.get(which); if (a != null) a.run(); })
             .setNegativeButton(android.R.string.cancel, null)
             .show();
+        if (warm == null) return;
+        android.os.Handler tick = new android.os.Handler(android.os.Looper.getMainLooper());
+        tick.postDelayed(new Runnable() {   // 只换预热那一行；菜单收起即停（下次打开再起）
+            @Override public void run() {
+                if (!menu.isShowing()) return;
+                String now = warmLine();
+                if (now == null) { labels.remove(0); actions.remove(0); adapter.notifyDataSetChanged(); return; }
+                labels.set(0, now); adapter.notifyDataSetChanged(); tick.postDelayed(this, 1000);
+            }
+        }, 1000);
     }
 
     // 四键布局（同 Mac 四键布局选单）：这一组手柄的「自动」、另一种常见布局（其余手柄 Switch 布局；任天堂手柄 Xbox 布局）、自定义…

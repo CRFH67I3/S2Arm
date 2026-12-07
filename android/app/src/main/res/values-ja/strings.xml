@@ -140,6 +140,11 @@
     <string name="console_mode_switched">動作モードを切り替えました。</string>
     <string name="console_mode_saved">動作モードを保存しました。次回ゲーム起動時に反映されます。</string>
     <string name="touch_menu_title">タッチボタン</string>
+    <string name="warm_progress">シェーダー準備中 %1$s/%2$s</string>
+    <string name="warm_title">シェーダー準備中</string>
+    <string name="warm_eta_seconds">、あと約 %d 秒</string>
+    <string name="warm_eta_minutes">、あと約 %d 分</string>
+    <string name="warm_first">\u0020+ 初回使用 %d</string>
     <string name="touch_menu_edit_positions">ボタン位置を編集</string>
     <string name="touch_menu_restore_default">デフォルトレイアウトに戻す</string>
     <string name="touch_menu_show_pad">画面上のボタンを表示</string>
