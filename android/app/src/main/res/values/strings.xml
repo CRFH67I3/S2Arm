@@ -404,6 +404,7 @@
     <string name="odpack_done">Done: %1$s is being imported into the library</string>
     <string name="odpack_failed">Packing failed: %1$s</string>
     <string name="odpack_cancelled">Cancelled</string>
+    <string name="odpack_no_payload">This build of the app can\'t pack games on the phone. Download the official S2Arm Android app from the release page and try again.</string>
     <string name="odpack_notification">Packing a game</string>
     <string name="odpack_channel">Packing</string>
     <string name="game_session_channel">Game sessions</string>

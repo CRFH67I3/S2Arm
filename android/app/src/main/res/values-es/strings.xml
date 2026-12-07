@@ -381,6 +381,7 @@
     <string name="odpack_done">Listo: %1$s se está importando a la biblioteca</string>
     <string name="odpack_failed">Error al empaquetar: %1$s</string>
     <string name="odpack_cancelled">Cancelado</string>
+    <string name="odpack_no_payload">Esta versión de la app no puede empaquetar juegos en el teléfono. Descarga la app oficial de S2Arm para Android desde la página de versiones y vuelve a intentarlo.</string>
     <string name="odpack_notification">Empaquetando un juego</string>
     <string name="odpack_channel">Empaquetado</string>
     <string name="game_session_channel">Sesiones de juego</string>
