@@ -369,7 +369,15 @@
     <string name="guide_art_code_hint">把這個碼貼到群裡或 GitHub 帖子</string>
     <string name="odpack_entry">在手機上出包（Beta）</string>
     <string name="odpack_beta_note">Beta：建議開發者先試，歡迎回饋一起完善</string>
-    <string name="odpack_how">把遊戲原件（NSP / XCI：本體、更新、DLC）和 prod.keys 放進手機上的這個資料夾：\n%1$s\n然後點「開始出包」。出包要幾十分鐘，切到背景也會繼續，出好後自動匯入遊戲庫。</string>
+    <string name="odpack_how">選你手機上放遊戲原件（NSP / XCI：本體、更新、DLC）和 prod.keys 的資料夾。原件原地讀取，不用搬移。出包要幾十分鐘，切到背景也會繼續，出好後自動匯入遊戲庫。</string>
+    <string name="odpack_folder">遊戲資料夾：%1$s</string>
+    <string name="odpack_folder_none">還沒選遊戲資料夾</string>
+    <string name="odpack_pick_folder">選擇遊戲資料夾</string>
+    <string name="odpack_change_folder">換資料夾</string>
+    <string name="odpack_pick_keys_note">這個資料夾裡沒有 prod.keys，請選一下你的 prod.keys 檔案。</string>
+    <string name="odpack_scanning">正在讀取遊戲資料夾…</string>
+    <string name="odpack_no_games">%1$s 裡沒有 .nsp / .xci / .nsz / .xcz 檔案</string>
+    <string name="odpack_no_folder">請先選放遊戲原件的資料夾。</string>
     <string name="odpack_start">開始出包</string>
     <string name="odpack_cancel">取消</string>
     <string name="odpack_back">返回</string>

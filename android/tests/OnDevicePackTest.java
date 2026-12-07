@@ -17,14 +17,12 @@ import org.s2arm.android.pack.PackPayload;
 
 /**
  * 在手机上出包（OnDevicePack，宿主 JDK 真跑；guest 换成桩、下载连本机 HttpServer）。期望都在测试里手写：
- *   ① prod.keys：4 层内找得到、第 5 层找不到、隐藏目录不进、浅的优先
  *   ② 全新出包目录：上次留下的全删（外指符号链接不跟随，外面的文件还在），建 run-&lt;时刻&gt;
- *   ③ oneclick.sh / two_piece.py 的参数逐字等于约定
+ *   ③ 出包命令（fd_exec.py 收原件后 exec oneclick.sh）/ two_piece.py 的参数逐字等于约定
  *   ④ 事件流取最后一条 result；游戏名按 control.nacp 语言 0 → 14 → 13，大小不对用回退名
- *   ⑤ 整条流程（桩 guest）：两件套进「放这里导入」、没有 .part 残留、出包目录清掉、日志里有两件套的 sha256
+ *   ⑤ 整条流程（桩原件来源 + 桩 guest）：prod.keys 拷进本次 keys/、日志列出原件、两件套进「放这里导入」、没有 .part 残留、出包目录清掉、日志里有两件套的 sha256
  *   ⑥ 负对照：guest 退出码非 0（报红行进原因）/ 执行层判失败 / 没有 prod.keys / result ok=false / 两件套没报结果 —— 都不往「放这里导入」放东西
  *   ⑦ 下载：断点续传（206 接着写）、服务器不认 Range（200 从头写）、404 报错；环境包来源：本地 payload.pkg 优先，否则按常量顺序试、前一个失败换下一个
- *   ⑧ TwoFileImport 不扫「放这里出包」：里面放一对两件套，扫描不调原生一步、文件原样在
  */
 public final class OnDevicePackTest {
     private static int failures, checks;
@@ -72,21 +70,6 @@ public final class OnDevicePackTest {
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("s2a-odpack").toFile();
 
-        // ① prod.keys
-        File d1 = new File(root, "k1");
-        write(new File(d1, "a/b/c/d/prod.keys"), "x");
-        eq(OnDevicePack.findKeys(d1), new File(d1, "a/b/c/d/prod.keys"), "第 4 层子目录里的 prod.keys 找得到");
-        File d2 = new File(root, "k2");
-        write(new File(d2, "a/b/c/d/e/prod.keys"), "x");
-        eq(String.valueOf(OnDevicePack.findKeys(d2)), "null", "第 5 层找不到");
-        File d3 = new File(root, "k3");
-        write(new File(d3, ".hidden/prod.keys"), "x");
-        eq(String.valueOf(OnDevicePack.findKeys(d3)), "null", "隐藏目录不进");
-        File d4 = new File(root, "k4");
-        write(new File(d4, "a/prod.keys"), "x");
-        write(new File(d4, "PROD.KEYS"), "x");
-        eq(OnDevicePack.findKeys(d4), new File(d4, "PROD.KEYS"), "浅的优先、不分大小写");
-
         // ② 全新出包目录
         File packOut = new File(root, "pack-out"), outside = write(new File(root, "outside/keep.txt"), "keep");
         write(new File(packOut, "run-1/oneclick/extract/big.bin"), "old");
@@ -100,13 +83,14 @@ public final class OnDevicePackTest {
 
         // ③ 参数
         PackPayload p = new PackPayload(new File(root, "env"));
-        File media = new File(root, "media"), drop = OnDevicePack.dropDir(media);
-        File keys = write(new File(drop, "prod.keys"), "k"), out = new File(root, "o"), events = new File(out, "events.jsonl");
+        File media = new File(root, "media"), stage = new File(root, "src");
+        File keys = new File(root, "keys/prod.keys"), out = new File(root, "o"), events = new File(out, "events.jsonl");
         String env = new File(root, "env").getPath();
         eq(OnDevicePack.bash(p), env + "/rootfs/usr/bin/bash", "guest bash");
-        eq(OnDevicePack.oneclickArgs(p, drop, keys, out, events), List.of(env + "/tool/s2a/pack/oneclick/oneclick.sh", drop.getPath(),
+        eq(OnDevicePack.oneclickArgs(p, "sock", stage, keys, out, events), List.of(env + "/tool/tools/fd_exec.py", "--socket", "sock",
+            "--stage", stage.getPath(), "--", env + "/rootfs/usr/bin/bash", env + "/tool/s2a/pack/oneclick/oneclick.sh", stage.getPath(),
             "--keys", keys.getPath(), "--fonts", env + "/s2a-fonts", "--target", "android", "--out", out.getPath(), "--events", events.getPath()),
-            "oneclick.sh 参数");
+            "出包命令参数：fd_exec.py 收原件后 exec oneclick.sh");
         eq(OnDevicePack.twoPieceArgs(p, "/P", "/Q", out, "名字"), List.of(env + "/tool/tools/two_piece.py", "--tool", env + "/tool/s2a",
             "--program", "/P", "--pack", "/Q", "--engine", env + "/tool/s2a/Binaries/Android/engine", "--out", out.getPath(), "--name", "名字"),
             "two_piece.py 参数");
@@ -131,7 +115,8 @@ public final class OnDevicePackTest {
         // ⑤ 整条流程（桩 guest：oneclick 写事件流和交付目录，two_piece 写两件套并打 result 行）
         byte[] packBytes = "S2ARM-PACK".getBytes(StandardCharsets.UTF_8), imgBytes = "S2AIMG01-IMAGE".getBytes(StandardCharsets.UTF_8);
         Rec rec = new Rec();
-        File[] placed = OnDevicePack.pack(p, media, packOut, 9, fakeGuest(packBytes, imgBytes, 0, null, true, true), rec);
+        FakeSource src = new FakeSource();
+        File[] placed = OnDevicePack.pack(p, src, media, packOut, 9, fakeGuest(packBytes, imgBytes, 0, null, true, true), rec);
         File importDrop = TwoFileImport.dropDir(media);
         eq(placed[0], new File(importDrop, "游戏.s2arm"), ".s2arm 进了「放这里导入」");
         eq(new String(Files.readAllBytes(placed[1].toPath()), StandardCharsets.UTF_8), "S2AIMG01-IMAGE", ".img 内容原样");
@@ -139,21 +124,23 @@ public final class OnDevicePackTest {
         java.util.Arrays.sort(names);
         eq(String.join(",", names), "游戏.img,游戏.s2arm", "导入文件夹里只有两件套，没有 .part");
         check(!new File(packOut, "run-9").exists(), "交付后出包目录清掉");
+        check(rec.lines.contains("[原件] 游戏.nsp（5 字节）"), "日志列出原件");
+        check(src.served == 1 && new File(packOut, "run-9").exists() == false, "原件交出一次");
         check(rec.lines.contains("两件套 sha256：游戏.s2arm " + sha(packBytes) + "，游戏.img " + sha(imgBytes)), "日志里有两件套的 sha256");
         eq(rec.steps, List.of(OnDevicePack.Step.PACK, OnDevicePack.Step.ASSEMBLE, OnDevicePack.Step.DELIVER), "步骤顺序");
         for (File f : placed) f.delete();
 
         // ⑥ 负对照
-        throwsWith(() -> OnDevicePack.pack(p, media, packOut, 10, fakeGuest(packBytes, imgBytes, 1, null, true, true), new Rec()),
+        throwsWith(() -> OnDevicePack.pack(p, src, media, packOut, 10, fakeGuest(packBytes, imgBytes, 1, null, true, true), new Rec()),
             "🔴 解包失败：钥匙不对", "oneclick 退出码 1：原因带报红行");
-        throwsWith(() -> OnDevicePack.pack(p, media, packOut, 11, fakeGuest(packBytes, imgBytes, 0, "出包进程组同时存活 30 个进程", true, true), new Rec()),
+        throwsWith(() -> OnDevicePack.pack(p, src, media, packOut, 11, fakeGuest(packBytes, imgBytes, 0, "出包进程组同时存活 30 个进程", true, true), new Rec()),
             "出包进程组同时存活 30 个进程", "执行层判失败：原因照传");
-        throwsWith(() -> OnDevicePack.pack(p, media, packOut, 12, fakeGuest(packBytes, imgBytes, 0, null, false, true), new Rec()),
+        throwsWith(() -> OnDevicePack.pack(p, src, media, packOut, 12, fakeGuest(packBytes, imgBytes, 0, null, false, true), new Rec()),
             "出包没有报告交付物", "result ok=false");
-        throwsWith(() -> OnDevicePack.pack(p, media, packOut, 13, fakeGuest(packBytes, imgBytes, 0, null, true, false), new Rec()),
+        throwsWith(() -> OnDevicePack.pack(p, src, media, packOut, 13, fakeGuest(packBytes, imgBytes, 0, null, true, false), new Rec()),
             "打两件套没有报告结果", "two_piece 没打 result 行");
-        keys.delete();
-        throwsWith(() -> OnDevicePack.pack(p, media, packOut, 14, fakeGuest(packBytes, imgBytes, 0, null, true, true), new Rec()),
+        src.noKeys = true;
+        throwsWith(() -> OnDevicePack.pack(p, src, media, packOut, 14, fakeGuest(packBytes, imgBytes, 0, null, true, true), new Rec()),
             "没有 prod.keys", "没有 prod.keys");
         String[] after = importDrop.list();
         eq(after == null ? 0 : after.length, 0, "失败的单都没往「放这里导入」放东西");
@@ -200,32 +187,32 @@ public final class OnDevicePackTest {
         got = OnDevicePack.obtainPayload(media, files, "0.7.1", (u, f, l) -> tried.add(u), new Rec());
         check(got[0].equals(new File(media, "payload.pkg")) && got[1] == null && tried.isEmpty(), "本地 payload.pkg 优先，不下载、不删");
 
-        // ⑧ TwoFileImport 不扫「放这里出包」（.s2arm 内容够 6 字节、不是 zstd 魔数：TwoFileImport.copying 判拷完，放在导入文件夹里就会进原生一步）
-        File m2 = new File(root, "media2");
-        write(new File(OnDevicePack.dropDir(m2), "半成品.s2arm"), "not-zstd-but-complete");
-        write(new File(OnDevicePack.dropDir(m2), "半成品.img"), "y");
-        int[] staged = {0};
-        List<TwoFileImport.Result> results = new ArrayList<>();
-        TwoFileImport.scan(m2, new File(root, "priv2"), (s, i, st) -> { staged[0]++; return new String[] {"ok", "", ""}; }, null,
-            (res, inst) -> results.add(res));
-        check(staged[0] == 0 && results.isEmpty(), "扫描没碰「放这里出包」里的文件（原生一步调了 " + staged[0] + " 次，结论 " + results.size() + " 条）");
-        check(new File(OnDevicePack.dropDir(m2), "半成品.s2arm").isFile() && new File(OnDevicePack.dropDir(m2), "半成品.img").isFile(), "两个文件原样在");
-        // 负对照：同样一对放进「放这里导入」，扫描就会去调原生一步
-        write(new File(TwoFileImport.dropDir(m2), "半成品.s2arm"), "not-zstd-but-complete");
-        TwoFileImport.scan(m2, new File(root, "priv2"), (s, i, st) -> { staged[0]++; return new String[] {"bad_file", "", "test"}; }, null,
-            (res, inst) -> results.add(res));
-        check(staged[0] > 0, "负对照：放进「放这里导入」的会被扫到（原生一步调了 " + staged[0] + " 次）");
-
         GameInstall.deleteTree(root);
         System.out.println((failures == 0 ? "PASS" : "FAIL") + " OnDevicePackTest: " + checks + " checks, " + failures + " failed");
         if (failures > 0) System.exit(1);
     }
 
     /** 桩 guest：第一次调用当 oneclick（写事件流与交付目录），第二次当 two_piece（写两件套，按需打 result 行）。 */
+    /** 桩原件来源：一份 5 字节的原件；keys 写一份假 prod.keys，noKeys 时照生产报「没有 prod.keys」。 */
+    private static final class FakeSource implements OnDevicePack.Source {
+        boolean noKeys;
+        int served;
+        @Override public List<String> games() { return List.of("游戏.nsp（5 字节）"); }
+        @Override public long gameBytes() { return 5; }
+        @Override public File keys(File dir) throws IOException {
+            if (noKeys) throw new OnDevicePack.Failure("游戏目录里没有 prod.keys，也没有单独选过");
+            return write(new File(dir, "prod.keys"), "k");
+        }
+        @Override public String serve() { served++; return "sock"; }
+    }
+
     private static OnDevicePack.Guest fakeGuest(byte[] packBytes, byte[] imgBytes, int rc, String failure, boolean ok, boolean report) {
         int[] n = {0};
         return (program, args, lines) -> {
             if (n[0]++ == 0) {
+                check(args.get(0).endsWith("/tool/tools/fd_exec.py") && args.get(args.indexOf("--socket") + 1).equals("sock"), "出包命令先经 fd_exec.py 收原件");
+                File keysArg = new File(args.get(args.indexOf("--keys") + 1));
+                check(keysArg.isFile() && keysArg.getParentFile().getName().equals("keys"), "prod.keys 拷进了本次出包目录 keys/");
                 File out = new File(args.get(args.indexOf("--out") + 1)), ev = new File(args.get(args.indexOf("--events") + 1));
                 File prog = new File(out, "android-delivery/program"), pk = new File(out, "android-delivery/pack");
                 prog.mkdirs(); pk.mkdirs();

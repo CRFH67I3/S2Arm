@@ -369,7 +369,15 @@
     <string name="guide_art_code_hint">Pega este código en el chat del grupo o en un issue de GitHub</string>
     <string name="odpack_entry">Empaquetar en este teléfono (Beta)</string>
     <string name="odpack_beta_note">Beta: mejor que lo prueben primero los desarrolladores. Se agradecen comentarios para mejorarlo juntos.</string>
-    <string name="odpack_how">Pon los archivos del juego (NSP / XCI: juego base, actualización y DLC) y tu prod.keys en esta carpeta del teléfono:\n%1$s\nLuego toca Empezar. Tarda decenas de minutos y sigue en segundo plano. El juego terminado se importa a la biblioteca automáticamente.</string>
+    <string name="odpack_how">Elige la carpeta del teléfono donde están los archivos del juego (NSP / XCI: juego base, actualización y DLC) y tu prod.keys. Se leen donde están; no hace falta moverlos. Tarda decenas de minutos y sigue en segundo plano. El juego terminado se importa a la biblioteca automáticamente.</string>
+    <string name="odpack_folder">Carpeta de juegos: %1$s</string>
+    <string name="odpack_folder_none">Aún no has elegido una carpeta de juegos</string>
+    <string name="odpack_pick_folder">Elegir carpeta de juegos</string>
+    <string name="odpack_change_folder">Cambiar carpeta</string>
+    <string name="odpack_pick_keys_note">Esta carpeta no tiene prod.keys. Elige tu archivo prod.keys.</string>
+    <string name="odpack_scanning">Leyendo la carpeta de juegos…</string>
+    <string name="odpack_no_games">No hay archivos .nsp / .xci / .nsz / .xcz en %1$s</string>
+    <string name="odpack_no_folder">Primero elige la carpeta con los archivos del juego.</string>
     <string name="odpack_start">Empezar</string>
     <string name="odpack_cancel">Cancelar</string>
     <string name="odpack_back">Volver</string>

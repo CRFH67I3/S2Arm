@@ -369,7 +369,15 @@
     <string name="guide_art_code_hint">このコードをグループチャットまたは GitHub の Issue に貼り付けてください</string>
     <string name="odpack_entry">このスマホでパック作成（Beta）</string>
     <string name="odpack_beta_note">Beta：まずは開発者向け。改善のためのフィードバックを歓迎します</string>
-    <string name="odpack_how">ゲームファイル（NSP / XCI：本体・アップデート・DLC）と prod.keys をスマホのこのフォルダーに入れてください：\n%1$s\nそのあと「パック作成を開始」をタップします。数十分かかり、バックグラウンドでも続きます。完成したゲームは自動でライブラリに取り込まれます。</string>
+    <string name="odpack_how">ゲームファイル（NSP / XCI：本体・アップデート・DLC）と prod.keys を入れているスマホのフォルダーを選んでください。ファイルはその場で読み込むので、移動は不要です。数十分かかり、バックグラウンドでも続きます。完成したゲームは自動でライブラリに取り込まれます。</string>
+    <string name="odpack_folder">ゲームフォルダー：%1$s</string>
+    <string name="odpack_folder_none">ゲームフォルダーがまだ選ばれていません</string>
+    <string name="odpack_pick_folder">ゲームフォルダーを選ぶ</string>
+    <string name="odpack_change_folder">フォルダーを変更</string>
+    <string name="odpack_pick_keys_note">このフォルダーに prod.keys がありません。prod.keys ファイルを選んでください。</string>
+    <string name="odpack_scanning">ゲームフォルダーを読み込み中…</string>
+    <string name="odpack_no_games">%1$s に .nsp / .xci / .nsz / .xcz ファイルがありません</string>
+    <string name="odpack_no_folder">先にゲームファイルが入ったフォルダーを選んでください。</string>
     <string name="odpack_start">パック作成を開始</string>
     <string name="odpack_cancel">キャンセル</string>
     <string name="odpack_back">戻る</string>
