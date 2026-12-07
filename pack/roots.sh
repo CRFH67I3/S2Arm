@@ -183,7 +183,7 @@ root_copy() {
 # _ROOT_LINK：clonedir 克隆整根时按硬链接共享的顶层项（tools/clonedir.py --link，同上：只在没有 clonefile 的路径上生效）
 _ROOT_LINK=(--link romfs.std --link aoc)
 root_share() {
-  [ "$(uname -s)" != Darwin ] && ln "$2" "$3" 2> /dev/null && return 0
+  case $(uname -s) in Darwin|MINGW*|MSYS*|CYGWIN*) ;; *) ln "$2" "$3" 2> /dev/null && return 0;; esac   # macOS 走克隆；Windows 不建硬链（NTFS 共享冲突）
   root_copy "$@"
 }
 _root_dir() { echo "$S2A_ROOTS/$1@$2"; }

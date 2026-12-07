@@ -167,7 +167,7 @@ def copy_one(source_root_fd, source_name, target_root_fd, target_name, _depth, f
                             if appledouble(entry) or entry in skip: continue
                             stack.append(('copy', source_parts + (entry,), target_parts + (entry,), None))
                     else:
-                        if '*' in LINK or source_parts[0] in LINK:
+                        if os.name != 'nt' and ('*' in LINK or source_parts[0] in LINK):   # Windows 不建硬链（同 filecopy：NTFS 共享冲突）
                             try:
                                 os.link(name, dest, src_dir_fd=source_parent, dst_dir_fd=target_parent, follow_symlinks=follow)
                                 continue

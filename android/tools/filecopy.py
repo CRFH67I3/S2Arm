@@ -52,7 +52,7 @@ def copy_file(src, dst, progress=None, link=False):
         except OSError:
             if link and os.path.lexists(dst):
                 os.unlink(dst)   # 上面 open(dst, 'wb') 已建出空文件：硬链接要目标不存在
-    if link:
+    if link and os.name != 'nt':   # Windows 不建：NTFS 上一个名字被打开着时另一个名字删不掉（共享冲突），桌面出包保持原样
         try:
             os.link(src, dst)
             if progress:
