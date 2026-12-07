@@ -22,7 +22,7 @@ import shutil
 import time
 from pathlib import Path
 
-from core import Failure, atomic, contained, read, resolve_path, make_dirs
+from core import Failure, atomic, contained, default_home, read, resolve_path, make_dirs
 from errors import library_lock_failure
 
 VERSION = 5   # 2：每款进 games/<英文名>/；3：iPhone 产物进每款 image/ios、装机产物与设备记录进默认位置根（_upgrade_3）；4：库外的工具缓存 / 日志搬进默认位置（_upgrade_4）；
@@ -320,6 +320,16 @@ def root_of(c, gid):
     """这款所在存放位置的根（托管路径校验、同盘临时目录用）；还没有就是默认位置"""
     d = find_game(c, gid)
     return d.parent.parent if d else c.library
+
+
+def tool_root(c, gid=None):
+    """出包的工具缓存根 tool-cache/（cache/、run/：编库中间件、这款的直连 / 追加内容 / 翻译缓存、前台临时活）：跟这款游戏所在的存放位置走——
+    玩家把游戏放在哪块盘，出包的大东西就写哪块盘（#2660：默认位置在系统盘、游戏放在大盘的另一个库里时，几十 GB 中间文件原先照样写系统盘）。
+    只这一条规则：不挑剩余最大的盘、不加设置项；那块盘也不够就照常做，真写满报真原因。不针对某款、这款还没有文件夹（导入前）→ 默认位置的 tool-cache/；
+    库还没建好 → <私有目录>/tool-cache（core.default_home）。删游戏要在挪走游戏文件夹之前取（之后认不出这款，会退回默认位置）"""
+    home = default_home(c.private, c.library)
+    d = find_game(c, gid) if gid and home != Path(c.private).expanduser().resolve() else None   # 库没建好时不查索引（同 default_home 的退回判法）
+    return (resolve_path(d.parent.parent) if d else home) / "tool-cache"
 
 
 def game_dir(c, gid, english=None, location=None):

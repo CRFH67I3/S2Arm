@@ -113,7 +113,7 @@ def _decompress(data):
 
 
 def cache(c, gid):
-    return Path(c.work_root) / "cache" / "programs" / gid.upper()
+    return c.tool_root(gid) / "cache" / "programs" / gid.upper()   # 这款所在库的工具缓存下（#2660）
 
 
 def _write(path, base, files):

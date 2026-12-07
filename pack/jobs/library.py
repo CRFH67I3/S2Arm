@@ -1403,7 +1403,7 @@ def _existing(path):
 def _pack_paths(c, game):
     """(这款的存放位置根, 工具缓存根)，都取到已存在的那一级（取余量 / 判同卷用；P1-165）。没有程序号的游戏记录按默认游戏库"""
     gid = game.get("id")
-    return _existing(layout.root_of(c, gid) if gid else c.library), _existing(c.work_root)
+    return _existing(layout.root_of(c, gid) if gid else c.library), _existing(c.tool_root(gid))
 
 
 def pack_volumes(c, gid):
@@ -1412,8 +1412,8 @@ def pack_volumes(c, gid):
     （不含各款共用的编库缓存）。两者同卷就合成一项（role=library）"""
     loc = _existing(layout.root_of(c, gid))
     gdir = layout.find_game(c, gid)
-    shared = {c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"}
-    cache_at = _existing(c.work_root)
+    shared = set(shared_compiler_caches(c, gid))
+    cache_at = _existing(c.tool_root(gid))
     vols = {loc.stat().st_dev: dict(role="library", path=loc, device=loc.stat().st_dev, roots=[gdir / "build", gdir / "image"] if gdir else [])}
     cache_dev = cache_at.stat().st_dev
     vols.setdefault(cache_dev, dict(role="cache", path=cache_at, device=cache_dev, roots=[]))
@@ -1432,7 +1432,7 @@ def pack_footprint(c, gid):
     """这一款出包在所在卷上的整套占用：这款文件夹里出包产生的（出包缓存 build/：共用解包、Mac 各层产物根、iPhone 出包工作目录；
     镜像 image/：Mac 运行版本、iPhone 容器件与资源包），再加私有目录 / 工具缓存里本款的出包缓存（直连 / 翻译…，game_caches）——后者只在同一卷时才算进来。
     不含各款共用的编库缓存（air / pso / gal_dl_cache）、存档、运行时着色器缓存（shader-cache，玩的时候才长）"""
-    shared = {c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"}
+    shared = set(shared_compiler_caches(c, gid))
     gdir = layout.find_game(c, gid)
     roots = [gdir / "build", gdir / "image"] if gdir else []
     roots += [p for p in game_caches(c, gid) if p not in shared]
@@ -2245,39 +2245,58 @@ def catalog(c):
 # 这一款在私有目录里按程序号存的出包缓存（直连 / 翻译 / 追加内容 / 原件核对 / 宽屏；都在 S2A_RUN_ROOT = <私有>/run 下，pack/jobs/core.py Context.env）
 # 显式清理/删除含共享编库缓存；Q15 成功后的自动清理仅清本款中间产物，保留可复用编库条目。
 def aoc_cache_dir(c, gid):
-    """本款追加内容（DLC）缓存（pack/stages/aoc.sh 的 S2A_AOC_CACHE，按键存解出的 DLC，大游戏的 DLC RomFS 好几 GB）。
-    同 direct_cache_dir：游戏和工具缓存在同一块盘 → 工具缓存下（同原来）；游戏放外接盘 → 这款游戏文件夹第一层的 aoc-cache/，
-    解包写入跟着游戏落到外接盘，不再把几 GB 写进系统盘、再跨盘拷回游戏（#1725 诊断 D-K82N：游戏库在外接盘，DLC 解到内置盘写满）"""
-    tool = c.work_root / "run" / "s2arm" / "cache" / "aoc"
-    loc = layout.find_game(c, gid)
-    if loc is None or _existing(loc).stat().st_dev == _existing(c.work_root).stat().st_dev:
-        return tool
-    return loc / "aoc-cache"
+    """本款追加内容（DLC）缓存（pack/stages/aoc.sh 的 S2A_AOC_CACHE，按 <款>-<键> 存解出的 DLC，大游戏的 DLC RomFS 好几 GB）：
+    这款所在存放位置的工具缓存下（layout.tool_root，#2660；#1725 诊断 D-K82N：游戏库在外接盘，DLC 解到内置盘写满）"""
+    return c.tool_root(gid) / "run" / "s2arm" / "cache" / "aoc"
 
 
 def direct_cache_dir(c, gid):
-    """本款直连缓存（graphics/tools/direct/direct_lib.py 的 S2A_DIRECT_CACHE：内容寻址仓 + 编译中的翻译中间产物，大游戏编译中几十 GB）。
-    存放位置与工具缓存在同一块盘：工具缓存下（同原来）；不在同一块盘（游戏放外接盘）：这款游戏文件夹第一层的 direct-cache/，
-    大头写入跟着游戏落到外接盘，系统盘只留固定开销（引擎、宿主）。放在 build/ 外面：出包成功后清 build/ 不带走它，重出包照样复用"""
-    tool = c.work_root / "run" / "s2arm" / "cache" / "direct" / gid.upper()
-    loc = layout.find_game(c, gid)
-    if loc is None or _existing(loc).stat().st_dev == _existing(c.work_root).stat().st_dev:
-        return tool
-    return loc / "direct-cache"
+    """本款直连缓存（graphics/tools/direct/direct_lib.py 的 S2A_DIRECT_CACHE：内容寻址仓 + 编译中的翻译中间产物，大游戏编译中几十 GB）：
+    这款所在存放位置的工具缓存下（layout.tool_root，#2660）。放在 build/ 外面：出包成功后清 build/ 不带走它，重出包照样复用"""
+    return c.tool_root(gid) / "run" / "s2arm" / "cache" / "direct" / gid.upper()
+
+
+def adopt_legacy_caches(c, gid):
+    """出包作业起步时调（core.Context.env，已持有这款的执行锁；只读的统计路径不调，免得挪走正在写的目录）：
+    #2660 之前的放法挪进现在的位置，缓存照用、不重编——游戏和默认位置不在一块盘时直连 / 追加内容缓存放在这款文件夹第一层（direct-cache/、aoc-cache/），
+    同盘的另一个库里的款放在默认位置的工具缓存下。都和新位置在同一块盘，改名瞬间完成。whole：new 还没有时整个目录改名；否则逐项挪（同名已有的留旧的不动）。
+    挪不动（不同卷、被占用）就不挪：旧的照旧留着，删游戏 / 清缓存时随这款清掉"""
+    loc, root, home = layout.find_game(c, gid), c.tool_root(gid), c.tool_root()
+    if loc is not None:
+        _adopt(loc / "direct-cache", direct_cache_dir(c, gid), whole=True)
+        _adopt(loc / "aoc-cache", aoc_cache_dir(c, gid), whole=False)
+    if home != root:
+        _adopt(home / "run" / "s2arm" / "cache" / "direct" / gid.upper(), direct_cache_dir(c, gid), whole=True)
+
+
+def _adopt(old, new, *, whole):
+    if not old.is_dir() or old.is_symlink():
+        return
+    try:
+        if whole:
+            if not new.exists():
+                make_dirs(new.parent)
+                os.rename(old, new)
+            return
+        make_dirs(new)
+        for item in old.iterdir():
+            if not (new / item.name).exists():
+                os.rename(item, new / item.name)
+        old.rmdir()
+    except OSError:
+        pass
 
 
 def scratch_root(c, gid):
-    """重出着色器库这类前台临时活（sgrade_bf：从 game.img 拷出 RomFS、克隆产物根、重抽重翻，大游戏几十 GB）的临时目录放哪：同 direct_cache_dir 跟着游戏走——
-    和工具缓存同一块盘就放工具缓存 tmp/，游戏在别的盘就放这款文件夹第一层的 .work-tmp/。原先一律放私有目录（Windows 在系统盘），
-    玩家把游戏库设到别的盘、更新几款时系统盘照样被写满（D-NDV5）。目录建好再返回（tempfile 要它在）"""
-    d = direct_cache_dir(c, gid)
-    out = d.parent / ".work-tmp" if d.name == "direct-cache" else c.work_root / "tmp"
+    """重出着色器库这类前台临时活（sgrade_bf：从 game.img 拷出 RomFS、克隆产物根、重抽重翻，大游戏几十 GB）的临时目录：这款所在存放位置的工具缓存 tmp/
+    （layout.tool_root，#2660；D-NDV5：原先放私有目录，玩家把游戏库设到别的盘、更新几款时系统盘照样被写满）。目录建好再返回（tempfile 要它在）"""
+    out = c.tool_root(gid) / "tmp"
     make_dirs(out)
     return out
 
 
 def game_caches(c, gid, *, include_compiler=True):
-    run = c.work_root / "run" / "s2arm"
+    run = c.tool_root(gid) / "run" / "s2arm"
     low = gid.lower()
     direct = direct_cache_dir(c, gid)
     out = [direct] if include_compiler else direct_transients(c, direct)
@@ -2285,7 +2304,7 @@ def game_caches(c, gid, *, include_compiler=True):
                    (run / "widen", f"t{low}_*"), (run / "widen" / "auto", f"t{low}_*")):
         out += sorted(d.glob(pat)) if d.is_dir() else []
     if include_compiler:
-        out += shared_compiler_caches(c)
+        out += shared_compiler_caches(c, gid)
     return [p for p in out if p.exists() or p.is_symlink()]
 
 
@@ -2296,12 +2315,14 @@ def wire_shaders(c, gid):
     return c.library / "temp" / gid / "wire" / gid.upper() / "shaders"
 
 
-def shared_compiler_caches(c):
-    """全体共用的编译缓存（不分款）：着色器编译中间件 air、管线缓存 pso、直连库下载缓存。任何一款出包 / 起局都在读写它们"""
-    return [c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"]
+def shared_compiler_caches(c, gid=None):
+    """全体共用的编译缓存（不分款）：着色器编译中间件 air、管线缓存 pso、直连库下载缓存。任何一款出包 / 起局都在读写它们。
+    每个存放位置的工具缓存各一份（layout.tool_root）：gid = 这款所在库的那份，不给 = 默认位置的"""
+    t = c.tool_root(gid)
+    return [t / "cache" / "air", t / "cache" / "pso", t / "run" / "gal_dl_cache"]
 
 
-def delete_shared_caches(c, gid):
+def delete_shared_caches(c, gid, root):
     """删除游戏时顺手清共用编译缓存（删除语义一向包含它们）：只在执行锁拿得到独占（没有任何一款在出包 / 在玩）时清，拿不到这次不清、不等——
     它们不属于被删的这一款，别的款出包正读写着它们（#2191 前删除拿执行锁独占，等于先等所有出包结束）。→ 挪进回收站的 [(根, 路径)]"""
     from core import trace
@@ -2310,18 +2331,18 @@ def delete_shared_caches(c, gid):
         if not free:
             trace(c, "删除游戏：有别的款在出包 / 在玩，这次不清共用编译缓存（air / pso / 直连库下载缓存）")  # 非玩家句
             return out
-        for p in shared_compiler_caches(c):
+        for p in (root / "cache" / "air", root / "cache" / "pso", root / "run" / "gal_dl_cache"):   # = shared_compiler_caches：游戏文件夹已挪走，这里认不出这款，用删前取的根
             if p.exists() or p.is_symlink():
-                moved = _to_trash(c, c.work_root, p, gid)
+                moved = _to_trash(c, root, p, gid)
                 if moved:
-                    out.append((c.work_root, moved))
+                    out.append((root, moved))
     return out
 
 
 def _direct_base(c, direct):
     """查「沿途没有链接」从哪查起：直连缓存在工具缓存下就从工具缓存查；跟着游戏放在别的盘（这款文件夹的 direct-cache，direct_cache_dir）就从这款文件夹查。
     #754：原先一律从工具缓存查，游戏库和数据目录不在一块盘时 relative_to 抛 ValueError，出包失败后的清理整个没做（「F:… is not in the subpath of D:…」）"""
-    return c.work_root if Path(direct).is_relative_to(c.work_root) else Path(direct).parent
+    return Path(direct).parents[4]   # <工具缓存>/run/s2arm/cache/direct/<号>（direct_cache_dir，#2660 起只这一种放法）
 
 
 def direct_transients(c, direct):
@@ -2607,7 +2628,7 @@ def save_container_kit(c, gid, root, dest=None):
     make_dirs(out)
     name = "container-kit" if dest else CONTAINER_KIT
     kit, temporary = out / name, out / (name + ".partial")
-    managed = c.library if dest else c.work_root
+    managed = c.library if dest else c.tool_root(gid)
     if temporary.exists():
         _rm(c, managed, temporary)
     def copy_files(source, dest):
@@ -2825,7 +2846,7 @@ def prune_build(c, gid, *, retain_compiler=True, record=True, rm=None):
         if retain_compiler and p.parent == direct:
             n += _rm_direct_transient(c, direct, p)
         else:
-            rm(c, _direct_base(c, direct) if p == direct else c.work_root, p); n += 1
+            rm(c, _direct_base(c, direct) if p == direct else c.tool_root(gid), p); n += 1
     return n
 
 
@@ -2855,6 +2876,8 @@ def delete(c):
         # 上次删到一半（目录删不空）时 game.json 可能已被删掉、find_game 认不出：按索引找回同一个文件夹接着删，
         #   不能当成「已经没有了」只把条目从清单里去掉、留下残留目录（#433）
         gdir = layout.find_game(c, gid) or layout.indexed_dir(c, gid)
+        tool = c.tool_root(gid)   # 挪走游戏文件夹之前取：之后认不出这款，会退回默认位置（#2660 工具缓存跟着游戏所在库走）
+        caches = game_caches(c, gid)   # 同上，删前列
         # 先整块挪进存放位置的 .s2a-trash/（同盘改名，原子；有程序正开着里面的文件也挪得动），清单立刻去掉这款，再删挪走的那堆：
         #   原先边删边可能撞上删不掉的文件（被占用 / 有程序在写），抛出去时清单里还留着这款、目录删了一半，界面成了「找不到游戏文件」，
         #   下次再删又卡在同一个文件上（11-11 玩家反馈「删除有时生效有时不生效」，真 App 复现）。挪走的删不干净只记黄字，空闲时 sweep_trash 接着删
@@ -2869,16 +2892,16 @@ def delete(c):
                     trashed.append((root, moved))
         # 缓存（game_caches：这款的直连库 / 烘焙 / 补丁 / 宽屏，连同删除语义里一并清的共用编库缓存）同样锁内挪进工具缓存根的 .s2a-trash：
         #   锁一放，别的款出包重建共用缓存、重新加回同一款再出包，都不会和锁外的删除撞在同一个目录上
-        shared = set(shared_compiler_caches(c))
-        for p in game_caches(c, gid):
-            if p in shared:
+        shared = {tool / "cache" / "air", tool / "cache" / "pso", tool / "run" / "gal_dl_cache"}   # = shared_compiler_caches(c, gid)
+        for p in caches:
+            if p in shared or not (p.exists() or p.is_symlink()):
                 continue
-            moved = _to_trash(c, c.work_root, p, gid)
+            moved = _to_trash(c, tool, p, gid)
             if moved:
-                trashed.append((c.work_root, moved))
+                trashed.append((tool, moved))
         drop_from_container(c, gid)
         import programs as progs   # 删除游戏 = 从库里删掉、也从各台手机记录摘掉：这款的程序常驻与缓存一并删
-        for root, d in ((c.library, layout.program_store(c, gid)), (c.work_root, progs.cache(c, gid))):
+        for root, d in ((c.library, layout.program_store(c, gid)), (tool, tool / "cache" / "programs" / gid.upper())):   # = progs.cache(c, gid)，删前的根
             if d.exists():
                 moved = _to_trash(c, root, d, gid)
                 if moved:
@@ -2886,7 +2909,7 @@ def delete(c):
         cat = c.catalog()
         cat["games"] = [g for g in cat["games"] if g["id"] != gid]
         atomic(c.library / "catalog.json", cat)
-    trashed += delete_shared_caches(c, gid)
+    trashed += delete_shared_caches(c, gid, tool)
     # 真正删文件放在锁外（诊断#dab32d：一款 100 GB 级的游戏在慢盘上删了 53 分钟，整段占着执行锁，期间开别的款 6 次全 library_busy）。
     #   上面已经挪进 .s2a-trash、从清单去掉，别的任务看不到也碰不到这堆文件，不需要锁
     left = []
@@ -2966,7 +2989,7 @@ def sweep_private_tmp(c, now=None):
 
 def sweep_trash(c):
     """删掉各存放位置 .s2a-trash/ 里上次没删干净的（delete 挪进来的、已不在游戏库里）；删不掉下次再试，不影响读游戏库"""
-    for root, ok in [(root, ok) for _, root, ok in layout.locations(c)] + [(c.work_root, True)]:   # 工具缓存根：delete 挪进来的这款自己的缓存
+    for root, ok in [(r, ok) for _, root, ok in layout.locations(c) for r in (root, root / "tool-cache")] + [(c.work_root, True)]:   # 工具缓存根（每个存放位置各一份，#2660；库没建好时 = 私有目录那份）：delete 挪进来的这款自己的缓存
         t = root / TRASH
         if not ok or not t.is_dir():
             continue
@@ -3056,7 +3079,7 @@ def iphone_img(c, gid):
 def space_parts(c, gid):
     """{部件 id: [路径…]}，外加不给删的 saves / logs。路径都在游戏库或私有目录之内；不存在的不列"""
     out = layout.ios_work(c, gid, create=False)
-    shared = {c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"}   # 各款共用的编库缓存：不归任何一款
+    shared = set(shared_compiler_caches(c, gid))   # 各款共用的编库缓存：不归任何一款
     import programs
     programs.adopt(c, gid)   # 旧库程序件还在 image/ios/kit 的，先搬进专用文件夹（不随 iPhone 包一起删）。只搬、不现建：原先调 layout.ios_kit，
     #   程序缓存被清过的款会按配方现编改写器，统计空间这一步跟着失败（D-FZJN：Windows 0.7.2「空间」页三款全部失败、整页出不来）
@@ -3064,7 +3087,7 @@ def space_parts(c, gid):
     gdir = layout.find_game(c, gid)
     parts = {
         "legacy": _build_entries(c, gid),   # 不含出包日志（下面 logs 项，只报不删）
-        "shaders": [p for p in game_caches(c, gid) if p not in shared] + [Path(c.work_root) / "cache" / "programs" / gid.upper(), wire_shaders(c, gid)],   # 程序缓存：缺了按常驻配方现建（pack/jobs/programs.py）；出包收尾不清它
+        "shaders": [p for p in game_caches(c, gid) if p not in shared] + [c.tool_root(gid) / "cache" / "programs" / gid.upper(), wire_shaders(c, gid)],   # 程序缓存：缺了按常驻配方现建（pack/jobs/programs.py）；出包收尾不清它
         "mac": [layout.image_mac(c, gid, create=False)] if gdir and gdir.exists() else [],
         "ipa": ipa,
         "saves": layout.save_entries(gdir) if gdir else [],   # 只报不删（SPACE_KEPT）；存档类唯一来源 layout.save_entries
@@ -3197,13 +3220,13 @@ def space_free(c):
             root = product_root(c, gid)
             if root is not None and not layout.has_ios_kit(c, gid):
                 save_container_kit(c, gid, root)
-        parts = space_parts(c, gid)
+        parts, tool = space_parts(c, gid), c.tool_root(gid)
         # 腾出多少按删前的组合账算（同 space_survey 的合计）：逐项「删前 − 删后」会把共用克隆块记在最后删的那项上、单项又各算一遍
         combos = freeable({k: parts[k] for k, _, _ in SPACE_PARTS})
         freed, done = combos[space_key(want)], []
         for k in [k for k, _, _ in SPACE_PARTS if k in want]:
             for p in parts[k]:
-                root = c.work_root if p.is_relative_to(c.work_root) else c.library if k in ("selfsign", "android") or p == wire_shaders(c, gid) else layout.root_of(c, gid)
+                root = tool if p.is_relative_to(tool) else c.library if k in ("selfsign", "android") or p == wire_shaders(c, gid) else layout.root_of(c, gid)
                 _rm(c, root, p)
             done.append(dict(id=k, bytes=combos[k]))
         sizes.refresh(c, gid)
