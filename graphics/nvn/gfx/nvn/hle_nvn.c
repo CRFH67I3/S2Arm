@@ -3589,6 +3589,8 @@ static uint64_t g_frame;
 static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // Accumulated display-link wait / wait for the present queue to return inside acquire, recorded per frame at present (there can be several acquires within one frame)
 static uint64_t g_fs_start, g_fs_wait;   // frame step (fstep_tick): when the first acquire after a present returned (the frame's start, 0 = none yet), and its pacing wait
 uint64_t dm_nvn_frame_count(void) { return g_frame; }
+// 把真实帧数登记给 nvn2.c（nvn2.c 内的弱定义会遮蔽本强定义，vi::GetLatestFrameNumber / ListFrameHistory 必须走这里，见 nvn2_vi_frames_register）
+__attribute__((constructor)) static void nvn2_frames_reg(void) { nvn2_vi_frames_register(dm_nvn_frame_count); }
 extern uint64_t g_t0_ns;   // Host process start point (main.c; same base as the UIMSG timestamps)
 // The thread that presented last owns the frame pacing below. Another thread acquiring a swapchain texture (a loader drawing one frame of its
 // own) does not sleep out the pacer: it only waits until the present thread has processed this texture's previous present. 10-31 TMNT (0100BB8017F24000):
