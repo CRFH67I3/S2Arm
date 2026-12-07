@@ -99,7 +99,7 @@ class MetalPath(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='metal 中文 空格 ')
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()   # 相对 PATH 按 os.getcwd() 补全，getcwd 给的是真实路径（Mac 的 /var → /private/var）：期望也用真实路径，单跑不靠别的用例先改过临时目录
         self.tools = self.root / 'PATH 工具'
         self.tools.mkdir()
         for tool in ('metal', 'metallib'):
@@ -1047,6 +1047,8 @@ class LinuxAndroid(unittest.TestCase):
                          stages=lambda run, game, x, src, own=False: self.t, android_chain=lambda run, game, cur, jobs, tid: (cur, None),
                          product=lambda run, cur, dlib, w=None: self.t, android=lambda run, root: (self.t / 'program', self.t / 'pack'))
             with contextlib.ExitStack() as st, contextlib.redirect_stdout(io.StringIO()):
+                st.enter_context(patch.dict(os.environ))   # main() 把 TMP / TEMP / TMPDIR 指到工作目录（isolate_temp）：用例结束还原，不漏给后面的用例
+                st.callback(setattr, tempfile, 'tempdir', tempfile.tempdir)
                 for k, v in stubs.items(): st.enter_context(patch.object(oneclick_win, k, v))
                 rc = oneclick_win.main(['--from-extract', str(x), '--out', str(self.t / f'out{win}{linux}'), '--target', 'android'])
             return rc, calls
