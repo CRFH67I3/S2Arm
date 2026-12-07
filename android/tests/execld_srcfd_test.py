@@ -4,8 +4,10 @@
 """手机出包「原地读」的描述符回退（android/builder/execld/libs2a_execld.c 末段 + fd_exec.py），宿主 Linux / glibc 跑。
 
 复现安卓上的处境：原件按路径打不开（vivo 12-06 探针：真实路径与 /proc/self/fd/N 重开都 EACCES），手里只有描述符。
-宿主上用「先打开、再把文件改成 000」造同样的处境（非 root：按路径与 /proc/self/fd 重开都 EACCES，描述符照读）。
-root 跑时自己降到 nobody 再跑（root 不受权限位限制，造不出拒绝）。
+宿主上用「先打开、再把文件改成 000」造同样的处境（按路径与 /proc/self/fd 重开都 EACCES，描述符照读）。
+root 跑时子进程丢掉越过权限位的两项能力（CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH，连边界集一起丢，exec 出的 bash / cat 也拿不回），
+权限位对 root 照样生效；不降用户，门禁沙箱临时目录在 root 私有目录（如 /root 0700）下也进得去（原降到 nobody 时这种沙箱下 PermissionError 13）。
+准备阶段（造原件、建软链）出错一律判红，负对照也不例外：负对照只认「脚本跑了、脚本失败」。
 期望手写（不跑被测实现就能写出）：原件内容是测试自己写的那几个字节，大小就是字节数。
   ① 带垫片：cat、bash 重定向、python open / os.stat / os.access / realpath 后再 open、find -L、stat -L、test -r
      都读到原件（内容 = 写入的字节、大小 = 字节数）
@@ -14,7 +16,7 @@ root 跑时自己降到 nobody 再跑（root 不受权限位限制，造不出�
   ④ 负对照 带垫片、S2A_SRC_FDS 不含这个号：失败（只认 App 交下来的描述符）
 """
 import os
-import pwd
+import ctypes
 import shutil
 import subprocess
 import sys
@@ -29,40 +31,63 @@ DATA = b'NSP-ORIGINAL-BYTES\n' * 37
 REL = '游戏 甲/本体.nsp'
 
 
-def demote_if_root():
+CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH = 1, 2   # linux/capability.h
+PR_CAPBSET_DROP = 24                            # linux/prctl.h
+LINUX_CAPABILITY_VERSION_3 = 0x20080522
+
+
+class _CapHdr(ctypes.Structure):
+    _fields_ = [('version', ctypes.c_uint32), ('pid', ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [('effective', ctypes.c_uint32), ('permitted', ctypes.c_uint32), ('inheritable', ctypes.c_uint32)]
+
+
+def drop_dac_caps_if_root():
+    """root 不受权限位限制、造不出 EACCES：丢掉越过权限位的两项能力（当前进程三个集合 + 边界集），子孙 exec 也拿不回。"""
     if os.getuid() != 0:
         return
-    nobody = pwd.getpwnam('nobody')
-    os.setgroups([])
-    os.setgid(nobody.pw_gid)
-    os.setuid(nobody.pw_uid)
+    libc = ctypes.CDLL(None, use_errno=True)
+    for cap in (CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH):
+        if libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0:
+            e = ctypes.get_errno()
+            raise OSError(e, f'prctl(PR_CAPBSET_DROP, {cap})：{os.strerror(e)}')
+    hdr, data = _CapHdr(LINUX_CAPABILITY_VERSION_3, 0), (_CapData * 2)()
+    if libc.capget(ctypes.byref(hdr), data) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f'capget：{os.strerror(e)}')
+    mask = ~((1 << CAP_DAC_OVERRIDE) | (1 << CAP_DAC_READ_SEARCH)) & 0xFFFFFFFF
+    data[0].effective &= mask
+    data[0].permitted &= mask
+    data[0].inheritable &= mask
+    if libc.capset(ctypes.byref(hdr), data) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f'capset：{os.strerror(e)}')
 
 
 class SrcFdTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix='srcfd-'))
-        os.chmod(cls.tmp, 0o755)
         cls.shim = cls.tmp / 'libs2a_execld.so'
         cc = os.environ.get('CC', 'cc')
         subprocess.run([cc, '-std=gnu11', '-O2', '-fPIC', '-shared', '-Wall', '-Wextra', '-Werror',
                         str(SHIM_SRC), '-o', str(cls.shim), '-ldl'], check=True)
-        os.chmod(cls.shim, 0o755)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def run_case(self, script, preload=True, fds_env=None, expect_ok=True):
-        """在子进程里（root 则先降到 nobody）造「按路径打不开、只有描述符」的原件，经 fd_exec.stage 建软链，跑 bash 脚本。"""
+        """在子进程里（root 则先丢越过权限位的能力）造「按路径打不开、只有描述符」的原件，经 fd_exec.stage 建软链，跑 bash 脚本。"""
         work = Path(tempfile.mkdtemp(dir=self.tmp))
-        os.chmod(work, 0o777)
         r_out, w_out = os.pipe()
         pid = os.fork()
         if pid == 0:
             try:
                 os.close(r_out)
-                demote_if_root()
+                drop_dac_caps_if_root()
                 orig = work / 'orig'
                 orig.mkdir()
                 f = orig / 'base.nsp'
@@ -79,16 +104,18 @@ class SrcFdTest(unittest.TestCase):
                     env['LD_PRELOAD'] = str(self.shim)
                 p = subprocess.run(['bash', '-c', script], env=env, pass_fds=[fd],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                os.write(w_out, bytes([p.returncode & 255]) + p.stdout)
+                os.write(w_out, b'R' + bytes([p.returncode & 255]) + p.stdout)
                 os._exit(0)
             except BaseException as e:   # noqa: BLE001 — 子进程里任何错都要回报，不能静默
-                os.write(w_out, b'\xff' + repr(e).encode())
+                os.write(w_out, b'S' + repr(e).encode())
                 os._exit(1)
         os.close(w_out)
         with os.fdopen(r_out, 'rb') as r:
             got = r.read()
         os.waitpid(pid, 0)
-        rc, out = got[0], got[1:].decode(errors='replace')
+        if got[:1] != b'R':   # 准备阶段出错（或子进程没回报）：不管期望成败都是红，负对照不许拿它当「失败」
+            self.fail(f'准备阶段出错、脚本没跑：{got[1:].decode(errors="replace")}')
+        rc, out = got[1], got[2:].decode(errors='replace')
         if expect_ok:
             self.assertEqual(rc, 0, out)
         else:
