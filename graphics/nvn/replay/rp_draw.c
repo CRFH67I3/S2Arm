@@ -95,6 +95,10 @@ static uint64_t afbc_generation(void) { return rp_tex_afbc_generation ? rp_tex_a
 // 弱链接[replay]：nvn_vk_pipe_demand_cold_kick
 // 弱链接[replay]：nvn_vk_cold_guard_auto
 // 弱链接[replay]：nvn_vk_cold_guard_draw
+// 弱链接[replay]：nvn_plat_host_block_begin
+// 弱链接[replay]：nvn_plat_host_block_end
+void nvn_plat_host_block_begin(void) __attribute__((weak));
+void nvn_plat_host_block_end(void) __attribute__((weak));
 int rp_cold_submit_scope(nvn_gpu_cmd, nvn_gpu_cmd *) __attribute__((weak));
 int rp_pass_slot_planned(int) __attribute__((weak));
 int nvn_gpu_pipe_lookup(const nvn_gpu_pipe_desc *, nvn_gpu_pipe *) __attribute__((weak));
@@ -637,6 +641,24 @@ int rp_pipe_fail_class(unsigned c, const char **reason, uint64_t *fails, uint64_
     return 1;
 }
 
+// 回放核心自己的缓存没命中、要交后端现建 / 等后台建管线的那一段（nvn_plat.h 宿主阻塞段）：驱动编一条管线可以几秒，
+//   这期间本线程不碰游戏内存，平台的停世界事务不必等它（安卓上那时 2 秒到期即整局中止）。登记前先收回交给录制线程、
+//   还在读游戏内存的常量缓冲拷贝（同回放安全点的 quiesce），之后事务改映射时没有宿主线程在读。缓存命中的路径不进来。
+static void rp_host_block_begin(void) {
+    if (!nvn_plat_host_block_begin) return;
+    rp_ub_fill_fence(0, UINT64_MAX);
+    nvn_plat_host_block_begin();
+}
+static void rp_host_block_end(void) { if (nvn_plat_host_block_end) nvn_plat_host_block_end(); }
+// 同步取图形管线：后端缓存里已有（查表命中）不登记，没有才按宿主阻塞段交后端现建
+static nvn_gpu_rc rp_pipe_get_sync(const nvn_gpu_pipe_desc *pd, nvn_gpu_pipe *out, nvn_gpu_err *err) {
+    nvn_gpu_pipe hit = NULL;
+    const int build = nvn_plat_host_block_begin && !(nvn_gpu_pipe_lookup && nvn_gpu_pipe_lookup(pd, &hit));
+    if (build) rp_host_block_begin();
+    nvn_gpu_rc r = nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err);
+    if (build) rp_host_block_end();
+    return r;
+}
 // 首用取管线：kick→PENDING 时按 iOS pso_pend_take 的判定限时等/跳；可安全丢才跳，否则按 unsafe 上限等一次后标 stuck。
 // 返回 rc；*skip 非 0 = 本笔要跳过（此时 *out 为 NULL）。NONE/FAILED/ABSENT 都回退现场 SYNC 建。
 static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt *rt, nvn_gpu_pipe *out, nvn_gpu_err *err, int *skip) {
@@ -646,7 +668,7 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
     int have_id = 0;
     if (g_prog) for (int i = 0; i < 32; i++) if (g_prog->identity[i]) { have_id = 1; break; }
     if (!nvn_vk_pipe_demand_kick || !have_id)
-        return nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err);   // 无身份 / 无 demand 实现：回退 SYNC
+        return rp_pipe_get_sync(pd, out, err);   // 无身份 / 无 demand 实现：回退 SYNC
     memcpy(ident, g_prog->identity, 32);
     nvn_gpu_pipe cached = NULL;
     rp_peek_note_use(pd, ident);   // 首遇推演读数：这条是不是推演踢出去的（推演窗口外一句返回）
@@ -657,15 +679,17 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
     int k = !may_skip && nvn_vk_pipe_demand_kick_urgent ? nvn_vk_pipe_demand_kick_urgent(pd, ident, &cached, NULL) : nvn_vk_pipe_demand_kick(pd, ident, &cached);
     if (k == RP_FU_DEMAND_READY) { *out = cached; return rp_fu_ok(); }
     if (k != RP_FU_DEMAND_PENDING)   // NONE / FAILED：回退现场建（拿真实结果/错误，与关闭开关同义）
-        return nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err);
+        return rp_pipe_get_sync(pd, out, err);
     const uint64_t frame = rp_frame();
     if (!may_skip && nvn_vk_pipe_demand_claim && rp_fu_claim_on()) {   // 不可跳：反正要等到结果，还排在队列里就当场建（见 rp_fu_claim_on）
         rp_peek_on_claim();   // 首遇推演：一帧第一次接手当场建，先把这一帧后面要的首遇管线一次踢给后台并行建（rp_peek.inc）
         const uint64_t c0 = rp_fu_now();
+        rp_host_block_begin();   // 当场建：驱动编管线（宿主阻塞段）
         const int c = nvn_vk_pipe_demand_claim(pd, ident, out, err ? err->why : NULL, err ? sizeof err->why : 0);
+        rp_host_block_end();
         if (c != 1) rp_fu_claim_note(rp_fu_now() - c0);
         if (c == 0) return rp_fu_ok();
-        if (c == 2) { *out = NULL; return nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err); }   // 建失败：同等待到失败（w == 2）的处理，现场建拿真实结果 / 错误
+        if (c == 2) { *out = NULL; return rp_pipe_get_sync(pd, out, err); }   // 建失败：同等待到失败（w == 2）的处理，现场建拿真实结果 / 错误
     }
     int late = 0, stuck = 0;
     if (nvn_vk_pipe_demand_marks) nvn_vk_pipe_demand_marks(pd, ident, &late, &stuck);
@@ -690,7 +714,9 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
     int w;
     do {
         uint64_t t0 = rp_fu_now();
+        rp_host_block_begin();   // 等后台建好：阻塞在宿主里（宿主阻塞段）
         w = nvn_vk_pipe_demand_wait(pd, ident, slice, out, err ? err->why : NULL, err ? sizeof err->why : 0);
+        rp_host_block_end();
         uint64_t waited = rp_fu_now() - t0;
 #if NVN_LONGFRAME_DIAG
         if (measure) total_waited += waited;
@@ -706,7 +732,7 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
 #endif
     if (w == 0) return rp_fu_ok();
     if (w == 2 || w == 3)   // 后台失败 / 待定项消失：回退现场建（拿真实结果/错误，不丢笔，也不按未实现报红）
-        return nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err);
+        return rp_pipe_get_sync(pd, out, err);
     // w == 1：本片超时。只有 late/stuck 打项标（iOS：BUDGET 不打，预算裁短的超时下一帧还能再等）。
     if (v.timeout == S2A_FU_T_LATE || v.timeout == S2A_FU_T_STUCK) {
         if (nvn_vk_pipe_demand_mark) nvn_vk_pipe_demand_mark(pd, ident, v.timeout == S2A_FU_T_STUCK);
@@ -3342,11 +3368,11 @@ afbc_draw_rebind:;
         const poly_st pf_poly0 = pd.poly;   // 点 / 线退回填充重试会改描述；失败表的键按本笔原样算
         int fu_skip = 0;
         nvn_gpu_rc r = rp_fu_enabled() ? rp_draw_pipe_async(&pd, rt, &np, &err, &fu_skip)
-                                       : nvn_gpu_pipe_get(&pd, NVN_GPU_PIPE_SYNC, &np, &err);
+                                       : rp_pipe_get_sync(&pd, &np, &err);
         if (!fu_skip && r.code == NVN_GPU_E_UNSUPPORTED && rp_S.poly.mode != NVN_POLYGON_MODE_FILL) {   // 设备没有点 / 线填充模式：记一笔，照旧按填充画（不让这笔绘制消失）
             nvn_unimpl("gpu", "polygon_mode_not_fill", rec);
             pd.poly.mode = NVN_POLYGON_MODE_FILL; memset(&err, 0, sizeof err);
-            r = nvn_gpu_pipe_get(&pd, NVN_GPU_PIPE_SYNC, &np, &err);
+            r = rp_pipe_get_sync(&pd, &np, &err);
         }
         if (fu_skip) {   // 首次缺管线、本笔可安全丢：跳过（后台建，下几笔/下帧再画）
             rp_fu_skip_note(fu_skip); g_skips++; g_pipe = NULL; goto draw_done;
@@ -4019,7 +4045,9 @@ static int vac_dispatch(nvn_gpu_cmd c, const struct rp_prog *gp, const p_draw *d
         uint64_t bkey[2] = {(uint64_t)(uintptr_t)pg, (uint64_t)(uintptr_t)pg->sh[0]};
         if (nvn_hm_get(&g_cpipe_bad, bkey)) { nvn_unimpl("gpu", "vertex_compute_pipeline", rec); g_skips++; goto done; }
         nvn_gpu_stage_desc cs; memset(&cs, 0, sizeof cs); cs.sh = pg->sh[0]; nvn_gpu_err err = {0};
+        rp_host_block_begin();   // 回放缓存没命中：交后端现建计算管线（宿主阻塞段）
         nvn_gpu_rc cr = nvn_gpu_cpipe_get(&cs, NVN_GPU_PIPE_SYNC, &cp, &err);
+        rp_host_block_end();
         if (!nvn_gpu_ok(cr) || !cp) {
             if (nvn_unimpl("gpu", "vertex_compute_pipeline", rec) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", err.why);
             if (cr.code != NVN_GPU_E_STOPPED) nvn_hm_put(&g_cpipe_bad, bkey, (void *)(uintptr_t)1);
@@ -4279,7 +4307,9 @@ cs_rebind:
         uint64_t bkey[2] = {(uint64_t)(uintptr_t)pg, (uint64_t)(uintptr_t)pg->sh[0]};
         if (nvn_hm_get(&g_cpipe_bad, bkey)) { nvn_unimpl("gpu", "compute_pipeline", rec); g_skips++; goto done; }
         nvn_gpu_stage_desc cs; memset(&cs, 0, sizeof cs); cs.sh = pg->sh[0]; nvn_gpu_err err = {0};
+        rp_host_block_begin();   // 回放缓存没命中：交后端现建计算管线（宿主阻塞段）
         nvn_gpu_rc cr = nvn_gpu_cpipe_get(&cs, NVN_GPU_PIPE_SYNC, &cp, &err);
+        rp_host_block_end();
         if (!nvn_gpu_ok(cr) || !cp) {
             if (nvn_unimpl("gpu", "compute_pipeline", rec) == 1) nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", err.why);
             if (cr.code != NVN_GPU_E_STOPPED) {   // 会话关闭中不算确定失败

@@ -729,17 +729,20 @@ int s2a_android_guest_writers_revoked(void) { return android_vm_revoked; }
 // census-safe and free its virtual core while waiting. End revokes under G and
 // passes the VM barrier before any later guest access. Callers hold no G / VM /
 // tracker lock.
-static _Thread_local int android_host_wait_core;
+// Also brackets a pipeline build in the GPU driver (nvn_plat_host_block_*): one
+// compute pipeline can take longer than the 2 s census budget. Nestable: only
+// the outermost begin / end publish and revoke.
+static _Thread_local int android_host_wait_core, android_host_wait_depth;
 void s2a_android_guest_host_wait_begin(void) {
     thr_t *thread = pthread_getspecific(g_keythr);
-    if (!thread) return;
+    if (!thread || android_host_wait_depth++) return;
     android_host_wait_core = atomic_load(&thread->held_core) != 0;
     if (android_host_wait_core) core_release(thread);
     glock(); thread->vm_wait_safe = 1; pthread_mutex_unlock(&G);
 }
 void s2a_android_guest_host_wait_end(void) {
     thr_t *thread = pthread_getspecific(g_keythr);
-    if (!thread) return;
+    if (!thread || !android_host_wait_depth || --android_host_wait_depth) return;
     glock(); thread->vm_wait_safe = 0; pthread_mutex_unlock(&G);
     if (android_host_wait_core) core_acquire(thread); // includes android_vm_barrier
     else android_vm_barrier(thread);
