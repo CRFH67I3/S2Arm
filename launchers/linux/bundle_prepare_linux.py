@@ -28,8 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "launchers/windows"))
 sys.path.insert(0, str(ROOT / "translator"))
+sys.path.insert(0, str(ROOT / "tools"))
 import bundle_prepare_win as win   # noqa: E402  身份戳 / Vulkan 指纹核对 / 清单写法与 Windows 同一份
 from pack.orch import oneclick_win   # noqa: E402
+from pool_workers import env_jobs   # noqa: E402  并行路数唯一取法（J / S2A_JOBS，缺省本机核数）
 from pack import rewriter   # noqa: E402
 
 LOGS = ROOT / "build/linux/prepare-logs"
@@ -94,7 +96,7 @@ def bundle(target):
 
     (tools / "dsx").mkdir()
     built = ROOT / "build/dsx/linux/libdsx.so"
-    run(["make", "-s", "-j", str(os.cpu_count() or 4), "-C", ROOT / "graphics/dsx", f"ROOT={ROOT}", built], "dsx.log")
+    run(["make", "-s", "-j", str(env_jobs("J", "S2A_JOBS")), "-C", ROOT / "graphics/dsx", f"ROOT={ROOT}", built], "dsx.log")
     shutil.copy2(built, tools / "dsx/libdsx.so")
 
     # Yaz0 编 / 解、CRI：调使用方自己的现编函数（同一命令行、同一名字），编不出就红（使用方那边是悄悄退回纯 Python / 只写字面量）
