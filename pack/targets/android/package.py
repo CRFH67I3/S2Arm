@@ -222,6 +222,8 @@ BUILD_ENV_ALLOWED = frozenset({
     'LD_LIBRARY_PATH', 'PERL5LIB', 'S2A_PY', 'S2A_PYTHON',
     'S2A_NX_UNPACK', 'S2A_ANDROID_ENGINE', 'S2A_MEM_TOTAL_GB', 'S2A_MEM_AVAIL_MB',
     'S2A_ANDROID_DEBUG_BUILD', 'S2A_ROOTS_LEAN', 'DSX_LIB',
+    #   一键出包 --consume：make_pack 把原始资源软链进资源包、不整份再拷（android/tools/filecopy.py copy_file link）
+    'S2A_CONSUME',
     #   App 按手机核数与进程数上限给的核数（PackPayload.MAX_LANES；tools/cores.sh 与 tools/pool_workers.py 的唯一核数覆盖）：
     #   不放行的话 make_pack 以下的进程池按 os.cpu_count 开，App 定的路数到不了
     'S2A_NCPU',
@@ -459,7 +461,7 @@ def image_pack(img, root, pack, modules, out=None, consume=False, work=None):
     game.imgmap + 「game.img\t字节数\t资源包号」（手机按这一行第 3 列与 .img 头配对）；RomFS 行（romfs.std / romfs/…）不列，RomFS 在 game.img 里。
     artifact 的 romfs 写 game.img。进了 .img 的原始资源文件与 RomFS 从 pack/ 删掉（.s2arm 只带派生件）。
     out：game.img 写到哪（缺省 pack/game.img；给了就直接写在那里，交付时同目录改名、不再拷一遍）。
-    consume：边写边腾（pack/img.py #746：RomFS 与其余原始资源写进 .img 一份删一份，硬链接的别的名字先删），work 是用完即弃的出包工作目录、只删它里面的"""
+    consume：边写边腾（pack/img.py #746：RomFS 镜像从尾往前搬、搬一块截一块，其余原始资源写进 .img 一份删一份），work 是用完即弃的出包工作目录、只删它里面的"""
     pack = Path(pack)
     keep = img.KEEP + DERIVED
     rows = [tuple(line.rstrip('\n').split('\t')) for _, line in img.pack_rows(str(pack))]

@@ -20,8 +20,9 @@
 #     最后一行打出产物根，Mac 局 S2A_IN=<它>（原 --mac 并进来，不另留入口）；
 #   android：出改写模块 + IMG 形态资源包（pack/targets/android/package.py → <输出>/android-delivery/{program,pack}；S2A_ANDROID_ENGINE 给了预编引擎目录就取其 identity.json），
 #     启动器作业层再打成 <名字>.s2arm + <名字>.img（pack/targets/android/adapter.py）；
-#     --consume（安卓）：调用方声明 <输出目录> 用完即弃（手机上出包每次新建、交付完整个删）：解包的 RomFS / 追加内容播种后就删（产物根已有，没有块克隆的盘上是硬链接）、
-#       追加内容 / 直连缓存放进 <输出>/cache 并在刷新完删掉、写 game.img 时边写边腾原始资源（pack/img.py #746）；中间产物不跨次复用，每次从解包重来。
+#     --consume（安卓）：调用方声明 <输出目录> 用完即弃（手机上出包每次新建、交付完整个删）：S2A_CONSUME=1，解包里的 RomFS 镜像只留这一份，
+#       产物根各版本与资源包软链过去（pack/roots.sh root_share；手机建不了硬链接）、追加内容 / 直连缓存放进 <输出>/cache 并在刷新完删掉、
+#       写 game.img 时边写边腾 RomFS 镜像（pack/img.py #746）；中间产物不跨次复用，每次从解包重来。
 #     --img-dir <目录>（安卓）：game.img 直接写进这个目录（可在另一块挂载上），result 事件的 img 给出它；两件套交付在那里同目录改名，不再拷一遍
 #   ohos：开发中，开跑前就报红、退出 3（鸿蒙只有原生层目标文件 runtime/ohos，没有 HAP 打包）。不认得的目标 → 报红、退出 2
 # --device <UDID|设备名>（ios 目标，10-27 R13）：着色器的管线归档与函数体动态库按「目标 GPU 架构 × 系统大版本」出，对不上的设备整份不命中。
@@ -210,7 +211,7 @@ OUT=${OUT:-${SRC:-${FX%/*}}/s2arm_$G}; mkdir -p "$OUT/logs" && OUT=$(cd "$OUT" &
 # --consume：上次留下的解包 / 产物根可能已被边写边腾掉一部分，不复用（播种、解包都重做）；追加内容与直连缓存放进输出目录，刷新完就删
 if [ "$CONSUME" = 1 ]; then
   rm -f "$OUT/.seeded" "$OUT/extract/.oneclick_key"
-  export S2A_AOC_CACHE=${S2A_AOC_CACHE:-$OUT/cache/aoc} S2A_DIRECT_CACHE=${S2A_DIRECT_CACHE:-$OUT/cache/direct}
+  export S2A_CONSUME=1 S2A_AOC_CACHE=${S2A_AOC_CACHE:-$OUT/cache/aoc} S2A_DIRECT_CACHE=${S2A_DIRECT_CACHE:-$OUT/cache/direct}
 fi
 if [ -z "$FX" ]; then
   "$PY" "$P/save_identity.py" --inspect "$TMP" --title-id "$TID" --output "$OUT/save-identity.json" || die "存档游戏身份生成失败"
@@ -309,9 +310,6 @@ if [ "$(cat "$OUT/.seeded" 2> /dev/null)" != "$K" ] || [ -z "$(root_cur "$G")" ]
   bash "$P/seed_root.sh" "$G" "oc-${K:0:8}" "$X" > "$OUT/logs/seed.log" 2>&1 || die "播种失败：$(tail -1 "$OUT/logs/seed.log")（$OUT/logs/seed.log）"
   echo "$K" > "$OUT/.seeded"; t "④ 播种：$(basename "$(root_cur "$G")")"
 fi
-# --consume：解包目录里的 RomFS 与追加内容已进产物根（克隆不了的盘上是硬链接，删了只少一个名字；拷过去的这里就腾出一份），用完就删。
-#   只删本次输出目录里解出来的（--from-extract 给的是调用方的目录，不碰）；ctl/、exefs/、unpack.tsv 等小件留着（App 读 ctl/control.nacp 取款名）
-[ "$CONSUME" = 1 ] && [ "$X" = "$OUT/extract" ] && { _root_rm "$X/romfs.std"; _root_rm "$X/romfs"; _root_rm "$X/aoc"; }
 lap 刷新各阶段
 t "④ 刷新各阶段（改写 / 系统数据 / 宽屏界面布局 / 追加内容 / RomFS 索引 / 直连配置推导 / 抽取 / 直连库；首次几分钟到十几分钟）…"
 # 调用方给了进度文件（启动器作业：<私有>/logs/<任务>.progress.tsv，每秒读新增行发给界面）就沿用、不清空；没给（命令行）才用输出目录里的一份
@@ -321,7 +319,7 @@ rfc=0; S2A_WIDEN_PKG=$([ "$MAC" = 1 ] || [ "$TGT" = android ] && echo 0 || echo 
 # 直连单轨（10-30 维护者）：直连做不成 refresh.sh 报红「直连单轨停在 <哪一步>：<原因>」退 1，下面 die 照抄那行；不再退成通用包
 [ $rfc = 0 ] && export S2A_REFRESHED=$(basename "$(root_cur "$G")")   # 交给 ipa.sh：刚刷过、现行没变就不再刷（一键流程 refresh 只跑一次）
 [ $rfc = 0 ] || die "刷新停在：$(grep '【红】' "$OUT/logs/refresh.log" | grep -v '刷新停在' | tail -1 | cut -c1-300)（$OUT/logs/refresh.log）"
-[ "$CONSUME" = 1 ] && _root_rm "$OUT/cache"   # --consume：追加内容 / 直连缓存刷新完就删（产物根里的追加内容在没有块克隆的盘上是硬链接，数据还在）
+[ "$CONSUME" = 1 ] && _root_rm "$OUT/cache"   # --consume：追加内容 / 直连缓存刷新完就删（产物根里有自己的一份）
 t "   $(tail -1 "$OUT/logs/refresh.log" | cut -c1-1200)"
 if [ "$TGT" != android ]; then
   cur=$(root_cur "$G"); beat 多程序合集 "$OUT/logs/sub_programs.log"

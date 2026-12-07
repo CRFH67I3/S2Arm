@@ -26,11 +26,6 @@ import ctypes, errno, os, re, shutil, stat, sys, tempfile, time
 
 REPORT = len(sys.argv) > 1 and sys.argv[1] == '--report'   # --report：最后一行打出克隆走了哪条路（同卷 APFS clonefile / 跨卷或卷不支持克隆的普通拷贝），调用方记进日志
 if REPORT: del sys.argv[1]
-# --link <名>（可多次，* = 全部）：源目录顶层这些项是不可变的游戏输入（RomFS 镜像 romfs.std、追加内容 aoc/）。Linux 路径（没有 clonefile）上其中的普通文件
-#   建硬链接（同一份数据块，不多占盘；没有块克隆的盘上每份产物根原先都是整份实拷），建不了（跨盘、盘不支持）才照常拷。macOS 路径照旧 clonefile，不看它
-LINK = set()
-while len(sys.argv) > 2 and sys.argv[1] == '--link':
-    LINK.add(sys.argv[2]); del sys.argv[1:3]
 ROUTE = {'clone': 0, 'copy': 0}
 src, dst, skip = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 src = os.path.realpath(src)
@@ -167,12 +162,6 @@ def copy_one(source_root_fd, source_name, target_root_fd, target_name, _depth, f
                             if appledouble(entry) or entry in skip: continue
                             stack.append(('copy', source_parts + (entry,), target_parts + (entry,), None))
                     else:
-                        if os.name != 'nt' and ('*' in LINK or source_parts[0] in LINK):   # Windows 不建硬链（同 filecopy：NTFS 共享冲突）
-                            try:
-                                os.link(name, dest, src_dir_fd=source_parent, dst_dir_fd=target_parent, follow_symlinks=follow)
-                                continue
-                            except OSError as exc:
-                                if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS): raise
                         out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target_parent)
                         try:
                             with os.fdopen(os.dup(inp), 'rb') as f, os.fdopen(os.dup(out), 'wb') as g:

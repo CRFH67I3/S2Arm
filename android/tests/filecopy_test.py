@@ -31,21 +31,25 @@ def main():
 
 
 def link_without_clone():
-    """克隆不了的盘（按 Linux 走 FICLONE，Mac 盘上这条 ioctl 必失败 = 手机 ext4 / f2fs 的情形）：link=True 时硬链接（同一 inode、返回 True），
-    缺省（link=False）照旧普通复制（不同 inode、返回 False）。期望手写，不看实现"""
+    """克隆不了的盘（按 Linux 走 FICLONE，Mac 盘上这条 ioctl 必失败 = 手机 f2fs 的情形）：一键出包 --consume（S2A_CONSUME=1）下 link=True 建指向源真实路径的
+    绝对软链、返回 True（安卓 App 建不了硬链接）；不带开关 link=True 与缺省一样普通复制（不同 inode、返回 False）。期望手写，不看实现"""
     from unittest.mock import patch
     import filecopy
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, 'romfs.std')
         with open(src, 'wb') as f:
             f.write(b'R' * 65536)
+        alias = os.path.join(tmp, 'alias.std')
+        os.symlink(src, alias)
         with patch.object(filecopy.sys, 'platform', 'linux'):
-            linked = filecopy.copy_file(src, os.path.join(tmp, 'pack', 'romfs.std'), link=True)
-            copied = filecopy.copy_file(src, os.path.join(tmp, 'pack', 'copy.std'))
-        st = os.stat(os.path.join(tmp, 'pack', 'romfs.std'))
-        assert linked is True and os.path.samefile(src, os.path.join(tmp, 'pack', 'romfs.std')), 'link=True should hard link'
-        assert copied is False and not os.path.samefile(src, os.path.join(tmp, 'pack', 'copy.std')), 'default should copy'
-        assert st.st_nlink == 2, f'nlink {st.st_nlink}'
+            with patch.dict(os.environ, {'S2A_CONSUME': '1'}):
+                shared = filecopy.copy_file(alias, os.path.join(tmp, 'pack', 'romfs.std'), link=True)
+            with patch.dict(os.environ, {'S2A_CONSUME': ''}):
+                plain = filecopy.copy_file(src, os.path.join(tmp, 'pack', 'plain.std'), link=True)
+        dst = os.path.join(tmp, 'pack', 'romfs.std')
+        assert shared is True and os.readlink(dst) == os.path.realpath(src), f'consume link -> {os.readlink(dst)!r}'
+        assert plain is False and not os.path.islink(os.path.join(tmp, 'pack', 'plain.std')), 'without S2A_CONSUME link=True should copy'
+        assert not os.path.samefile(src, os.path.join(tmp, 'pack', 'plain.std')), 'copy should be another inode'
         print('filecopy link without clone: ok')
 
 

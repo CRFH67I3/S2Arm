@@ -51,6 +51,8 @@ def overlay_names(root):
 
 def link(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.environ.get('S2A_CONSUME') == '1':   # 一键出包 --consume（输出目录用完即弃）：软链真实文件——安卓 App 建不了硬链接（SELinux 拒），退普通复制会整份多占一遍
+        os.symlink(os.path.realpath(src), dst); return
     try: os.link(os.path.realpath(src), dst)
     except OSError: shutil.copy2(src, dst)
 

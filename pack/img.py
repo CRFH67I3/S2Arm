@@ -74,7 +74,7 @@ def build(romfs_dir, others, out, gid, pack_id='', romfs_index=None, say=print, 
     """romfs_dir：RomFS 目录，或已建好的标准 RomFS 镜像文件（RomFS 不落散文件：这段原样拷进来，不再从目录现建；None = 没有 RomFS）；
     others：[(相对路径, 源文件)]；→ 输出路径。
     consume：RomFS 段边写边删原件（目录：romfs_index --consume；镜像：从尾往前搬、搬一块截一块，#746），调用方先 free_clones 只留这一份；
-      其余文件段同样写完一个删一个源文件（调用方先 free_links 删掉它们别的硬链接名字），写的过程中这部分也不同时占两份"""
+      其余文件段同样写完一个删一个源文件（--consume 下资源包里是软链，删的只是链接，真文件随出包工作目录收尾删）"""
     if len(gid) != 16 or any(c not in '0123456789ABCDEFabcdef' for c in gid): raise Red(f'游戏号不对：{gid!r}')
     part = out + '.part'
     std = romfs_dir if romfs_dir and os.path.isfile(romfs_dir) else None
@@ -394,27 +394,6 @@ def free_clones(root, keep, pack_dir, work=None):
     except FileNotFoundError: pass
 
 
-def free_links(root, others, work=None):
-    """边写边删其余文件之前：others（[(相对路径, 资源包里的源文件)]）里有别的硬链接名字的（不能克隆的盘上 make_pack / 播种 / 产物根各版本
-    都是硬链进来的），产物根各版本与 seed.txt 记的解包目录里同一相对路径、同一 inode 的名字先删掉——硬链接要所有名字都删了块才释放。
-    只删 work 里面的（同 free_clones：玩家原件、工作目录外的解包目录不碰）；不是同一 inode（克隆、普通拷贝）的一律不动"""
-    roots_dir = os.path.dirname(os.path.abspath(root))
-    work = os.path.realpath(work or os.path.dirname(roots_dir))
-    sf = os.path.join(root, 'seed.txt')
-    src = next((l[4:].strip() for l in open(sf, encoding='utf-8') if l.startswith('src=')), '') if os.path.isfile(sf) else ''
-    bases = [os.path.join(roots_dir, v) for v in os.listdir(roots_dir) if not v.startswith('.')] + ([src] if src else [])
-    for rel, path in others:
-        try:
-            if os.stat(path).st_nlink < 2: continue
-        except OSError:
-            continue
-        for b in bases:
-            q = os.path.join(b, rel)
-            if (os.path.realpath(q).startswith(work + os.sep) and os.path.isfile(q) and not os.path.islink(q)
-                    and os.path.realpath(q) != os.path.realpath(path) and os.path.samefile(q, path)):
-                os.unlink(q)
-
-
 def program_romfs(pack_dir, rel):
     """多程序合集序号 n 的 RomFS 行（#1782）：清单里叫 programs/<n>/romfs.img，库内实际是标准 RomFS 镜像 programs/<n>/romfs.std
     （0.6.0 起 RomFS 不落散文件，pack/oneclick/deliver_pack.py 交付的就是它）→ 改成按 programs/<n>/romfs.std 进 IMG，手机解回来
@@ -445,7 +424,6 @@ def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, c
     rom, tmp = orig_romfs(root, os.path.dirname(os.path.abspath(out_path)))
     try:
         if consume and rom: free_clones(root, rom, pack_dir, work)
-        if consume: free_links(root, others, work)
         return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume)
     finally:
         if tmp:

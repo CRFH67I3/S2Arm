@@ -178,13 +178,12 @@ root_copy() {
   COPY_ERR="$clone_err / 普通复制：$copy_err"
   return 1
 }
-# root_share <说明> <源文件> <目标>：不可变的游戏输入（RomFS 镜像 romfs.std）进产物根：同 root_copy 先克隆；克隆不了（没有块克隆的盘）先建硬链接
-#   （同一份数据块，不多占盘），建不了才普通复制。macOS 照旧走 root_copy（克隆 / 克隆不了普通复制）
-# _ROOT_LINK：clonedir 克隆整根时按硬链接共享的顶层项（tools/clonedir.py --link，同上：只在没有 clonefile 的路径上生效）
-_ROOT_LINK=(--link romfs.std --link aoc)
+# root_share <说明> <源文件> <目标>：不可变的游戏输入（RomFS 镜像 romfs.std）进产物根。一键出包 --consume（S2A_CONSUME=1：输出目录用完即弃，源在里面、
+#   交付完整个删）下建指向源真实路径的绝对软链，各版本克隆时照抄软链（clonedir），整次出包只有解包那一份：手机盘没有块克隆，安卓 App 又建不了硬链接
+#   （SELinux 拒 app_data_file 的 link，12-06 vivo 实测 Permission denied），原先每个版本整份实拷、峰值到原件 9.6 倍。没设照旧 root_copy（克隆 / 普通复制）
 root_share() {
-  case $(uname -s) in Darwin|MINGW*|MSYS*|CYGWIN*) ;; *) ln "$2" "$3" 2> /dev/null && return 0;; esac   # macOS 走克隆；Windows 不建硬链（NTFS 共享冲突）
-  root_copy "$@"
+  [ "${S2A_CONSUME:-0}" = 1 ] || { root_copy "$@"; return; }
+  ln -s "$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")" "$3" || { COPY_ERR="建软链失败"; return 1; }
 }
 _root_dir() { echo "$S2A_ROOTS/$1@$2"; }
 _ROOT_STORE=.romfs_store
@@ -300,13 +299,14 @@ root_begin() {
     # RomFS 是存储软链：克隆跳过它、照抄软链（ROOT_OWN_ROMFS=1 的阶段要改 RomFS：clonedir 跟随软链克隆出一份真目录，提交时收成新身份）
     rl=$(_root_romfs_link "$cur") || return 1
     [ -n "$rl" ] && [ -z "${ROOT_OWN_ROMFS:-}" ] && sk=romfs
-    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "${_ROOT_LINK[@]}" "$cur" "$w.tmp" $sk || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$cur" "$w.tmp" $sk || { _root_rm "$w.tmp"; echo "【红】从现行 $cur 克隆失败" >&2; return 1; }
     [ -z "$sk" ] || ln -s "$rl" "$w.tmp/romfs" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 建 RomFS 存储软链失败" >&2; return 1; }
     _root_romfs_seal "$w.tmp" || { _root_rm "$w.tmp"; echo "【红】$w.tmp 的 RomFS 设只读失败" >&2; return 1; }
     _root_resource_clone "$cur" "$w.tmp"
     _root_shards "$w.tmp" "克隆现行(root_begin)"
-    # 安全阀：除 romfs 那一条合规的存储软链外不许有软链（克隆后写入会顺链改到别处，旧库 10-18 改坏过原版 romfs）
-    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
+    # 安全阀：除 romfs 那一条合规的存储软链外不许有软链（克隆后写入会顺链改到别处，旧库 10-18 改坏过原版 romfs）；
+    #   --consume 下 romfs.std 软链是共享的不可变 RomFS 镜像（root_share），没有阶段写它
+    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | { [ "${S2A_CONSUME:-0}" = 1 ] && grep -vxF -- "$w.tmp/romfs.std" || cat; } | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
   else mkdir -p "$w.tmp"; fi
   ( cd "$w.tmp" && for f in .stage_*; do [ -f "$f" ] && printf '%s\t%s\n' "$f" "$(cat "$f")"; done ) > "$w.tmp/.root_base_stages" 2> /dev/null   # 开工时各阶段键（root_commit 判别的树动没动过同一阶段）
   _root_owner > "$w.tmp/.root_pid"   # 持有者（root_gc 只删持有者已死的 .tmp；10-23 排烘焙道 2 小时的 .tmp 被按时间删掉、出包中途失败）
@@ -334,7 +334,7 @@ _root_replay() {   # _root_replay <W.tmp> <新现行> <路径…>：新现行克
   # 顶层的字面声明路径（不带 / 与通配，如 pkg）：克隆新现行时直接跳过，后面从 W 整个挪过去（W 随后就删）——原先先克隆新现行的那份、
   #   再逐文件删掉、再从 W 逐文件拷一份（0400486024DEC000 pkg/pack 18.7 万文件，各走一遍）
   local mvp=; for p in "$@"; do case $p in '!'*|*/*|*'*'*|*'?'*|*'['*|romfs) ;; *) mvp="$mvp $p";; esac; done
-  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "${_ROOT_LINK[@]}" "$now" "$r" $sk $mvp > /dev/null || { _root_rm "$r"; return 1; }
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/clonedir.py" "$now" "$r" $sk $mvp > /dev/null || { _root_rm "$r"; return 1; }
   [ -z "$sk" ] || ln -s "$rl" "$r/romfs" || { _root_rm "$r"; return 1; }
   [ -n "$own" ] || _root_romfs_seal "$r" || { _root_rm "$r"; return 1; }
   _root_resource_clone "$now" "$r"   # 资源键交接要求此刻还没有 .root_pid（inherit_cache 的 before_owner 检查）

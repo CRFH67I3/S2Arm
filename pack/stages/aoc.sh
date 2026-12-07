@@ -148,8 +148,7 @@ if [ $KEEP = 1 ]; then   # 一份都没解出：aoc/ 与 aoc.tsv 沿用现行（
   echo "🟡 $G 追加内容 ${#MISS[@]} 份都没解出（$(printf '%s\n' "${MISS[@]}" | cut -f1 | tr '\n' ' ')），本体照常出包、现行追加内容不动"; exit 0
 fi
 _root_rm "$W/aoc"; rm -f "$W/aoc.tsv" "$W/aoc.log"
-# 缓存里的 DLC 是不可变的游戏输入：没有块克隆的盘上硬链进产物根（clonedir --link，不再整份实拷）
-{ [ ! -d "$FROM/aoc" ] || python3 "$R/tools/clonedir.py" --link '*' "$FROM/aoc" "$W/aoc"; } && aoc_cp "$FROM/aoc.tsv" "$FROM/aoc.log" "$W/" || { echo "【红】$G 从追加内容缓存克隆失败"; root_abort "$G" "$TAG"; exit 1; }
+{ [ ! -d "$FROM/aoc" ] || python3 "$R/tools/clonedir.py" "$FROM/aoc" "$W/aoc"; } && aoc_cp "$FROM/aoc.tsv" "$FROM/aoc.log" "$W/" || { echo "【红】$G 从追加内容缓存克隆失败"; root_abort "$G" "$TAG"; exit 1; }
 K=$(stage_deps_save "$W" aoc "$KB" "$SELF") || { root_abort "$G" "$TAG"; exit 1; }
 echo "$K" > "$W/.stage_aoc"
 ROOT_REPLAY='aoc aoc.tsv aoc.log .stage_aoc .stage_aoc.deps' root_commit "$G" "$TAG" || exit 1   # 与改写 / 系统数据 / 界面布局并行：本阶段只写这些

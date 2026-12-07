@@ -31,9 +31,16 @@ if sys.platform == 'darwin':
 def copy_file(src, dst, progress=None, link=False):
     """复制 src 到 dst；成功共享数据块返回 True，普通复制返回 False。
     progress：复制完以整份字节数调一次（出包进度；拷贝本身快，慢的是之后算摘要，那里按块报）。
-    link：两边此后都不会原地改写（调用方保证 dst 是新建的、src 是已提交的产物）时，克隆不了先建硬链接再退普通复制——
-      没有块克隆的盘（手机 ext4 / f2fs、NTFS）上不再整份多占一遍；硬链接也算共享了数据块（返回 True）"""
+    link：两边此后都不会原地改写（调用方保证 dst 是新建的、src 是已提交的产物）。一键出包 --consume（S2A_CONSUME=1：输出目录用完即弃、src 都在里面）下
+      不拷，建指向 src 真实路径的绝对软链（返回 True）：手机盘没有块克隆，安卓 App 又建不了硬链接（SELinux 拒，12-06 vivo 实测），原先整份多占一遍"""
     os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
+    if link and os.environ.get('S2A_CONSUME') == '1':
+        if os.path.lexists(dst):
+            os.unlink(dst)
+        os.symlink(os.path.realpath(src), dst)
+        if progress:
+            progress(os.path.getsize(dst))
+        return True
     if sys.platform == 'darwin':
         # clonefile 只能新建目标。目标已存在时，沿用 copy2 的覆盖语义。
         if _clonefile is not None and os.path.isfile(src) and _clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
@@ -46,15 +53,6 @@ def copy_file(src, dst, progress=None, link=False):
             with open(src, 'rb') as a, open(dst, 'wb') as b:
                 fcntl.ioctl(b.fileno(), _FICLONE, a.fileno())
             shutil.copystat(src, dst)
-            if progress:
-                progress(os.path.getsize(dst))
-            return True
-        except OSError:
-            if link and os.path.lexists(dst):
-                os.unlink(dst)   # 上面 open(dst, 'wb') 已建出空文件：硬链接要目标不存在
-    if link and os.name != 'nt':   # Windows 不建：NTFS 上一个名字被打开着时另一个名字删不掉（共享冲突），桌面出包保持原样
-        try:
-            os.link(src, dst)
             if progress:
                 progress(os.path.getsize(dst))
             return True
