@@ -122,16 +122,22 @@ echo ALL-OK''')
         print('srcfd ①：cat / 重定向 / stat -L / test -r / find -L / python open·stat·access·realpath 都读到原件')
 
     def test_control_no_shim(self):
+        print('【负对照开始】')
         self.run_case('cat "$P" > /dev/null', preload=False, expect_ok=False)
         print('srcfd ②：不带垫片 cat 失败（路径本来打不开）')
+        print('【负对照结束】')
 
     def test_control_write_open(self):
+        print('【负对照开始】')
         self.run_case('python3 -c "import os; open(os.environ[\'P\'], \'r+b\')"', expect_ok=False)
         print('srcfd ③：带垫片写打开仍失败（只读才回退）')
+        print('【负对照结束】')
 
     def test_control_foreign_fd(self):
+        print('【负对照开始】')
         self.run_case('cat "$P" > /dev/null', fds_env='9999', expect_ok=False)
         print('srcfd ④：S2A_SRC_FDS 不含这个号时失败（只认 App 交下来的描述符）')
+        print('【负对照结束】')
 
 
 if __name__ == '__main__':
