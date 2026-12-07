@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from mut_red import red_exit   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/bind-dirty-split-mutations'
@@ -65,7 +66,7 @@ def main():
         objs[x] = obj(x)
     pos = run('positive', DRAW, (ROOT / DRAW).read_text(encoding='utf-8'))
     if pos.returncode:
-        raise SystemExit('正对照没过\n' + pos.stdout[-2000:] + pos.stderr[-1000:])
+        red_exit('正对照没过', pos)
     print('正对照：', [l for l in pos.stdout.splitlines() if '项检查' in l][-1:], flush=True)
     print('【负对照开始】', flush=True)
     for i, (name, target, (old, new), want) in enumerate(mutations):

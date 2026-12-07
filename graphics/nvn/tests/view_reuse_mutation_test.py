@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from mut_red import red_exit   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/view-reuse-mutations'
@@ -66,11 +67,11 @@ def main():
     for t in TIERS:
         pos = run('positive', RES, base, t)
         if pos.returncode:
-            raise SystemExit('正对照没过 %s\n%s%s' % (t, pos.stdout[-2000:], pos.stderr[-1000:]))
+            red_exit('正对照没过 %s' % t, pos)
     for t in WAYS:
         pos = run('positive_w', RES, base, t)
         if pos.returncode:
-            raise SystemExit('两路正对照没过 %s\n%s%s' % (t, pos.stdout[-2000:], pos.stderr[-1000:]))
+            red_exit('两路正对照没过 %s' % t, pos)
     print('正对照：四档 + 两路三档全绿', flush=True)
     print('【负对照开始】', flush=True)
     for i, (name, fns) in enumerate(mutations):

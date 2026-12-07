@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from mut_red import red_exit   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/gwp-seq-mutations'
@@ -63,14 +64,15 @@ def main():
     for t in TIERS:
         pos = run('positive', RES, src[RES], t)
         if pos.returncode:
-            raise SystemExit('正对照没过 %s\n%s%s' % (t, pos.stdout[-2000:], pos.stderr[-1000:]))
+            red_exit('正对照没过 %s' % t, pos)
     print('正对照：两档全绿', flush=True)
     print('【负对照开始】', flush=True)
     for i, (name, tgt, old, new) in enumerate(mutations):
         assert src[tgt].count(old) == 1, (name, '变异锚点')
-        reds = [[run('m%d_%d' % (i, n), tgt, src[tgt].replace(old, new), t).returncode for _ in range(3)] for n, t in enumerate(TIERS)]   # 各跑 3 次：红得不稳不算拦住
+        runs = [[run('m%d_%d' % (i, n), tgt, src[tgt].replace(old, new), t) for _ in range(3)] for n, t in enumerate(TIERS)]
+        reds = [[x.returncode for x in row] for row in runs]   # 各跑 3 次：红得不稳不算拦住
         if any(reds[0]):
-            raise SystemExit(name + '：关那档也红了')
+            red_exit(name + '：关那档也红了', next(x for x in runs[0] if x.returncode))
         if not any(all(x) for x in reds[1:]):
             raise SystemExit(name + '：变异体居然通过了')
         print('  %s：已拦住' % name, flush=True)

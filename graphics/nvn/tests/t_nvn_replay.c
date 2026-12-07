@@ -7924,27 +7924,36 @@ static void t_ts_true(void) {
     g_flag_ts_true = -1; g_tick = tick0; nvn_be_set_frame(0); nvn_be_shutdown_session(); nvn_unimpl_reset();
 }
 // 读到 0 的报告等它写回（nvn_be_report_settle，每条都记在途）：登记后还没完成 → 等到写回才放；失败的提交也放；没有在途的立刻放；
-//   一直不完成 → 等满上限（60 毫秒）放。期望手算：四次分别是「等到」「等到」「游戏自己的 0」「等满」；耗时只卡下限 / 上限
-void nvn_be_report_settle(const void *rec); void rp_report_settle_stats(uint64_t w[3]);
-static uint64_t g_rs_rec[2]; static double g_rs_ms;
-static void *settle_thread(void *p) { struct timespec a, b; (void)p; clock_gettime(CLOCK_MONOTONIC, &a); nvn_be_report_settle(g_rs_rec); clock_gettime(CLOCK_MONOTONIC, &b); g_rs_ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; return NULL; }
-static void settle_case(int complete_status, int wait_ms, uint64_t d[3]) {   // complete_status < 0：一直不完成
-    uint64_t w0[3], w1[3]; rp_report_settle_stats(w0); pthread_t th; g_rs_rec[0] = g_rs_rec[1] = 0; g_rs_ms = 0;
+//   一直不完成 → 等满上限放。期望手算：四次分别是「等到」「等到」「游戏自己的 0」「等满」。只断言计数，不靠睡眠抢时间：
+//   要等到的两次先确认等的线程已进入等待（rp_report_settle_waiting）再发完成，上限放到 3 秒（门禁满载拖住主线程也到不了）；
+//   耗时只卡「远小于上限」（< 1.5 秒）：完成不唤醒等的人时它要睡满 3 秒才醒，靠这条判红；
+//   等满那次用 1 毫秒上限，只断言计数（等满）与耗时下限（timedwait 不会早于上限返回）。
+void nvn_be_report_settle(const void *rec); void rp_report_settle_stats(uint64_t w[3]); uint64_t rp_report_settle_cap(uint64_t ns); int rp_report_settle_waiting(void);
+static uint64_t g_rs_rec[2]; static double g_rs_ms; static int g_rs_done;
+static void *settle_thread(void *p) { struct timespec a, b; (void)p; clock_gettime(CLOCK_MONOTONIC, &a); nvn_be_report_settle(g_rs_rec); clock_gettime(CLOCK_MONOTONIC, &b); g_rs_ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; __atomic_store_n(&g_rs_done, 1, __ATOMIC_RELEASE); return NULL; }
+static int settle_wait_entered(void) {   // 等的线程进入等待；它没等就返回了（被测逻辑坏了）立刻判 0；最多等 10 秒（防挂死，正常微秒级）
+    for (int i = 0; i < 10000; i++) { if (rp_report_settle_waiting() == 1) return 1; if (__atomic_load_n(&g_rs_done, __ATOMIC_ACQUIRE)) return 0; struct timespec ts = {0, 1000000L}; nanosleep(&ts, NULL); }
+    return 0;
+}
+static void settle_case(int complete_status, uint64_t cap_ns, uint64_t d[3]) {   // complete_status < 0：一直不完成
+    uint64_t w0[3], w1[3]; rp_report_settle_stats(w0); pthread_t th; g_rs_rec[0] = g_rs_rec[1] = 0; g_rs_ms = 0; g_rs_done = 0;
     nvn_be_shutdown_session(); nvn_be_set_frame(9000); g_tick = 5555;
+    const uint64_t cap0 = rp_report_settle_cap(cap_ns);
     stream a = {0}; q_counter(&a, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_TIMESTAMP, g_rs_rec); end(&a); submit1(&a);
     CHECK(pthread_create(&th, NULL, settle_thread, NULL) == 0);
-    struct timespec ts = {0, wait_ms * 1000000L}; nanosleep(&ts, NULL);
-    if (complete_status >= 0) fake_complete((uint32_t)complete_status);
+    if (complete_status >= 0) { CHECK(settle_wait_entered()); fake_complete((uint32_t)complete_status); }
     pthread_join(th, NULL); if (complete_status < 0) fake_complete(NVN_GPU_DONE_OK);
+    CHECK(rp_report_settle_waiting() == 0);
+    rp_report_settle_cap(cap0);
     rp_report_settle_stats(w1); for (int i = 0; i < 3; i++) d[i] = w1[i] - w0[i];
 }
 static void t_report_settle(void) {
-    uint64_t d[3]; const uint64_t tick0 = g_tick;
-    settle_case(NVN_GPU_DONE_OK, 20, d); CHECK(d[0] == 1 && d[1] == 0 && d[2] == 0 && g_rs_rec[1] == 5555 && g_rs_ms < 55);
-    settle_case(NVN_GPU_DONE_FAILED, 20, d); CHECK(d[0] == 1 && d[1] == 0 && d[2] == 0 && g_rs_ms < 55);   // 没执行：不写回，等的人也放
-    settle_case(-1, 1, d); CHECK(d[0] == 0 && d[1] == 1 && d[2] == 0 && g_rs_ms >= 55 && g_rs_ms < 500);   // 一直不完成：等满
+    uint64_t d[3]; const uint64_t tick0 = g_tick, wait = 3000000000ull;
+    settle_case(NVN_GPU_DONE_OK, wait, d); CHECK(d[0] == 1 && d[1] == 0 && d[2] == 0 && g_rs_rec[1] == 5555 && g_rs_ms < 1500);
+    settle_case(NVN_GPU_DONE_FAILED, wait, d); CHECK(d[0] == 1 && d[1] == 0 && d[2] == 0 && g_rs_ms < 1500);   // 没执行：不写回，等的人也放
+    settle_case(-1, 1000000ull, d); CHECK(d[0] == 0 && d[1] == 1 && d[2] == 0 && g_rs_ms >= 1);   // 一直不完成：等满
     uint64_t other[2] = {0, 0}, w0[3], w1[3]; rp_report_settle_stats(w0); nvn_be_report_settle(other); rp_report_settle_stats(w1); CHECK(w1[2] == w0[2] + 1 && w1[0] == w0[0]);   // 没登记过的记录
-    settle_case(NVN_GPU_DONE_OK, 10, d); CHECK(d[0] == 1);   // 前面的在途都清干净了
+    settle_case(NVN_GPU_DONE_OK, wait, d); CHECK(d[0] == 1);   // 前面的在途都清干净了
     nvn_be_shutdown_session(); nvn_unimpl_reset(); g_tick = tick0; nvn_be_set_frame(0);
 }
 void rp_buf_frame_flip(void); void rp_buf_reset(void);

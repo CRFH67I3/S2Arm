@@ -1183,7 +1183,11 @@ enum { REPORT_PEND_N = 512 };
 #define REPORT_SETTLE_NS 60000000ull
 static struct { uint64_t addr; uint32_t n; } g_rpend[REPORT_PEND_N]; static pthread_mutex_t g_rpend_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_rpend_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t g_rpend_n[3];   // 等到了 / 等满没等到 / 读到 0 但没有在途的（游戏自己的 0）
+static uint64_t g_rpend_cap_ns = REPORT_SETTLE_NS; static int g_rpend_waiting;   // 等待上限（单测可改）/ 正在条件变量上等的线程数（持锁读写）
 void rp_report_settle_stats(uint64_t w[3]) { for (int i = 0; i < 3; i++) w[i] = __atomic_load_n(&g_rpend_n[i], __ATOMIC_RELAXED); }
+// 单测用：换等待上限（返回旧值）；读正在等的线程数——确认等的人已进入等待再发完成，不靠睡眠抢时间
+uint64_t rp_report_settle_cap(uint64_t ns) { pthread_mutex_lock(&g_rpend_mu); const uint64_t o = g_rpend_cap_ns; g_rpend_cap_ns = ns; pthread_mutex_unlock(&g_rpend_mu); return o; }
+int rp_report_settle_waiting(void) { pthread_mutex_lock(&g_rpend_mu); const int n = g_rpend_waiting; pthread_mutex_unlock(&g_rpend_mu); return n; }
 static int rpend_find(uint64_t addr, int make) {   // 持锁
     const uint32_t h = (uint32_t)((addr >> 4) * 0x9E3779B97F4A7C15ull >> 55);
     int empty = -1;
@@ -1197,9 +1201,11 @@ void nvn_be_report_settle(const void *rec) {
     const uint64_t a = (uint64_t)(uintptr_t)rec;
     pthread_mutex_lock(&g_rpend_mu);
     if (rpend_find(a, 0) < 0) { __atomic_fetch_add(&g_rpend_n[2], 1, __ATOMIC_RELAXED); pthread_mutex_unlock(&g_rpend_mu); return; }
-    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); const uint64_t t = (uint64_t)ts.tv_nsec + REPORT_SETTLE_NS; ts.tv_sec += (time_t)(t / 1000000000ull); ts.tv_nsec = (long)(t % 1000000000ull);
+    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); const uint64_t t = (uint64_t)ts.tv_nsec + g_rpend_cap_ns; ts.tv_sec += (time_t)(t / 1000000000ull); ts.tv_nsec = (long)(t % 1000000000ull);
     int ok = 0;
+    g_rpend_waiting++;
     while (!(ok = rpend_find(a, 0) < 0) && pthread_cond_timedwait(&g_rpend_cv, &g_rpend_mu, &ts) != ETIMEDOUT) { }
+    g_rpend_waiting--;
     if (!ok) ok = rpend_find(a, 0) < 0;
     __atomic_fetch_add(&g_rpend_n[ok ? 0 : 1], 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_rpend_mu);
