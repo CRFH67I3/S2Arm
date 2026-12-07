@@ -285,7 +285,7 @@ public class MainActivity extends Activity
                     android.view.Gravity.TOP | android.view.Gravity.START));
             }
             touchLayouts = new TouchLayoutStore(new File(getFilesDir(), "touch-layouts"),
-                gameMode ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null);
+                gameMode ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null, getAssets()::open);
             loadTouchLayout();
             frameRate = new FrameRateOverlay(this);
             root.addView(frameRate, fpsLayout);
@@ -1352,7 +1352,8 @@ public class MainActivity extends Activity
         try {
             TouchLayout saved = touchLayouts.load();
             touchPad.setLayout(saved);
-            if (saved != null) Log.i("S2Arm", "Touch layout: " + touchLayouts.file().getName());
+            if (saved != null) Log.i("S2Arm", "Touch layout: " + (touchLayouts.file().isFile()
+                ? touchLayouts.file().getName() : "preset " + saved.identifier));
         } catch (java.io.IOException | IllegalArgumentException error) {
             // A damaged file must not take the pad away: built-in layout, and say so once.
             Log.e("S2Arm", "Touch layout ignored (" + touchLayouts.file().getName() + "): " + error.getMessage());
@@ -1727,7 +1728,7 @@ public class MainActivity extends Activity
         } catch (java.io.IOException error) {
             Log.e("S2Arm", "Touch layout reset failed: " + error.getMessage());
         }
-        touchPad.setLayout(null);
+        loadTouchLayout();   // the game's preset if it has one, else the built-in layout
     }
 
     private void updateTouchPad() {
