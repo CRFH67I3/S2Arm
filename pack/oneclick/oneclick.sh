@@ -20,8 +20,8 @@
 #     最后一行打出产物根，Mac 局 S2A_IN=<它>（原 --mac 并进来，不另留入口）；
 #   android：出改写模块 + IMG 形态资源包（pack/targets/android/package.py → <输出>/android-delivery/{program,pack}；S2A_ANDROID_ENGINE 给了预编引擎目录就取其 identity.json），
 #     启动器作业层再打成 <名字>.s2arm + <名字>.img（pack/targets/android/adapter.py）；
-#     --consume（安卓）：调用方声明 <输出目录> 用完即弃（手机上出包每次新建、交付完整个删）：S2A_CONSUME=1，解包里的 RomFS 镜像只留这一份，
-#       产物根各版本与资源包软链过去（pack/roots.sh root_share；手机建不了硬链接）、追加内容 / 直连缓存放进 <输出>/cache 并在刷新完删掉、
+#     --consume（安卓）：调用方声明 <输出目录> 用完即弃（手机上出包每次新建、交付完整个删）：S2A_CONSUME=1，解包里的 RomFS 镜像与追加内容只留这一份，
+#       产物根各版本与资源包软链过去（pack/roots.sh root_share、追加内容阶段直接取解包那份；手机建不了硬链接）、直连缓存放进 <输出>/cache 并在刷新完删掉、
 #       写 game.img 时边写边腾 RomFS 镜像（pack/img.py #746）；中间产物不跨次复用，每次从解包重来。
 #     --img-dir <目录>（安卓）：game.img 直接写进这个目录（可在另一块挂载上），result 事件的 img 给出它；两件套交付在那里同目录改名，不再拷一遍
 #   ohos：开发中，开跑前就报红、退出 3（鸿蒙只有原生层目标文件 runtime/ohos，没有 HAP 打包）。不认得的目标 → 报红、退出 2
@@ -319,7 +319,7 @@ rfc=0; S2A_WIDEN_PKG=$([ "$MAC" = 1 ] || [ "$TGT" = android ] && echo 0 || echo 
 # 直连单轨（10-30 维护者）：直连做不成 refresh.sh 报红「直连单轨停在 <哪一步>：<原因>」退 1，下面 die 照抄那行；不再退成通用包
 [ $rfc = 0 ] && export S2A_REFRESHED=$(basename "$(root_cur "$G")")   # 交给 ipa.sh：刚刷过、现行没变就不再刷（一键流程 refresh 只跑一次）
 [ $rfc = 0 ] || die "刷新停在：$(grep '【红】' "$OUT/logs/refresh.log" | grep -v '刷新停在' | tail -1 | cut -c1-300)（$OUT/logs/refresh.log）"
-[ "$CONSUME" = 1 ] && _root_rm "$OUT/cache"   # --consume：追加内容 / 直连缓存刷新完就删（产物根里有自己的一份）
+[ "$CONSUME" = 1 ] && _root_rm "$OUT/cache/direct"   # --consume：直连缓存刷新完就删；追加内容（解包那份或缓存那份）是产物根软链指向的，随输出目录收尾删
 t "   $(tail -1 "$OUT/logs/refresh.log" | cut -c1-1200)"
 if [ "$TGT" != android ]; then
   cur=$(root_cur "$G"); beat 多程序合集 "$OUT/logs/sub_programs.log"

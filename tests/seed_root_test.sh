@@ -150,5 +150,18 @@ W=$(root_begin fixture plain-clone); root_commit fixture plain-clone
 current=$(root_cur fixture)
 { [ ! -L "$current/romfs.std" ] && cmp -s "$T/imgsrc/romfs.std" "$current/romfs.std"; } || { echo "不通 不带开关开工该克隆成同字节真文件" >&2; exit 1; }
 echo "seed_romfs_consume: 播镜像建绝对软链；带开关开工 / 提交 / 重放照抄软链过安全阀；不带开关克隆成同字节真文件（$(uname -s)）"
+# --consume 带追加内容：播种的 aoc/<序号>/ 里是指向解包那一份的绝对软链（clonedir --link，Linux 克隆路径——手机走的；macOS clonefile 出同字节真文件），
+#   带开关开工 / 提交照抄（clonedir 不跟随深层软链）、过安全阀，字节不变。期望按夹具手写
+S2A_CONSUME=1 S2A_SEED_AOC=1 bash "$R/pack/seed_root.sh" fixture consume-aoc "$T/source" > /dev/null
+current=$(root_cur fixture); want=$(cd -P "$T/source/aoc/1" && pwd)/data
+cmp -s "$T/source/aoc/1/data" "$current/aoc/1/data" || { echo "不通 --consume 播追加内容字节不对" >&2; exit 1; }
+W=$(S2A_CONSUME=1 root_begin fixture consume-aoc-clone) || { echo "不通 --consume 带追加内容开工失败（安全阀拦下？）" >&2; exit 1; }
+S2A_CONSUME=1 root_commit fixture consume-aoc-clone
+current=$(root_cur fixture)
+cmp -s "$T/source/aoc/1/data" "$current/aoc/1/data" || { echo "不通 --consume 开工 / 提交后追加内容字节变了" >&2; exit 1; }
+if [ "$(uname -s)" != Darwin ]; then
+  [ "$(readlink "$current/aoc/1/data")" = "$want" ] || { echo "不通 Linux：追加内容该是指向 $want 的软链（实际 $(ls -l "$current/aoc/1/data")）" >&2; exit 1; }
+fi
+echo "seed_aoc_consume: 追加内容 $([ -L "$current/aoc/1/data" ] && echo 软链到解包那份 || echo 'macOS 克隆成真文件')；开工 / 提交过安全阀、字节不变（$(uname -s)）"
 
 echo 'Seed default layout, explicit DLC cloning, stage replacement, retention and packaging passed'

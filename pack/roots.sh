@@ -310,8 +310,8 @@ root_begin() {
     _root_resource_clone "$cur" "$w.tmp"
     _root_shards "$w.tmp" "克隆现行(root_begin)"
     # 安全阀：除 romfs 那一条合规的存储软链外不许有软链（克隆后写入会顺链改到别处，旧库 10-18 改坏过原版 romfs）；
-    #   --consume 下 romfs.std 软链是共享的不可变 RomFS 镜像（root_share），没有阶段写它
-    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | { [ "${S2A_CONSUME:-0}" = 1 ] && grep -vxF -- "$w.tmp/romfs.std" || cat; } | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
+    #   --consume 下 romfs.std 与 aoc/ 里的软链是共享的不可变输入（root_share、clonedir --link），没有阶段写它们（追加内容阶段先整个删掉 aoc/ 再建）
+    { find "$w.tmp" -mindepth 1 -type l | grep -vxF -- "$w.tmp/romfs" | { [ "${S2A_CONSUME:-0}" = 1 ] && grep -vxF -- "$w.tmp/romfs.std" | grep -vF -- "$w.tmp/aoc/" || cat; } | grep -q . || ! _root_romfs_link "$w.tmp" > /dev/null; } && { _root_rm "$w.tmp"; echo "【红】现行版本里有软链（romfs 指向本款 RomFS 存储的那一条除外）：克隆后写入会顺链改到别处（旧库 10-18 改坏过原版 romfs），先清掉软链" >&2; return 1; }
   else mkdir -p "$w.tmp"; fi
   ( cd "$w.tmp" && for f in .stage_*; do [ -f "$f" ] && printf '%s\t%s\n' "$f" "$(cat "$f")"; done ) > "$w.tmp/.root_base_stages" 2> /dev/null   # 开工时各阶段键（root_commit 判别的树动没动过同一阶段）
   _root_owner > "$w.tmp/.root_pid"   # 持有者（root_gc 只删持有者已死的 .tmp；10-23 排烘焙道 2 小时的 .tmp 被按时间删掉、出包中途失败）

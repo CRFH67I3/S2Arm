@@ -234,10 +234,13 @@ def orig_romfs(root, work):
     if lost: raise Red(f'产物根 romfs 叠过 {len(ov)} 个界面覆盖文件，找不到其中 {len(lost)} 个的原版（seed.txt 的 src={src or "无"}，如 {lost[:2]}），不能当原件进 IMG')
     import shutil
     tmp = os.path.join(work, 'romfs.orig.tmp'); shutil.rmtree(tmp, ignore_errors=True)
+    copied = []
     def place(s, d):
         os.makedirs(os.path.dirname(d), exist_ok=True)
+        if os.environ.get('S2A_CONSUME') == '1':   # 一键出包 --consume（手机建不了硬链接）：软链真实文件，不整拷
+            os.symlink(os.path.realpath(s), d); return
         try: os.link(os.path.realpath(s), d)
-        except OSError: shutil.copyfile(s, d)
+        except OSError as e: copied.append((s, e)); shutil.copyfile(s, d)
     real = os.path.realpath(romfs)
     for d, _, ns in romfs_list.walk(real):
         for n in ns: place(os.path.join(d, n), os.path.join(tmp, os.path.relpath(os.path.join(d, n), real)))
@@ -245,6 +248,9 @@ def orig_romfs(root, work):
         q = os.path.join(tmp, r)
         if os.path.lexists(q): os.unlink(q)
         place(os.path.join(src, 'romfs', r), q)
+    if copied:   # 不静默（失败不许悄悄退回整拷）：建不了硬链接的整份复制了，点名第一份与原因、合计多占多少
+        print(f'【黄】原始 RomFS 临时目录有 {len(copied)} 个文件建不了硬链接、整份复制（共 {sum(os.path.getsize(s) for s, _ in copied) / 1e9:.2f} GB；'
+              f'如 {os.path.basename(copied[0][0])}：{copied[0][1].strerror or copied[0][1]}）', file=sys.stderr, flush=True)
     return tmp, tmp
 
 
