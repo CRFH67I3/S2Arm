@@ -7,7 +7,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 局内菜单的后台预热行（WarmLine，#502）的宿主回归。期望按总指挥批的格式手算，用例与 iOS runtime/tests/t_warm_line.m 一一对应
+ * 局内菜单的后台预热行（WarmLine，#502）的宿主回归。期望按定好的格式手算，用例与 iOS runtime/tests/t_warm_line.m 一一对应
  * （iOS 的速率是每秒行数，这里是 warmProgress 的 rate×1000）。另核文案：warm_* 五条在 6 种语言里逐字等于 iOS ios/l10n 的 vpad.warm.*
  * （占位符 %1$@ / %2$@ / %ld 对应 %1$s / %2$s / %d），两端说的是同一句话。参数：res 目录、ios/l10n 目录。
  */

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
-// 齿轮菜单的后台预热行（ios/warm_line.m，#502）：文案取真的 zh-Hans 表（mk 把 zh-Hans.lproj 拷在可执行文件旁），期望按总指挥批的格式手算——
+// 齿轮菜单的后台预热行（ios/warm_line.m，#502）：文案取真的 zh-Hans 表（mk 把 zh-Hans.lproj 拷在可执行文件旁），期望按定好的格式手算——
 //   「后台预热 35k/40k，约 N 秒」，首遇在编不为 0 时接「 + 首遇 n」；全部编完且首遇为 0 → 不出这一行（nil）
 #import <Foundation/Foundation.h>
 #import "../../ios/warm_line.h"

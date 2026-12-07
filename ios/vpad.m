@@ -596,7 +596,7 @@ static NSString *vp_running_gid(void) { const char *g = getenv("S2A_LAUNCH_GAME_
     __weak S2AVPadView *ws = self; S2AVPadLayoutStore *st = _layoutStore; NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     _menuLive = [NSMutableDictionary dictionary];
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    // 后台预热行（#502，12-06 总指挥批）：清单没编完或首遇还在编才有，置灰不可点；编完自动消失。菜单开着时每秒刷新数字（warmTick）
+    // 后台预热行（#502）：清单没编完或首遇还在编才有，置灰不可点；编完自动消失。菜单开着时每秒刷新数字（warmTick）
     NSString *warm = vp_warm_line();
     if (warm) { [items addObject:vp_inline(@[vp_warm_action(warm)])]; [self startWarmTick]; }
     // 显示 / 隐藏按键：第一层第一项，回按键不用进「按键布局」子菜单找。玩家显式选择 = 手动保存（同设置页），清掉本局覆盖（提示条 / 自动切）

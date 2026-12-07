@@ -3,7 +3,7 @@ package org.s2arm.android;
 import java.util.Locale;
 
 /**
- * 局内菜单最上面那一行「后台预热 35k/40k，约 N 秒」（#502，12-06 总指挥批），口径逐字同 iOS ios/warm_line.m：
+ * 局内菜单最上面那一行「后台预热 35k/40k，约 N 秒」（#502），口径逐字同 iOS ios/warm_line.m：
  * 预热清单还没编完、或首遇的管线还在后台编时才有，后者不为 0 时接「 + 首遇 n」；全部编完且首遇为 0 → null（整行消失，不留「完成」）。
  * 数从 NativeBridge.warmProgress() 来：[phase, why, total, done, rate×1000, elapsed 毫秒, pending_first]（phase 0 没清单 / 1 加载页 / 2 后台 / 3 全部完成）。
  * 不依赖 Android：模板由 MainActivity 从 strings.xml 取进来（warm_progress / title / eta_seconds / eta_minutes / first），宿主单测 WarmLineTest 直接测。
