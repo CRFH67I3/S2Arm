@@ -59,14 +59,12 @@ Java_org_s2arm_android_NativeBridge_configureDebugEnvironment(JNIEnv *env, jclas
 extern "C" void s2a_host_shutdown(const char *why);
 extern "C" int64_t s2a_android_services_present_count(void);
 extern "C" uint64_t s2a_android_nvn_present_count(void);   // native/direct_session.c：新回放层 / 旧层的上屏计数
-extern "C" {
-#include "../../graphics/nvn/gfx/nvn/nvn_warm.h"   // s2a_warm_progress（native/nvn/nvn_warm.c 实现，结构与 iOS 同一份）
-}
 extern "C" int s2a_android_readonly_configure_bounded(int enabled);
 extern "C" int s2a_android_services_request_applet_exit(uint64_t session);
 extern "C" int s2a_gfx_mode(void);
 #endif
 #include "tsd.h"
+#include "../../graphics/nvn/gfx/nvn/s2a_warm.h"   // s2a_warm_progress（native/nvn/nvn_warm.c 实现，结构与 iOS 同一份；诊断 / 游戏两种构建都要）
 #include "direct/s2a_direct.h"
 #include "direct/selection.h"
 

@@ -199,7 +199,7 @@ __attribute__((visibility("default"), used)) void s2a_vpad_read_ex(s2a_pad_snaps
 // 仅挂当前游戏的手机窗口；不能挂在 vpad 内（接实体手柄后 vpad 会隐藏）。
 #import "vpad_screen_lock.h"
 #import "warm_line.h"   // 齿轮菜单最上面的后台预热行（#502）
-#include "../graphics/nvn/gfx/nvn/nvn_warm.h"   // s2a_warm_state（两端共用这一份定义）
+#include "../graphics/nvn/gfx/nvn/s2a_warm.h"   // s2a_warm_state（公开图形接口，两端共用这一份定义）
 @interface S2AScreenLockView : UIView
 @property(nonatomic, copy) void (^unlock)(void);
 - (void)showHint;
