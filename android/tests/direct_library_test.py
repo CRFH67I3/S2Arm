@@ -760,6 +760,32 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(direct_library.LibraryError):
             direct_library.describe_pack(str(pack), str(self.base / 'gone.json'), str(self.identity), byte_check=False)
 
+    def test_describe_consume_allows_only_shared_raw_links(self):
+        """一键出包 --consume：make_pack 把原始 RomFS / 追加内容软链进包（同一作业刚写，--no-byte-check）。期望手写：
+        开 S2A_CONSUME 时 romfs/ 下一个文件换成指向包外同字节文件的软链照样通过；不开开关、或做全量核对都拒；
+        直连库里的文件换成软链，开了开关也拒（防包外的库顶替）"""
+        self.build()
+        pack = self.write_direct_pack(self.base / 'pack')
+        rows = [line.split('\t')[0] for line in (pack / 'index.tsv').read_text().splitlines() if line]
+        raw = next(r for r in rows if r.startswith('romfs/'))
+        lib = next(r for r in rows if r.startswith(direct_library.DIRECT_PREFIX))
+        def relink(rel):
+            path = pack / rel; outside = self.base / ('outside-' + rel.replace('/', '_'))
+            outside.write_bytes(path.read_bytes()); path.unlink(); os.symlink(outside, path)
+            return path, outside
+        raw_path, raw_out = relink(raw)
+        with patch.dict(os.environ, {'S2A_CONSUME': '1'}):
+            direct_library.describe_pack(str(pack), str(self.base / 'shared.json'), str(self.identity), byte_check=False)
+            with self.assertRaises(direct_library.LibraryError):
+                direct_library.describe_pack(str(pack), str(self.base / 'shared-full.json'), str(self.identity))
+        with patch.dict(os.environ, {'S2A_CONSUME': ''}):
+            with self.assertRaises(direct_library.LibraryError):
+                direct_library.describe_pack(str(pack), str(self.base / 'no-consume.json'), str(self.identity), byte_check=False)
+        relink(lib)
+        with patch.dict(os.environ, {'S2A_CONSUME': '1'}):
+            with self.assertRaises(direct_library.LibraryError):
+                direct_library.describe_pack(str(pack), str(self.base / 'lib-link.json'), str(self.identity), byte_check=False)
+
     def test_build_writes_the_contract_layout_and_verifies(self):
         result = self.build()
         self.assertEqual(result['entries'], 1)

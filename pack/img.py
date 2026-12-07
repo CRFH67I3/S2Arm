@@ -70,11 +70,12 @@ def written(path):
     return blocks * 512 if blocks is not None else st.st_size
 
 
-def build(romfs_dir, others, out, gid, pack_id='', romfs_index=None, say=print, consume=False):
+def build(romfs_dir, others, out, gid, pack_id='', romfs_index=None, say=print, consume=False, free_real=None):
     """romfs_dir：RomFS 目录，或已建好的标准 RomFS 镜像文件（RomFS 不落散文件：这段原样拷进来，不再从目录现建；None = 没有 RomFS）；
     others：[(相对路径, 源文件)]；→ 输出路径。
     consume：RomFS 段边写边删原件（目录：romfs_index --consume；镜像：从尾往前搬、搬一块截一块，#746），调用方先 free_clones 只留这一份；
-      其余文件段同样写完一个删一个源文件（--consume 下资源包里是软链，删的只是链接，真文件随出包工作目录收尾删）"""
+      其余文件段同样写完一个删一个源文件；--consume 下资源包里是软链（make_pack RAW_LINK，如追加内容），free_real(真实路径) 为真的链目标也一并删
+      （write 给：出包工作目录里、产物根 roots/ 之外 = 解包那份），不然它留到收尾，追加内容在盘上同时有原件、解包、IMG 三份"""
     if len(gid) != 16 or any(c not in '0123456789ABCDEFabcdef' for c in gid): raise Red(f'游戏号不对：{gid!r}')
     part = out + '.part'
     std = romfs_dir if romfs_dir and os.path.isfile(romfs_dir) else None
@@ -126,7 +127,9 @@ def build(romfs_dir, others, out, gid, pack_id='', romfs_index=None, say=print, 
                 with open(src, 'rb') as s:
                     while b := s.read(1 << 22): f.write(b); tk.step(len(b))
                 entries.append((rel, pos, size)); pos = up(pos + size)
-                if consume and rel != 'romfs.list': f.flush(); os.unlink(src)   # romfs.list 是本函数自己的临时件，收尾另删
+                if consume and rel != 'romfs.list':   # romfs.list 是本函数自己的临时件，收尾另删
+                    f.flush(); real = os.path.realpath(src); os.unlink(src)
+                    if free_real and real != os.path.abspath(src) and os.path.isfile(real) and free_real(real): os.unlink(real)
             toc = toc_bytes(entries); toc_off = pos; f.seek(toc_off); f.write(toc)
             total = toc_off + len(toc)
             f.seek(0); f.write(HDR.pack(MAGIC, FORMAT, 0, gid.upper().encode('ascii'), pack_id.encode('ascii')[:64], romfs_off, romfs_len, toc_off, len(toc), total))
@@ -414,6 +417,14 @@ def program_romfs(pack_dir, rel):
     return rel, src
 
 
+def _free_real(root, work):
+    """--consume 写完一个其余文件段后，资源包软链指向的真文件删不删：在出包工作目录 work 里、又不在产物根各版本（roots/）下 = 解包目录那份 → 删；
+    产物根里的真文件（别的版本还要读）、work 外的玩家原件 / 外面的解包目录一律不动"""
+    work = os.path.realpath(work) + os.sep
+    roots = os.path.dirname(os.path.realpath(root)) + os.sep
+    return lambda real: real.startswith(work) and not real.startswith(roots)
+
+
 def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, consume=False, work=None, keep=KEEP):
     """产物根 root 的完整原始 romfs/ 建标准 RomFS 段（库里的 romfs.files 缺被覆盖层替换的原文件，不能用它建；产物根只有 romfs.std 时原样拷这段），
     资源包 pack_dir 清单（index.tsv）里的其余原始资源进其余文件段；游戏号 gid（没给取 root/unpack.tsv），资源包号 = image_id。
@@ -430,7 +441,8 @@ def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, c
     rom, tmp = orig_romfs(root, os.path.dirname(os.path.abspath(out_path)))
     try:
         if consume and rom: free_clones(root, rom, pack_dir, work)
-        return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume)
+        return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume,
+                     free_real=_free_real(root, work) if consume and work else None)   # 没给工作目录就只删链接，不猜
     finally:
         if tmp:
             import shutil; shutil.rmtree(tmp, ignore_errors=True)

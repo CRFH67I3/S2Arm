@@ -48,6 +48,10 @@ def run(*a):
 
 
 def read(p): return Path(p).read_bytes()
+def img_file(path, rel):   # game.img 其余文件段里 rel 的字节（img.entries：路径、偏移、长度）
+    hit = [(o, n) for r, o, n in img.entries(str(path)) if r == rel]
+    if not hit: return None
+    with open(path, 'rb') as f: f.seek(hit[0][0]); return f.read(hit[0][1])
 
 
 ROMFS = {'a/b c/big.bin': os.urandom(300000), 'a/小.txt': b'hi', 'empty': b'', 'Pack/Boot.pack': b'ORIGINAL', 'd/e/f.bin': os.urandom(7000), 'z.bin': b'ZZ'}
@@ -149,11 +153,16 @@ with tempfile.TemporaryDirectory(prefix='romfs tail ') as t:
     for rel in linked:
         (q / rel).parent.mkdir(parents=True, exist_ok=True); (q / rel).unlink(missing_ok=True); os.symlink(os.path.realpath(w / rel), q / rel)
     (w / 'seed.txt').write_text(f'src={x}\n')
+    #   追加内容（make_pack RAW_LINK aoc/）：真文件只在解包目录 extract/aoc，产物根与资源包里都是软链——写进 IMG 后解包那份也要删（不然盘上原件 / 解包 / IMG 三份）
+    dlc = 'aoc/0100000000ABD001/data.bin'; (x / dlc).parent.mkdir(parents=True); (x / dlc).write_bytes(b'D' * 12345)
+    for d in (w, q):
+        (d / dlc).parent.mkdir(parents=True, exist_ok=True); os.symlink(x / dlc, d / dlc)
+    with open(q / 'index.tsv', 'a') as f: f.write(f'{dlc}\t12345\t{hashlib.sha256(b"D" * 12345).hexdigest()}\n')
     img.convert(str(w), str(q), romfs_index=cmd, gid='0100000000ABC000', consume=True, work=str(work))
-    left = [str(p) for p in (x / 'romfs.std', w / 'romfs.std', *(q / rel for rel in linked)) if os.path.lexists(p)]
+    left = [str(p) for p in (x / 'romfs.std', w / 'romfs.std', x / dlc, q / dlc, *(q / rel for rel in linked)) if os.path.lexists(p)]
     kept = all((w / rel).is_file() and not (w / rel).is_symlink() for rel in linked[1:])
-    ck(not left and kept and read(q / 'game.img') == read(cd / 'game.img'),
-       f'⑦ 软链共享 → 边写边腾后镜像真文件与各软链都删掉（残留 {left}）、产物根其余真文件不动（{kept}），game.img 与目录形态逐字节相同')
+    ck(not left and kept and img_file(q / 'game.img', dlc) == b'D' * 12345,
+       f'⑦ 软链共享 → 边写边腾后镜像真文件、解包的追加内容与各软链都删掉（残留 {left}）、产物根其余真文件不动（{kept}），追加内容字节进了 game.img')
 
     # ⑥ 就地改的界面覆盖 + 只有镜像 → 红
     w = T / 'inplace'; shutil.copytree(I, w); shutil.rmtree(w / 'ui_overlay'); (w / 'seed.txt').write_text(f'src={D}\n')
