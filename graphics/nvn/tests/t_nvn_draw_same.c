@@ -155,6 +155,7 @@ static void run(int seed, int subs) {
     g_rec = 0;
 }
 static int unit(void) {   // 取视图跟踪：不归备忘管的不沿用；沿用要把表里的视图标成本轮已交出
+    g_flag_vf_sets = 128;   // 下面插 6000 个视图要把沿用的那组挤满：按旧容量 128 组 x 8 格（1024 组时那组平均只进 6 个，不标交出也挤不掉）
     pass_fresh(); g_buf_cpu_auto = 1; g_dirty_now = 100; mk_texs(); nvn_be_pool_add(g_pmem, sizeof g_pmem);
     tex_t a = mk_tex(901, 0x180000, NVN_FORMAT_RGBA8, 64, 64, 1, 0); nvn_be_reg_tex(40, &a, NULL); nvn_be_sub_begin();
     struct rp_view_track t; rp_view_pin_begin(); rp_view_track_begin(); (void)rp_view_by_id_decl(40, 0, 0, 0, &g_fake_cmd, NULL);
@@ -165,6 +166,7 @@ static int unit(void) {   // 取视图跟踪：不归备忘管的不沿用；沿
     rp_view_pin_begin(); CHECK(rp_view_track_reuse(&t)); g_freed_view = v; g_freed_hit = 0;
     for (int i = 0; i < 6000; i++) { view_t vv; memset(&vv, 0, sizeof vv); vv.set_levels = 1; vv.base_level = (uint8_t)(i & 255); vv.nlevels = 1; vv.set_layers = 1; vv.min_layer = (uint16_t)(i >> 8); vv.nlayers = 1; (void)rp_view_for(&a, &vv, &g_fake_cmd); }
     CHECK(!g_freed_hit); g_freed_view = NULL; rp_view_pin_end();
+    g_flag_vf_sets = 1024;   // 下一次复位（pass_fresh）回到缺省组数
     {   // CPU 内容的贴图：沿用前提含日志序号——缺页时先追加日志、后推写代号，空窗里写代号没变、日志里已有这次写
         nvn_be_reg_tex(7, &TX[0], NULL); struct rp_view_track u; int cpu = 0;
         for (int k = 0; k < 2 && !cpu; k++) { rp_view_pin_begin(); rp_view_track_begin(); (void)rp_view_by_id_decl(7, NVN_TEXTURE_TARGET_2D + 1, 0, 0, &g_fake_cmd, NULL); cpu = rp_view_track_end(&u) && u.cpu; rp_view_pin_end(); }
