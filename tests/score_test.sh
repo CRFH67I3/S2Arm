@@ -171,6 +171,15 @@ big19 0; R=$(sc $L --diag=1); IFS=$'\t' read -r _ _ _ _ _ _ _ first _ rdg _ <<< 
 ck "19 个真实大帧：首局 红、读数「>100ms 19（我方 10、游戏加载停顿 9）」" '[ "$first" = 红 ] && grep -q ">100ms 19（我方 10、游戏加载停顿 9）" <<< "$rdg"'
 big19 1; R=$(sc $L --diag=1); IFS=$'\t' read -r _ _ _ _ _ _ _ first _ rdg _ <<< "$R"
 ck "只有 9 个游戏加载帧（我方 0）→ 首局 绿（10-24 起不要热局对照，按归因判）、读数「>100ms 9（我方 0、游戏加载停顿 9）」" '[ "$first" = 绿 ] && grep -q ">100ms 9（我方 0、游戏加载停顿 9）" <<< "$rdg"'
+# 直连局首遇编译（12-06 维护者）：帧表没有 xlate_n / pso_n 列，按 host.log「[longframe] frame N」分项认（longframe N = 帧表 N + 1）。
+#   造两帧 300 ms：帧表第 60 帧配 longframe 59「new pipelines 3 + shader libraries 2, 290.0 ms」→ 我方首遇编译；第 70 帧配 longframe 69「0 + 0」→ 游戏加载（反例）。
+#   手算：>100ms 2（我方 1，其中首遇编译 1、游戏加载停顿 1），首局 红（有我方大帧）；去掉 longframe 两行后两帧都归游戏加载，首局 绿
+awk 'NR>1 && ($1==60 || $1==70){$2=300000}1' OFS='\t' $L/f0 > $L/frames.tsv; cp $L/host.log $L/host.log.lf0
+printf '[s2a] [longframe] frame 59 (1.00 s) whole frame 300.0 ms, submit+present 298.0 ms, GPU 2.0 ms; new pipelines 3 + shader libraries 2, 290.0 ms in all; texture uploads 0 first\n[s2a] [longframe] frame 69 (1.30 s) whole frame 300.0 ms, submit+present 1.0 ms, GPU 1.5 ms; new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first\n' >> $L/host.log
+R=$(sc $L --diag=1); IFS=$'\t' read -r _ _ _ _ _ _ _ first _ rdg _ <<< "$R"
+ck "直连局 longframe 分项：建管线那帧归我方首遇编译、0+0 那帧归游戏加载 → 首局 红、读数「>100ms 2（我方 1，其中首遇编译 1、游戏加载停顿 1）」" '[ "$first" = 红 ] && grep -q ">100ms 2（我方 1，其中首遇编译 1、游戏加载停顿 1）" <<< "$rdg"'
+mv $L/host.log.lf0 $L/host.log; R=$(sc $L --diag=1); IFS=$'\t' read -r _ _ _ _ _ _ _ first _ rdg _ <<< "$R"
+ck "同两帧、没有 longframe 行 → 都归游戏加载、首局 绿、读数「>100ms 2（我方 0、游戏加载停顿 2）」" '[ "$first" = 绿 ] && grep -q ">100ms 2（我方 0、游戏加载停顿 2）" <<< "$rdg"'
 mv $L/f0 $L/frames.tsv
 ck "好局：分配 绿" '[ "$alloc" = 绿 ]'
 ck "记分板写了表头 + 1 行" '[ "$(wc -l < $T/board.tsv)" -eq 2 ] && head -1 $T/board.tsv | grep -q "^时间	款	包提交	能玩"'
