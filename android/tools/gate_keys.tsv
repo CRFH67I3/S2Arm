@@ -147,4 +147,5 @@ rule	app	android/codecs/
 rule	app	android/doctor/
 rule	app	android/native/jni_abi.py
 rule	app	android/tests/
+rule	app	$out/execld-shim-test
 rule	app	android/tools/test_compare_apks.py

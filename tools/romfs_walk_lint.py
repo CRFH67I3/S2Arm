@@ -36,6 +36,8 @@ ALLOW = {
         "误判：列的是 RomFS 旁边的 glslc_capture/、ue_shaders/ 与输出目录（路径由 RomFS 路径的上一级拼出），不是 RomFS；RomFS 本身经 romfs_list.walk",
     ("pack/stage_uilayout.sh", "$T/romfs"):
         "误判：$T/romfs 是界面布局生成器刚写出的覆盖层（只含改过的几个包），不是游戏 RomFS",
+    ("android/builder/prebuilt_tools.sh", "$OUT/romfs"):
+        "误判：$OUT/romfs 是预编工具包自带的系统数据目录（编出来刚 mv 到位），du 只为打印大小，不是游戏 RomFS",
     ("pack/stage_uilayout.sh", "$OV/romfs"):
         "误判：$OV/romfs 是界面布局覆盖包（只含改过的几个包），列出来进键，不是游戏 RomFS",
     ("tools/clonedir.py", "mac_snapshot:walk"):

@@ -384,6 +384,22 @@
     <string name="guide_next">Next</string>
     <string name="guide_start">Start playing</string>
     <string name="guide_art_code_hint">Paste this code in the group chat or a GitHub issue</string>
+    <string name="odpack_entry">Pack on this phone (Beta)</string>
+    <string name="odpack_beta_note">Beta: best tried by developers first. Feedback welcome so we can improve it together.</string>
+    <string name="odpack_how">Put the game files (NSP / XCI: base game, update and DLC) and your prod.keys into this folder on the phone:\n%1$s\nThen tap Start packing. It takes tens of minutes and keeps running in the background. The finished game is imported into the library automatically.</string>
+    <string name="odpack_start">Start packing</string>
+    <string name="odpack_cancel">Cancel</string>
+    <string name="odpack_back">Back</string>
+    <string name="odpack_step_download">Downloading the packing environment</string>
+    <string name="odpack_step_prepare">Preparing the packing environment</string>
+    <string name="odpack_step_pack">Packing: unpack, rewrite, system data, shaders</string>
+    <string name="odpack_step_assemble">Building the two files</string>
+    <string name="odpack_step_deliver">Moving them into the import folder</string>
+    <string name="odpack_done">Done: %1$s is being imported into the library</string>
+    <string name="odpack_failed">Packing failed: %1$s</string>
+    <string name="odpack_cancelled">Cancelled</string>
+    <string name="odpack_notification">Packing a game</string>
+    <string name="odpack_channel">Packing</string>
     <string name="game_session_channel">Game sessions</string>
     <string name="game_session_active">Game running; stays active in background</string>
 </resources>

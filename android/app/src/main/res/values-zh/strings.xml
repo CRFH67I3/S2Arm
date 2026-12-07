@@ -382,6 +382,22 @@
     <string name="guide_next">下一步</string>
     <string name="guide_start">开始玩</string>
     <string name="guide_art_code_hint">把这个码贴到群里或 GitHub 帖子</string>
+    <string name="odpack_entry">在手机上出包（Beta）</string>
+    <string name="odpack_beta_note">Beta：建议开发者先试，欢迎反馈一起完善</string>
+    <string name="odpack_how">把游戏原件（NSP / XCI：本体、更新、DLC）和 prod.keys 放进手机上的这个文件夹：\n%1$s\n然后点「开始出包」。出包要几十分钟，切到后台也会继续，出好后自动导入游戏库。</string>
+    <string name="odpack_start">开始出包</string>
+    <string name="odpack_cancel">取消</string>
+    <string name="odpack_back">返回</string>
+    <string name="odpack_step_download">下载出包环境</string>
+    <string name="odpack_step_prepare">准备出包环境</string>
+    <string name="odpack_step_pack">出包中：解包、改写、系统数据、着色器</string>
+    <string name="odpack_step_assemble">打两件套</string>
+    <string name="odpack_step_deliver">放进导入文件夹</string>
+    <string name="odpack_done">出好了：%1$s 正在导入游戏库</string>
+    <string name="odpack_failed">出包失败：%1$s</string>
+    <string name="odpack_cancelled">已取消</string>
+    <string name="odpack_notification">正在出包</string>
+    <string name="odpack_channel">出包</string>
     <string name="game_session_channel">游戏会话</string>
     <string name="game_session_active">游戏运行中，切到后台保持运行</string>
 </resources>

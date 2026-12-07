@@ -151,6 +151,8 @@ _root_trash() {
   [ -L "$1" ] && { rm -f "$1"; return; }; [ -e "$1" ] || return 0
   local t="$S2A_ROOTS/.trash/$(basename "$1").$$.$RANDOM"
   mkdir -p "$S2A_ROOTS/.trash" 2> /dev/null && mv "$1" "$t" 2> /dev/null || { _root_rm "$1"; return; }
+  # 精简模式（S2A_ROOTS_LEAN=1，见 _root_prune 头注）前台删：后台删的进程在手机上会被系统按后台子进程上限回收杀掉，.trash 只进不出
+  [ "${S2A_ROOTS_LEAN:-0}" = 1 ] && { _root_rm "$t"; return; }
   ( ( _root_rm "$t" ) > /dev/null 2>&1 & )   # 两层子 shell：删的进程不是调用方的子进程，调用方的 wait 不等它
 }
 _root_rm_red() { local e; e=$(_root_rm "$1" 2>&1 > /dev/null | awk 'NR == 1 {f = $0} END {if (NR) print NR " 条报错，首条：" f}'); [ -e "$1" ] || [ -L "$1" ] || return 0; echo "【红】${2:+$2：}删不掉 ${1}（${e:-rm 没报原因}）"; return 1; }
@@ -245,10 +247,15 @@ root_romfs_sweep() {
 _root_pin() { local b; b=$(basename "$1"); [ -d "$S2A_ROOTS" ] && printf '%s %s\n' "$$" "$(_root_lstart $$)" > "$S2A_ROOTS/.pin.$b.$$" 2> /dev/null; return 0; }
 _root_pinned() { local b f p l; b=$(basename "$1"); for f in "$S2A_ROOTS/.pin.$b".*; do [ -f "$f" ] || continue
     read -r p l < "$f"; [ "$p" = "$$" ] && continue   # 自己的钉不算：自己 commit 之后不会再读自己取过的旧根（并行的别的阶段才会）
-    [ -n "$p" ] && [ "$(_root_lstart "$p")" = "$l" ] && return 0; rm -f "$f"; done; return 1; }
+    # 精简模式：长命父进程（oneclick / refresh）给每个历史现行留的钉从不清理，没有块克隆时被钉的旧根是整份实拷——
+    #   钉只在 2 分钟内写过才算（在途克隆读完一份根不到 1 分钟），陈旧钉拆掉放行修剪
+    [ -n "$p" ] && [ "$(_root_lstart "$p")" = "$l" ] && { [ "${S2A_ROOTS_LEAN:-0}" != 1 ] || [ -z "$(find "$f" -mmin +2 2> /dev/null)" ]; } && return 0; rm -f "$f"; done; return 1; }
 # 修剪被取代的版本：只留现行 + 上一版，被钉住（有进程正在把它当输入）的不删。$1 = 款，$2 = 现行目录名
+#   精简模式 S2A_ROOTS_LEAN=1（设备端出包设：文件系统没有块克隆，每份根都是整份实拷，上一版是十几 GB 死重）：只留现行，
+#   逐根把保留 / 删写到 stderr（进 refresh.log）
 #   .tmp / .tmp.rb 是在途事务，不当版本候选：root_gc 与别的进程的重放可以并行（11-02 类别：在途重放被当成「最新备份」剪掉或挤掉真上一版）
-_root_prune() { ls -dt "$S2A_ROOTS/$1"@* 2>/dev/null | grep -v -e '@现行$' -e '@现行\.migr-' -e '\.tmp$' -e '\.tmp\.rb$' | while read -r d; do [ "$(basename "$d")" = "$2" ] || echo "$d"; done | tail -n +2 | while read -r d; do _root_pinned "$d" || _root_trash "$d"; done; }
+_root_prune() { ls -dt "$S2A_ROOTS/$1"@* 2>/dev/null | grep -v -e '@现行$' -e '@现行\.migr-' -e '\.tmp$' -e '\.tmp\.rb$' | while read -r d; do [ "$(basename "$d")" = "$2" ] || echo "$d"; done | tail -n +"$([ "${S2A_ROOTS_LEAN:-0}" = 1 ] && echo 1 || echo 2)" | while read -r d; do
+    if _root_pinned "$d"; then [ "${S2A_ROOTS_LEAN:-0}" = 1 ] && echo "prune: 跳过（钉住）$d" >&2; else [ "${S2A_ROOTS_LEAN:-0}" = 1 ] && echo "prune: 删 $d" >&2; _root_trash "$d"; fi; done; }
 root_cur() { local r; r=$(_root_cur_raw "$@"); if [ -z "${S2A_ROOT_CUR:-}" ]; then root_gc "$1"; [ -n "$r" ] && _root_pin "$r"; fi; [ -z "$r" ] || echo "$r"; }
 _root_cur_raw() {
   [ -n "${S2A_ROOT_CUR:-}" ] && { echo "$S2A_ROOT_CUR"; return; }   # 只算键（pack/stage_keys.sh）：各阶段对指定产物根算键，不碰现行
