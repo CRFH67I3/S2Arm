@@ -33,6 +33,7 @@ from pack.multi_program import programs_of   # noqa: E402
 R = Path(__file__).resolve().parents[2]
 PY = sys.executable
 WIN = os.name == 'nt'
+LINUX = sys.platform.startswith('linux')   # Linux 出包机只出安卓包（Apple 的 Metal 编译工具只许在 Apple 电脑上用）：同 Windows 走本文件的 Python 编排
 SRC_EXT = ('.nsp', '.xci', '.nsz', '.xcz')
 
 
@@ -174,6 +175,17 @@ def metal_bin():
 ROMFS_EXE = 'romfs/' + ('romfs_index.exe' if WIN else 'romfs_index')   # 预编 RomFS 索引：NativeAOT 单文件（launchers/windows/bundle_prepare_win.py），玩家机不要 .NET
 
 
+def dsx_rel():   # 预编直连翻译库（Windows bundle_prepare_win.py / Linux launchers/linux/bundle_prepare_linux.py）在预编目录里的相对路径；Mac 不走本文件的编排，非 Linux 照旧 dsx.dll
+    return 'dsx/libdsx.so' if LINUX else 'dsx/dsx.dll'
+
+
+def dsh_vklib_prebuilt():
+    """预编 Vulkan 库工具（安卓直连库，graphics/tools/direct/vklib/dsh_vklib.py prebuilt：摘要同本引擎源码才认）→ 路径 | None"""
+    sys.path.insert(0, str(R / 'graphics/tools/direct/vklib')); import dsh_vklib
+    pb = dsh_vklib.prebuilt()
+    return pb and pb[0]
+
+
 def prebuilt(rel, ident=None):
     """启动器随发版预编的件（S2A_PREBUILT_TOOLS = Binaries/Prepare，launchers/windows/bundle_prepare_win.py 编；同 dsh_batch.py prebuilt 的口径）：
     文件在、且给了身份时与同目录 .src_digest 相同 → 路径；没设 / 不在 / 身份不符（引擎源码比预编件新）→ None，调用方照旧现编"""
@@ -224,19 +236,21 @@ def env_items(target, shell):
         except Fail: gd = None
         miss = [n for n, ok in (('nx_unpack', prebuilt('nx_unpack/' + ('nx_unpack.exe' if WIN else 'nx_unpack'), nx_unpack_id())), ('gamedec', gd),
                                 ('romfs', prebuilt(ROMFS_EXE)),
-                                ('dsh_batch', dsh_batch.prebuilt(dsh_batch.src_digest(os.path.join(dsh_batch.DSH, 'batch', 'dsh_batch.csproj'))) and dsh_batch.prebuilt_xfp())) if not ok]
+                                (('dsh_vklib', dsh_vklib_prebuilt()) if LINUX else   # Linux 只出安卓：直连库是 Vulkan 库工具出（dsh_batch 是 Metal 出库，不随 Linux 包）
+                                 ('dsh_batch', dsh_batch.prebuilt(dsh_batch.src_digest(os.path.join(dsh_batch.DSH, 'batch', 'dsh_batch.csproj'))) and dsh_batch.prebuilt_xfp()))) if not ok]
         add('prebuilt-dotnet', not miss, f'预编 C# 件（{pre}，源码身份与本引擎相同才用）' + (f'缺或身份不符：{"、".join(miss)}' if miss else '齐'))
     else:
         add('dotnet', shutil.which('dotnet'), 'nx_unpack / RomFS 索引 / 直连出库（.NET 10 SDK）')
     if pre:
         sys.path.insert(0, str(R / 'graphics/widen/scan')); sys.path.insert(0, str(R / 'graphics/tools')); sys.path.insert(0, str(R / 'graphics/tools/shbake')); import ui_lyt, nxfmt, nxsh_extract
-        miss = [n for n, ok in (('dsx/dsx.dll', prebuilt('dsx/dsx.dll')), ('codecs/' + ui_lyt.yaz0enc_name(), ui_lyt.yaz0enc_prebuilt()),
+        miss = [n for n, ok in ((dsx_rel(), prebuilt(dsx_rel())), ('codecs/' + ui_lyt.yaz0enc_name(), ui_lyt.yaz0enc_prebuilt()),
                                 ('codecs/libyaz0dec', nxfmt.prebuilt_lib()), ('codecs/libcrilayla', nxsh_extract.cri_prebuilt())) if not ok]
         add('clang', not miss, f'预编直连翻译库 dsx / Yaz0 / CRI 小库（{pre}）' + (f'缺 {"、".join(miss)}' if miss else '齐'))
     else:
         add('clang', os.environ.get('S2A_CLANG') or shutil.which('clang'), '直连翻译库 dsx / Yaz0 小库现编')
-    metal = metal_exe()
-    add('metal', metal.is_file() if WIN else True, f'Metal Developer Tools（{metal.parent}；S2A_METAL_BIN 可指定，否则查 PATH / 官方安装目录）')
+    if not LINUX:   # Linux 不出苹果包，用不到 Metal
+        metal = metal_exe()
+        add('metal', metal.is_file() if WIN else True, f'Metal Developer Tools（{metal.parent}；S2A_METAL_BIN 可指定，否则查 PATH / 官方安装目录）')
     sys.path.insert(0, str(R / 'graphics/tools/shbake')); import zstd_lib
     try: zstd_lib._lib(); zok, zwhy = True, 'libzstd 已装上'
     except zstd_lib.ZstdError as e: zok, zwhy = False, f'{e}（zstd 官方发行包加进 PATH）'
@@ -253,22 +267,24 @@ def env_items(target, shell):
     else:
         add('rewriter-deps', os.environ.get('S2A_REWRITER_DEPS') and os.path.isdir(os.environ['S2A_REWRITER_DEPS']), '改写器固定依赖（Capstone / LZ4，S2A_REWRITER_DEPS）')
         add('cmake', shutil.which('cmake') and shutil.which('ninja'), '改写器现编（cmake + ninja）')
-    # 按接口才用的工具也在起单前核（11-05 维护者：缺就报红停单，不到直连库那步才发现）：OpenGL 款要 glslangValidator，版本与 Mac（Homebrew）同、钉在 glslang/build.sh；
-    #   spirv-cross 由直连库按仓库源码现编（translator/spvc_inproc.py cli，要 clang++），不另装
-    gv_want = re.search(r'^VER=([^;\s]+)', (R / 'graphics/third_party/glslang/build.sh').read_text(encoding='utf-8'), re.M).group(1)
-    gv = prebuilt('glslang/glslangValidator.exe') or shutil.which('glslangValidator')
-    gv_have = subprocess.run([gv, '--version'], capture_output=True, text=True).stdout.splitlines()[:1] if gv else []
-    add('glslang', gv_have and re.fullmatch(rf'Glslang Version: \d+:{re.escape(gv_want)}', gv_have[0].strip()),
-        f'OpenGL 款直连库要 glslangValidator {gv_want}（现有：{gv_have[0].strip() if gv_have else "PATH 上没有"}；Windows 上 bash graphics/third_party/glslang/build_cli_win.sh 编，放进机器环境 PATH）', found=bool(gv_have))
-    if pre:
-        sys.path.insert(0, str(R / 'translator')); import spvc_inproc
-        add('spirv-cross', spvc_inproc.prebuilt(spvc_inproc.LIB) and spvc_inproc.prebuilt('cli', 'bin', spvc_inproc.CLI),
-            f'预编 spirv-cross 进程内库 + 命令行（{pre}\\spvc，源码身份与本引擎相同才用）')
-    else:
-        add('clang++', shutil.which('clang++'), '直连库现编 spirv-cross 命令行（spvc_inproc.py cli）')
+    # OpenGL 款 glslang / spirv-cross 只给苹果离线库用：安卓 GL 款运行时由系统驱动编（graphics/tools/direct/direct_lib.py 安卓分流不出库），Linux 只出安卓、不核
+    if not LINUX:
+        # 按接口才用的工具也在起单前核（11-05 维护者：缺就报红停单，不到直连库那步才发现）：OpenGL 款要 glslangValidator，版本与 Mac（Homebrew）同、钉在 glslang/build.sh；
+        #   spirv-cross 由直连库按仓库源码现编（translator/spvc_inproc.py cli，要 clang++），不另装
+        gv_want = re.search(r'^VER=([^;\s]+)', (R / 'graphics/third_party/glslang/build.sh').read_text(encoding='utf-8'), re.M).group(1)
+        gv = prebuilt('glslang/glslangValidator.exe') or shutil.which('glslangValidator')
+        gv_have = subprocess.run([gv, '--version'], capture_output=True, text=True).stdout.splitlines()[:1] if gv else []
+        add('glslang', gv_have and re.fullmatch(rf'Glslang Version: \d+:{re.escape(gv_want)}', gv_have[0].strip()),
+            f'OpenGL 款直连库要 glslangValidator {gv_want}（现有：{gv_have[0].strip() if gv_have else "PATH 上没有"}；Windows 上 bash graphics/third_party/glslang/build_cli_win.sh 编，放进机器环境 PATH）', found=bool(gv_have))
+        if pre:
+            sys.path.insert(0, str(R / 'translator')); import spvc_inproc
+            add('spirv-cross', spvc_inproc.prebuilt(spvc_inproc.LIB) and spvc_inproc.prebuilt('cli', 'bin', spvc_inproc.CLI),
+                f'预编 spirv-cross 进程内库 + 命令行（{pre}\\spvc，源码身份与本引擎相同才用）')
+        else:
+            add('clang++', shutil.which('clang++'), '直连库现编 spirv-cross 命令行（spvc_inproc.py cli）')
     from pack.orch.stages import LAYOUT_ZSTD   # 布局阶段钉的 zstd 命令行版本（11-05 一次成功线 ty4 01009B500007C000：Windows 出包机 1.5.6，轻阶段才报「布局需要钉版zstd 1.5.7」）
     zc = shutil.which('zstd'); zv = subprocess.run([zc, '--version'], capture_output=True, text=True).stdout.strip() if zc else ''
-    add('zstd-cli', re.search(rf'\bv{re.escape(LAYOUT_ZSTD)}\b', zv), f'布局阶段要 zstd 命令行 {LAYOUT_ZSTD}（现有：{zv or "PATH 上没有"}；官方发行包 zstd-v{LAYOUT_ZSTD}-win64 放进机器环境 PATH）', found=bool(zv))
+    add('zstd-cli', re.search(rf'\bv{re.escape(LAYOUT_ZSTD)}\b', zv), f'布局阶段要 zstd 命令行 {LAYOUT_ZSTD}（现有：{zv or "PATH 上没有"}；' + (f'官方发行包 zstd-v{LAYOUT_ZSTD}-win64 放进机器环境 PATH' if not LINUX else f'装 zstd {LAYOUT_ZSTD}（官方源码编）放进 PATH') + '）', found=bool(zv))
     if target == 'ios':
         sys.path.insert(0, str(R / 'pack/shell')); import manifest
         want = manifest.current_id()
@@ -635,8 +651,10 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
         run.ev('direct_skipped', reason='metal_missing')
         return None
     out = run.out / name   # 多程序合集序号 n：direct_p<n>（sub_programs）
-    dsx = (prebuilt('dsx/dsx.dll') or R / 'build/dsx/win/dsx.dll') if WIN else None   # 直连翻译库：启动器随发版预编的在就用（同 Mac pack/stage_direct.sh 内置 dsx/libdsx.dylib）
-    if WIN and not prebuilt('dsx/dsx.dll'): run.step('编 dsx', lambda: run.sh([PY, '-X', 'utf8', str(R / 'graphics/dsx/dsx_win.py'), str(dsx)], 'dsx_build.log'))
+    # 直连翻译库：启动器随发版预编的在就用（同 Mac pack/stage_direct.sh 内置 dsx/libdsx.dylib）；源码树现编（Windows dsx_win.py，Linux graphics/dsx/Makefile 的 linux/libdsx.so）
+    dsx = (prebuilt(dsx_rel()) or R / ('build/dsx/win/dsx.dll' if WIN else 'build/dsx/linux/libdsx.so')) if WIN or LINUX else None
+    if WIN and not prebuilt(dsx_rel()): run.step('编 dsx', lambda: run.sh([PY, '-X', 'utf8', str(R / 'graphics/dsx/dsx_win.py'), str(dsx)], 'dsx_build.log'))
+    if LINUX and not prebuilt(dsx_rel()): run.step('编 dsx', lambda: run.sh(['make', '-s', '-C', str(R / 'graphics/dsx'), f'ROOT={R}', str(dsx)], 'dsx_build.log'))
     dp = cur / 'direct_profile.json'   # 配置推导阶段写的档（零配置生成的在产物根 direct-profile/<键>/，手写档在仓库 graphics/nvn/games）
     prof = json.loads(dp.read_text(encoding='utf-8')) if dp.is_file() else {}
     games = cur / prof['DM_GAMES_DIR'] if prof.get('DM_GAMES_DIR') else R / 'graphics/nvn/games'
@@ -785,7 +803,7 @@ def sub_programs(run, a, x, w, src_dir):
     if a.from_extract and not a.source: raise Fail(f'多程序合集（{n} 支）：--from-extract 只给了序号 0 的解包目录，其余序号要从原件解，原件没一起给')
     for i in range(1, n):
         xi, tid_i, _ = unpack(run, a.source, a.title_id, i)
-        if WIN: host_decoder_gate(run, xi); glslc_gate(run, xi)
+        if WIN or LINUX: host_decoder_gate(run, xi); glslc_gate(run, xi)
         cur_i = stages(run, 't' + tid_i.lower(), xi, src_dir)
         dlib_i = direct(run, cur_i, a.target, a.jobs, tid_i, name=f'direct_p{i}')
         (w / 'programs').mkdir(exist_ok=True)
@@ -1056,7 +1074,7 @@ def main(argv=None):
         if a.rt_shaders:
             if a.from_extract: raise Fail('--rt-shaders 不和 --from-extract 同用（那是别人的解包目录，不往里写）：把转储放进解包目录的 rt_shaders/')
             run.say(f'现编转储 {put_rt(x, a.rt_shaders)} 支并进解包目录 rt_shaders/（内部验证包；转储是游戏内容、不分发）')
-        if WIN: host_decoder_gate(run, x); glslc_gate(run, x)
+        if WIN or LINUX: host_decoder_gate(run, x); glslc_gate(run, x)   # 两处都没有 Mac 宿主工具模式：游戏解码器用 gamedec，GLSLC 运行时现编
         if a.patches: community_patches(run, x, tid, a.target)
         game = 't' + tid.lower()
         run.span = [0, refresh_units(a.target)]
