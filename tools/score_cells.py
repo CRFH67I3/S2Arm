@@ -193,6 +193,10 @@ def fs_tier(hl, layer=None):
     vw = re.search(r'iOS 壳：[^\n]*视图 (\d+)x(\d+) 点', hl)
     if la and sc:
         a = float(la[-1]); w, h = (vw.group(1), vw.group(2)) if vw else (sc.group(1), sc.group(2)); s = max(int(w), int(h)) / min(int(w), int(h))
+        # 竖屏分屏（ios/play_layout.m：上区游戏、下区虚拟按键）：出图层只该铺满游戏区，比的是游戏区宽高比（宽 / 高），不是整屏；
+        #   12-07 真机竖屏局游戏区 440x416 点（1.058）、出图层 1320x1248（1.058）铺满，原先拿整屏 2.173 比判成未满屏
+        sp = re.findall(r'\[S2A 布局\] 分屏 (开|关)，游戏 [0-9.]+,[0-9.]+ ([0-9.]+)x([0-9.]+)', hl)
+        if sp and sp[-1][0] == '开' and float(sp[-1][2]) > 0: s = float(sp[-1][1]) / float(sp[-1][2])
         if abs(a / s - 1) > 0.01: return '局内红', f'直连出图层宽高比 {a:.3f}，屏比 {s:.3f}'
     ing, ui = fs_reds(hl); mk = re.search(r'S2A 标记 MARK：帧 (\d+)', hl)
     segs = [g for g in fs_pillar(hl) if g['局内']]
