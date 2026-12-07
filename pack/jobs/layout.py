@@ -93,6 +93,12 @@ def saved_library(c, root):
         return False
 
 
+def reload_index(c):
+    """丢掉这个作业读进来的索引副本，下次 load_index 重读盘上的：长时间跑的作业（后台商店元数据先联网十几秒）拿锁之后要以盘上为准——
+    期间出包把这款建 / 搬到了别的存放位置，拿旧副本 find_game 认不出，会在默认位置再建一个只有横图的同名文件夹"""
+    c._layout_idx = None
+
+
 def load_index(c):
     idx = getattr(c, "_layout_idx", None)
     fresh = idx is None
