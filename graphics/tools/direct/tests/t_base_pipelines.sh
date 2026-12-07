@@ -151,6 +151,15 @@ o=$(S2A_ROOTS=$RI S2A_ROOTS_SHARED=$T/shared_i S2A_RUN_ROOT=$T/run_i S2A_PACK_PL
 wantz() { printf '%s.lzfse\n' "$FAP" "$FAQ" "$FBP" "$FBQ" s2a_warm.mtl4archive; echo s2a_warm.metallib; }
 ck "⑥c iPhone 包 27、26 两个大版本：退出 ${r}、pipelines.ios27/ 与 pipelines.ios26/ 各恰是 4 对 + 预热对、没有单个 pipelines/（实：$(ls "$(curi)/shaders/direct" 2> /dev/null | grep pipelines | tr '\n' ' ')）" \
    '[ $r = 0 ] && [ "$(ls "$(curi)/shaders/direct/pipelines.ios27" | sort)" = "$(wantz | sort)" ] && [ "$(ls "$(curi)/shaders/direct/pipelines.ios26" | sort)" = "$(wantz | sort)" ] && [ ! -e "$(curi)/shaders/direct/pipelines" ]'
+# ⑥d 推不出目标架构（iPhone 包、不给 S2A_PSO_PAIRS / S2A_PSO_ARCHS、跑局机表指向不存在的文件）：缺省打【黄】、退出 0、不出 pipelines.ios*（玩家道行为不变）；
+#   S2A_PSO_STRICT=1（测试出包道）：报【红】「拒出」、退出 1、同样不出（期望按规则手写）
+RS=$T/roots_s; mkdir -p "$RS/fx@v1/shaders"; cp -R "$F" "$RS/fx@v1/shaders/"; echo k1 > "$RS/fx@v1/.stage_direct"; printf 'title_id\t0100aaaa00000000\n' > "$RS/fx@v1/unpack.tsv"; printf '%s\n' fx@v1 > "$RS/fx@现行"
+nostage() { env -u S2A_PSO_PAIRS -u S2A_PSO_ARCHS -u S2A_PSO_ARCHS_ALL -u S2A_PACK_PURPOSE S2A_OUR_DEVICES=$T/no_devices.tsv S2A_ROOTS=$RS S2A_ROOTS_SHARED=$T/shared_s S2A_RUN_ROOT=$T/run_s S2A_PACK_PLAT=ios J=2 "$@" bash "$H/pack/stage_direct_cpso.sh" fx 2>&1; }
+pl() { ls -d "$RS"/fx@v1/shaders/direct/pipelines* 2> /dev/null | wc -l | tr -d ' '; }
+o=$(nostage); r=$?
+ck "⑥d 推不出架构、缺省：退出 ${r}、打黄「推不出目标 GPU 架构」、0 个 pipelines 目录（$(pl)）" '[ $r = 0 ] && [[ "$o" == *"【黄】"*"推不出目标 GPU 架构"* ]] && [ "$(pl)" = 0 ]'
+o=$(nostage S2A_PSO_STRICT=1); r=$?
+ck "⑥d 推不出架构、S2A_PSO_STRICT=1：退出 ${r}、报红「拒出」、0 个 pipelines 目录（$(pl)）" '[ $r = 1 ] && [[ "$o" == *"【红】"*"拒出"* ]] && [[ "$o" != *"【黄】"* ]] && [ "$(pl)" = 0 ]'
 # ⑦ iPhone 包：逐对 lzfse。metal-tt 换成包装：转调真 metal-tt，把它写出的原样（-o 那份）另存到 $T/raw/ 作对照
 mkdir -p "$T/raw"
 printf '#!/bin/bash\nxcrun -sdk iphoneos metal-tt "$@"; rc=$?\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && { [ -f "$2" ] && cp "$2" "%s/raw/$(basename "$2")"; break; }; shift; done\nexit $rc\n' "$T" > "$T/teett"; chmod +x "$T/teett"
