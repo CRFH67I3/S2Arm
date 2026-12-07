@@ -9,7 +9,7 @@ build_dav1d() (
     target=$cache_root/codecs/dav1d-$dav1d_ver-$key
     if ! codec_cached "$target"; then
         for tool in meson ninja; do
-            command -v "$tool" > /dev/null || { echo "【红】dav1d 构建要 $tool（macOS：brew install meson ninja；Linux：apt install meson ninja-build）" >&2; exit 1; }
+            command -v "$tool" > /dev/null || { echo "【红】dav1d 构建要 ${tool}（macOS：brew install meson ninja；Linux：apt install meson ninja-build）" >&2; exit 1; }
         done
         work=$(mktemp -d "$cache_root/codecs/dav1d-build.XXXXXX")
         trap 'rm -rf "$work"' EXIT
