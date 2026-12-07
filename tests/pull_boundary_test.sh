@@ -4,19 +4,18 @@
 #   原先 Pull.cs 编在主翻译器 S2A.Dsh 里、进翻译器指纹 Xfp：改一次拉取版，一款全部着色器翻译缓存失效（实测 hit 0 / rebuilt 19612，558 秒）。
 #   现在 Pull 是独立程序集 pull/S2A.Dsh.Pull.csproj（引用 S2A.Dsh；S2A.Dsh 引用不了它），出库层 Build.cs PullBuild 从 _b.metal 现生成 _bp。
 # 期望（按规则手写）：
-#   ① 结构：S2A.Dsh.csproj 不引用 pull 工程；pull 工程引用 S2A.Dsh；主翻译器指纹清单里的 C# 源码不出现标识符 DshPull
+#   ① 结构：S2A.Dsh.csproj 不引用 pull 工程；pull 工程引用 S2A.Dsh（主程序集里有没有调到 DshPull 由 ② 的编译器判，不靠 grep：注释里提到它不算）
 #   ② 编译器守边界：主程序集里临时加一个调 DshPull.Variant 的文件 → S2A.Dsh 编不过（CS0103 / CS0246）；拿掉后编得过（正对照）
 #   ③ 指纹：清单不含 dsh/pull/ 下任何文件；改 pull/Pull.cs 一个字节 → Xfp 不变；改 dsh/Dsh.cs 一个字节 → Xfp 变（负对照）
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); D=$H/graphics/tools/direct/dsh; bad=0
 ck() { if [ "$2" = "$3" ]; then echo "通 $1：期望 $2 → 真结果 $3"; else echo "不通 $1：期望 $2 → 真结果 $3"; bad=1; fi; }
 DN=${DOTNET:-$HOME/.dotnet/dotnet}; [ -x "$DN" ] || DN=$(command -v dotnet) || { echo "缺 dotnet（门禁环境未就绪）"; exit 75; }
 O=$(mktemp -d); P=$D/zz_pull_probe_$$.cs; trap 'rm -rf "$O" "$P"' EXIT
-ck "① S2A.Dsh.csproj 不引用 pull 工程" 0 "$(grep -c 'S2A.Dsh.Pull' "$D/S2A.Dsh.csproj")"
+ck "① S2A.Dsh.csproj 不引用 pull 工程（只看 ProjectReference）" 0 "$(grep -cE '<ProjectReference [^>]*pull/' "$D/S2A.Dsh.csproj")"
 ck "① pull 工程引用 S2A.Dsh" 1 "$(grep -c 'ProjectReference Include="../S2A.Dsh.csproj"' "$D/pull/S2A.Dsh.Pull.csproj")"
 FS=$(cd "$H/translator" && python3 -c 'import dmsh_chain as d; print("\n".join(d.xfp_files()))')
 ck "③ 指纹清单读到了（正对照：含 dsh/Dsh.cs）" 1 "$(grep -c '^graphics/tools/direct/dsh/Dsh\.cs$' <<< "$FS")"
 ck "③ 指纹清单不含 dsh/pull/ 下的文件" 0 "$(grep -c '^graphics/tools/direct/dsh/pull/' <<< "$FS")"
-ck "① 指纹清单里的 C# 源码不出现 DshPull" "" "$(cd "$H" && grep -l -w 'DshPull' $(grep '\.cs$' <<< "$FS") 2> /dev/null)"
 R=$(cd "$H/translator" && python3 - <<'PY'
 import os, dmsh_chain as d
 fp0 = d.xlate_fp(); root = d.ROOT
