@@ -276,7 +276,7 @@ the image tag exists; it does not validate the recipe label.
 The image build was verified on 2026-10-22 (about 6 minutes in WSL). Before
 Gradle, the build runs `cs/build.sh` (.NET SDK and NativeAOT libraries) and
 `openssl/build.sh` (OpenSSL 3.5.9 for .NET's crypto); in the single-library
-build `cs/build.sh` also runs `codecs/build.sh` (libopus and libvpx). All of them
+build `cs/build.sh` also runs `codecs/build.sh` (libopus, libvpx, dav1d and libavc; dav1d needs `meson` and `ninja`). All of them
 download pinned, checksum-verified sources on first use and then reuse the cache
 volume, so the first build needs network access. `openssl/build.sh` needs the full Perl that
 this image installs. The `dm-android-build:1` image from `xbl-android` has the
@@ -1230,6 +1230,7 @@ Packaged in the APK, in the same form as the root README's
 | [.NET runtime](https://github.com/dotnet/runtime) (NativeAOT runtime pack `linux-bionic-arm64`) | 10.0.14 (SDK 10.0.403, `compat/tree/global.json`) | MIT (third-party components such as LLVM libunwind under the notices in that package) | The C# service layer's runtime, linked from nuget.org's runtime pack by `cs/build.sh`, either into its own `.so` or into `libs2arm_android.so` (single-library build) |
 | [libopus](https://opus-codec.org) | 1.6.1 (pin and options from `services/opus/build.sh`) | BSD-3-Clause (with patent license notices) | Horizon's hardware Opus decoder (hwopus), linked into `libs2arm_android.so` by the single-library build. Built by `codecs/build.sh` with the NDK, not stored in the repository |
 | [libvpx](https://chromium.googlesource.com/webm/libvpx) | 1.17.0 (pin and options from `services/vpx/build.sh`; VP8 and VP9 decoders, with S2Arm's NVDEC hook patch `services/vpx/patches/`) | BSD-3-Clause plus patent grant (`PATENTS`) | Nvdec's VP8 video, and Nvdec's VP9 video by default (NVDEC jobs through the hook; the managed decoder takes any job libvpx cannot represent exactly; `S2A_NVDEC_VP9=managed` in debuggable builds turns it off), linked into `libs2arm_android.so` by the single-library build. Built by `codecs/build.sh` with the NDK, not stored in the repository |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.4 (pin and options from `services/dav1d/build.sh`; 8 / 16-bit, arm64 assembly) | BSD-2-Clause (`assets/licenses/dav1d-COPYING.txt`) | AV1 software decoding for the direct-mode video decoder (`graphics/nvn/gfx/nvn/nvn2_codec.c`, shim `services/dav1d/s2a_av1.c`), linked into `libs2arm_android.so` by the single-library build; CMake forces the weakly referenced shim in with `-u s2a_av1_open` (`core-link/CodecArchives.cmake`). Built by `codecs/build.sh` (`codecs/dav1d-build.sh`, meson + ninja) with the NDK, not stored in the repository |
 
 `verify-apk.py` requires each component's license files in `assets/licenses/`
 when its marker string appears in a packaged library. Matching by content rather

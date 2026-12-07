@@ -30,7 +30,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && apt-get update --snapshot "$APT_SNAPSHOT" \
  && apt-get install -y --no-install-recommends --snapshot "$APT_SNAPSHOT" \
-      openjdk-17-jdk-headless python3 curl unzip build-essential \
+      openjdk-17-jdk-headless python3 curl unzip build-essential meson ninja-build xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \

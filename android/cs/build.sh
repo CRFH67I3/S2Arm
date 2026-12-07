@@ -95,8 +95,8 @@ export PATH=$ndk_bin${DOTNET_ROOT:+:$DOTNET_ROOT}:$PATH
 #   codecs 照常现追加（它有自己的内容缓存）。键算不出就冷编；S2A_CS_STATIC_CACHE=0 强制冷编。
 codecs_link() {
     bash "$cs_dir/../codecs/build.sh" >> "$out/static/link.txt"
-    codec_count=$(grep -c 'libs2a_\(opus\|vpx\|avc\)\.a$' "$out/static/link.txt")
-    [ "$codec_count" = 3 ] || { echo "Expected three codec archives, got $codec_count" >&2; exit 1; }
+    codec_count=$(grep -c 'libs2a_\(opus\|vpx\|dav1d\|avc\)\.a$' "$out/static/link.txt")
+    [ "$codec_count" = 4 ] || { echo "Expected four codec archives, got $codec_count" >&2; exit 1; }
     echo "codecs: $codec_count archives linked"
     echo "NativeAOT services (static): $out/static/libs2a_cs.a"
 }
@@ -197,7 +197,7 @@ static)
         python3 "$cs_dir/static_cache.py" save --out "$out" --cache "$cache/cs-static" --key "$cs_key" \
             || echo "[s2a] C# 静态库缓存存不进（下次冷编）" >&2
     fi
-    # Opus / VP8 decoding (DirectPInvoke s2a_opus / s2a_vpx); also copies their licenses into assets.
+    # Opus / VP8 decoding (DirectPInvoke s2a_opus / s2a_vpx), H.264 (libavc) and AV1 (dav1d, direct-mode video); also copies their licenses into assets.
     codecs_link ;;
 *) echo "S2ARM_ANDROID_CS_SERVICES must be 0, 1 or static" >&2; exit 1 ;;
 esac
