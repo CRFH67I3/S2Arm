@@ -101,6 +101,7 @@ int nvn2_device_integer(unsigned item, int *out);
 // nvnDeviceInitialize 时调：贴图 GOB 内次序切到 Switch 2（gfx/tex/nvn_deswizzle.h nvn_gob_switch2），记一行日志
 void nvn2_device_init(void);
 void nvn2_vi_vsync_register(void *f);   // nvn2_vi.c 构造函数登记 vi::GetDisplayVsyncEvent 的实现（nvn2.c 对它只有弱依赖）
+void nvn2_vi_frames_register(uint64_t (*f)(void));   // 宿主（hle_nvn.c）构造函数登记已上屏帧数：nvn2.c 内对 dm_nvn_frame_count 的弱定义会遮蔽同文件外的强定义，必须经指针取真值
 // nvn2_vi.c：宿主事件挂到游戏 SystemEventType（SDK 的 AttachReadableHandleToSystemEvent），返回原生事件号；vi vsync 宿主实现与活着的线程数（单测读）
 uint64_t nvn2_sev_attach(void *sev, int autoclear);
 uint32_t nvn2_vi_vsync_event(void *sev, void *disp);
