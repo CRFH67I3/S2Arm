@@ -62,7 +62,13 @@ static void check_pixels(nvn_gpu_pipe pipe, nvn_gpu_samp sampler, int id, const 
     nvn_gpu_buf_release(result,NULL,NULL);
 }
 
-static void volume_case(const char *dir, const char *variant, int rg, int flat, int early) {
+// noflag：写者贴图不带图像标志（NVN_TEXTURE_FLAGS_IMAGE）。建图时没有存储用途，rp_tex_ensure_storage 必须换底补上（3D 不是 AFBC 候选，走普通贴图那条），
+//   之后存储写与别名读照常；换底不补，存储视图没有存储用途，validation 报错、像素对不上。
+// alien：写者贴图本身的格式不能当存储（RGB9E5F，lavapipe 不可存储；真机上是 BGRA8 贴图按 RGBA8 视图写，Adreno 740 的 BGRA8 不可存储），
+//   三个登记都经 RG16F 视图（同 32 位兼容类）读写。换底要带 EXTENDED_USAGE 建图、按视图格式写；只看贴图格式判候选会卡在「不是换底候选」
+// virt：写者在虚拟池里（NVN_MEMORY_POOL_FLAGS_VIRTUAL；真机是虚拟池里的渲染目标被当图像写）。内容只在 GPU 上，换底照样 GPU 拷存储；
+//   没有 CPU 内容，只核写者自己读回与换底次数（别名读 / CPU 写那几步不适用）
+static void volume_case_x(const char *dir, const char *variant, int rg, int flat, int early, int noflag, int alien, int virt) {
     nvn_gpu_layout_ent ent[2] = {
         {.set=0,.binding=0,.count=1,.cls=NVN_GPU_RES_IMAGE,.access=NVN_GPU_ACC_W,.stages=1u<<NVN_GPU_SH_CS},
         {.set=0,.binding=1,.count=1,.cls=NVN_GPU_RES_SSBO,.access=NVN_GPU_ACC_W,.stages=1u<<NVN_GPU_SH_CS}
@@ -80,10 +86,11 @@ static void volume_case(const char *dir, const char *variant, int rg, int flat, 
     nvn_gpu_samp sampler=NULL; samp_par params={0}; nvn_gpu_err e={0};
     CHECK(OK(nvn_gpu_samp_create(&params,&sampler,&e)),"create sampler");
     pool_t pool={0};
+    if (virt) pool.flags=NVN_MEMORY_POOL_FLAGS_VIRTUAL;
     tex_t writer={.serial=1,.pool=&pool};
     writer.d=(nvn_texdesc){.target=flat ? NVN_TEXTURE_TARGET_2D : NVN_TEXTURE_TARGET_3D,
-        .format=rg ? NVN_FORMAT_RG16F : NVN_FORMAT_RGBA16F,.width=4,.height=4,
-        .depth=flat ? 1u : 4u,.levels=1,.flags=NVN_TEXTURE_FLAGS_IMAGE};
+        .format=alien ? NVN_FORMAT_RGB9E5F : rg ? NVN_FORMAT_RG16F : NVN_FORMAT_RGBA16F,.width=4,.height=4,
+        .depth=flat ? 1u : 4u,.levels=1,.flags=noflag ? 0 : NVN_TEXTURE_FLAGS_IMAGE};
     nvn_tex_layout(&writer.d,&writer.L);
     pool.size=2*writer.L.size;
     pool.mem=calloc(1,pool.size);
@@ -92,7 +99,10 @@ static void volume_case(const char *dir, const char *variant, int rg, int flat, 
     tex_t reader=writer, other=writer;
     reader.serial=2; other.serial=3;
     other.mem+=writer.L.size; other.off=(int64_t)writer.L.size;
-    nvn_be_reg_tex(1,&writer,NULL); nvn_be_reg_tex(2,&reader,NULL); nvn_be_reg_tex(3,&other,NULL);
+    const view_t rgv={.set_format=1,.format=NVN_FORMAT_RG16F};
+    const view_t *rv=alien ? &rgv : NULL;
+    if (alien) CHECK(!(nvn_gpu_format_caps(NVN_FORMAT_RGB9E5F) & NVN_GPU_FMT_STORAGE), "alien writer format is not storage-capable on this device");
+    nvn_be_reg_tex(1,&writer,rv); nvn_be_reg_tex(2,&reader,rv); nvn_be_reg_tex(3,&other,rv);
     if (early == 2) {
         nvn_be_tex_cpu_inferred(&reader);
         check_pixels(sample,sampler,2,"CPU alias materialized first",rg,0);
@@ -100,20 +110,39 @@ static void volume_case(const char *dir, const char *variant, int rg, int flat, 
     active=begin_cmd();
     CHECK(rp_tex_resolve(&writer,active),"writer materialized");
     finish();
-    if (early != 2) nvn_be_tex_cpu_inferred(&reader);
+    if (early != 2 && !virt) nvn_be_tex_cpu_inferred(&reader);
     if (early == 1) check_pixels(sample,sampler,2,"reader before GPU write",rg,0);
-    active=begin_cmd();
-    nvn_gpu_binding out={.ent=0,.cls=NVN_GPU_RES_IMAGE};
-    const int ready = rp_tex_ensure_storage(&writer, active);
-    CHECK(ready, "storage writer upgraded before descriptor binding");
-    if (!ready) { nvn_gpu_cmd_abort(active); return; }
-    out.u.view=rp_view_by_id(1,active,NULL);
-    nvn_gpu_set_pipe(active,store); nvn_gpu_bind(active,NVN_GPU_SH_CS,&out,1);
-    nvn_gpu_dispatch(active,store,2,1,1,NULL,0);
-    rp_tex_mark_gpu_written(&writer);
-    nvn_gpu_barrier(active,NVN_BARRIER_ORDER_PRIMITIVES_BIT|NVN_BARRIER_INVALIDATE_TEXTURE_BIT);
-    finish();
+    // 换底代号：noflag 只在首次存储绑定换一次底，之后每一笔（模拟后续各帧）复用同一张带存储的贴图、代号不再动
+    const uint64_t gen0 = rp_tex_afbc_generation();
+    uint64_t gen1 = gen0;
+    for (int pass = 0; pass < 4; pass++) {
+        active=begin_cmd();
+        nvn_gpu_binding out={.ent=0,.cls=NVN_GPU_RES_IMAGE};
+        const int ready = rp_tex_ensure_storage(&writer, active);
+        CHECK(ready, "storage writer upgraded before descriptor binding (pass %d)", pass);
+        if (!ready) { nvn_gpu_cmd_abort(active); return; }
+        if (pass == 0) gen1 = rp_tex_afbc_generation();
+        else CHECK(rp_tex_afbc_generation() == gen1, "%s pass %d reuses storage texture: generation %llu want %llu",
+                   variant, pass, (unsigned long long)rp_tex_afbc_generation(), (unsigned long long)gen1);
+        out.u.view=rp_view_by_id(1,active,NULL);
+        nvn_gpu_set_pipe(active,store); nvn_gpu_bind(active,NVN_GPU_SH_CS,&out,1);
+        nvn_gpu_dispatch(active,store,2,1,1,NULL,0);
+        rp_tex_mark_gpu_written(&writer);
+        nvn_gpu_barrier(active,NVN_BARRIER_ORDER_PRIMITIVES_BIT|NVN_BARRIER_INVALIDATE_TEXTURE_BIT);
+        finish();
+    }
+    // 带标志的 2D 若是 AFBC 候选（建图时去掉存储用途），首绑也换一次——原有行为，只要求不超过 1 次
+    CHECK(noflag ? gen1 - gen0 == 1 : gen1 - gen0 <= 1, "%s storage upgrades %llu want %s",
+          variant, (unsigned long long)(gen1 - gen0), noflag ? "1" : "<=1");
+    printf("STORAGE_UPGRADE variant=%s noflag=%d upgrades=%llu after_first=%llu\n", variant, noflag,
+           (unsigned long long)(gen1 - gen0), (unsigned long long)(rp_tex_afbc_generation() - gen1));
     check_pixels(sample,sampler,1,"writer control",rg,1);
+    if (virt) {
+        rp_res_reset();
+        free(pool.mem);
+        nvn_gpu_samp_release(sampler); nvn_gpu_shader_release(st); nvn_gpu_shader_release(sm);
+        return;
+    }
     check_pixels(sample,sampler,2,variant,rg,1);
     check_pixels(sample,sampler,3,"other offset control",rg,0);
     // A later explicit CPU update through the reader must win over the previous GPU store.
@@ -126,6 +155,9 @@ static void volume_case(const char *dir, const char *variant, int rg, int flat, 
     rp_res_reset();
     free(pool.mem);
     nvn_gpu_samp_release(sampler); nvn_gpu_shader_release(st); nvn_gpu_shader_release(sm);
+}
+static void volume_case(const char *dir, const char *variant, int rg, int flat, int early, int noflag) {
+    volume_case_x(dir, variant, rg, flat, early, noflag, 0, 0);
 }
 // 读回同一张 R8 渐变图。只有登记对象和视图改变，四个 texel 的内容始终不变。
 static void builder_swizzle_case(const char *dir) {
@@ -207,10 +239,13 @@ int main(int argc,char **argv) {
     g_desc=(nvn_gpu_open_desc){.host_device=&g_dev,.app_label="storage-alias"};
     if(!open_backend()) return 2;
     builder_swizzle_case(argv[1]);
-    volume_case(argv[1],"RG3D",1,0,0);
-    volume_case(argv[1],"RGBA3D",0,0,1);
-    volume_case(argv[1],"RGBA2D",0,1,0);
-    volume_case(argv[1],"RG3D",1,0,2);
+    volume_case(argv[1],"RG3D",1,0,0,0);
+    volume_case(argv[1],"RGBA3D",0,0,1,0);
+    volume_case(argv[1],"RGBA2D",0,1,0,0);
+    volume_case(argv[1],"RG3D",1,0,2,0);
+    volume_case(argv[1],"RGBA3D",0,0,0,1);   // 写者不带图像标志：首次存储绑定前换底补存储用途
+    volume_case_x(argv[1],"RG3D",1,0,0,1,1,0); // 同上，且贴图本身格式不能当存储、经改格式视图写
+    volume_case_x(argv[1],"RGBA2D",0,1,0,1,0,1); // 写者不带图像标志、在虚拟池里（2D，格式本身可存储：只核虚拟池不挡换底）
     nvn_gpu_err e={0};
     CHECK(OK(nvn_gpu_close(5000000000ull,&e)),"close");
     s2a_vk_device_destroy(&g_dev,1);

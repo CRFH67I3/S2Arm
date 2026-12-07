@@ -4104,8 +4104,9 @@ static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi
     uint32_t format = has_view && view.set_format ? (uint32_t)view.format : (uint32_t)snap.d.format, vfmt;
     { const char *why = image_view_format(format, rp_prog_dtt(pg, pi)[i], rp_prog_dcls(pg, pi)[i], rp_prog_difmt(pg, pi)[i], &vfmt); if (why) return gfx ? image_why_graphics(why) : why; }
     { uint32_t a = rp_storage_srgb_alias(vfmt); if (a) vfmt = a; }   // sRGB 贴图按同位宽 UNORM 视图写（后端能力位见 rp_storage_srgb_alias）
-    if (!(snap.d.flags & NVN_TEXTURE_FLAGS_IMAGE) || !(nvn_gpu_format_caps(vfmt) & NVN_GPU_FMT_STORAGE)) {
-        // 两种成因分不开就没法修：前 4 次把格式与两个条件打出来（贴图没带图像标志 / 后端这个格式不能当存储图像）。
+    // 贴图没带图像标志不在这里拒：Switch 硬件写图像不看这个标志，存储用途由 rp_tex_ensure_storage 在下面换底补上（补不了按 *_storage_upgrade 具名跳过）
+    if (!(nvn_gpu_format_caps(vfmt) & NVN_GPU_FMT_STORAGE)) {
+        // 前 4 次把格式与两个条件打出来（后端这个格式不能当存储图像；图像标志一并打，供对照）。
         //   可存储按实际要建的视图格式（按着色器声明选的 vfmt）判，所以贴图格式与视图格式都打
         static int said;
         if (said < 4) { said++; char b[240]; snprintf(b, sizeof b, "%s图像不可写：贴图 %d 格式 %#x（视图改过格式 %d）、按声明的视图格式 %#x、带图像标志 %d、后端可存储 %d",

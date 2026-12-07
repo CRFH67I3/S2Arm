@@ -2020,6 +2020,29 @@ static int afbc_candidate(const tex_t *t) {
            (nvn_gpu_format_caps(t->d.format) & NVN_GPU_FMT_RENDER);
 }
 
+// 能在首次当存储图像绑定时换底补上存储用途的贴图（rp_tex_ensure_storage）：没带图像标志（NVN_TEXTURE_FLAGS_IMAGE）的贴图建图时不带存储用途，
+//   Switch 硬件写图像不看这个标志（游戏照样把它当图像写），苹果在首次图像绑定前 tex_upgrade 补可写用途（nvn_mtl.m img_wr_note）。这里同口径：
+//   换一份带存储用途的存储、GPU 拷过已有内容。纹素缓冲 / 多重采样 / 稀疏 / 深度 / 压缩格式不换（存储用途做不到）。
+//   虚拟池里的贴图照换：换底是 GPU 端拷存储，不经 CPU（真机：虚拟池里的 sRGB 渲染目标按 RGBA8 视图当图像写，排除虚拟池时整笔跳过、每帧约 1 次）。
+//   贴图本身的格式不必能当存储：游戏常经改格式的视图写（BGRA8 贴图按 RGBA8 视图写，Adreno 740 的 BGRA8 不能当存储）。后端有 EXTENDED_USAGE
+//   （NVN_GPU_CAP_STORAGE_SRGB_ALIAS，Vulkan 1.1 核心）时建图带存储用途、按各视图的格式判能不能写；视图格式能不能存储由 image_resolve 先判过
+static int storage_any_format(void) {
+    nvn_gpu_caps cp; nvn_gpu_caps_get(&cp);   // 不缓存：单测换替身后端能力时要跟着变（同 rp_storage_srgb_alias）
+    return !!(cp.caps & NVN_GPU_CAP_STORAGE_SRGB_ALIAS);
+}
+static int storage_upgrade_candidate(const tex_t *t) {
+    switch (t->d.target) {
+    case NVN_TEXTURE_TARGET_1D: case NVN_TEXTURE_TARGET_1D_ARRAY: case NVN_TEXTURE_TARGET_2D: case NVN_TEXTURE_TARGET_2D_ARRAY:
+    case NVN_TEXTURE_TARGET_3D: case NVN_TEXTURE_TARGET_CUBEMAP: case NVN_TEXTURE_TARGET_CUBEMAP_ARRAY:
+        break;
+    default:
+        return 0;
+    }
+    return t->d.samples <= 1 && !(t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) &&
+           !fmt_depth(t->d.format) && !fmt_compressed(t->d.format) &&
+           ((nvn_gpu_format_caps(t->d.format) & NVN_GPU_FMT_STORAGE) || storage_any_format());
+}
+
 static nvn_gpu_tex create_dense(const tex_t *t, nvn_gpu_tex_desc d) {
     nvn_gpu_tex g = NULL;
     nvn_gpu_err err = {0};
@@ -2249,14 +2272,16 @@ nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c) { return tex_resolve(t
 nvn_gpu_tex rp_tex_resolve_plain(const tex_t *t, nvn_gpu_cmd c) { return tex_resolve(t, c, 1); }
 
 // 只在请求的真实用途首次出现时走换底。在主段中拷贝，才能读到本段已经录制的附件写。
+static const char *g_replace_why;   // afbc_replace 上一次返回 0 的原因（持 g_rmu 写读），rp_tex_ensure_storage 失败时打出来
 static int afbc_replace(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, uint32_t add) {
-    if (nvn_gpu_cmd_record_ok && !nvn_gpu_cmd_record_ok(c)) return 0;
-    if (!tex_spare_node(x)) return 0;   // 换存储要先备好新句柄的节点（tex_replace_storage → tex_adopt_handle）
+    g_replace_why = NULL;
+    if (nvn_gpu_cmd_record_ok && !nvn_gpu_cmd_record_ok(c)) { g_replace_why = "命令流不可录"; return 0; }
+    if (!tex_spare_node(x)) { g_replace_why = "备不出句柄节点"; return 0; }   // 换存储要先备好新句柄的节点（tex_replace_storage → tex_adopt_handle）
     nvn_gpu_tex_desc d = tex_desc(t, x->cpu);
     d.usage = (x->afbc_usage | add | NVN_GPU_TEX_RT_ANY_FORMAT) & ~NVN_GPU_TEX_RT_FORMAT_LIST;
     d.swz = x->storage_swz;
     nvn_gpu_tex next = create_dense(t, d);
-    if (!next) return 0;
+    if (!next) { g_replace_why = "建新存储失败"; return 0; }
     const int valid = x->uploaded || x->gpu_written || (!x->cpu && !x->need_init && !x->zero_pending);
     if (valid) {
         // 挂起的 ClearTex 仍持有旧图视图；拷贝前兑现重叠清除，避免换底后才写进旧图。
@@ -2264,6 +2289,7 @@ static int afbc_replace(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, uint32_
             rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){.tex = t, .image = x->g});
         if (!nvn_gpu_tex_copy_storage(c, x->g, next)) {
             nvn_gpu_tex_release(next);
+            g_replace_why = "拷旧内容失败";
             return 0;
         }
     }
@@ -2273,33 +2299,59 @@ static int afbc_replace(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, uint32_
     x->has_storage = !!(d.usage & NVN_GPU_TEX_STORAGE);
     alias_key key;
     alias_key_of(&key, t);
-    afbc_key_usage(&key, add);
     g_afbc_generation++;
-    atomic_fetch_add_explicit(add == NVN_GPU_TEX_STORAGE ? &g_afbc_storage : &g_afbc_format, 1,
-                              memory_order_relaxed);
+    if (x->afbc_rt) {   // 没带图像标志的普通贴图（storage_upgrade_candidate）也走这里换底：不记进 AFBC 的学习表与计数
+        afbc_key_usage(&key, add);
+        atomic_fetch_add_explicit(add == NVN_GPU_TEX_STORAGE ? &g_afbc_storage : &g_afbc_format, 1,
+                                  memory_order_relaxed);
+    }
     return 1;
 }
 
+// 存储图像绑定前：贴图的存储还没带存储用途就换底补上（AFBC 颜色图首次 IMAGE 绑定、没带图像标志的贴图，见 storage_upgrade_candidate）。
+//   返回 0 = 写不了（换不了底、或后端没有换底能力），调用方按具名原因跳过这笔，不拿没有存储用途的图建存储视图
+// 换不了底的原因前 4 次按红行打出（贴图的目标 / 格式 / 采样 / 标志 / 池是否虚拟 / 格式能否存储 / AFBC），调用方只记具名计数分不出是哪条
+static void storage_fail_log(const tex_t *t, const char *why) {
+    static int said;
+    if (said >= 4) return;
+    said++;
+    char b[256];
+    snprintf(b, sizeof b, "存储图像换底失败（%s）：贴图 %llu 目标 %d 格式 %#x %ux%ux%u 采样 %u 标志 %#x 虚拟池 %d 格式可存储 %d 任意格式存储 %d",
+             why, (unsigned long long)t->serial, t->d.target, (unsigned)t->d.format, t->d.width, t->d.height, t->d.depth, t->d.samples,
+             (unsigned)t->d.flags, t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL),
+             !!(nvn_gpu_format_caps(t->d.format) & NVN_GPU_FMT_STORAGE), storage_any_format());
+    nvn_plat_log(NVN_PLAT_LOG_RED, "draw", b);
+}
 int rp_tex_ensure_storage(const tex_t *t, nvn_gpu_cmd c) {
-    if (!afbc_rt_supported() || !c) return 1;
+    const int noflag = !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);
+    if (!c) return !noflag;
+    if (!afbc_rt_supported()) {   // 没有换底能力：带图像标志的建图时就有存储用途；没带的写不了
+        if (noflag) storage_fail_log(t, "后端没有换底能力");
+        return !noflag;
+    }
     pthread_mutex_lock(&g_rmu);
     struct rp_tex *x = nvn_hm_get(&g_by_serial, &t->serial);
     if (!x) {
         pthread_mutex_unlock(&g_rmu);
-        if (!afbc_candidate(t)) return 1;
-        if (!tex_resolve(t, NULL, 0)) return 0;
+        if (!afbc_candidate(t) && !noflag) return 1;
+        if (!tex_resolve(t, NULL, 0)) { storage_fail_log(t, "贴图解析失败"); return 0; }
         pthread_mutex_lock(&g_rmu);
         x = nvn_hm_get(&g_by_serial, &t->serial);
     }
-    const int upgrade = x && x->afbc_rt && !x->has_storage;
+    const int upgrade = x && !x->has_storage && (x->afbc_rt || storage_upgrade_candidate(t));
+    const int stuck = x && !x->has_storage && !upgrade && noflag;
     pthread_mutex_unlock(&g_rmu);
+    if (stuck) { storage_fail_log(t, "不是换底候选"); return 0; }
     if (!upgrade) return 1;
     // Flush may materialize a parked clear against this exact texture. Recheck after it.
     rp_pass_flush(c);
     pthread_mutex_lock(&g_rmu);
     x = nvn_hm_get(&g_by_serial, &t->serial);
-    const int ok = x && (!x->afbc_rt || x->has_storage || afbc_replace(t, x, c, NVN_GPU_TEX_STORAGE));
+    const int cand = x && (x->afbc_rt || storage_upgrade_candidate(t));
+    const int ok = x && (x->has_storage || (cand && afbc_replace(t, x, c, NVN_GPU_TEX_STORAGE)));
+    const char *why = ok ? NULL : !x ? "存储已放掉" : !cand ? "不是换底候选" : g_replace_why ? g_replace_why : "换底失败";
     pthread_mutex_unlock(&g_rmu);
+    if (why) storage_fail_log(t, why);
     return ok;
 }
 
