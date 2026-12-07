@@ -432,10 +432,30 @@ def _cache_dir(c, gid):
     return Path(c.private) / CACHE / gid.upper()
 
 
+def engine_lib_id(c, gid):
+    """本引擎会给这款出什么样的库：印章那三项（translator/dmsh_chain.py：翻译器指纹 tree_xfp、工具锁摘要 lock_fp、这款配置的输入摘要 inputs，
+    同 stamp_mismatch 认「这份库是谁出的」）。按款的配置跑引擎里的 dmsh_chain（约 1 秒）；没有这款的配置 → 输入记 -；算不出 → None（不进缓存，照常重编）"""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import dmsh_chain as d\n"
+            "try: i = d.inputs(d.load_game())\n"
+            "except SystemExit: i = '-'\n"
+            "print(d.tree_xfp(), d.lock_fp(), i)")
+    try:
+        r = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", code, str(Path(c.engine) / "translator")], capture_output=True, text=True,
+                           env=dict(c.env(), DM_GAME=gid.upper()), timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.split()
+    return " ".join(out) if r.returncode == 0 and len(out) == 3 else None
+
+
 def cache_key(c, gid, direct, want):
-    """重编结果的键：同一版引擎（builtBy，开发版含提交号）、同链同代数、同一份原库（印章 inputs.tsv + 键表 keys.tsv）重编出的库相同"""
+    """重编结果的键：同链同代数、引擎出库的印章三项相同（engine_lib_id）、同一份原库（印章 inputs.tsv + 键表 keys.tsv，认游戏内容）重编出的库相同。
+    不认提交号：换一棵引擎树、翻译器与配置没动，缓存照用（测试链每局一棵树）。引擎三项算不出 → None"""
     import host_update
-    h = hashlib.sha256(json.dumps([gid.upper(), host_update.built_by(c), (want or {}).get("dmshChain"), host_update.LIB_GEN, BF_GEN]).encode())
+    eid = engine_lib_id(c, gid)
+    if eid is None:
+        return None
+    h = hashlib.sha256(json.dumps([gid.upper(), eid, (want or {}).get("dmshChain"), host_update.LIB_GEN, BF_GEN]).encode())
     lib = lib_dir(direct)
     for p in ((lib / "inputs.tsv") if lib else None, Path(direct) / "keys.tsv"):
         h.update(b"\0" + (p.read_bytes() if p is not None and p.is_file() else b""))
@@ -545,7 +565,12 @@ def rechain_ios(c, gid, mode="now"):
                 with _install_lock(c, gid, mode):
                     layout.update_info(c, gid, ios={**(layout.game_info(c, gid).get("ios") or {}), "builtBy": host_update.built_by(c)})
                 return "kept"
-            hit = _cache_put(c, gid, key or cache_key(c, gid, direct, want), new)
+            key = key or cache_key(c, gid, direct, want)
+            if key is None:   # 引擎三项算不出：不进缓存，直接换上这次重编的
+                with _install_lock(c, gid, mode):
+                    _install_lib(c, gid, layout.game_info(c, gid).get("ios") or {}, want, new)
+                return "updated"
+            hit = _cache_put(c, gid, key, new)
     with _install_lock(c, gid, mode):
         side = layout.game_info(c, gid).get("ios") or {}
         if mode == "bg" and cache_key(c, gid, direct, want) != key:   # 后台重编期间资源包换了（重新出包 / 重导）：这份不是它的，留在缓存里不换

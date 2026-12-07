@@ -300,6 +300,7 @@ class RechainIos(unittest.TestCase):
         self.c = types.SimpleNamespace(emit=lambda *a, **k: None, private=str(t), logs=str(t), task="t")
 
     BUILT = {"version": "9.9.9", "display": "9.9.9"}   # 本版启动器（桩）：重编后记进 builtBy
+    ENGINE_ID = "xfp1 lock1 in1"   # 本引擎出库的印章三项（桩，sgrade_bf.engine_lib_id）
 
     def run_rechain(self, chain="new", src=True, rebuilt=None, ios_miss=0, cur="9.9.9", mode="now", stub_rebuild=True):
         calls = []
@@ -315,6 +316,7 @@ class RechainIos(unittest.TestCase):
                 patch.object(sgrade_bf.layout, "game_info", lambda c, g: self.info), patch.object(sgrade_bf.layout, "ios_pack", lambda c, g: self.pack), \
                 patch.object(sgrade_bf.layout, "update_info", lambda c, g, ios: self.info.update(ios=ios)), \
                 patch.object(sgrade_bf, "rebuild_background", lambda c, g: self.spawned.append(g) or True), \
+                patch.object(sgrade_bf, "engine_lib_id", lambda c, g: self.ENGINE_ID), \
                 patch.object(sgrade_bf, "_install_lock", lambda c, g, m: contextlib.nullcontext()), \
                 patch.object(sgrade_bf, "ios_inputs", inputs), (patch.object(sgrade_bf, "rebuild", build) if stub_rebuild else contextlib.nullcontext()):
             return sgrade_bf.rechain_ios(self.c, "0100AAAA00000000", mode=mode), calls
@@ -481,7 +483,7 @@ class RechainIos(unittest.TestCase):
 
     def test_same_engine_same_pack_uses_cache(self):
         """装机重编（12-07）：重编结果进持久缓存。重导同一份原包、同一版引擎再推 → 'cached'，不重出，换上的库、清单、记录与第一次重编完逐字节相同；
-        引擎换了一版（builtBy 不同）→ 缓存不认，照常重编。期望手写（第一次重编完的状态就是期望）"""
+        换一棵引擎树、出库三项没变（builtBy 提交号不同）→ 照用缓存；出库三项变了（翻译器指纹不同）→ 缓存不认，照常重编。期望手写（第一次重编完的状态就是期望）"""
         snap = Path(self.tmp.name) / "snap"; shutil.copytree(self.pack, snap / "pack")
         self.stale_miss(); (snap / "ios.json").write_text(json.dumps(self.info["ios"]), encoding="utf-8")
         self.assertEqual(self.run_rechain(chain="old", ios_miss=3), ("updated", ["ios"]))
@@ -493,12 +495,23 @@ class RechainIos(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in (self.pack / "shaders/direct").iterdir()), ["b-new", "keys.tsv"])
                 self.assertEqual((self.pack / "shaders/direct/b-new/lib.idx").read_bytes(), b"NEWLIB")
                 self.assertEqual(((self.pack / "index.tsv").read_text(encoding="utf-8"), self.info["ios"], self.spawned), (*first, []))
+        self.reimport(snap)
+        with patch.object(self, "BUILT", {"version": "9.9.9", "display": "9.9.9-dev+abc"}):
+            self.assertEqual(self.run_rechain(chain="old", ios_miss=3, mode="push"), ("cached", []), "换树、出库三项没变：照用缓存")
         self.reimport(snap); self.new = Path(self.tmp.name) / "built2/shaders/direct"
         (self.new / "b-new").mkdir(parents=True); (self.new / "b-new/lib.idx").write_bytes(b"NEWLIB2"); (self.new / "keys.tsv").write_text("k2\n")
-        with patch.object(self, "BUILT", {"version": "9.9.9", "display": "9.9.9-dev+abc"}):
-            self.assertEqual(self.run_rechain(chain="old", ios_miss=3, mode="push")[0], "background", "引擎换版：缓存不认，推送转后台重编")
+        with patch.object(self, "ENGINE_ID", "xfp2 lock1 in1"):
+            self.assertEqual(self.run_rechain(chain="old", ios_miss=3, mode="push")[0], "background", "翻译器指纹变了：缓存不认，推送转后台重编")
             self.assertEqual(self.run_rechain(chain="old", ios_miss=3), ("updated", ["ios"]))
         self.assertEqual((self.pack / "shaders/direct/b-new/lib.idx").read_bytes(), b"NEWLIB2")
+
+    def test_no_engine_id_rebuilds_without_cache(self):
+        """引擎出库三项算不出（engine_lib_id → None）：照常重编换上（'updated'），不写缓存。期望手写"""
+        self.stale_miss()
+        with patch.object(self, "ENGINE_ID", None):
+            self.assertEqual(self.run_rechain(chain="old", ios_miss=3), ("updated", ["ios"]))
+        self.assertEqual((self.pack / "shaders/direct/b-new/lib.idx").read_bytes(), b"NEWLIB")
+        self.assertFalse((Path(self.tmp.name) / sgrade_bf.CACHE).exists())
 
     def test_background_rebuild_installs_unless_pack_changed(self):
         """后台进程（mode=bg）：重编进缓存再换进资源包（'updated'）；重编期间资源包换了（重新出包：原库印章不同）→ 不换（'skip'），缓存留着。期望手写"""
