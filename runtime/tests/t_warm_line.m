@@ -42,6 +42,6 @@ int main(void) {
         EQ(s2a_warm_count(40001, YES), @"41k", "40001 往上取 41k");
         EQ(s2a_warm_count(-5, NO), @"0", "负数按 0");
     }
-    printf("warm_line：%s\n", fails ? "有红" : "全过");
+    if (fails) printf("✗ t_warm_line：%d 项不通\n", fails); else printf("✓ t_warm_line：全过\n");
     return fails ? 1 : 0;
 }
