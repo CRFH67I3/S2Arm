@@ -397,6 +397,7 @@
     <string name="odpack_pick_keys_note">这个目录里没有 prod.keys，请选一下你的 prod.keys 文件。</string>
     <string name="odpack_scanning">正在读游戏目录…</string>
     <string name="odpack_no_games">%1$s 里没有 .nsp / .xci / .nsz / .xcz 文件</string>
+    <string name="odpack_space">原件共 %1$s。出包过程中还要约 %2$s 空闲空间（手机现在剩 %3$s）；空间不够会在中途报错停下。</string>
     <string name="odpack_no_folder">请先选放游戏原件的目录。</string>
     <string name="odpack_start">开始出包</string>
     <string name="odpack_cancel">取消</string>

@@ -178,25 +178,41 @@ public final class PackActivity extends Activity {
         resultText.setText(R.string.odpack_scanning);
         android.content.Context app = getApplicationContext();
         new Thread(() -> {
-            String problem = null;
+            String problem = null, space = "";
             boolean needKeys = false;
             try {
                 PackSource.Scan scan = PackSource.scan(app.getContentResolver(), tree);
                 if (scan.games.isEmpty()) problem = getString(R.string.odpack_no_games, PackSource.shown(tree));
-                else needKeys = scan.keys == null && PackSource.keysDoc(app) == null;
+                else {
+                    needKeys = scan.keys == null && PackSource.keysDoc(app) == null;
+                    space = spaceNote(app, scan.gameBytes());
+                }
             } catch (java.io.IOException e) {
                 problem = e.getMessage();
             }
-            String p = problem;
+            String p = problem, sp = space;
             boolean k = needKeys;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 start.setEnabled(true);
-                resultText.setText(p != null ? p : "");
+                resultText.setText(p != null ? p : sp);
                 if (p == null && k) pickKeys();
                 else if (p == null) ask.startClicked();
             });
         }, "pack-scan").start();
+    }
+
+    /**
+     * 开工前的空间提示（#2656，只提示、不拦）：原件多大、出包期间还要多少空闲（峰值 − 原件，OnDevicePack.peakBytes）、手机现在剩多少。
+     * 剩余按 App 媒体目录所在的盘量（导入目录、出包工作目录、原件都在这块内部存储上）。
+     */
+    static String spaceNote(android.content.Context c, long sourceBytes) {
+        java.io.File[] media = c.getExternalMediaDirs();
+        java.io.File where = media.length > 0 && media[0] != null ? media[0] : c.getFilesDir();
+        long free = new android.os.StatFs(where.getPath()).getAvailableBytes();
+        return c.getString(R.string.odpack_space, android.text.format.Formatter.formatShortFileSize(c, sourceBytes),
+            android.text.format.Formatter.formatShortFileSize(c, OnDevicePack.peakBytes(sourceBytes) - sourceBytes),
+            android.text.format.Formatter.formatShortFileSize(c, free));
     }
 
     private void show(PackService.State s) {

@@ -28,9 +28,11 @@ import org.s2arm.android.pack.PackPayload;
  * <p>步骤：① 出包环境（APK 带的戳记与本机不同才做）：用 &lt;media&gt;/payload.pkg（开发期 adb push 的）或下载发版附件
  * （{@link #PAYLOAD_URLS}，先官方域名 R2、不通再 GitHub；断点续传），{@link PackPayload#rebuild} 解包前核整文件 sha256；
  * ② 每次出包用全新的 files/pack-out/run-&lt;时刻&gt;/（先删掉上次留下的：取消 / 被杀的单不会自己清），prod.keys 拷进 keys/；③ guest 里
- * tool/tools/fd_exec.py 收原件描述符、在 src/ 建软链后 exec pack/oneclick/oneclick.sh src/ --target android（改写模块 + IMG 资源包）；④ guest 里跑 tool/tools/two_piece.py（上游
- * adapter.deliver，两件套格式与电脑出包同一份代码）；⑤ 两件套拷进「放这里导入」：先写隐藏的 .part 再改名，.img 先、.s2arm 后
- * （TwoFileImport 只认不以点开头的文件、见到 .s2arm 才配对），半个包不会被扫到。只有成功才放进去，失败 / 取消不留半个包。
+ * tool/tools/fd_exec.py 收原件描述符、在 src/ 建软链后 exec pack/oneclick/oneclick.sh src/ --target android --consume --img-dir &lt;暂存&gt;
+ * （改写模块 + IMG 资源包；中间产物用完即删，game.img 直接写进「放这里导入」里的隐藏暂存目录 .packing-&lt;时刻&gt;/）；④ guest 里跑
+ * tool/tools/two_piece.py（上游 adapter.deliver，两件套格式与电脑出包同一份代码），两件套落在同一个暂存目录；⑤ 同一块盘上改名进「放这里导入」，
+ * .img 先、.s2arm 后（TwoFileImport 只认不以点开头的文件、见到 .s2arm 才配对），半个包不会被扫到。只有成功才放进去，失败 / 取消连暂存目录一起删。
+ * 盘峰值（#2656）：游戏数据任何时刻只有「原件 + 一份解开的内容」（{@link #peakBytes}），两件套不再整份拷一遍。
  *
  * <p>不做空间、机型、系统版本预检：真跑不下去报真原因（guest 输出里的【红】/ 🔴 行、进程数超上限、sha 不符）。
  * 没有安卓类型，宿主 JDK 单测直接跑（guest 与下载换成桩 / 本机 HTTP）。
@@ -115,19 +117,29 @@ final class OnDevicePack {
      * 出包命令的参数（guest 的 python 之后）：fd_exec.py 从 App 收原件描述符、在 stage 建软链，再 exec bash oneclick.sh stage
      * --target android（字体用环境包带的 s2a-fonts、事件流写 events）。
      */
-    static List<String> oneclickArgs(PackPayload p, String socket, File stage, File keys, File out, File events) {
+    static List<String> oneclickArgs(PackPayload p, String socket, File stage, File keys, File out, File events, File imgDir) {
         return List.of(new File(p.tool(), "tools/fd_exec.py").getPath(), "--socket", socket, "--stage", stage.getPath(), "--",
             bash(p), new File(p.s2a(), "pack/oneclick/oneclick.sh").getPath(), stage.getPath(),
             "--keys", keys.getPath(), "--fonts", p.fonts().getPath(), "--target", "android",
-            "--out", out.getPath(), "--events", events.getPath());
+            "--out", out.getPath(), "--events", events.getPath(), "--consume", "--img-dir", imgDir.getPath());
     }
 
-    /** two_piece.py 的参数（python 之后）：上游 adapter.deliver 打两件套，落到 out。 */
-    static List<String> twoPieceArgs(PackPayload p, String program, String pack, File out, String name) {
+    /** two_piece.py 的参数（python 之后）：上游 adapter.deliver 打两件套，落到 out；img = oneclick 写好的 game.img（与 out 同一块盘，改名不拷）。 */
+    static List<String> twoPieceArgs(PackPayload p, String program, String pack, String img, File out, String name) {
         return List.of(new File(p.tool(), "tools/two_piece.py").getPath(), "--tool", p.s2a().getPath(),
-            "--program", program, "--pack", pack, "--engine", new File(p.s2a(), "Binaries/Android/engine").getPath(),
+            "--program", program, "--pack", pack, "--img", img, "--engine", new File(p.s2a(), "Binaries/Android/engine").getPath(),
             "--out", out.getPath(), "--name", name);
     }
+
+    /** 「放这里导入」里的出包暂存目录前缀（点开头：TwoFileImport 不扫）。 */
+    static final String STAGING = ".packing-";
+
+    /**
+     * 整次出包的盘峰值预估（字节，原件本身算在内；#2656）：峰值 = 原件 + 解开的内容（按原件 × 1.1，同电脑端解包口径 pack/jobs/space_rule.py）。
+     * 手机 ext4 / f2fs 没有块克隆：解包、产物根、pack/ 之间是硬链接，写 game.img 时边写边腾，game.img 直接写在导入目录同一块盘上改名交付。
+     * 不计：带 DLC 时追加内容阶段短暂多一份 DLC 数据、直连中间产物（设备上没量过）。只用来开工前告诉玩家，不拦。
+     */
+    static long peakBytes(long sourceBytes) { return sourceBytes + sourceBytes / 10 * 11; }
 
     /** 事件流里最后一条 result（oneclick.sh 的 ev result）；没有为 null。 */
     static Map<String, Object> result(File events) throws IOException {
@@ -171,26 +183,24 @@ final class OnDevicePack {
     }
 
     /**
-     * 两件套放进「放这里导入」：各自先拷成隐藏的 .&lt;名&gt;.part 再改名（同卷改名是原子的），.img 先、.s2arm 后。
+     * 两件套从暂存目录（「放这里导入」里的 .packing-&lt;时刻&gt;/，同一块盘）改名进「放这里导入」：.img 先、.s2arm 后，原子改名、不拷字节。
      * 已有同名的照常覆盖（同一款重出）。→ 落下的 {.s2arm, .img}
      */
     static File[] deliver(File s2arm, File img, File importDrop) throws IOException {
-        if (!importDrop.isDirectory() && !importDrop.mkdirs()) throw new Failure("建不出导入文件夹：" + importDrop);
         File outImg = new File(importDrop, img.getName()), outPack = new File(importDrop, s2arm.getName());
-        place(img, outImg);
-        place(s2arm, outPack);
+        Files.move(img.toPath(), outImg.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Files.move(s2arm.toPath(), outPack.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return new File[] {outPack, outImg};
     }
 
-    private static void place(File from, File to) throws IOException {
-        File part = new File(to.getParentFile(), "." + to.getName() + ".part");
-        try {
-            Files.copy(from.toPath(), part.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            Files.move(part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(part.toPath());
-        }
-        Files.delete(from.toPath());
+    /** 新建本次的暂存目录，先删掉上次（取消 / 被杀）留下的。 */
+    static File freshStaging(File importDrop, long now) throws IOException {
+        if (!importDrop.isDirectory() && !importDrop.mkdirs()) throw new Failure("建不出导入文件夹：" + importDrop);
+        File[] old = importDrop.listFiles(f -> f.getName().startsWith(STAGING));
+        if (old != null) for (File f : old) GameInstall.deleteTree(f);
+        File d = new File(importDrop, STAGING + now);
+        if (!d.mkdirs()) throw new Failure("建不出出包暂存目录：" + d);
+        return d;
     }
 
     /** guest 输出里最后一条报红行（oneclick.sh 的 🔴 / 各脚本的【红】）；没有为 null。 */
@@ -298,21 +308,33 @@ final class OnDevicePack {
     static File[] pack(PackPayload p, Source source, File media, File packOut, long now, Guest guest, Listener listener)
             throws IOException, InterruptedException {
         File out = freshOut(packOut, now), events = new File(out, "events.jsonl");
+        File drop = TwoFileImport.dropDir(media), staging = freshStaging(drop, now);
+        try {
+            return packInto(p, source, out, events, drop, staging, guest, listener);
+        } finally {
+            GameInstall.deleteTree(staging);   // 成功时两件套已改名出去，剩空目录；失败 / 取消连半成品一起删
+            GameInstall.deleteTree(out);       // 解包 / 产物根十几 GB
+        }
+    }
+
+    private static File[] packInto(PackPayload p, Source source, File out, File events, File drop, File staging, Guest guest, Listener listener)
+            throws IOException, InterruptedException {
         File keys = source.keys(new File(out, "keys"));
         for (String g : source.games()) listener.line("[原件] " + g);
+        listener.line(String.format(Locale.ROOT, "[空间] 原件 %.1f GB，预计峰值 %.1f GB（含原件）",
+            source.gameBytes() / 1e9, peakBytes(source.gameBytes()) / 1e9));
         listener.step(Step.PACK, -1);
         Tail tail = new Tail(listener, 40);
-        Run run = guest.run(p.python().getPath(), oneclickArgs(p, source.serve(), new File(out, "src"), keys, new File(out, "oneclick"), events), tail);
+        Run run = guest.run(p.python().getPath(), oneclickArgs(p, source.serve(), new File(out, "src"), keys, new File(out, "oneclick"), events, staging), tail);
         if (run.code != 0 || run.failure != null || run.cancelled) throw new Failure(reason("出包", run, tail.snapshot()));
         Map<String, Object> result = result(events);
         if (result == null || !Boolean.TRUE.equals(result.get("ok")))
             throw new Failure("出包没有报告交付物" + (result != null && result.get("msg") != null ? "：" + result.get("msg") : ""));
-        String program = String.valueOf(result.get("program")), packDir = String.valueOf(result.get("pack"));
+        String program = String.valueOf(result.get("program")), packDir = String.valueOf(result.get("pack")), gameImg = String.valueOf(result.get("img"));
         String name = gameName(new File(out, "oneclick/extract/ctl/control.nacp"), "");
         listener.step(Step.ASSEMBLE, -1);
         Tail tail2 = new Tail(listener, 40);
-        File delivery = new File(out, "delivery");
-        Run assemble = guest.run(p.python().getPath(), twoPieceArgs(p, program, packDir, delivery, name), tail2);
+        Run assemble = guest.run(p.python().getPath(), twoPieceArgs(p, program, packDir, gameImg, staging, name), tail2);
         if (assemble.code != 0 || assemble.failure != null || assemble.cancelled) throw new Failure(reason("打两件套", assemble, tail2.snapshot()));
         Map<String, Object> done = null;
         for (String line : tail2.snapshot()) {
@@ -325,9 +347,7 @@ final class OnDevicePack {
         listener.step(Step.DELIVER, -1);
         // 两件套的 sha256 记进出包日志（与电脑出包对拍用；导入后 .s2arm 会被删、.img 挪走）
         listener.line("两件套 sha256：" + s2arm.getName() + " " + sha256(s2arm) + "，" + img.getName() + " " + sha256(img));
-        File[] placed = deliver(s2arm, img, TwoFileImport.dropDir(media));
-        GameInstall.deleteTree(out);   // 交付完就清掉（解包 / 产物根十几 GB）
-        return placed;
+        return deliver(s2arm, img, drop);
     }
 
     static String sha256(File f) throws IOException {

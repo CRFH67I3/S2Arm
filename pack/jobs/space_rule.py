@@ -100,19 +100,6 @@ def pack_need_bytes(packages, unpacked=False, windows=None, image=False, clones=
     return (0 if unpacked else copy) + (copy if no_clone else 0) + (0 if links else 2 * copy) + direct + (size if image and (keep_unpack or unpacked) else 0)
 
 
-def device_pack_peak_bytes(source_bytes, content_bytes=None, aoc_bytes=0, derived_bytes=0):
-    """手机上出包（安卓 App 内 guest 跑 oneclick.sh --target android --consume --img-dir）整次盘峰值的预估，原件本身算在内；App 开工前照这个式子
-    告诉玩家要多少空间（只提示、不拦）。手机 ext4 / f2fs 没有块克隆：解包、产物根各版本、pack/ 之间靠硬链接共用同一份数据，
-    写 game.img 时边写边腾（pack/img.py #746），game.img 直接写在导入目录同一块盘上、同目录改名交付。所以游戏数据任何时刻只有「原件 + 一份解开的内容」：
-      峰值 = 原件 + 内容 + max(追加内容, 派生件)
-    source_bytes：原件（NSP / XCI，本体 + 更新 + DLC）字节合计；content_bytes：解开后的内容（RomFS + exefs + DLC 数据），不给按原件 × 1.1（同 pack_need_bytes 的解包口径）；
-    aoc_bytes：DLC 数据字节——追加内容阶段从原件另解一份进缓存，改链进产物根之前与播种来的那份同时在盘上；
-    derived_bytes：直连中间产物（翻译缓存、着色器抽取、着色器库），随着色器数走、不随原件，刷新完缓存即删；设备上没量过，量出来从这里加（缺省 0）。
-    硬链接建不了（系统拒 link）时各步退回整份拷贝：刷新里两段并行各拷一份产物根，峰值约原件 × 4，本式不覆盖那种情况"""
-    content = source_bytes * 11 // 10 if content_bytes is None else content_bytes
-    return source_bytes + content + max(aoc_bytes, derived_bytes)
-
-
 def _existing(path):
     path = os.fspath(path)
     while path and not os.path.exists(path): path = os.path.dirname(path)

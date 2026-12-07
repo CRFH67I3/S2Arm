@@ -377,6 +377,7 @@
     <string name="odpack_pick_keys_note">Ce dossier ne contient pas de prod.keys. Choisissez votre fichier prod.keys.</string>
     <string name="odpack_scanning">Lecture du dossier des jeux…</string>
     <string name="odpack_no_games">Aucun fichier .nsp / .xci / .nsz / .xcz dans %1$s</string>
+    <string name="odpack_space">Fichiers du jeu : %1$s. L’empaquetage a besoin d’environ %2$s d’espace libre supplémentaire pendant son exécution (libre actuellement : %3$s). S’il n’y a plus de place, il s’arrête avec une erreur.</string>
     <string name="odpack_no_folder">Choisissez d\'abord le dossier qui contient les fichiers du jeu.</string>
     <string name="odpack_start">Démarrer</string>
     <string name="odpack_cancel">Annuler</string>

@@ -20,7 +20,9 @@ import org.s2arm.android.pack.PackPayload;
  *   ② 全新出包目录：上次留下的全删（外指符号链接不跟随，外面的文件还在），建 run-&lt;时刻&gt;
  *   ③ 出包命令（fd_exec.py 收原件后 exec oneclick.sh）/ two_piece.py 的参数逐字等于约定
  *   ④ 事件流取最后一条 result；游戏名按 control.nacp 语言 0 → 14 → 13，大小不对用回退名
- *   ⑤ 整条流程（桩原件来源 + 桩 guest）：prod.keys 拷进本次 keys/、日志列出原件、两件套进「放这里导入」、没有 .part 残留、出包目录清掉、日志里有两件套的 sha256
+ *   ⑤ 整条流程（桩原件来源 + 桩 guest）：prod.keys 拷进本次 keys/、日志列出原件与峰值预估、oneclick 带 --consume 且 game.img 写进「放这里导入」里的
+ *      隐藏暂存目录、two_piece 拿 --img 在同一暂存目录交付、两件套改名进「放这里导入」、暂存目录与出包目录都清掉、日志里有两件套的 sha256；
+ *      峰值预估 = 原件 + 原件 × 1.1（10 GB → 21 GB）
  *   ⑥ 负对照：guest 退出码非 0（报红行进原因）/ 执行层判失败 / 没有 prod.keys / result ok=false / 两件套没报结果 —— 都不往「放这里导入」放东西
  *   ⑦ 下载：断点续传（206 接着写）、服务器不认 Range（200 从头写）、404 报错；环境包来源：本地 payload.pkg 优先，否则按常量顺序试、前一个失败换下一个
  */
@@ -87,13 +89,16 @@ public final class OnDevicePackTest {
         File keys = new File(root, "keys/prod.keys"), out = new File(root, "o"), events = new File(out, "events.jsonl");
         String env = new File(root, "env").getPath();
         eq(OnDevicePack.bash(p), env + "/rootfs/usr/bin/bash", "guest bash");
-        eq(OnDevicePack.oneclickArgs(p, "sock", stage, keys, out, events), List.of(env + "/tool/tools/fd_exec.py", "--socket", "sock",
+        File imgDir = new File(root, "drop/.packing-1");
+        eq(OnDevicePack.oneclickArgs(p, "sock", stage, keys, out, events, imgDir), List.of(env + "/tool/tools/fd_exec.py", "--socket", "sock",
             "--stage", stage.getPath(), "--", env + "/rootfs/usr/bin/bash", env + "/tool/s2a/pack/oneclick/oneclick.sh", stage.getPath(),
-            "--keys", keys.getPath(), "--fonts", env + "/s2a-fonts", "--target", "android", "--out", out.getPath(), "--events", events.getPath()),
-            "出包命令参数：fd_exec.py 收原件后 exec oneclick.sh");
-        eq(OnDevicePack.twoPieceArgs(p, "/P", "/Q", out, "名字"), List.of(env + "/tool/tools/two_piece.py", "--tool", env + "/tool/s2a",
-            "--program", "/P", "--pack", "/Q", "--engine", env + "/tool/s2a/Binaries/Android/engine", "--out", out.getPath(), "--name", "名字"),
+            "--keys", keys.getPath(), "--fonts", env + "/s2a-fonts", "--target", "android", "--out", out.getPath(), "--events", events.getPath(),
+            "--consume", "--img-dir", imgDir.getPath()),
+            "出包命令参数：fd_exec.py 收原件后 exec oneclick.sh（--consume、game.img 写进暂存目录）");
+        eq(OnDevicePack.twoPieceArgs(p, "/P", "/Q", "/I/game.img", imgDir, "名字"), List.of(env + "/tool/tools/two_piece.py", "--tool", env + "/tool/s2a",
+            "--program", "/P", "--pack", "/Q", "--img", "/I/game.img", "--engine", env + "/tool/s2a/Binaries/Android/engine", "--out", imgDir.getPath(), "--name", "名字"),
             "two_piece.py 参数");
+        eq(OnDevicePack.peakBytes(10_000_000_000L), 21_000_000_000L, "峰值预估：10 GB 原件 → 21 GB（原件 + 解开的内容 × 1.1）");
 
         // ④ 事件流与游戏名
         write(events, "{\"ev\":\"say\",\"t\":1,\"msg\":\"x\"}\nnot json\n{\"ev\":\"result\",\"t\":2,\"ok\":false}\n{\"ev\":\"result\",\"t\":3,\"ok\":true,\"program\":\"/a\",\"pack\":\"/b\"}\n");
@@ -122,9 +127,10 @@ public final class OnDevicePackTest {
         eq(new String(Files.readAllBytes(placed[1].toPath()), StandardCharsets.UTF_8), "S2AIMG01-IMAGE", ".img 内容原样");
         String[] names = importDrop.list();
         java.util.Arrays.sort(names);
-        eq(String.join(",", names), "游戏.img,游戏.s2arm", "导入文件夹里只有两件套，没有 .part");
+        eq(String.join(",", names), "游戏.img,游戏.s2arm", "导入文件夹里只有两件套，暂存目录已删");
         check(!new File(packOut, "run-9").exists(), "交付后出包目录清掉");
         check(rec.lines.contains("[原件] 游戏.nsp（5 字节）"), "日志列出原件");
+        check(rec.lines.stream().anyMatch(l -> l.startsWith("[空间] 原件 0.0 GB，预计峰值 0.0 GB")), "日志写了峰值预估");
         check(src.served == 1 && new File(packOut, "run-9").exists() == false, "原件交出一次");
         check(rec.lines.contains("两件套 sha256：游戏.s2arm " + sha(packBytes) + "，游戏.img " + sha(imgBytes)), "日志里有两件套的 sha256");
         eq(rec.steps, List.of(OnDevicePack.Step.PACK, OnDevicePack.Step.ASSEMBLE, OnDevicePack.Step.DELIVER), "步骤顺序");
@@ -214,6 +220,12 @@ public final class OnDevicePackTest {
                 File keysArg = new File(args.get(args.indexOf("--keys") + 1));
                 check(keysArg.isFile() && keysArg.getParentFile().getName().equals("keys"), "prod.keys 拷进了本次出包目录 keys/");
                 File out = new File(args.get(args.indexOf("--out") + 1)), ev = new File(args.get(args.indexOf("--events") + 1));
+                check(args.contains("--consume"), "出包带 --consume（中间产物用完即删）");
+                File imgDir = new File(args.get(args.indexOf("--img-dir") + 1));
+                check(imgDir.isDirectory() && imgDir.getName().startsWith(".packing-") && imgDir.getParentFile().getName().equals(TwoFileImport.DROP),
+                    "game.img 的落点是「放这里导入」里的隐藏暂存目录（已建好）");
+                File gameImg = new File(imgDir, "game.img");
+                Files.write(gameImg.toPath(), imgBytes);
                 File prog = new File(out, "android-delivery/program"), pk = new File(out, "android-delivery/pack");
                 prog.mkdirs(); pk.mkdirs();
                 byte[] nacp = new byte[0x4000];
@@ -223,16 +235,16 @@ public final class OnDevicePackTest {
                 Files.write(new File(out, "extract/ctl/control.nacp").toPath(), nacp);
                 lines.line("[12:00:00] ▶ 解包开始");
                 if (rc != 0) lines.line("[12:00:01] 🔴 解包失败：钥匙不对");
-                Files.write(ev.toPath(), ("{\"ev\":\"result\",\"t\":1,\"ok\":" + ok + ",\"program\":\"" + prog + "\",\"pack\":\"" + pk + "\"}\n")
+                Files.write(ev.toPath(), ("{\"ev\":\"result\",\"t\":1,\"ok\":" + ok + ",\"program\":\"" + prog + "\",\"pack\":\"" + pk + "\",\"img\":\"" + gameImg + "\"}\n")
                     .getBytes(StandardCharsets.UTF_8));
                 return new OnDevicePack.Run(rc, failure, failure != null);
             }
-            File out = new File(args.get(args.indexOf("--out") + 1));
+            File out = new File(args.get(args.indexOf("--out") + 1)), gameImg = new File(args.get(args.indexOf("--img") + 1));
+            check(gameImg.isFile() && gameImg.getParentFile().equals(out), "two_piece 拿到 oneclick 写的 game.img，与两件套落点同一目录");
             String name = args.get(args.indexOf("--name") + 1);
-            out.mkdirs();
             File s2arm = new File(out, name + ".s2arm"), img = new File(out, name + ".img");
             Files.write(s2arm.toPath(), packBytes);
-            Files.write(img.toPath(), imgBytes);
+            Files.move(gameImg.toPath(), img.toPath());   // 同 adapter.deliver：game.img 同目录改名
             if (report) lines.line("{\"ev\":\"result\",\"ok\":true,\"s2arm\":\"" + s2arm + "\",\"img\":\"" + img + "\"}");
             return new OnDevicePack.Run(0, null, false);
         };
