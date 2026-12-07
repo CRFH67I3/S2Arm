@@ -381,6 +381,7 @@
     <string name="odpack_done">Terminé : %1$s est en cours d\u2019importation</string>
     <string name="odpack_failed">Échec de l\u2019empaquetage : %1$s</string>
     <string name="odpack_cancelled">Annulé</string>
+    <string name="odpack_no_payload">Cette version de l\'app ne peut pas empaqueter de jeux sur le téléphone. Téléchargez l\'app Android officielle S2Arm depuis la page des versions, puis réessayez.</string>
     <string name="odpack_notification">Empaquetage d\u2019un jeu</string>
     <string name="odpack_channel">Empaquetage</string>
     <string name="game_session_channel">Sessions de jeu</string>

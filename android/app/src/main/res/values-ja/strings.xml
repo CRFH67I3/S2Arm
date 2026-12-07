@@ -381,6 +381,7 @@
     <string name="odpack_done">完了：%1$s をライブラリに取り込み中</string>
     <string name="odpack_failed">パック作成に失敗しました：%1$s</string>
     <string name="odpack_cancelled">キャンセルしました</string>
+    <string name="odpack_no_payload">このバージョンのアプリは端末上でパッケージを作成できません。リリースページから正式版の S2Arm Android アプリをダウンロードして、もう一度お試しください。</string>
     <string name="odpack_notification">ゲームのパックを作成中</string>
     <string name="odpack_channel">パック作成</string>
     <string name="game_session_channel">ゲームセッション</string>

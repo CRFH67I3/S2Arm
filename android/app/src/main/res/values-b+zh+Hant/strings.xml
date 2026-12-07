@@ -381,6 +381,7 @@
     <string name="odpack_done">完成：%1$s 正在匯入遊戲庫</string>
     <string name="odpack_failed">出包失敗：%1$s</string>
     <string name="odpack_cancelled">已取消</string>
+    <string name="odpack_no_payload">這版 App 不能在手機上出包。請到發佈頁下載正式版 S2Arm Android App 後再試。</string>
     <string name="odpack_notification">正在出包</string>
     <string name="odpack_channel">出包</string>
     <string name="game_session_channel">遊戲工作階段</string>

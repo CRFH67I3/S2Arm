@@ -185,7 +185,7 @@ public final class PackService extends Service {
             stamp = PackPayload.readStamp(s);
             manifest = Json.object(Json.parse(OnDevicePack.read(m)), PackPayload.MANIFEST_ASSET);
         } catch (java.io.FileNotFoundException none) {
-            throw new OnDevicePack.Failure("这版 App 没带出包环境戳记（构建时没给 -Ps2arm.payloadDir）", none);
+            throw new OnDevicePack.Failure(getString(R.string.odpack_no_payload), none);   // 构建没带出包环境（engine_template.py 缺 --payload-dir 已判红）
         }
         File apk = new File(getApplicationInfo().sourceDir);
         ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
