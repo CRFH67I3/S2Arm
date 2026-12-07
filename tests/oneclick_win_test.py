@@ -29,6 +29,8 @@ R = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(R))
 from pack.orch import oneclick_win, install_win   # noqa: E402
 oneclick_win.LINUX = False   # 本文件的用例按 Windows / Mac 两支写（门禁机是 Linux 也一样）；Linux 出包机的用例自己显式打开（LinuxAndroid）
+# 环境自检子进程按 Windows / Mac 两支跑：门禁机是 Linux 时 oneclick_win.LINUX 为真、会走只出安卓那支，子进程里先关掉再进 main（同本文件导入后那行）
+ONECLICK_NONLINUX = [sys.executable, '-X', 'utf8', '-c', 'import sys; from pack.orch import oneclick_win as o; o.LINUX = False; sys.exit(o.main())']
 
 
 def pkg(t, base, name, ver=0, isa='aarch64', size=1, disp='1.0'):
@@ -66,7 +68,7 @@ class Pick(unittest.TestCase):
 class Check(unittest.TestCase):
     def test_missing_fonts_is_75(self):
         env = dict(os.environ, S2A_FONTS='/nonexistent/fonts', PYTHONUTF8='1')
-        p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
+        p = subprocess.run([*ONECLICK_NONLINUX, '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 75)
         self.assertIn('❌ fonts', p.stdout)
         self.assertGreaterEqual(len([l for l in p.stdout.splitlines() if l[:1] in '✅❌']), 9)
@@ -80,7 +82,7 @@ class Check(unittest.TestCase):
                 if ver:
                     f = b / 'glslangValidator'; f.write_text(f'#!/bin/sh\necho "Glslang Version: 11:{ver}"\n'); f.chmod(0o755)
                 env = dict(os.environ, PATH=f'{b}:/usr/bin:/bin', PYTHONUTF8='1')
-                p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
+                p = subprocess.run([*ONECLICK_NONLINUX, '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
                 line = [l for l in p.stdout.splitlines() if l[2:].startswith('glslang：')]
                 self.assertEqual([l[:1] for l in line], ['✅' if ok else '❌'], f'{ver}：{line}')
 
@@ -90,7 +92,7 @@ class Check(unittest.TestCase):
                 b = Path(d, ver); b.mkdir(); f = b / 'zstd'
                 f.write_text(f'#!/bin/sh\necho "*** Zstandard CLI (64-bit) v{ver}, by Yann Collet ***"\n'); f.chmod(0o755)
                 env = dict(os.environ, PATH=f'{b}:/usr/bin:/bin', PYTHONUTF8='1')
-                p = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'pack.orch.oneclick_win', '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
+                p = subprocess.run([*ONECLICK_NONLINUX, '--check', '--target', 'mac'], cwd=R, capture_output=True, text=True, env=env)
                 line = [l for l in p.stdout.splitlines() if l[2:].startswith('zstd-cli：')]
                 self.assertEqual([l[:1] for l in line], ['✅' if ok else '❌'], f'{ver}：{line}')
 
