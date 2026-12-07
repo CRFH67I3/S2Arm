@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
-// Generated from blit_shaders/fullscreen.vert and blit_shaders/easu.frag by blit_shaders/generate.py.
+// Generated from blit_shaders/fullscreen.vert, blit_shaders/easu.frag and blit_shaders/easu_fast.frag by blit_shaders/generate.py.
 // easu.frag is an MIT-licensed port of AMD FidelityFX FSR1 EASU; see nvn_vk_easu_license.txt.
 // Regenerate: python3 android/native/nvn/blit_shaders/generate.py --glslc "$GLSLC"
 #pragma once
