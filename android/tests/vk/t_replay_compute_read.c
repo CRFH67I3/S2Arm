@@ -173,6 +173,9 @@ VkResult __wrap_vkCreateRenderPass(VkDevice d,const VkRenderPassCreateInfo *ci,c
   deps=calloc(ci->dependencyCount,sizeof *deps);REQUIRE(deps);memcpy(deps,ci->pDependencies,ci->dependencyCount*sizeof *deps);
   for(uint32_t i=0;i<ci->dependencyCount;i++){
    if(deps[i].srcStageMask==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)deps[i].srcStageMask=VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+   // 窄依赖（nvk_rp_dep_narrow）逐位列阶段：同一个等价口径，非图形阶段（计算 / 传输 / 宿主）不进源范围
+   else{deps[i].srcStageMask&=~(VkPipelineStageFlags)(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT);
+    deps[i].srcAccessMask&=~(VkAccessFlags)(VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT);}   // 源阶段没了，对应的写访问也去掉（否则依赖本身不合法）
    if(deps[i].dstStageMask==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)deps[i].dstStageMask=VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
   }copy.pDependencies=deps;ci=&copy;
  }
