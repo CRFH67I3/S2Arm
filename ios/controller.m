@@ -82,6 +82,7 @@ static dispatch_queue_t g_system_haptics_queue;
 static GCController *g_haptic_device; // 只在 g_system_haptics_queue 上访问
 // 一路或两路（ios/haptic_retry.h s2a_hp_split，11-16）：手柄同时支持 LeftHandle / RightHandle 就左右各一个引擎（[0] 左、[1] 右），否则 [0] 两侧合成一路
 static int g_haptic_split = -1;      // -1 = 还没看过这只手柄，0 = 合成一路，1 = 左右两路（换手柄清掉）
+static GCHapticsLocality g_haptic_side[2];   // 分两路时左 / 右用的 locality（s2a_hp_sides）
 static CHHapticEngine *g_haptic_engine[2];
 static id<CHHapticPatternPlayer> g_haptic_player[2];   // 能建循环播放器就用循环的；建不了（见 system_play_on_queue）用普通播放器，快到事件末尾时重起
 static BOOL g_haptic_loops[2];       // 当前播放器是循环的
@@ -246,7 +247,7 @@ static void system_play_on_queue(s2a_pad_vibration pair[2]) {
     if (s2a_hp_should_try(&g_haptic_retry, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) == S2A_HP_SKIP) return;
     if (g_haptic_split < 0) {
         NSSet<GCHapticsLocality> *localities = g_haptic_device.haptics.supportedLocalities;
-        g_haptic_split = s2a_hp_split([localities containsObject:GCHapticsLocalityLeftHandle], [localities containsObject:GCHapticsLocalityRightHandle]);
+        g_haptic_split = s2a_hp_sides(localities, g_haptic_side);
         // 只打一次：下一次真机日志用这一行就能区分「引擎没建起来」「玩家关了手柄震动」「locality 不对」「分没分左右」。
         if (!g_haptic_retry.diagnosed) {
             g_haptic_retry.diagnosed = YES;
@@ -258,7 +259,7 @@ static void system_play_on_queue(s2a_pad_vibration pair[2]) {
     float amp[2] = {all, 0}, sharp[2] = {all_sharp, 0.3f}; int n = g_haptic_split > 0 ? 2 : 1;
     if (n == 2) for (int k = 0; k < 2; k++) s2a_hp_mix(1, &lo[k], &hi[k], &lz[k], &hz[k], &amp[k], &sharp[k]);
     for (int k = 0; k < n; k++) {
-        GCHapticsLocality locality = n == 1 ? GCHapticsLocalityDefault : k == 0 ? GCHapticsLocalityLeftHandle : GCHapticsLocalityRightHandle;
+        GCHapticsLocality locality = n == 1 ? GCHapticsLocalityDefault : g_haptic_side[k];
         BOOL again = NO;
         if (!system_channel_on_queue(k, locality, amp[k], sharp[k], &again)) { system_reset_on_queue(); if (again) system_play_on_queue(pair); return; }
     }

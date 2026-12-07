@@ -736,6 +736,7 @@ static GCController *g_rumble_main;              // 主线程：当前手柄
     GCController *device;
     // 一路或两路（ios/haptic_retry.h s2a_hp_split）：手柄同时支持 LeftHandle / RightHandle 就左右各一个引擎（[0] 左、[1] 右），否则 [0] 两侧合成一路
     int split;                          // -1 = 还没看过这只手柄，0 = 合成一路，1 = 左右两路
+    GCHapticsLocality side[2];          // 分两路时左 / 右用的 locality（s2a_hp_sides：LeftHandle / RightHandle，或分体手柄的 JoyCon (L) / (R)）
     CHHapticEngine *engine[2];
     id<CHHapticPatternPlayer> player[2];   // 能建循环播放器就用循环的；建不了用普通播放器，快到事件末尾时重起
     BOOL loops[2], playing[2], plainOnly;  // plainOnly：这只手柄建循环播放器失败过，之后只建普通播放器
@@ -870,7 +871,7 @@ static void rumbler_play(S2ARumbler *r, s2a_pad_vibration pair[2]) {
     }
     if (r->split < 0) {
         NSSet<GCHapticsLocality> *loc = r->device.haptics.supportedLocalities;
-        r->split = s2a_hp_split([loc containsObject:GCHapticsLocalityLeftHandle], [loc containsObject:GCHapticsLocalityRightHandle]);
+        r->split = s2a_hp_sides(loc, r->side);
         fprintf(stderr, "手柄震动（%s）：%s（支持 %s）\n", r->device.vendorName.UTF8String ?: "?", r->split ? "左右马达分开震" : "两侧合成一路", [loc.allObjects componentsJoinedByString:@","].UTF8String ?: "");
     }
     float lo[2] = {pair[0].low_amp, pair[1].low_amp}, hi[2] = {pair[0].high_amp, pair[1].high_amp}, lz[2] = {pair[0].low_hz, pair[1].low_hz}, hz[2] = {pair[0].high_hz, pair[1].high_hz};
@@ -882,7 +883,7 @@ static void rumbler_play(S2ARumbler *r, s2a_pad_vibration pair[2]) {
     if (fmaxf(amp[0], amp[1]) <= 0.001f) { rumbler_stop(r); return; }
     if (s2a_hp_should_try(&r->retry, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) == S2A_HP_SKIP) return;
     for (int k = 0; k < n; k++) {
-        GCHapticsLocality locality = !r->split ? GCHapticsLocalityDefault : k == 0 ? GCHapticsLocalityLeftHandle : GCHapticsLocalityRightHandle;
+        GCHapticsLocality locality = !r->split ? GCHapticsLocalityDefault : r->side[k];
         BOOL again = NO;
         if (!rumbler_channel(r, k, locality, amp[k], sharp[k], &again)) { rumbler_reset(r); if (again) rumbler_play(r, pair); return; }
     }
