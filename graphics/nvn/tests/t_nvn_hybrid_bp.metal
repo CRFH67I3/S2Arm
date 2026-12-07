@@ -1,4 +1,4 @@
-// t_nvn_hybrid 的拉取式顶点库 <key>_bp（mk 编成 aaaaaaaaaaaaaaaa_bp.metallib）：前导 pull_prelude.metal 是 mk 从 graphics/tools/direct/dsh/Pull.cs 的 Prelude 原样摘出的
+// t_nvn_hybrid 的拉取式顶点库 <key>_bp（mk 编成 aaaaaaaaaaaaaaaa_bp.metallib）：前导 pull_prelude.metal 是 mk 从 graphics/tools/direct/dsh/pull/Pull.cs 的 Prelude 原样摘出的
 //   （dm_vlayout / dm_fetch 就是出包那份），入口照 Pull.cs Variant 写出的形状：去掉 [[stage_in]]、加 constant dm_vlayout& dm_lay [[buffer(16)]] 与三个内建参数、
 //   开头 in.m_N = as_type<T>(dm_fetch(dm_lay, 属性号u, ...))；新包一个入口 main0_d（返回前按 dm_lay.depth_zero 选深度约定）。
 //   -DT_OLD_PACK 编成旧翻译器的形状（mk 另编 bbbbbbbbbbbbbbbb_bp.metallib）：两个入口 main0 / main0_z、没有 main0_d，测旧包在新宿主上照旧按深度模式取。精确版（stage_in）在 t_nvn_hybrid.m 里现编
