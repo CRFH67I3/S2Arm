@@ -382,6 +382,12 @@ void nvn_be_create_stats(uint64_t *lib, uint64_t *pso) {
     if (lib) *lib = rp_shader_compiled_programs();
     if (pso) *pso = rp_sync_pipelines_created();
 }
+// 同一批现编各自花的墙钟（纳秒，进程累计）：程序现编算在 lib，管线建造算在 pso；口径与上面两个计数相同（预热 / 后台建不算）。
+void nvn_be_create_ns(uint64_t *lib_ns, uint64_t *pso_ns) {
+    if (lib_ns) *lib_ns = rp_shader_compile_ns();
+    if (pso_ns) *pso_ns = rp_sync_pipelines_ns();
+}
+// 贴图上传字节 / 耗时（nvn_be_upload_bytes / nvn_be_upload_ns_take）在 rp_res.c，与上传账本放一起
 
 // 逐帧 GPU 时间（#48 P8）：后端每段首尾时间戳给的时长按帧累计（rp_exec.c / rp_gpu_time.h）。没有读数（这一帧的段没做完、设备不支持时间戳、
 //   段失败、没交段）报 -1，不报 0：前端只把 -1 当没有读数，0 会被档位梯子当成「GPU 忙 0%」
@@ -396,14 +402,11 @@ uint64_t nvn_be_ds_omit(void) { return 0; }
 uint64_t nvn_be_drawable_ns_take(void) { return 0; }
 void nvn_be_bw(uint64_t *load, uint64_t *store, uint64_t *full) { if (load) *load = 0; if (store) *store = 0; if (full) *full = 0; }
 uint64_t nvn_be_udc_saved_bytes(void) { return 0; }
-uint64_t nvn_be_upload_ns_take(void) { return 0; }
 uint64_t nvn_be_upload_gpu_ns_take(void) { return 0; }
 void nvn_be_vbuf_stats(uint64_t *resolve, uint64_t *reuse, uint64_t *set, uint64_t *skip) { if (resolve) *resolve = 0; if (reuse) *reuse = 0; if (set) *set = 0; if (skip) *skip = 0; }
 void mtl_res_counts(uint32_t tick, const char *why) { (void)tick; (void)why; }
 void mtl_res_snapshot(mtl_res_count *out) { if (out) memset(out, 0, sizeof *out); }
 void bf_want_note(const char *key) { (void)key; }
-uint64_t nvn_be_upload_bytes(void) { return 0; }
-void nvn_be_create_ns(uint64_t *lib_ns, uint64_t *pso_ns) { if (lib_ns) *lib_ns = 0; if (pso_ns) *pso_ns = 0; }
 // 前端每 300 帧交来一次常驻内存读数（hle_nvn.c dump_frame；宿主构建里编进这一段的才会调到）：打一行，别的不做
 void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
     char b[96]; snprintf(b, sizeof b, "第 %llu 帧：常驻内存 %llu MB", frame, rss_mb); nvn_plat_log(NVN_PLAT_LOG_INFO, "mem", b);

@@ -111,6 +111,7 @@ int rp_shader_peek_fetch(const struct rp_state *S, const struct rp_shader_req *q
 void rp_shader_peek_fetch_stats(uint64_t *got, uint64_t *miss, uint64_t *full);   // 读数：后台取到 / 取不到 / 队列满没交的次数（累计）
 // 取当前回放状态下计算阶段（NVN 阶段 5）绑着的程序。返回值同上。
 int rp_shader_resolve_compute(const struct rp_prog **out);
+uint64_t rp_shader_compile_ns(void);   // 现场编译墙钟合计（纳秒，进程累计），长帧行「现编毫秒」
 uint64_t rp_shader_compiled_programs(void);   // 前台解析取得的设备现编程序；每份程序一笔
 struct rp_shader_live_compile_stats {
     uint64_t enqueued, wait_ns, pending, fallback, timeout;

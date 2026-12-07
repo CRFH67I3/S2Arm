@@ -169,6 +169,8 @@ static struct { uint64_t session, generation; uint8_t sha[32]; int ok; } g_profi
 // 后台也会读/加：跨局缓存 / 离线库命中数（日志与统计用）。
 static _Atomic uint64_t g_n_offline, g_n_cache, g_n_compiled, g_n_failed;
 uint64_t rp_shader_compiled_programs(void) { return atomic_load_explicit(&g_n_compiled, memory_order_relaxed); }
+static _Atomic uint64_t g_live_ns;   // 现场编译（live_compile）墙钟合计，图形与计算两处；长帧行「现编毫秒」的程序那份
+uint64_t rp_shader_compile_ns(void) { return atomic_load_explicit(&g_live_ns, memory_order_relaxed); }
 // 会话级在途 / 静默 / 代际清场（nvk_shader_open 用它；定义放在状态变量之后）。
 static void shader_session_state_reset(void) {
     pthread_mutex_lock(&g_progs_mu);
@@ -2318,7 +2320,9 @@ static struct entry *work_run(const struct work_snap *s, enum nvn_lf_event lf_re
         char *json = NULL; size_t jl = 0; char gaps[1024] = "";
         if (s2a_compile_request_build(&in, &json, &jl, gaps, sizeof gaps)) { red1("request_build_failed", gaps); return NULL; }
         struct s2a_compile_outcome oc; memset(&oc, 0, sizeof oc);
+        const uint64_t tc0 = now_ns();
         enum live_status status = live_compile(in.session, in.generation, json, jl, s->identity, s->stages, &oc, lf_reason);
+        atomic_fetch_add_explicit(&g_live_ns, now_ns() - tc0, memory_order_relaxed);
 #ifdef S2A_ANDROID_DEBUG_ENV
         if (status == LIVE_OK && oc.bytes && s->preimage) {
             capture_json = json;
@@ -3321,7 +3325,9 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
         }
         if (!bytes && !lpe) {
             struct s2a_compile_outcome oc; memset(&oc, 0, sizeof oc);
+            const uint64_t tc0 = now_ns();
             enum live_status status = live_compile(rq.session, rq.generation, rq.json, rq.json_bytes, rq.identity, 32u, &oc, lf_reason);
+            atomic_fetch_add_explicit(&g_live_ns, now_ns() - tc0, memory_order_relaxed);
             if (status == LIVE_ABORT) {
                 s2a_compile_outcome_free(&oc);
                 nvk_compute_request_release(&rq);

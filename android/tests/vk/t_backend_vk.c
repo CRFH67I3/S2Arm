@@ -1944,9 +1944,11 @@ static void c193_bc_readback_rejected(void) {
     nvn_gpu_tex_release(bc); nvn_gpu_buf_release(rb, NULL, NULL);
 }
 
-// 等段释放（工作线程在完成后回收段的临时资源）：最多 2 秒，看解码临时图归零。
+// 等段释放（工作线程在完成后回收段的临时资源）：最多 2 秒，看解码临时图归零。段释放时临时资源回复用池（nvk_bc_pool_mb），
+//   池里闲着的项不算悬空：每轮先清池再数（段还没释放的项不在池里，清不掉）。
 static int bc_track_wait_drained(void) {
     for (int i = 0; i < 2000; i++) {
+        nvn_vk_bc_pool_trim();
         pthread_mutex_lock(&g_bc_track_mu); int live = g_bc_img_live; pthread_mutex_unlock(&g_bc_track_mu);
         if (!live) return 1;
         struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL);
@@ -1966,6 +1968,7 @@ static void c196_bc_abort_reclaim(void) {
     nvn_gpu_tex_upload(c, bc, 0, 0, NULL, red, 8, 8);
     CHECK(g_bc_img_live == 2, "C196 ① 上传后段内持有临时图 + 解码输入图 2 张，实得 %d", g_bc_img_live);
     nvn_gpu_cmd_abort(c);
+    nvn_vk_bc_pool_trim();   // 放弃的段把临时资源放回复用池：清掉池里闲着的，剩下的才是悬空
     CHECK(g_bc_img_live == 0, "C196 ① abort 后解码临时资源应全部回收，剩 %d", g_bc_img_live);
     nvn_gpu_tex_release(bc);
     nvn_gpu_err e; nvn_gpu_rc r = nvn_gpu_close(5000000000ull, &e);
@@ -10317,7 +10320,9 @@ static void c697_bc4_3d(void) {
     rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(rc), "C697 BC4 3D wait：%s", e.why); if (!OK(rc)) goto done;
     // 后片分配失败：前面切片的解码与目标图拷贝都还在待提交段中，abort 不得改旧内容。
+    //   每轮先清复用池：前面几段的临时资源在池里，不清的话后面切片池命中、不新建，注入点（第 N 张临时图）落空。
     for (int fail_at = 2; fail_at <= 3; fail_at++) {
+        nvn_vk_bc_pool_trim();   // 每轮都清：上一轮放弃的段也把临时资源放回了池
         c = begin_cmd(); g_bc4_temp_seen = 0; g_bc4_fail_temp = fail_at;
         nvn_gpu_tex_upload(c, bc, 0, 0, NULL, blocks, 24, 184);
         g_bc4_fail_temp = 0;

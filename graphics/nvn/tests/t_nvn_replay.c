@@ -2698,6 +2698,9 @@ static void t_read_texels_gpu(void) {
 static uint64_t fake_compiled, fake_created;
 uint64_t rp_shader_compiled_programs(void) { return fake_compiled; }
 uint64_t rp_sync_pipelines_created(void) { return fake_created; }
+static uint64_t fake_compile_ns, fake_pipe_ns;
+uint64_t rp_shader_compile_ns(void) { return fake_compile_ns; }
+uint64_t rp_sync_pipelines_ns(void) { return fake_pipe_ns; }
 
 static void t_create_stats(void) {
     uint64_t programs, pipelines;
@@ -2708,6 +2711,9 @@ static void t_create_stats(void) {
     nvn_be_create_stats(&programs, NULL);
     nvn_be_create_stats(NULL, &pipelines);
     CHECK(programs == 3 && pipelines == 8);
+    uint64_t lib_ns, pso_ns; fake_compile_ns = 5000000; fake_pipe_ns = 700000;   // 长帧行的现编耗时：两份各自原样交出
+    nvn_be_create_ns(&lib_ns, &pso_ns);
+    CHECK(lib_ns == 5000000 && pso_ns == 700000);
 }
 
 static void t_cpu_upload(void) {   // 存储里是 CPU 写的数据：首次使用上传，之后只在脏了时重传；内容交 GPU 后不再传
@@ -2718,13 +2724,15 @@ static void t_cpu_upload(void) {   // 存储里是 CPU 写的数据：首次使�
     CHECK(nvn_swizzle(&t.d, 0, 0, lin0, 32, t.mem) == 0 && nvn_swizzle(&t.d, 1, 0, lin1, 16, t.mem) == 0);
     int c0 = g_tex_creates, r0 = g_tex_releases, p0 = g_protects; uint64_t u0 = rp_res_uploads();
     uint64_t first0, repeat0, first, repeat;
-    nvn_be_pkg_stats(&first0, &repeat0);
+    nvn_be_pkg_stats(&first0, &repeat0); const uint64_t ub0 = nvn_be_upload_bytes(); (void)nvn_be_upload_ns_take();
     CHECK(rp_tex_resolve(&t, &g_fake_cmd) != NULL);
+    CHECK(nvn_be_upload_bytes() - ub0 == 8 * 8 * 4 + 4 * 4 * 4);   // 长帧行「上传 MB」：两级 RGBA8 共 320 字节（耗时是墙钟，不设期望）
     CHECK(g_tex_creates - c0 == 1 && (g_last_usage & NVN_GPU_TEX_CPU_UPLOAD));
     CHECK(rp_res_uploads() - u0 == 1 && g_nup == 2 && g_protects - p0 == 1 && g_up[0].pre == 1);   // 上传是传输：录进前置段
     CHECK(g_up[0].level == 0 && g_up[0].pitch == 32 && g_up[0].img == 256 && g_up[0].w == 8 && g_up[0].h == 8 && !memcmp(g_up[0].first, lin0, 64));
     CHECK(g_up[1].level == 1 && g_up[1].pitch == 16 && g_up[1].img == 64 && g_up[1].w == 4 && !memcmp(g_up[1].first, lin1, 64));
     CHECK(rp_tex_resolve(&t, &g_fake_cmd) != NULL && rp_res_uploads() - u0 == 1);   // 没脏：不重传
+    CHECK(nvn_be_upload_bytes() - ub0 == 320);
     g_dirty_written = g_dirty_now + 1; g_dirty_now += 2;
     CHECK(rp_tex_resolve(&t, &g_fake_cmd) != NULL && rp_res_uploads() - u0 == 2);   // 游戏写过：重传
     CHECK(nvn_be_tex_gpu_owned(5) == 0);
