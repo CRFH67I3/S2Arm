@@ -141,6 +141,7 @@ public final class LibraryActivity extends Activity {
             @Override public void refreshImports() { LibraryActivity.this.refreshImports(); }
             @Override public void importHelp() { showImportHelp(); }
             @Override public void packOnPhone() { openPack(); }
+            @Override public void longPress(String titleId) { gameMenu(titleId); }
         });
         // 封面流（连同浮在它底部的状态行）占满余下的高度；「上一局异常结束」提示排在它下面，没有提示时高度为 0，封面流照旧满屏。
         //   状态行照旧浮在卡片上（#1230 维护者选的做法：不为导入进度让卡片一缩一放）
@@ -719,6 +720,67 @@ public final class LibraryActivity extends Activity {
     }
 
     private void hideNotice() { notice.setVisibility(android.view.View.GONE); }
+
+    // ── 删除游戏（12-06 维护者：长按游戏卡片 → 菜单「删除游戏」→ 确认一次；同 iOS 按住图标弹出的位置）。删包与共享存储上的 game.img，存档保留（GameInstall.uninstall）。
+    //    这款在玩、或正在导入时这一项置灰并写明原因（拿不到这款的锁就是物理上删不了）；删完游戏库当场去掉这张卡片
+    private void gameMenu(String titleId) {
+        String name = names.getOrDefault(titleId, titleId);
+        int blocked = deleteBlocked(titleId);
+        String label = getString(R.string.library_delete) + (blocked == 0 ? "" : "\n" + getString(blocked));
+        android.widget.ArrayAdapter<String> items = new android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, java.util.List.of(label)) {
+            @Override public boolean areAllItemsEnabled() { return blocked == 0; }
+            @Override public boolean isEnabled(int position) { return blocked == 0; }
+            @Override public android.view.View getView(int position, android.view.View convert, android.view.ViewGroup parent) {
+                android.view.View v = super.getView(position, convert, parent);
+                v.setEnabled(blocked == 0);
+                return v;
+            }
+        };
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(name)
+            .setAdapter(items, (d, w) -> { if (blocked == 0) confirmDelete(titleId, name); })
+            .setNegativeButton(R.string.library_delete_cancel, null)
+            .show();
+    }
+
+    /** 0 = 能删；否则是置灰的原因那句。只按这款的锁判：在游戏进程手里 = 在玩；在本进程手里 = 正在导入这一款。
+     *  导入别的款不挡（删除排在 worker 上、导入完接着删，物理上做得到）。判不了不挡，真删时再按结论说 */
+    private int deleteBlocked(String titleId) {
+        try (GameStorage probe = GameStorage.acquire(getFilesDir(), titleId)) {
+            return 0;
+        } catch (GameStorage.Busy busy) {
+            return busy.otherProcess ? R.string.library_delete_busy_playing : R.string.library_delete_busy_import;
+        } catch (java.io.IOException unknown) {
+            return 0;
+        }
+    }
+
+    private void confirmDelete(String titleId, String name) {
+        library.footprint(titleId, bytes -> runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            new android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.library_delete_title, name))
+                .setMessage(getString(R.string.library_delete_message, GameMods.size(bytes)))
+                .setPositiveButton(R.string.library_delete, (d, w) -> deleteGame(titleId, name))
+                .setNegativeButton(R.string.library_delete_cancel, null)
+                .show();
+        }));
+    }
+
+    private void deleteGame(String titleId, String name) {
+        library.uninstall(titleId, (bytes, error) -> runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            if (error == null) {
+                listed.remove(titleId); names.remove(titleId); imageMissing.remove(titleId); unusable.remove(titleId);
+                shelf.removeGame(titleId);
+                show(getString(R.string.library_deleted, name, GameMods.size(bytes)));
+            } else if (error instanceof GameStorage.Busy busy) {
+                show(getString(busy.otherProcess ? R.string.library_delete_busy_playing : R.string.library_delete_busy_import));
+            } else {
+                show(getString(R.string.library_delete_failed, name));
+            }
+        }));
+    }
 
     private void launch(String titleId) { launch(titleId, 0); }
 
