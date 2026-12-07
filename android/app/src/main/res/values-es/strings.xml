@@ -370,6 +370,7 @@
     <string name="odpack_entry">Empaquetar en este teléfono (Beta)</string>
     <string name="odpack_beta_note">Beta: mejor que lo prueben primero los desarrolladores. Se agradecen comentarios para mejorarlo juntos.</string>
     <string name="odpack_how">Elige la carpeta del teléfono donde están los archivos del juego (NSP / XCI: juego base, actualización y DLC) y tu prod.keys. Se leen donde están; no hace falta moverlos. Tarda decenas de minutos y la pantalla se mantiene encendida. Algunos teléfonos (vivo, por ejemplo) lo pausan cuando S2Arm pasa a segundo plano y sigue al volver; para que continúe en segundo plano, permite que S2Arm se ejecute en segundo plano en los ajustes del sistema. El juego terminado se importa a la biblioteca automáticamente.</string>
+    <string name="odpack_bg_settings">Permitir ejecución en segundo plano</string>
     <string name="odpack_folder">Carpeta de juegos: %1$s</string>
     <string name="odpack_folder_none">Aún no has elegido una carpeta de juegos</string>
     <string name="odpack_pick_folder">Elegir carpeta de juegos</string>

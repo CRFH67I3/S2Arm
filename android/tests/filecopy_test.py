@@ -28,6 +28,7 @@ def main():
     readonly_source_pack()
     static_game_rows_outlive_shader_changes()
     link_without_clone()
+    consume_links_only_raw_inputs()
 
 
 def link_without_clone():
@@ -51,6 +52,36 @@ def link_without_clone():
         assert plain is False and not os.path.islink(os.path.join(tmp, 'pack', 'plain.std')), 'without S2A_CONSUME link=True should copy'
         assert not os.path.samefile(src, os.path.join(tmp, 'pack', 'plain.std')), 'copy should be another inode'
         print('filecopy link without clone: ok')
+
+
+def consume_links_only_raw_inputs():
+    """--consume 下 make_pack 只把要进 game.img 的原始大块输入（romfs.std、aoc/）软链进资源包；直连着色器库（direct_library.py 逐个核
+    普通文件）、元数据照拷成真文件（模块同理，make_pack 另核模块完整性，这里不造）。期望手写：软链的正好是 romfs.std 与 aoc 那个文件，其余两个是真文件"""
+    import struct
+    from unittest.mock import patch
+    import filecopy
+    import make_pack
+    with tempfile.TemporaryDirectory() as tmp:
+        def put(name, data):
+            path = os.path.join(tmp, 'src', name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as f:
+                f.write(data)
+            return path
+        nacp = bytearray(0x4000)
+        struct.pack_into('<Q', nacp, 0x3038, 0x0100000000010000)
+        nacp[0x3060:0x3063] = b'0.1'
+        entries = [('ctl/control.nacp', put('control.nacp', bytes(nacp))), ('romfs.std', put('romfs.std', b'R' * 8192)),
+                   ('aoc/0100000000011001/a.bin', put('aoc.bin', b'A' * 4096)),
+                   ('shaders/vulkan/direct/lib.bin', put('lib.bin', b'S' * 4096))]
+        out = os.path.join(tmp, 'pack')
+        with patch.object(filecopy.sys, 'platform', 'linux'), patch.dict(os.environ, {'S2A_CONSUME': '1'}):
+            make_pack.write_pack(out, entries, False, None)
+        linked = sorted(rel for rel, _ in entries if os.path.islink(os.path.join(out, rel)))
+        assert linked == ['aoc/0100000000011001/a.bin', 'romfs.std'], f'linked: {linked}'
+        for rel, src in entries:
+            assert open(os.path.join(out, rel), 'rb').read() == open(src, 'rb').read(), f'{rel} content differs'
+        print('make_pack consume links only raw inputs: ok')
 
 
 def readonly_source_pack():

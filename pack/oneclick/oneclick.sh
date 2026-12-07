@@ -336,7 +336,7 @@ if [ "$TGT" = android ]; then
   t "④ 安卓出包（改写模块、资源包）…"   # 启动器作业按这一行进「打安卓包」段（pack/jobs/milestones.py MAC_FINAL_MARKS）
   lap 安卓出包; beat 安卓出包
   ai=(); [ "$CONSUME" = 1 ] && ai+=(--consume); [ -z "$IMGDIR" ] || ai+=(--img-dir "$IMGDIR")
-  "$PY" "$P/targets/android/package.py" --root "$(root_cur "$G")" --out "$OUT" ${ai[@]+"${ai[@]}"} > "$OUT/logs/android.log" 2>&1 || { unbeat; die "Android 出包失败（$OUT/logs/android.log）：$(tail -1 "$OUT/logs/android.log" | cut -c1-300)"; }
+  "$PY" "$P/targets/android/package.py" --root "$(root_cur "$G")" --out "$OUT" ${ai[@]+"${ai[@]}"} > "$OUT/logs/android.log" 2>&1 || { unbeat; die "Android 出包失败（$OUT/logs/android.log）：$(tail -4 "$OUT/logs/android.log" | tr '\n' ' ' | cut -c1-600)"; }   # 末行只是「构建步骤失败，退出码 1」，真原因在它上面几行（手机正式包读不到私有目录里的这份日志）
   unbeat
   delivery=$(tail -1 "$OUT/logs/android.log")
   PROG=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["program"])' <<< "$delivery") || die "Android 出包没有程序目录"

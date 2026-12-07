@@ -390,6 +390,7 @@
     <string name="odpack_entry">在手机上出包（Beta）</string>
     <string name="odpack_beta_note">Beta：建议开发者先试，欢迎反馈一起完善</string>
     <string name="odpack_how">选你手机上放游戏原件（NSP / XCI：本体、更新、DLC）和 prod.keys 的目录。原件原地读，不用挪动。出包要几十分钟，期间屏幕保持常亮；有的手机（如 vivo）切到后台会被系统暂停，回到这页接着跑，想切后台照常跑就在系统设置里允许 S2Arm 后台运行。出好后自动导入游戏库。</string>
+    <string name="odpack_bg_settings">允许后台运行（去系统设置）</string>
     <string name="odpack_folder">游戏目录：%1$s</string>
     <string name="odpack_folder_none">还没选游戏目录</string>
     <string name="odpack_pick_folder">选择游戏目录</string>

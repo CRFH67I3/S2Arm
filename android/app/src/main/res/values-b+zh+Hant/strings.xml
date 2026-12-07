@@ -370,6 +370,7 @@
     <string name="odpack_entry">在手機上出包（Beta）</string>
     <string name="odpack_beta_note">Beta：建議開發者先試，歡迎回饋一起完善</string>
     <string name="odpack_how">選你手機上放遊戲原件（NSP / XCI：本體、更新、DLC）和 prod.keys 的資料夾。原件原地讀取，不用搬移。出包要幾十分鐘，期間螢幕保持常亮；有的手機（如 vivo）切到背景會被系統暫停，回到這頁接著跑，想切背景照常跑就在系統設定裡允許 S2Arm 背景執行。出好後自動匯入遊戲庫。</string>
+    <string name="odpack_bg_settings">允許背景執行（去系統設定）</string>
     <string name="odpack_folder">遊戲資料夾：%1$s</string>
     <string name="odpack_folder_none">還沒選遊戲資料夾</string>
     <string name="odpack_pick_folder">選擇遊戲資料夾</string>

@@ -71,6 +71,10 @@ public final class PackActivity extends Activity {
         how.setTextColor(0xFFFFFFFF);
         how.setTextSize(15);
         col.addView(how);
+        Button bgSettings = new Button(this);
+        bgSettings.setText(R.string.odpack_bg_settings);
+        bgSettings.setOnClickListener(v -> openBackgroundSettings(this));
+        col.addView(bgSettings);
         folderText = new TextView(this);
         folderText.setTextColor(0xFFFFFFFF);
         folderText.setTextSize(15);
@@ -213,6 +217,30 @@ public final class PackActivity extends Activity {
         return c.getString(R.string.odpack_space, android.text.format.Formatter.formatShortFileSize(c, sourceBytes),
             android.text.format.Formatter.formatShortFileSize(c, OnDevicePack.peakBytes(sourceBytes) - sourceBytes),
             android.text.format.Formatter.formatShortFileSize(c, free));
+    }
+
+    /**
+     * 「允许后台运行」：玩家自己去放行，App 不代授。vivo / iQOO 的 fast_freezer 只放过用户「允许后台高耗电」名单里的 App，
+     * 按厂商页依次试（OriginOS 电池里的后台高耗电页、旧版 i管家的高耗电页），都跳不了落到系统应用详情页。
+     */
+    static void openBackgroundSettings(android.app.Activity a) {
+        java.util.List<Intent> tries = new java.util.ArrayList<>();
+        String maker = (android.os.Build.MANUFACTURER + " " + android.os.Build.BRAND).toLowerCase(java.util.Locale.ROOT);
+        if (maker.contains("vivo") || maker.contains("iqoo")) {
+            tries.add(new Intent().setClassName("com.iqoo.powersaving", "com.iqoo.powersaving.BackgroundHighUsageActivity"));
+            tries.add(new Intent("com.iqoo.powersaving.battery.high.power.jump").setPackage("com.iqoo.powersaving"));
+            tries.add(new Intent().setClassName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"));
+        }
+        tries.add(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", a.getPackageName(), null)));
+        for (Intent i : tries) {
+            try {
+                a.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (android.content.ActivityNotFoundException | SecurityException next) {
+                // 这台没有这一页或不让外部打开：试下一个
+            }
+        }
     }
 
     private void show(PackService.State s) {
