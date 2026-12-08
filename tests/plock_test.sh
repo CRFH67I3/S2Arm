@@ -15,11 +15,14 @@ set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' 
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 source "$H/tools/plock.sh"
 L=$T/a.lock
-( plock_take "$L" 0 && echo held > "$T/a.state" && sleep 3 ) & A=$!
+( plock_take "$L" 0 && echo held > "$T/a.state" && sleep 3 && echo done > "$T/a.done" ) & A=$!
 for i in $(seq 1 100); do [ -s "$T/a.state" ] && break; sleep 0.05; done
 plock_take "$L" 0; r1=$?
-t0=$SECONDS; plock_take "$L" 10; r2=$?; p2=$PLOCK_PID; dt=$((SECONDS - t0)); plock_release "$p2"; wait $A
-ck "① 持锁中只试一次 → 1（实 ${r1}）；放锁后等待者拿到 → 0（实 ${r2}，等了 ${dt} 秒）" '[ $r1 = 1 ] && [ $r2 = 0 ] && [ $dt -le 5 ]'
+# 判返回码与先后，不判墙钟（12-07：原判「等了 ≤ 5 秒」，持有者自己就占 3 秒、轮询 1 秒、秒数取整再吃 1 秒，门禁批内 CPU 配额满时 python 起得慢，
+#   Linux é¨ç¦æº / Linux 门禁机等了 6 / 7 / 15 秒假红 3 次）。「放锁后才拿到」由先后证：持有者做完临界区才写 a.done、随后退出放锁，拿到时 a.done 必须已在；
+#   锁不随持有者退出而放 → 等满 60 秒返回 1
+t0=$SECONDS; plock_take "$L" 60; r2=$?; p2=$PLOCK_PID; dt=$((SECONDS - t0)); after=$([ -s "$T/a.done" ] && echo 是 || echo 否); plock_release "$p2"; wait $A
+ck "① 持锁中只试一次 → 1（实 ${r1}）；放锁后等待者拿到 → 0（实 ${r2}，等了 ${dt} 秒；拿到时持有者已做完：${after}）" '[ $r1 = 1 ] && [ $r2 = 0 ] && [ $after = 是 ]'
 L=$T/b.lock
 ( plock_take "$L" 0 && echo held > "$T/b.state" && sleep 60 ) & B=$!
 for i in $(seq 1 100); do [ -s "$T/b.state" ] && break; sleep 0.05; done
