@@ -125,11 +125,19 @@ mutate M1 'h->op = op; h->size = (uint32_t)need; h->cb = cb;' 'h->op = op; h->si
 neg M1 '【红】(C1 .*(条数不符|序列哈希不符|没登记)|C[1-4] 超时|超时)' 'C1' 1
 mutate M2 '__atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED); dq_wake();' '__atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED); return;   /* M2：清空不等 */'
 neg M2 '【红】(C1 .*条数不符|C2：)' 'C[12]'
-mutate M3 'while (g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING) { dq_wake(); sched_yield(); }' '/* M3：不等环里有地方 */'
+# 12-07 环满等待改成 for 循环（带可选自旋）后，旧的 while 锚点对不上，M3 / M13 从那时起没再变异成功：改锚在 for 的头一行
+anchor_full='for (int sp_ = 0; g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING; sp_++) {'
+anchor_wrap='for (int sp_ = 0; g_dq_w + (dq_RING - off) - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING; sp_++) {'
+mutate M3 "$anchor_full" 'for (int sp_ = 0; 0; sp_++) {   /* M3：不等环里有地方 */'
 neg M3 '【红】(C[13] .*(条数不符|序列哈希不符|没登记)|C[13]：|超时)' 'C[13]' 1
 mutate M4 'h->op = OP_WRAP; h->size = (uint32_t)(dq_RING - off);' 'h->op = OP_WRAP; h->size = (uint32_t)(dq_RING - off - 16);   /* M4：跳过的长度写错 */'
 neg M4 '【红】(C1 .*(条数不符|序列哈希不符|没登记)|超时)' 'C1' 1
-mutate M5 'dq_run(h); r += h->size; atomic_store(&g_dq_rd, r); }' 'const uint32_t sz_ = h->size; r += sz_; atomic_store(&g_dq_rd, r); dq_run(h); }   /* M5：先报已读 */'
+# 录制线程有两条取活路：g_dq_opt（缺省 1，用例走这条）按批报已读、关着时逐条报。M5 两条都改，否则缺省路上没有变异
+mutate M5 'dq_run(h); r += h->size; atomic_store(&g_dq_rd, r); }' 'const uint32_t sz_ = h->size; r += sz_; atomic_store(&g_dq_rd, r); dq_run(h); }   /* M5：先报已读 */' \
+    'dq_run(h);
+                r += h->size;
+                if ((++nrec_ & 15u) == 0u) atomic_store_explicit(&g_dq_rd, r, memory_order_release);' 'const uint32_t sz_ = h->size; r += sz_; (void)nrec_;
+                atomic_store_explicit(&g_dq_rd, r, memory_order_release); dq_run(h);   /* M5：先报已读（缺省路） */'
 neg M5 '【红】(C2：|C[13] .*条数不符)' 'C[123]'
 mutate M6 'atomic_fetch_sub(&g_dq_draining, 1);' 'atomic_store(&g_dq_draining, 0);   /* M6：先走的抹掉别人的「在等」标记 */'
 neg M6 '【红】(C5：先到的清空已返回、后到的尚未完成|超时)' 'C5'
@@ -148,8 +156,9 @@ neg M11 '【红】C6b：' 'C6' 0 C6
 # ---- 环满 / 清空的叫醒路径、等待分布读数：六种变异（C6f / C6g / C7）
 mutate M12 'uint64_t z = 0; atomic_compare_exchange_strong_explicit(&g_dq_t0, &z, dq_now_ns(), memory_order_relaxed, memory_order_relaxed);' 'uint64_t z = 0; (void)z;   /* M12：不记发布时刻 */'
 neg M12 '【红】C7a：' 'C7' 0 C7
-anchor_full='while (g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING) { dq_wake(); sched_yield(); }'
-mutate M13 "$anchor_full" 'while (g_dq_w + need - atomic_load_explicit(&g_dq_rd, memory_order_acquire) > dq_RING) { sched_yield(); }   /* M13：环满不叫醒 */'
+mutate M13 "$anchor_full
+        dq_wake();" "$anchor_full   /* M13：环满不叫醒 */" "$anchor_wrap
+            dq_wake();" "$anchor_wrap   /* M13：跳尾等位也不叫醒 */"
 neg M13 '【红】超时' 'C6' 1 C6
 mutate M14 '__atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED); dq_wake();' '__atomic_fetch_add(&g_dq_drains, 1, __ATOMIC_RELAXED);   /* M14：清空不叫醒 */' \
            'while (atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w) { pthread_cond_signal(&g_dq_cv);' 'while (atomic_load_explicit(&g_dq_rd, memory_order_acquire) < w) {   /* M14：等待圈里也不叫 */'
