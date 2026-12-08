@@ -145,7 +145,10 @@ final class OnDevicePack {
     static Map<String, Object> result(File events) throws IOException {
         if (!events.isFile()) return null;
         Map<String, Object> last = null;
-        for (String line : Files.readAllLines(events.toPath(), StandardCharsets.UTF_8)) {
+        // 宽松解码：事件流里混着出包工具转述的外部文字（原件文件名、子进程输出），可能不是合规 UTF-8；
+        // Files.readAllLines 遇坏字节抛 MalformedInputException（界面「Input length = 2」），会把已出完的包整单判失败。
+        // new String 把坏字节换成 U+FFFD，result 行本身是工具写的 JSON，不受影响。
+        for (String line : new String(Files.readAllBytes(events.toPath()), StandardCharsets.UTF_8).split("\n")) {
             Map<String, Object> ev = jsonLine(line);
             if (ev != null && "result".equals(ev.get("ev"))) last = ev;
         }
