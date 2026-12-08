@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import pwd
 import subprocess
@@ -67,14 +68,18 @@ def main():
             'fixture_boundaries':'module PC range, TSD offset, TLR allocator and tracker callback; actual thread/crash/xstack/fault sources + kernel signals'}
     def run(cmd,name,code=0,contains=None,extra_env=None,guest=False):
         env={'S2A_ANDROID_WAIT_PAUSE':'0',**(extra_env or {})}
-        if guest and colima:cmd=['colima','ssh','--','env',*(f'{k}={v}' for k,v in env.items()),*cmd]   # 程序在虚拟机里跑，环境变量显式带进去
+        # 程序在虚拟机里跑，环境变量显式带进去；colima ssh 不透传退出码（实测程序 abort 退出 134 时它返回 1），真实退出码由虚拟机里的 sh 回显
+        if guest and colima:cmd=['colima','ssh','--','sh','-c',shlex.join(['env',*(f'{k}={v}' for k,v in env.items()),*map(str,cmd)])+'; echo "S2A_EXIT=$?"']
         p=subprocess.run([str(x) for x in cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30,env={**(cenv if guest and colima else os.environ),**env})
-        (out/(name+'.log')).write_text(p.stdout);ok=valid_output(p.returncode,p.stdout,code,contains)
-        result['commands'].append({'argv':[str(x) for x in cmd],'exit':p.returncode,'expected_exit':code,'pass':ok,'log':name+'.log'})
+        status=p.returncode
+        if guest and colima:
+            m=re.search(r'^S2A_EXIT=(\d+)$',p.stdout,re.M);status=int(m.group(1)) if m else -1
+        (out/(name+'.log')).write_text(p.stdout);ok=valid_output(status,p.stdout,code,contains)
+        result['commands'].append({'argv':[str(x) for x in cmd],'exit':status,'expected_exit':code,'pass':ok,'log':name+'.log'})
         (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
         if not ok:   # 失败原因打到标准输出（门禁摘要只收【红】/ FAIL 行；只抛 RuntimeError 时摘要里只剩一行截断的 ✗，11-29 定因要现场复现）
             fails=[l for l in p.stdout.splitlines() if re.search(r'\bFAIL\b',l)][:3] or p.stdout.splitlines()[-3:]
-            print(f'【红】线程联合单测 {name}：退出码 {p.returncode}（期望 {code}）；'+' / '.join(l.strip()[:160] for l in fails),flush=True)
+            print(f'【红】线程联合单测 {name}：退出码 {status}（期望 {code}）；'+' / '.join(l.strip()[:160] for l in fails),flush=True)
             raise RuntimeError(name)
     run([args.cc,'--version'],'compiler')
     def build(root,name,svc=False):
