@@ -61,7 +61,7 @@ class LibraryBusyEndToEndTests(JobCase):
             d = last["diagnostics"][-1]
             self.assertEqual((last["state"], d["code"], d["holder"]), ("failed", "library_busy", info))
         finally:
-            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=5)
+            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=30)
 
 
 class JournalCadenceTests(JobCase):

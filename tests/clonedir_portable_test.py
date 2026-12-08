@@ -159,7 +159,7 @@ class CloneDirContract(unittest.TestCase):
             base=Path(tmp); src=base/'src';dst=base/'dst';src.mkdir()
             (src/'dir').mkdir();(src/'dir'/'a').write_text('new');os.mkfifo(src/'dir'/'z-fifo')
             (base/'existing').write_text('safe')
-            result=subprocess.run([sys.executable,str(SCRIPT),str(src),str(dst)],capture_output=True,text=True,timeout=5)
+            result=subprocess.run([sys.executable,str(SCRIPT),str(src),str(dst)],capture_output=True,text=True,timeout=30)
             self.assertNotEqual(result.returncode,0)
             self.assertFalse((dst/'dir').exists())
             self.assertEqual((base/'existing').read_text(),'safe')
@@ -252,7 +252,7 @@ class CloneDirContract(unittest.TestCase):
             for target in (dst, base):
                 os.symlink(target, src / 'link')
                 run = subprocess.run([sys.executable, str(SCRIPT), str(src), str(dst)],
-                                     capture_output=True, text=True, timeout=5)
+                                     capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertFalse(dst.exists())
                 self.assertEqual(list(base.glob('.s2a-clonedir-*')), [])

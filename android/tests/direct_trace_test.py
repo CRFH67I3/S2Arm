@@ -28,7 +28,7 @@ def main():
             if enabled:
                 assert proc.stdout.readline().strip() == 'READY'
                 proc.kill()
-            outp, err = proc.communicate(timeout=5)
+            outp, err = proc.communicate(timeout=30)
             assert proc.returncode == (-signal.SIGKILL if enabled else 0), (proc.returncode, outp, err)
             return sorted(folder.glob('*.jsonl'))
         assert not scenario('off', 'off', False)

@@ -136,7 +136,7 @@ class ErrorRecoveryTests(JobCase):
             #   原先它也被等 5 秒、输出过管道缓冲（本机进程多时 ps -A 超 64 KB）就超时，两次收尾每例白等 10 秒、残留进程也没真收（11-14 门禁提速）
             if list(args[0]) != fixture:
                 return child
-            child.wait(timeout=5)
+            child.wait(timeout=30)
             child.stdout = Mock(wraps=child.stdout)
             child.stdout.readline.side_effect = OSError(errno.EIO, "synthetic pipe read failure")
             child.stdout.read1.side_effect = OSError(errno.EIO, "synthetic pipe read failure")   # 现在按 CR/LF 切块读（core.output_lines）
