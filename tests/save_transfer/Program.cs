@@ -5,7 +5,11 @@ using System.Text;
 using System.Text.Json.Nodes;
 using S2A.Services;
 
-Ryujinx.HLE.FileSystem.S2AHostFileSystem.Transaction = new S2A.Apple.SaveCommit.AppleHostDirectoryTransaction();
+// 宿主目录原语按本机系统登记产品实现：Linux 用安卓那份（原生层 android/native/s2a_savecommit.c，由调用的单测脚本现编成 libs2a_native.so 放在程序旁），
+//   别的系统照旧苹果那份（clonefile / renamex_np 只有 Darwin 有）
+Ryujinx.HLE.FileSystem.S2AHostFileSystem.Transaction = OperatingSystem.IsLinux()
+    ? new S2A.Android.SaveCommit.AndroidDirectoryTransaction()
+    : new S2A.Apple.SaveCommit.AppleHostDirectoryTransaction();
 
 if (args.Length == 2 && args[0] == "--request")
 {
@@ -102,7 +106,8 @@ if (args.Length == 1 && args[0] == "--export-unstarted")
 if (args.Length == 1 && args[0] == "--previous")
 {
     // 回到上一份存档：previous 只读、游戏在跑也给；restorePrevious 把已提交版本 0/ 与 .s2a_prev 原子交换，再调一次换回；在跑拒、没有上一份拒
-    string tmp = Directory.CreateDirectory(Path.Combine(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/private/tmp", "s2a-previous-" + Guid.NewGuid().ToString("N"))).FullName,
+    //   临时根：macOS 用解开软链后的 /private/tmp（/tmp 是软链），别的系统用系统临时目录（Linux 没有 /private）
+    string tmp = Directory.CreateDirectory(Path.Combine(OperatingSystem.IsMacOS() ? "/private/tmp" : Path.GetTempPath(), "s2a-previous-" + Guid.NewGuid().ToString("N"))).FullName,
     root = Path.Combine(tmp, "data"), work = Path.Combine(tmp, "work");
     string id = "0100000000010000", save = Path.Combine(root, "bis", "user", "save", "0000000000000001");
     JsonObject Req(string op) => new() { ["operation"] = op, ["dataRoot"] = root, ["workRoot"] = work, ["path"] = Path.Combine(tmp, "x.s2asave"),

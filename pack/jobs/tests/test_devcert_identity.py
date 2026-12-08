@@ -33,6 +33,17 @@ def ossl(*args, **k):
     return subprocess.run([OSSL, *args], check=True, capture_output=True, **k).stdout
 
 
+def pkcs1_der(key):
+    """期望的 PKCS#1 RSAPrivateKey DER（由 openssl 导出）。rsa 子命令的缺省输出格式分家：LibreSSL（macOS 自带）出 PKCS#1、不认 -traditional；
+    OpenSSL 3 缺省出 PKCS#8，要 -traditional 才出 PKCS#1——先带 -traditional，不认再不带。拿到的形状另核：
+    版本号后面紧跟 INTEGER（模数）才是 PKCS#1，PKCS#8 那里是 SEQUENCE（算法标识）；形状不对当场红，不拿错格式当期望"""
+    r = subprocess.run([OSSL, "rsa", "-in", str(key), "-outform", "DER", "-traditional"], capture_output=True)
+    der = r.stdout if r.returncode == 0 else ossl("rsa", "-in", str(key), "-outform", "DER")
+    # 2048 位钥：30 82 <2 字节长度> 02 01 00 之后，PKCS#1 接 02（模数 INTEGER），PKCS#8 接 30（算法标识 SEQUENCE）
+    assert der[:2] == b"\x30\x82" and der[4:7] == b"\x02\x01\x00" and der[7:8] == b"\x02", f"openssl 导出的不是 PKCS#1 私钥：{der[:10].hex()}"
+    return der
+
+
 @unittest.skipUnless(os.name != "nt" and Path(OSSL).is_file(), "要系统 openssl（Mac / Linux 那条读法）")
 class ReadP12(unittest.TestCase):
     def setUp(self):
@@ -42,9 +53,8 @@ class ReadP12(unittest.TestCase):
         ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "1", "-subj", "/CN=Fake S2Arm Test")
         self.p12 = self.t / "cert.p12"
         ossl("pkcs12", "-export", "-inkey", str(key), "-in", str(crt), "-passout", f"pass:{PW}", "-out", str(self.p12))
-        self.want_key = ossl("rsa", "-in", str(key), "-outform", "DER")          # PKCS#1 RSAPrivateKey（LibreSSL / OpenSSL rsa 缺省）
+        self.want_key = pkcs1_der(key)
         self.want_cert = ossl("x509", "-in", str(crt), "-outform", "DER")
-        assert self.want_key[:1] == b"\x30"
 
     def test_key_and_cert_match_openssl(self):
         key, cert = devcert._read_p12(self.c, self.p12, PW)

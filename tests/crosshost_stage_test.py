@@ -53,7 +53,7 @@ class RootsTests(unittest.TestCase):
             tmp = os.path.realpath(tmp)
             env = dict(os.environ, S2A_ROOTS=tmp + "/private/worker",
                        S2A_ROOTS_PRIV=tmp + "/private", S2A_ROOTS_SHARED=tmp + "/shared")
-            subprocess.run(["bash", "-eu", "-c", r'''source "$1/pack/roots.sh"
+            subprocess.run(["bash", "-eu", "-c", r'''source "$1/pack/roots.sh"; source "$1/tests/lib/as_owner.sh"; as_owner_ready
 mkdir -p "$S2A_ROOTS_SHARED/fixture@seed/shaders/direct"
 printf original > "$S2A_ROOTS_SHARED/fixture@seed/shaders/common"
 printf old > "$S2A_ROOTS_SHARED/fixture@seed/shaders/direct/keys"
@@ -78,7 +78,7 @@ cur=$(root_cur fixture)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = os.path.realpath(tmp)
             env = dict(os.environ, S2A_ROOTS=tmp + "/roots", S2A_ROOTS_SHARED=tmp + "/unused", S2A_ROMFS_SEAL="1")   # 下面断言 RomFS 只读：那是开发 / 门禁机语义（bd70d1f4 起玩家机缺省不封，同 roots_romfs_store_test）
-            subprocess.run(["bash", "-eu", "-c", r'''source "$1/pack/roots.sh"
+            subprocess.run(["bash", "-eu", "-c", r'''source "$1/pack/roots.sh"; source "$1/tests/lib/as_owner.sh"; as_owner_ready
 mkdir -p "$S2A_ROOTS/fixture@seed/romfs/sub"
 printf original > "$S2A_ROOTS/fixture@seed/romfs/sub/data"
 chmod 555 "$S2A_ROOTS/fixture@seed/romfs/sub"
@@ -94,7 +94,8 @@ cur=$(root_cur fixture)
 [ "$(cat "$cur/second")" = second ]
 [ "$(cat "$cur/romfs/sub/data")" = original ]
 # RomFS 是共享只读存储（pack/roots.sh）：版本里写 RomFS 响亮失败，别的版本读到的仍是原样
-if printf changed 2> /dev/null > "$cur/romfs/sub/data"; then exit 1; fi
+#   写的探针经 as_owner 跑：root 无视权限位，不降权就写得进去（tests/lib/as_owner.sh）
+if as_owner sh -c 'printf changed > "$1"' _ "$cur/romfs/sub/data" 2> /dev/null; then exit 1; fi
 [ "$(cat "$S2A_ROOTS/fixture@first/romfs/sub/data")" = original ]
 [ ! -e "$cur/fixture@second" ]
 # Top-level links follow clonefile semantics and become independent entities.
