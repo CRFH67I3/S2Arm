@@ -22,6 +22,6 @@ native-test-pin_lockfree:   # tests/pin_lockfree_test.sh 正版（不开 TREG_SC
 	$(BUILD)/tests/t_pin_lockfree
 native-test-treg_lockfree:   # tests/treg_lockfree_test.sh 正版（同上）
 	@mkdir -p $(BUILD)/tests
-	$(CC) $(REPLAY_SH_UNIT_FLAGS) -o $(BUILD)/tests/t_treg_lockfree $(NVN_REPLAY_CORE) graphics/nvn/tests/t_treg_lockfree.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_WEAK) -lm -lpthread
+	$(CC) $(REPLAY_SH_UNIT_FLAGS) -DS2A_TEST_TREG_MIDREAD -o $(BUILD)/tests/t_treg_lockfree $(NVN_REPLAY_CORE) graphics/nvn/tests/t_treg_lockfree.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_WEAK) -lm -lpthread
 	$(BUILD)/tests/t_treg_lockfree
 TEST_TARGETS += native-test-cap_bytes native-test-frame_gap native-test-nvn_draw_same native-test-pin_lockfree native-test-treg_lockfree
