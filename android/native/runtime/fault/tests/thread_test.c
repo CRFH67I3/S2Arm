@@ -28,11 +28,15 @@ static int pw_pthread_cond_timedwait(pthread_cond_t *,pthread_mutex_t *,const st
 // 本夹具不执行 CreateThread 的游戏入口，不把这些桩编入生产宿主。
 int s2a_android_runtime_enter_guest_thread(void){return 0;}
 void sw_thread_enter(uint64_t entry,uint64_t arg,uint64_t sp){(void)entry;(void)arg;(void)sp;abort();}
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 void s2a_cs_handle_closed(uint32_t kind,uint64_t cookie){(void)kind;(void)cookie;}
 void s2a_host_write_hook(uint64_t address,uint64_t length){(void)address;(void)length;}
+#endif
 void s2a_low_holes(uint64_t *total,uint64_t *largest){*total=0;*largest=0;}
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 void *s2a_tail_map(uint64_t len,int user,int prot){(void)len;(void)user;(void)prot;return NULL;}
 void s2a_tail_unmap(void *address,uint64_t len,int user){(void)address;(void)len;(void)user;}
+#endif
 void (*s2a_test_cv_after_release)(void);
 
 void s2a_crash_install(void);
@@ -42,14 +46,17 @@ extern char s2a_thread_test_guest_start[],s2a_thread_test_guest_end[];
 static int checks;
 __attribute__((weak)) void s2a_android_redlog_write(const char *line, size_t n) { (void)line; (void)n; }   // guest_signal.c 的红行落盘出口：run_thread.py 的构建不链 redlog.c，这里给桩；暂停等待那套构建（build_pause_wait_android.py）链 redlog.c，弱符号让位给真的
 static void check(int yes,const char *name){++checks;if(!yes){fprintf(stderr,"FAIL %s\n",name);exit(1);}}
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 uint64_t plat_now_ns(void){struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);return(uint64_t)ts.tv_sec*1000000000ull+ts.tv_nsec;}
 uint64_t now_ns(void){return plat_now_ns();}
 int plat_fault_install(int signal,void(*handler)(int,siginfo_t*,void*),unsigned flags){struct sigaction a={0};a.sa_sigaction=handler;a.sa_flags=SA_SIGINFO|(flags&PLAT_FAULT_ONSTACK?SA_ONSTACK:0);sigemptyset(&a.sa_mask);return sigaction(signal,&a,NULL)?errno:0;}
+#endif
 pthread_key_t g_key18,g_keytls,g_keytlr,g_keygate;
 void sw_gate(void){abort();}
 char sw_gate_end[4];   // crash.c 栈指针未对齐分派按 [sw_gate, sw_gate_end) 认门（本夹具不走那条路）
 int s2a_emul_sp_unaligned(void *u){(void)u;return 0;}   // 同上：不替做，照崩溃处理
 uint64_t plat_tsd_base(void){return 0;}
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 void *s2a_tlr_alloc(void){return calloc(1,4096);}
 void s2a_tlr_free(void *p){free(p);}
 uint32_t s2a_mem_tmem_borrow(uint64_t a,uint64_t n,uint32_t p){(void)a;(void)n;(void)p;return 0;}
@@ -58,13 +65,17 @@ void s2a_mem_tmem_close(uint64_t a,uint64_t n){(void)a;(void)n;}
 void s2a_mem_codemem_free(void *o){free(o);}
 void s2a_cs_thread_exit(uint32_t t){(void)t;}
 int s2a_svc_stopping(void){return 0;}
+#endif
 int plat_tsd_init(void){return 0;}
 int plat_tsd_offset(uint32_t key,uint64_t *offset){*offset=(uint64_t)key*8;return 0;}
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 int plat_thread_stack_bounds(uintptr_t *lo,uintptr_t *hi){pthread_attr_t a;void*p;size_t n;int e=pthread_getattr_np(pthread_self(),&a);if(e)return e;e=pthread_attr_getstack(&a,&p,&n);pthread_attr_destroy(&a);*lo=(uintptr_t)p;*hi=*lo+n;return e;}
+#endif
 module_t *module_of(const void *pc){static module_t m; m.base=(void*)s2a_thread_test_guest_start; m.patch_off=s2a_thread_test_guest_end-s2a_thread_test_guest_start; uintptr_t p=(uintptr_t)pc;return p>=(uintptr_t)s2a_thread_test_guest_start&&p<(uintptr_t)s2a_thread_test_guest_end?&m:NULL;}
 int s2a_direct_fault(void*a,int w,void*c){(void)a;(void)w;(void)c;return 0;}
 struct job{_Atomic uint64_t count,stop;_Atomic int phase,release,touch_active;int mode;thr_t*thread;void *page;size_t page_size;};
 static _Thread_local struct job *job;
+#ifndef S2A_THREAD_SVC_MEM   // thread-svc 程序链真实 svc_mem.c / os.c / plat_android.c / track.c：用真实实现
 int s2a_track_fault_guest(void*a,int w,uint64_t skip){return job&&a==job->page&&w&&!skip?2:0;}
 int s2a_track_fault(void*a,int w){(void)a;(void)w;return 0;}
 void s2a_track_touch(uint64_t a){
@@ -76,6 +87,7 @@ void s2a_track_touch(uint64_t a){
     if(mprotect(job->page,job->page_size,PROT_READ|PROT_WRITE))_exit(123);
     atomic_store(&job->touch_active,0);
 }
+#endif
 // 停驻前收尾（s2a_android_guest_host_safepoint_quiesce）：客体线程把读客体内存的活交给一条非客体的宿主线程（图形回放的录制线程拷常量缓冲），
 // 停世界不等那条线程。g_rd_go 由客体线程打开 / 收回，g_rd_busy 表示宿主读者此刻正在读；mode 8 的收尾卡住直到 g_q_release。
 static _Atomic int g_rd_go, g_rd_busy, g_rd_quit, g_q_release;
@@ -301,12 +313,57 @@ static int diag_mode(void) {
     return 0;
 }
 
+#ifdef S2A_THREAD_SVC_MEM
+// callback-stuck-release（run_thread.py 另编的 thread-svc 程序，加链 svc_mem.c 等真实内存 SVC 源）：
+//   宿主回调卡在一次服务调用里（mode 15，s2a_thread_ipc_now 登记）10 s 不回来，另一条线程走真实 svc_mem 0x2D。
+//   页被 NVN 长寿别名引用（真实入口 s2a_mem_backing_alias_ref）→ 0x2D 走全体停稳：每轮 2 s 到期放开全体、不限次重试，
+//   卡住期间不完成、映射不动；回调放行后完成、结果 0、映射已解除，进程不 abort。旧逻辑（4 轮后 die）在 ~8 s 时 abort。
+int svc_mem(int,uint64_t*,uint64_t);
+S2A_TEST_MOD_TABLE(64); int g_nmod;   // 装载器模块表（svc_mem.c / gate.c 引用；本夹具不装模块，同 writers_gate_test.c）
+void s2a_host_shutdown(const char*w){(void)w;abort();}
+void s2a_mem_test_setup(uint64_t,uint64_t,uint64_t,uint64_t,void*,uint64_t);
+void s2a_mem_test_sysres(uint64_t,uint64_t);
+int s2a_mem_backing_alias_ref(uint64_t,uint64_t);
+void s2a_mem_backing_alias_unref(uint64_t,uint64_t);
+int s2a_mem_mapped(uint64_t,uint64_t);
+int plat_vm_reserve(size_t,size_t,uint64_t,void**);
+int s2a_android_tracking_vm_prepare(void);
+int s2a_track_runtime_prepare(void);
+static uint8_t *svc_target;static _Atomic int svc_done;static uint64_t svc_result;
+static void svc_setup(void){
+    void *window=NULL;check(!plat_vm_reserve(16u<<20,2u<<20,1ull<<39,&window),"real reserved window");svc_target=(uint8_t*)window+0x400000;
+    s2a_mem_test_setup((uintptr_t)svc_target,0x200000,(uintptr_t)window,16u<<20,(uint8_t*)window+0x800000,0);s2a_mem_test_sysres(0x4000,0x200000);
+    check(!s2a_android_tracking_vm_prepare()&&!s2a_track_runtime_prepare(),"real tracker and VM hooks");
+}
+static void *svc_unmap(void*a){(void)a;uint64_t regs[32]={(uintptr_t)svc_target,0x4000,0};svc_mem(0x2D,regs,0);svc_result=regs[0];atomic_store(&svc_done,1);return NULL;}
+static int callback_stuck_release(void){
+    uint64_t regs[32]={(uintptr_t)svc_target,0x4000,0};svc_mem(0x2C,regs,0);check(regs[0]==0,"real 0x2C maps the target");
+    check(s2a_mem_mapped((uintptr_t)svc_target,0x4000),"target mapped before 0x2D");svc_target[7]=0x32;
+    check(s2a_mem_backing_alias_ref((uintptr_t)svc_target,0x4000)==1,"NVN alias ref makes 0x2D a full quiesce");
+    struct job j;pthread_t p=start(&j,15),u;check(!pthread_create(&u,NULL,svc_unmap,NULL),"0x2D thread");
+    usleep(10000000);
+    check(!atomic_load(&svc_done),"0x2D cannot complete while the callback is stuck in the service call");
+    check(s2a_mem_mapped((uintptr_t)svc_target,0x4000),"target stays mapped while the callback is stuck");
+    atomic_store(&j.release,1);
+    uint64_t end=plat_now_ns()+5000000000ull;while(!atomic_load(&svc_done)&&plat_now_ns()<end)usleep(1000);
+    check(atomic_load(&svc_done),"0x2D completes after the stuck callback is released");check(!pthread_join(u,NULL),"0x2D thread joins");
+    check(svc_result==0,"0x2D result 0");check(!s2a_mem_mapped((uintptr_t)svc_target,0x4000),"unmap applied after release");
+    s2a_mem_backing_alias_unref((uintptr_t)svc_target,0x4000);until(&j.phase,3);stop(&j,p);
+    printf("PASS callback-stuck-release: 0x2D retried past the old 4-round cap and completed after release (%d checks)\n",checks);return 0;
+}
+#endif
 static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(argv[1],"cores")?"1":"0",1);
+#ifdef S2A_THREAD_SVC_MEM
+    if(argc>1&&!strcmp(argv[1],"callback-stuck-release"))svc_setup();
+#endif
     if(argc>1&&!strcmp(argv[1],"claimed-signal")){signal(SIGURG,claimed_handler);check(s2a_android_guest_writers_init()==EBUSY,"claimed SIGURG rejected");check(!s2a_android_guest_writers_ready(),"claimed not ready");return 0;}
     check(!pthread_key_create(&g_key18,NULL)&&!pthread_key_create(&g_keytls,NULL)&&!pthread_key_create(&g_keytlr,NULL)&&!pthread_key_create(&g_keygate,NULL),"fixture guest TLS keys");
     check(!s2a_android_guest_writers_ready(),"not ready before install");check(!s2a_android_guest_writers_init(),"real install");check(s2a_android_guest_writers_ready(),"installed ready");s2a_crash_install();
     if(argc>1&&!strcmp(argv[1],"diag"))return diag_mode();
     if(argc>1&&!strcmp(argv[1],"ipc-stuck")){struct job j;pthread_t p=start(&j,15);check(s2a_android_guest_writers_begin()==ETIMEDOUT,"callback stuck in a service call times out the epoch");atomic_store(&j.release,1);until(&j.phase,3);stop(&j,p);return 0;}
+#ifdef S2A_THREAD_SVC_MEM
+    if(argc>1&&!strcmp(argv[1],"callback-stuck-release"))return callback_stuck_release();
+#endif
     if(argc>1&&!strcmp(argv[1],"pause-waits")) {s2a_thread_main_init();return pause_wait_suite();}
     if(argc>1&&!strcmp(argv[1],"deadline-scope")) {s2a_thread_main_init();return pw_scope_suite();}
     if(argc>1&&!strcmp(argv[1],"pause-vm-orders")) {s2a_thread_main_init();return pw_vm_orders_suite();}
