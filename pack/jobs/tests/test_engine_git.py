@@ -62,3 +62,33 @@ class SnapshotIgnoresBuildOutputs(unittest.TestCase):
         self.assertEqual(self.snapshot(True), "")
         self.assertIn("?? graphics/widen/bin/", self.snapshot(False))   # 反证：没有忽略规则就是旧的红
 
+
+class RemovedPathsFromReleaseTags(unittest.TestCase):
+    """D-4688：engine.json 的「已移除路径」表按 git 历史算（bundle_engine.removed_paths）。临时仓库造各版 tag，期望手写：
+    v0.6.0 起各正式版发过、本版不发的源码文件列出来，带每一版发出时的 sha256（同一路径两版内容不同就两个哈希）；
+    v0.6.0 之前就删掉的、测试树里的、不像正式版号的 tag 都不列；本版还在发的不列"""
+    ROOT = Path(__file__).resolve().parents[3]
+
+    def test_lists_files_old_releases_shipped_with_each_shipped_hash(self):
+        import hashlib
+        sys.path.insert(0, str(self.ROOT))
+        from launchers.macos.bundle_engine import removed_paths
+        d = Path(tempfile.mkdtemp())
+        def put(rel, text):
+            (d / rel).parent.mkdir(parents=True, exist_ok=True); (d / rel).write_text(text)
+        def commit(tag=None):
+            git(d, "add", "-A"); git(d, "commit", "-qm", tag or "c")
+            if tag: git(d, "tag", tag)
+        git(d, "init", "-q", "--template=")
+        put("graphics/a.cs", "a"); put("graphics/old59.cs", "59"); commit("v0.5.9")
+        (d / "graphics/old59.cs").unlink(); put("graphics/dsh/Pull.cs", "o1"); put("graphics/x/tests/gone.cs", "t"); put("docs/n.md", "n"); commit("v0.6.0")
+        put("graphics/dsh/Pull.cs", "o2"); put("graphics/rc.cs", "rc"); commit("v0.6.1-rc")
+        (d / "graphics/rc.cs").unlink(); commit("v0.6.1")
+        for rel in ("graphics/dsh/Pull.cs", "graphics/x/tests/gone.cs", "docs/n.md"):
+            (d / rel).unlink()
+        put("graphics/dsh/pull/Pull.cs", "o2"); commit()
+        sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+        got = removed_paths(d, {"graphics\\a.cs": [1, "0"], "graphics\\dsh\\pull\\Pull.cs": [1, "0"]})
+        self.assertEqual(got, {"graphics/dsh/Pull.cs": sorted([sha("o1"), sha("o2")])})
+        self.assertEqual(removed_paths(d, {"graphics/a.cs": [1, "0"], "graphics/dsh/Pull.cs": [1, "0"]}), {})   # 本版还在发：不列
+

@@ -3526,6 +3526,21 @@ def diagnostics(c):
             return [redact_fields(item) for item in value]
         return value
 
+    def redact_tree(value, key=None):
+        # 任务记录逐字段脱敏：键也可能带路径（按文件名记的表），键和值都过；值连同自己的键名一起过（「serial=…」「token=…」这类按键名抹的规则
+        #   只认得出带键名的写法），过完剥掉键名前缀，前缀被改动了就退回只按值过
+        if isinstance(value, dict):
+            return {redact(k): redact_tree(item, k) for k, item in value.items()}
+        if isinstance(value, list):
+            return [redact_tree(item, key) for item in value]
+        if not isinstance(value, str):
+            return value
+        if isinstance(key, str):
+            said = redact(f"{key}={value}")
+            if said.startswith(key + "="):
+                return said[len(key) + 1:]
+        return redact(value)
+
     def probe(args):
         try:
             result = subprocess.run(args, env=c.env(), capture_output=True, text=True, timeout=10)
@@ -3638,7 +3653,15 @@ def diagnostics(c):
                                 data = data[:limit]
                             # These allowlisted job/log files are text. Invalid UTF-8 is
                             # replaced, never copied as raw bytes around redaction.
-                            archive.writestr(public_member, redact(data.decode(errors="replace")))
+                            # 任务记录是 JSON：解析后逐字段脱敏再写回（D-4688）。原先整段按文本脱敏，共用规则把控制字符（含 \r）换成 U+FFFD，
+                            #   Windows 写的记录是 CRLF，换完整份不再是 JSON，诊断包里 Windows 任务记录全都读不出（一份诊断 86 份）；
+                            #   路径规则在转义的反斜杠 / 引号上切开也会弄坏。截断了的（解析不了）照旧按文本脱敏
+                            text = data.decode(errors="replace")
+                            try:
+                                text = json.dumps(redact_tree(json.loads(text)), ensure_ascii=False, indent=2)
+                            except ValueError:
+                                text = redact(text)
+                            archive.writestr(public_member, text)
                             return
                         # 日志：逐块脱敏、流式写进 zip（整份可达上百 MB，不整份进内存）。块在换行处切开，脱敏规则不会碰到半行
                         chunks = diagnostic_log_chunks(source, opened.st_size)
