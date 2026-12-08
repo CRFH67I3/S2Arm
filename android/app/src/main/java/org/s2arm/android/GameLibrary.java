@@ -299,9 +299,12 @@ final class GameLibrary {
         NativeBridge.load(runtime, app.sourceDir, app.splitSourceDirs, app.nativeLibraryDir);
     }
 
-    /** 这款的出包预编库是不是只有旧链号的（同引擎开库一处判据：NativeBridge.libraryState → libpack_vk.h s2a_libpack_open_root）。
+    /** 这款的出包预编库是不是只有旧链号的（同引擎开库一处判据：NativeBridge.libraryState → libpack_vk.c s2a_libpack_root_state）。
+     *  包里根本没有 shaders/direct/b-*-vk 库目录时原生判据只会回「没有」，这里直接答，不为列游戏把原生库载进游戏库进程。
      *  原生库载不进就不标，日志说一句；那种情况游戏本身也起不来，另有提示。 */
     private boolean staleShaderLibrary(File revision) {
+        String[] libraries = new File(revision, "shaders/direct").list((dir, name) -> name.startsWith("b-") && name.endsWith("-vk"));
+        if (libraries == null || libraries.length == 0) return false;
         try {
             loadNative(context);
         } catch (RuntimeLibrary.Rejected | LinkageError e) {
