@@ -1121,6 +1121,22 @@ def scan_cheats(dirs, exefs, log, ship=None):
                 if e['writes'] is None: continue   # 有别的类型（按键 / 条件 / 堆）：整条交运行时
                 m = {o + k: v for o, b in e['writes'] for k, v in enumerate(b) if o + k < ro}
                 if m: picked.append((i, e, m))
+            # #2601：一份文件里几段主代码（{…}）共用一个单元 cheat:<sha>:m。原先各段的写入首尾相接，plan 按字节合并时又跳过「等于原值」的字节
+            #   （代码洞原值全 0）→ 几段写同一处、值不同时，拼出一条哪段都没写过的指令。玩家合并库：5 段空桩写 0x5E6B890 = 52800020，
+            #   1 段真主代码写 F9403000，拼成 52803020（mov w0,#0x181），进游戏 SIGSEGV。
+            #   现在按文件顺序逐段并：内容相同的重复段只算一次；和前面已收的段写同一处、值不同的段，整段不收，日志写原因，留排前的那段
+            kept, mm, seen_m = [], None, []
+            for i, e, m in picked:
+                if not e['master']: kept.append((i, e, m)); continue
+                if m in seen_m: continue
+                seen_m.append(m)
+                if mm is None: mm = dict(m); kept.append((i, e, mm)); continue
+                clash = sorted(o for o, v in m.items() if mm.get(o, v) != v)
+                if clash:
+                    log.append(f'不收\tcheat:{sha}:m\tmain\t{f[:40]}\t主代码「{e["name"][:40]}」与前面的主代码在 {clash[0]:#x} 等 {len(clash)} 字节写的值不同：'
+                               '几段主代码改同一处只收排前的一段'); continue
+                mm.update(m)
+            picked = kept
             why = []
             mir = _cheat_mirror([m for _, _, m in picked], text_end, ro, ln, key, why)
             log.append(f'金手指\tcheat:{sha}\tmain\t{f[:40]}\t' + (f'空洞开关表 {mir[0]:#x}–{mir[1]:#x} 搬到 {mir[2]:#x}（可写，逐条即时开关）' if mir else '开关表不搬：' + ('；'.join(why) or '没有空洞开关表')))
