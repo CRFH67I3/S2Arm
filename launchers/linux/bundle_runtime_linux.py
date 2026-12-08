@@ -6,7 +6,7 @@
   python/        给的 Python 3.12 安装根整份拷入（要可搬：bin/python3 + lib/python3.12 同根、libpython 静态链接或随根，
                  如 python.org 源码 ./configure --prefix=<根> 编的那种）；钉版 capstone / lz4 / numpy / Pillow / zstandard
                  （launchers/macos/requirements-runtime.txt）要已装进它的 site-packages，这里只核、不联网装
-  zstd/          钉版 zstd 命令行（pack/orch/stages.py LAYOUT_ZSTD；缺省取 PATH 上的 zstd）+ LICENSE（同目录有就带）
+  zstd/          钉版 zstd 命令行（pack/orch/stages.py LAYOUT_ZSTD；缺省取 PATH 上的 zstd）+ LICENSE（同目录或 programs/ 的源码根）
   s2arm_env.sh   出包作业的环境（launchers/linux/s2arm_env.sh）：启动器起作业前 source 它
   licenses/      Python / zstd / 改写器固定依赖的许可原文
   versions.json  各件版本
@@ -62,10 +62,15 @@ def zstd(rt, given, versions):
     version = subprocess.run([str(exe), "--version"], capture_output=True, text=True).stdout.strip()
     if not re.search(rf"\bv{re.escape(LAYOUT_ZSTD)}\b", version):
         raise SystemExit(f"【红】{exe} 是 {version or '读不出版本'}，布局阶段要 zstd {LAYOUT_ZSTD}（官方源码 make 出的 programs/zstd 用 --zstd 指过来）")
+    candidates = [exe.parent / "LICENSE"]
+    if exe.parent.name == "programs":
+        candidates.append(exe.parent.parent / "LICENSE")
+    license_path = next((path for path in candidates if path.is_file()), None)
+    if license_path is None:
+        raise SystemExit(f"【红】缺许可原文：zstd {exe}，请提供 {' 或 '.join(map(str, candidates))}")
     (rt / "zstd").mkdir()
     shutil.copy2(exe, rt / "zstd/zstd")
-    if (exe.parent / "LICENSE").is_file():
-        shutil.copy2(exe.parent / "LICENSE", rt / "zstd/LICENSE")
+    shutil.copy2(license_path, rt / "zstd/LICENSE")
     versions["zstd"] = version
 
 
