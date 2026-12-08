@@ -12,8 +12,8 @@
 // ExpectedPresentationTimeNanos(preferredIndex)（对应 iOS
 // CAMetalDisplayLinkUpdate.targetPresentationTimestamp；deadline 是「帧须此前就绪」
 // 不是呈现时刻，VsyncId 是标识不是时刻，都不用）；postFrameCallback64（frameTimeNanos +
-// 相邻拍实测周期估目标）只留作四件套符号缺失时的降级支——minSdk 34 下真机恒走
-// postVsyncCallback 路径。
+// 相邻拍实测周期估目标）是四件套符号缺失时的降级支——API 30–32（安卓 11–12）真机走它，
+// API 33+ 走 postVsyncCallback 路径。
 // 拿不到可用节拍源返回 -1，核心回退 nvn_pace 计时。
 //
 // 直连消费侧（mtl_link_active / mtl_link_wait_tick → nvn_be_link_*）走

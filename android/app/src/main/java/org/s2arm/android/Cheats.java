@@ -314,7 +314,7 @@ final class Cheats {
     static String importFile(Path dir, String displayName, java.io.InputStream input) {
         if (input == null) return "no data";
         try (java.io.InputStream in = input) {
-            byte[] bytes = in.readNBytes(MAX_IMPORT + 1);
+            byte[] bytes = Streams.readNBytes(in, MAX_IMPORT + 1);
             if (bytes.length > MAX_IMPORT) return "> 4 MB";
             write(dir.resolve(importName(displayName)), bytes);
             return null;

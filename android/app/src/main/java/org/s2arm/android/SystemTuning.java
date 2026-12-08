@@ -2,6 +2,7 @@ package org.s2arm.android;
 
 import android.app.GameManager;
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 
 /**
@@ -52,7 +53,7 @@ final class SystemTuning implements Runnable {
         } else {
             vote.target(0);   // 关掉即清票，不让旧值挂住显示模式
         }
-        boolean cap = debugOn("debug.s2a.battery_cap") && gameMode() == GameManager.GAME_MODE_BATTERY;
+        boolean cap = debugOn("debug.s2a.battery_cap") && Build.VERSION.SDK_INT >= 31 && gameMode() == GameManager.GAME_MODE_BATTERY;
         if (capSent == null || capSent != cap) {
             NativeBridge.setBatteryCap(cap);
             capSent = cap;
@@ -61,6 +62,7 @@ final class SystemTuning implements Runnable {
     }
 
     private int gameMode() {
+        if (Build.VERSION.SDK_INT < 31) return 0;   // 安卓 11 没有 GameManager：0 = GAME_MODE_UNSUPPORTED（该常量 API 31 才有）
         try {
             GameManager manager = context.getSystemService(GameManager.class);
             return manager == null ? GameManager.GAME_MODE_UNSUPPORTED : manager.getGameMode();

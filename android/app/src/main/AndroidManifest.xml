@@ -16,7 +16,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 原地使用游戏文件（游戏库「原地使用游戏文件夹…」、deploy_game.py 的原地模式）：直接读共享存储上的资源目录，
-         不再拷一份进私有目录。要「所有文件访问」（安卓 11+，minSdk 34 恒走这条）。 -->
+         不再拷一份进私有目录。要「所有文件访问」（安卓 11+；minSdk 30，恒走这条）。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <!-- Optional so the shell can explain unsupported hardware. -->
     <uses-feature android:name="android.hardware.vulkan.version"

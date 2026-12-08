@@ -40,7 +40,9 @@ public final class LibraryActivity extends Activity {
     private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
     // 面板开着时系统返回键先收面板（#2535：原先返回键直接关掉游戏库）；面板收着不登记，返回照系统缺省。
     //   清单里本页声明 enableOnBackInvokedCallback="true"：不声明时 vivo Android 16（API 36）真机上回调不被询问、返回直接关页（12-05 实测）
-    private final android.window.OnBackInvokedCallback panelBack = this::closePanel;
+    //   activity 级的这个声明 API 34 起才生效（API 33 只认 application 级，回调登记了也不被调用）；安卓 11–12 更是没有这个接口：
+    //   只在 34+ 建对象、登记，34 以下由 onBackPressed 收面板
+    private final android.window.OnBackInvokedCallback panelBack = android.os.Build.VERSION.SDK_INT >= 34 ? this::closePanel : null;
     // 面板开着时盖在面板左边的半透明遮罩：点一下收起面板（12-05 维护者：设置抽屉打开后回不去；同时面板顶上有「✕ 关闭」）
     private android.view.View scrim;
     private boolean panelBackRegistered;
@@ -347,6 +349,12 @@ public final class LibraryActivity extends Activity {
 
     /** 收起面板（返回键 / 返回手势、面板顶上的「✕ 关闭」、点面板外的遮罩，三处同一个入口）；面板收着时什么都不做 */
     private void closePanel() { if (panelShown >= 0) togglePanel(panelShown); }
+    // API 30–33 走 onBackPressed；API 34+ 由上面登记的 panelBack 接（本页声明的 enableOnBackInvokedCallback 34 起生效）
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (android.os.Build.VERSION.SDK_INT < 34 && panelShown >= 0) closePanel();
+        else super.onBackPressed();
+    }
 
     /** 圆钮开面板的一节：再点同一个收起，点另一个换到那一节（面板不收）。游戏设置每次打开都对准正中那款重读。 */
     private void togglePanel(int section) {
@@ -360,7 +368,7 @@ public final class LibraryActivity extends Activity {
         noticeParams.setMarginEnd(open ? panelWidth : 0);
         notice.setLayoutParams(noticeParams);
         if (open && section == PANEL_GAME) openMods(shelf.selectedId());
-        if (open != panelBackRegistered) {
+        if (android.os.Build.VERSION.SDK_INT >= 34 && open != panelBackRegistered) {
             if (open) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
             else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(panelBack);
@@ -839,6 +847,7 @@ public final class LibraryActivity extends Activity {
 
     // 系统权限框留在库页。获准、拒绝或取消都继续玩家选的那一局。
     private boolean requestGameNotifications(String titleId) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false;   // 安卓 13 起通知才要运行时授权
         String permission = android.Manifest.permission.POST_NOTIFICATIONS;
         if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
         android.content.SharedPreferences prefs = getSharedPreferences("game_session", MODE_PRIVATE);
@@ -932,7 +941,8 @@ public final class LibraryActivity extends Activity {
             Intent in = getIntent();
             if (in != openedHandled && (Intent.ACTION_VIEW.equals(in.getAction()) || Intent.ACTION_SEND.equals(in.getAction()))) {
                 openedHandled = in;
-                android.net.Uri opened = in.getData() != null ? in.getData() : in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class);
+                android.net.Uri opened = in.getData() != null ? in.getData()
+                    : android.os.Build.VERSION.SDK_INT >= 33 ? in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class) : legacyStream(in);
                 if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }
             }
             showImports();   // 导入文件夹里有同名一对：状态行先说「正在导入 X（大小）…」
@@ -1301,6 +1311,12 @@ public final class LibraryActivity extends Activity {
         }
     }
 
+    /** API 30–32：没有带类型的 getParcelableExtra；取到的不是 Uri 就当没有。 */
+    @SuppressWarnings("deprecation")
+    private static android.net.Uri legacyStream(Intent in) {
+        android.os.Parcelable stream = in.getParcelableExtra(Intent.EXTRA_STREAM);
+        return stream instanceof android.net.Uri ? (android.net.Uri) stream : null;
+    }
     @Override protected void onDestroy() {
         if (guide != null) guide.dismiss();   // 只收窗口，不算看过
         if (library != null) library.close();

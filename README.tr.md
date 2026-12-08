@@ -10,7 +10,7 @@
 
 **Kendi Switch oyunlarınız iPhone, iPad, Mac ve Android'de (Beta) yerel olarak çalışır.** Oyun kodu yerel ARM64'e yeniden yazılır ve doğrudan cihazın işlemcisinde çalışır; grafikler Apple cihazlarında doğrudan Metal'e, Android'de ise Vulkan'a aktarılır. 0.6.0 sürümünden itibaren telefonunuzda tek bir S2Arm uygulaması bulunur ve tüm oyunlar bu uygulamanın kütüphanesinde yer alır: Mac veya Windows başlatıcısından oyunları iPhone'unuza tek tek gönderip oynayabilirsiniz.
 
-Platformlar: iPhone / iPad (iOS / iPadOS 18 ve üzeri) · Mac (Apple Silicon, macOS 15 ve üzeri) · Android (Beta: Snapdragon 8+ Gen 1 / Dimensity 9000 ve üzeri, Android 14 ve üzeri) · Mac veya Windows başlatıcısı · Lisans: Apache-2.0 · **Kendi oyunlarınızı getirin**
+Platformlar: iPhone / iPad (iOS / iPadOS 18 ve üzeri) · Mac (Apple Silicon, macOS 15 ve üzeri) · Android (Beta: Snapdragon 8+ Gen 1 / Dimensity 9000 ve üzeri, Android 11 ve üzeri, Android 14+ garantili) · Mac veya Windows başlatıcısı · Lisans: Apache-2.0 · **Kendi oyunlarınızı getirin**
 
 [Başlatıcıyı indir](https://s2arm.com) · [Tüm sürümler](https://github.com/jhaizhou-ops/S2Arm/releases) · [Doğrulama verileri](docs/validation/EVIDENCE.md)
 
@@ -22,7 +22,7 @@ Platformlar: iPhone / iPad (iOS / iPadOS 18 ve üzeri) · Mac (Apple Silicon, ma
 
 Android ilk kez açılıyor, Beta olarak; geliştiricileri bizimle birlikte test etmeye ve geliştirmeye davet ediyoruz. Model iPhone ile aynı: evrensel S2Arm Android uygulamasını telefona bir kez kurun (sürüm sayfasındaki `S2Arm-Android.apk`); her oyun için Mac veya Windows başlatıcısında dışa aktarırken Android'i seçin, aynı paketlemeden bir `.s2arm` ve bir `.img` dosyası elde edersiniz. Bunları uygulamanın içe aktarma klasörüne koyup oynayın; telefon kabloyla bağlıysa başlatıcı dosyaları sizin için gönderir.
 
-Desteklenen cihazlar: Snapdragon 8+ Gen 1 ve üzeri, Dimensity 9000 ve üzeri, Android 14 ve üzeri. Kurulum ayrıntıları ve şimdiye kadar test edilen oyunlar [0.7.0 sürüm notlarında](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0).
+Desteklenen cihazlar: Snapdragon 8+ Gen 1 ve üzeri, Dimensity 9000 ve üzeri; en az Android 11, Android 14+ garantili. Kurulum ayrıntıları ve şimdiye kadar test edilen oyunlar [0.7.0 sürüm notlarında](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0).
 
 ### 0.7.0'daki diğer iyileştirmeler
 
@@ -155,7 +155,7 @@ Bir Switch 2 oyunu, iPhone 17 Pro Max üzerinde ölçüldü: telefon serinken **
 | iPhone / iPad | iOS / iPadOS 18 ve üzeri; tüm oyunlar tek bir S2Arm uygulamasında |
 | Mac | Apple Silicon, macOS 15 ve üzeri; başlatıcı uygulamayı kurar, oyunları gönderir ve Mac'te de oynamanızı sağlar; Android için de paketler |
 | Windows | Grafik başlatıcı: uygulamayı kurar, oyunları gönderir, `.s2arm` dışa aktarır; Android için de paketler |
-| Android (Beta) | Android 14 ve üzeri, Snapdragon 8+ Gen 1 / Dimensity 9000 ve üzeri; tek bir evrensel S2Arm uygulaması, oyun başına iki dosya |
+| Android (Beta) | En az Android 11 (Android 14+ garantili), Snapdragon 8+ Gen 1 / Dimensity 9000 ve üzeri; tek bir evrensel S2Arm uygulaması, oyun başına iki dosya |
 
 [Doğrulama verileri](docs/validation/EVIDENCE.md#platforms)
 

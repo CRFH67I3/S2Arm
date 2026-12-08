@@ -480,7 +480,7 @@ final class DiagnosticBundleWriter {
     @SuppressWarnings("unchecked")
     static StringBuilder json(Object value, int indent) {
         StringBuilder out = new StringBuilder();
-        String pad = spaces(2 * indent + 2), end = spaces(2 * indent);   // String.repeat needs API 33, minSdk is 29
+        String pad = spaces(2 * indent + 2), end = spaces(2 * indent);   // String.repeat needs API 33, minSdk is 30
         if (value instanceof Map) {
             Map<String, Object> map = new TreeMap<>((Map<String, Object>) value);
             if (map.isEmpty()) return out.append("{}");

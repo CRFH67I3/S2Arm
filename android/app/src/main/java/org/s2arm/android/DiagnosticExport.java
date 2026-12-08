@@ -113,7 +113,7 @@ final class DiagnosticExport {
         device.put("android", Build.VERSION.RELEASE);
         device.put("sdk", Integer.toString(Build.VERSION.SDK_INT));
         device.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "");
-        device.put("soc", Build.SOC_MODEL);
+        device.put("soc", Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : "");
         settings.put("language", Locale.getDefault().toLanguageTag());
         Map<String, Map<String, String>> info = new TreeMap<>();
         info.put("app", app);

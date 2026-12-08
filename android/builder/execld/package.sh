@@ -12,7 +12,7 @@ set -eu
 cd "$(dirname "$0")"
 . ../../tools/ndk_toolchain.sh
 ndk=$(s2a_ndk_resolve) || { echo '【红】gldboot package：找不到固定 NDK（ANDROID_NDK_HOME / $ANDROID_HOME/ndk/<固定版本>）' >&2; exit 1; }
-api=${GLDBOOT_API:-34}   # App minSdk 34
+api=${GLDBOOT_API:-34}   # 同 App 原生编译目标（app/build.gradle 的 ANDROID_PLATFORM；App minSdk 是 30）
 # 产物钉值：源码或工具链一变就红在这里，改钉值前先上真机证。
 # 与 vivo T9–T14 证过的那份（d5b6130c0e64b0ef4f1563d62ee46c4323ba1bc19ffa295882a3f0a0c75109ec）只差 setsid 一处：
 #   S2A_GLD_SETSID=1 时跳入口前 setsid()（该变量只由 App 给顶层进程，跳板吃掉不往下传），让整棵 guest 树同一进程组、App 按组取消。

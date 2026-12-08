@@ -1,5 +1,6 @@
 package org.s2arm.android;
 
+import android.os.Build;
 import android.view.Surface;
 import java.util.function.LongSupplier;
 
@@ -43,7 +44,10 @@ final class FrameRateVote {
         }
         lowerSince = -1;
         try {
-            surface.setFrameRate(valid, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS);
+            if (Build.VERSION.SDK_INT >= 31)
+                surface.setFrameRate(valid, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS);
+            else   // 安卓 11 只有两参版（没有换帧率策略参数）
+                surface.setFrameRate(valid, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
             last = valid;
         } catch (RuntimeException error) {
             System.err.println("[s2a] display frame-rate vote failed: " + error);

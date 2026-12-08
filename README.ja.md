@@ -7,7 +7,7 @@
 
 **あなた自身の Switch ゲームを、iPhone・iPad・Mac・Android（Beta）でネイティブに。** ゲームのコードはネイティブの ARM64 に書き換えられ、デバイスのプロセッサで直接動きます。グラフィックスは Apple デバイスでは Metal に直結し、Android では Vulkan を使います。0.6.0 からは、スマホに入れる S2Arm App はひとつだけで、すべてのゲームはそのライブラリに入ります。Mac または Windows のランチャーでゲームを 1 本ずつ「iPhone に送る」だけで遊べます。
 
-対応環境：iPhone / iPad（iOS / iPadOS 18 以降）· Mac（Apple シリコン、macOS 15 以降）· Android（Beta：Snapdragon 8+ Gen 1 / Dimensity 9000 以降、Android 14 以降）· Mac または Windows のランチャー · ライセンス：Apache-2.0 · **ゲームは各自でご用意ください**
+対応環境：iPhone / iPad（iOS / iPadOS 18 以降）· Mac（Apple シリコン、macOS 15 以降）· Android（Beta：Snapdragon 8+ Gen 1 / Dimensity 9000 以降、Android 11 以降、Android 14 以降は動作保証）· Mac または Windows のランチャー · ライセンス：Apache-2.0 · **ゲームは各自でご用意ください**
 
 [ランチャーをダウンロード](https://s2arm.com) · [すべてのリリース](https://github.com/jhaizhou-ops/S2Arm/releases) · [検証資料](docs/validation/EVIDENCE.md)
 
@@ -19,7 +19,7 @@
 
 Android 版を初めて公開します。Beta 版です。開発者の皆さんと一緒にテストし、改善していきたいと考えています。iPhone と同じく、スマホには汎用の S2Arm Android App を一度入れるだけ（リリースページの添付ファイル `S2Arm-Android.apk`）。各ゲームは Mac または Windows のランチャーで書き出すときに「Android」を選ぶと、同じ書き出しから `.s2arm` と `.img` の 2 ファイルができます。App の取り込みフォルダに入れれば遊べます。スマホをケーブルでつないでいれば、ランチャーがそのまま送ります。
 
-対応機種：Snapdragon 8+ Gen 1 以降、Dimensity 9000 以降、Android 14 以降。インストールの詳細と、ゲームプレイまで確認できたタイトルは [0.7.0 リリースノート](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0)をご覧ください。
+対応機種：Snapdragon 8+ Gen 1 以降、Dimensity 9000 以降。Android 11 以降に対応し、Android 14 以降は動作を保証します。インストールの詳細と、ゲームプレイまで確認できたタイトルは [0.7.0 リリースノート](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0)をご覧ください。
 
 ### 0.7.0 のその他の改善
 
@@ -152,7 +152,7 @@ AI は次のコマンドで一歩ずつ進めます。各手順はランチャ�
 | iPhone / iPad | iOS / iPadOS 18 以降。ひとつの S2Arm App にすべてのゲーム |
 | Mac | Apple シリコン、macOS 15 以降。ランチャーで App を入れてゲームを送れるほか、Mac で直接遊ぶこともできます。Android 向けの書き出しも可能 |
 | Windows | グラフィカルなランチャー：App のインストール、ゲームの送信、.s2arm の書き出し、Android 向けの書き出し |
-| Android（Beta） | Android 14 以降、Snapdragon 8+ Gen 1 / Dimensity 9000 以降。汎用の S2Arm App ひとつに、ゲームごとに 2 ファイル |
+| Android（Beta） | Android 11 以降（Android 14 以降は動作保証）、Snapdragon 8+ Gen 1 / Dimensity 9000 以降。汎用の S2Arm App ひとつに、ゲームごとに 2 ファイル |
 
 [検証資料](docs/validation/EVIDENCE.md#platforms)
 
