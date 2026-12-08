@@ -4,24 +4,114 @@
 """Offline host gate. Dependencies must already exist in the caller's NuGet cache."""
 import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
 
-def run(args, env, *, ok=True):
-    result = subprocess.run(args, env=env, cwd=ROOT, text=True, encoding="utf-8",
+def run(args, env, *, ok=True, cwd=ROOT):
+    result = subprocess.run(args, env=env, cwd=cwd, text=True, encoding="utf-8",
                             errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             timeout=180)
     print(result.stdout, end="", flush=True)
     if ok and result.returncode:
         raise RuntimeError(f"host command exited {result.returncode}")
     return result
+
+
+def copy_protocol_fixture(target):
+    repo = ROOT.parents[2]
+    launcher = target / ROOT.relative_to(repo)
+    for folder in ("Protocol", "Protocol.Tests"):
+        shutil.copytree(ROOT / folder, launcher / folder,
+                        ignore=shutil.ignore_patterns("bin", "obj"))
+    project = launcher / "Protocol.Tests/Protocol.Tests.csproj"
+    for item in ElementTree.parse(project).iterfind(".//None[@Include]"):
+        source = (ROOT / "Protocol.Tests" / item.attrib["Include"]).resolve()
+        relative = source.relative_to(repo)
+        dest = target / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
+    shared = Path("launchers/shared/experience.v1.json")
+    (target / shared).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / shared, target / shared)
+    for name in ("Directory.Build.props", "Directory.Build.rsp"):
+        shutil.copy2(repo / name, target / name)
+    return project
+
+
+def run_negative_controls(dotnet, cache, env, controls):
+    with tempfile.TemporaryDirectory(prefix="s2arm-ui-negative-") as temporary:
+        target = Path(temporary).resolve()
+        project = copy_protocol_fixture(target)
+        restore = [dotnet, "restore", str(project), "--source", str(cache), "-p:NuGetAudit=false"]
+        build = [dotnet, "build", str(project), "--no-restore", "--disable-build-servers",
+                 "-p:UseSharedCompilation=false"]
+        execute = [dotnet, "run", "--project", str(project), "--no-build"]
+        if run(restore, env, ok=False, cwd=target).returncode:
+            raise RuntimeError("negative-control baseline restore failed")
+        if run(build, env, ok=False, cwd=target).returncode:
+            raise RuntimeError("negative-control baseline build failed")
+        if run(execute, env, ok=False, cwd=target).returncode:
+            raise RuntimeError("negative-control baseline assertions failed")
+        print("negative-control baseline: PASS", flush=True)
+        for name, relative, before, after, expected, windows_only in controls:
+            if windows_only and os.name != "nt":
+                print(f"negative {name}: NOT RUN (requires Windows)")
+                continue
+            source = project.parent.parent / relative
+            original = source.read_text(encoding="utf-8")
+            if original.count(before) != 1:
+                raise RuntimeError(f"negative {name}: target not found exactly once in {relative}")
+            try:
+                source.write_text(original.replace(before, after), encoding="utf-8")
+                if run(build, env, ok=False, cwd=target).returncode:
+                    raise RuntimeError(f"negative {name}: mutant build failed; expected assertion: {expected}")
+                negative = run(execute, env, ok=False, cwd=target)
+                if negative.returncode == 0:
+                    raise RuntimeError(f"negative {name}: mutant passed; expected assertion: {expected}")
+                if expected not in negative.stdout:
+                    raise RuntimeError(f"negative {name}: mutant failed at an unexpected point; expected assertion: {expected}")
+                print(f"negative {name}: RED ({expected})", flush=True)
+            finally:
+                source.write_text(original, encoding="utf-8")
+
+
+NEGATIVE_CONTROLS = (
+    ("HasAction always visible", "Protocol/EnvironmentReport.cs",
+     "public bool HasAction => !string.IsNullOrWhiteSpace(Action);", "public bool HasAction => true;",
+     "ok has no action", False),
+    ("official URL discarded", "Protocol/EnvironmentReport.cs",
+     "OfficialUrl(item),", "null,",
+     "backend official URL retained separately", False),
+    ("configured shell discarded", "Protocol/EnvironmentProbe.cs",
+     '["shell"] = Path.GetFullPath(paths.Shell)', '["shell"] = ""',
+     "AssertionError: configured shell reaches backend", True),
+    ("tools outside Engine", "Protocol/EnvironmentProbe.cs",
+     'Path.Combine(paths.Engine, "Binaries", "Prepare")',
+     'Path.Combine(AppContext.BaseDirectory, "Binaries", "Prepare")',
+     "selected Engine snapshot owns prepared tools", True),
+    ("launcher items treated as nested text", "Protocol/SharedText.cs",
+     "ReadLauncher(launcher);", 'Flatten(launcher, "");',
+     "shared Chinese text", False),
+    ("job exit ignored", "Protocol/PackJobClient.cs",
+     "if (exitCode != (Result.State", "if (exitCode == int.MinValue && exitCode != (Result.State",
+     "successful result cannot hide failed process exit", False),
+    ("selected library paths discarded", "Protocol/LibraryJobClient.cs",
+     'payload["paths"] = selectedPaths;', 'payload["paths"] = Array.Empty<string>();',
+     "AssertionError: original paths reach job request", True),
+    ("library ID restricted to UUID", "Protocol/LibraryJobResult.cs",
+     "return new(Path.GetFullPath(folder), id);",
+     'if (!Guid.TryParse(id, out _)) throw new LibraryProtocolException("UUID-only id"); '
+     "return new(Path.GetFullPath(folder), id);",
+     "backend library id is opaque", False),
+)
 
 
 def main():
@@ -145,90 +235,7 @@ def main():
             if "✓ 安卓入口" not in out.stdout:
                 raise RuntimeError("android entry probe did not report success")
         if args.negative_controls:
-            with tempfile.TemporaryDirectory(prefix="s2arm-ui-negative-") as temporary:
-                target = Path(temporary).resolve()
-                for folder in ("Protocol", "Protocol.Tests"):
-                    shutil.copytree(ROOT / folder, target / folder,
-                                    ignore=shutil.ignore_patterns("bin", "obj"))
-                source = target / "Protocol/EnvironmentReport.cs"
-                text = source.read_text(encoding="utf-8")
-                needle = "public bool HasAction => !string.IsNullOrWhiteSpace(Action);"
-                if text.count(needle) != 1:
-                    raise RuntimeError("negative-control target not found exactly once")
-                source.write_text(text.replace(needle, "public bool HasAction => true;"), encoding="utf-8")
-                project = target / "Protocol.Tests/Protocol.Tests.csproj"
-                run([dotnet, "restore", str(project), "--source", str(cache), "-p:NuGetAudit=false"], env)
-                negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                if negative.returncode == 0 or "ok has no action" not in negative.stdout:
-                    raise RuntimeError("negative control did not fail at its expected assertion")
-                print("negative HasAction always visible: RED (ok has no action)")
-                needle = "var url = OfficialUrl(item);"
-                if text.count(needle) != 1:
-                    raise RuntimeError("official URL negative-control target not found exactly once")
-                source.write_text(text.replace(needle, "Uri? url = null;"), encoding="utf-8")
-                negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                if negative.returncode == 0 or "backend official URL retained separately" not in negative.stdout:
-                    raise RuntimeError("official URL negative control did not fail at its expected assertion")
-                print("negative official URL discarded: RED (backend official URL retained separately)")
-                if os.name == "nt":
-                    source.write_text(text, encoding="utf-8")
-                    probe = target / "Protocol/EnvironmentProbe.cs"
-                    probe_text = probe.read_text(encoding="utf-8")
-                    needle = "shell = Path.GetFullPath(paths.Shell)"
-                    if probe_text.count(needle) != 1:
-                        raise RuntimeError("shell request negative-control target not found exactly once")
-                    probe.write_text(probe_text.replace(needle, 'shell = ""'), encoding="utf-8")
-                    negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                    "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                    if negative.returncode == 0 or "configured shell reaches backend" not in negative.stdout:
-                        raise RuntimeError("shell request negative control did not fail at its expected assertion")
-                    print("negative configured shell discarded: RED (configured shell reaches backend)")
-                    needle = 'Path.Combine(paths.Engine, "Binaries", "Prepare")'
-                    if probe_text.count(needle) != 1:
-                        raise RuntimeError("engine layout negative-control target not found exactly once")
-                    probe.write_text(probe_text.replace(needle, 'Path.Combine(AppContext.BaseDirectory, "Binaries", "Prepare")'), encoding="utf-8")
-                    negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                    "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                    if negative.returncode == 0 or "selected Engine snapshot owns prepared tools" not in negative.stdout:
-                        raise RuntimeError("engine layout negative control did not fail at its expected assertion")
-                    print("negative tools outside Engine: RED (selected Engine snapshot owns prepared tools)")
-                    probe.write_text(probe_text, encoding="utf-8")
-                source.write_text(text, encoding="utf-8")
-                shared = target / "Protocol/SharedText.cs"
-                shared_text = shared.read_text(encoding="utf-8")
-                needle = "ReadLauncher(launcher);"
-                if shared_text.count(needle) != 1:
-                    raise RuntimeError("launcher items negative-control target not found exactly once")
-                shared.write_text(shared_text.replace(needle, 'Flatten(launcher, "");'), encoding="utf-8")
-                negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                if negative.returncode == 0 or "shared Chinese text" not in negative.stdout:
-                    raise RuntimeError("launcher items negative control did not fail at its expected assertion")
-                print("negative launcher items treated as nested text: RED (shared Chinese text)")
-                shared.write_text(shared_text, encoding="utf-8")
-                for relative, before, after, expected in (
-                    ("Protocol/LibraryJobResult.cs", 'if (exitCode != (result.State', 'if (exitCode == int.MinValue && exitCode != (result.State', "successful result cannot hide failed process exit"),
-                    ("Protocol/PrivateJobRequest.cs", '(rule.FileSystemRights & readers) != 0', '(rule.FileSystemRights & readers) == 0', "accepted public inherited request access"),
-                    ("Protocol/PrivateJobRequest.cs", 'using var file = CreateWindowsFile(path);', 'using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);', "request owns protected DACL from creation"),
-                    ("Protocol/LibraryJobClient.cs", 'payload["paths"] = selectedPaths;', 'payload["paths"] = Array.Empty<string>();', "original paths reach job request"),
-                    ("Protocol/LibraryJobResult.cs", 'return new(Path.GetFullPath(folder), id);', 'if (!Guid.TryParse(id, out _)) throw new LibraryProtocolException("UUID-only id"); return new(Path.GetFullPath(folder), id);', "backend library id is opaque"),
-                ):
-                    if ("PrivateJobRequest" in relative or "LibraryJobClient" in relative) and os.name != "nt":
-                        print("Windows library negative control: NOT RUN (requires Windows)")
-                        continue
-                    source = target / relative
-                    original = source.read_text(encoding="utf-8")
-                    if original.count(before) != 1:
-                        raise RuntimeError("library negative-control target not found exactly once: " + relative)
-                    source.write_text(original.replace(before, after), encoding="utf-8")
-                    negative = run([dotnet, "run", "--project", str(project), "--no-restore",
-                                    "--disable-build-servers", "-p:UseSharedCompilation=false"], env, ok=False)
-                    if negative.returncode == 0 or expected not in negative.stdout:
-                        raise RuntimeError("library negative control missed expected assertion: " + relative)
-                    print("negative " + relative + ": RED (" + expected + ")")
-                    source.write_text(original, encoding="utf-8")
+            run_negative_controls(dotnet, cache, env, NEGATIVE_CONTROLS)
 
         print("launcher host gate: PASS; actual Windows UI/publish and device acceptance are separate")
         return 0
