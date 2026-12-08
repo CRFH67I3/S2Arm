@@ -405,8 +405,11 @@ def kpka_entries(path):
 
 def kpka_data(d, e, head=None):
     """An entry's data (head: only its first bytes)"""
+    _, off, csz, usz, attr = e
+    if attr & 0xf == 0 and head and head > 0 and 0 <= off <= off + csz <= len(d):
+        return d[off:off + min(csz, head)]
     import zlib
-    _, off, csz, usz, attr = e; raw = d[off:off + csz]
+    raw = d[off:off + csz]
     if attr & 0xf == 0: return raw[:head] if head else raw
     if attr & 0xf == 1: return zlib.decompressobj(-15).decompress(raw, head or 0)
     if attr & 0xf == 2:
