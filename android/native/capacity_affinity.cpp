@@ -30,6 +30,9 @@ static bool s2a_debug_entries_open() { const char *v=std::getenv("S2A_TEST_DEBUG
 #include <android/log.h>
 #endif
 #include <map>
+#include <set>
+#include <dirent.h>
+#include <unordered_map>
 #include <pthread.h>
 #include <string>
 #include <vector>
@@ -168,19 +171,23 @@ void apply(Slot &s,int role) {
         cap.push_back({static_cast<unsigned>(i),static_cast<unsigned>(v)});
     }
     const auto groups=s2a::capacity_groups(cap);
-    // Classify the configured topology before intersecting the role plans with the allowed mask.
+    // Detect 4-tier heterogeneous ARM64 SoC (e.g. SD8G3: little + 3x midA + 2x midB + prime).
+    // Consolidating onto second_tier keeps prime (X4) and secondary midB rail completely idle.
+    std::set<unsigned> tiers_set;
+    for (const auto &c_ : cap) if (c_.capacity > 0) tiers_set.insert(c_.capacity);
+    const bool consolidate_4tier = tiers_set.size() >= 4 && groups.second.size() >= 3;
     auto intersect_allowed = [&](std::vector<unsigned> ids) {
         ids.erase(std::remove_if(ids.begin(), ids.end(), [&](unsigned cpu) {
             return !CPU_ISSET_S(cpu,s.bytes,allowed);
         }),ids.end());
         return ids;
     };
-    auto main=intersect_allowed(s2a::capacity_cpus(cap,mode,0));
+    auto main=intersect_allowed(consolidate_4tier ? groups.second : s2a::capacity_cpus(cap,mode,0));
     if (main.empty() && (!std::strcmp(mode,"split") || !std::strcmp(mode,"split2")) && !groups.second.empty()) {
         const auto top=intersect_allowed(groups.first);
         if (!top.empty()) main={top.back()};
     }
-    const auto record=intersect_allowed(s2a::capacity_cpus(cap,mode,1));
+    const auto record=intersect_allowed(consolidate_4tier ? groups.second : s2a::capacity_cpus(cap,mode,1));
     const auto &selected=role==0 ? main : record;
     const auto original=mask_string(s.original,s.bytes);
     const auto allowed_ids=mask_string(allowed,s.bytes);
@@ -264,7 +271,11 @@ void check_placement(int role) {
     if (reset && !error) s.last_drift.clear();
     else s.last_drift=actual;
 }
+#if !defined(S2A_CAPACITY_TEST)
+extern "C" void s2a_sd8g3_rebalance_tick(void);
+#endif
 void *sample_roles(void *arg) {
+    s2a_capacity_pin_little();
     const uintptr_t generation=reinterpret_cast<uintptr_t>(arg);
     std::unique_lock<std::mutex> lock(mu);
     while (sampling && generation==sampler_generation) {
@@ -278,6 +289,11 @@ void *sample_roles(void *arg) {
             try {
                 for (int role=0;role<2;++role) check_placement(role);
             } catch (...) { placement_log("[s2a-capacity] placement check failed: allocation"); }
+#if !defined(S2A_CAPACITY_TEST)
+            lock.unlock();
+            s2a_sd8g3_rebalance_tick();
+            lock.lock();
+#endif
         }
     }
     return nullptr;
@@ -324,6 +340,238 @@ extern "C" void s2a_capacity_enter_recorder(int creator) { enter_role(1,true,cre
 // 它建出来的游戏线程会全部挤在那一个核上——游戏的作业系统是「几条线程并行干活、主线程自旋等它们干完」，同核轮转时
 // 自旋的那条把时间片吃掉、干活的排不上（真机取样：一局标题画面 73% 的 CPU 在那个自旋循环里，三条游戏线程的掩码都是同一个核）。
 // 这里把「掩码正好等于某个角色收窄后掩码」的非角色线程放回那个角色原来的宽掩码；别的线程不动。
+namespace {
+struct ClusterPlan {
+    bool ready = false;
+    bool active_4tier = false;
+    std::vector<unsigned> guest_cpus;
+    std::vector<unsigned> little_cpus;
+    std::vector<unsigned> mid_a_cpus;
+    std::vector<unsigned> mid_all_cpus;
+};
+const ClusterPlan &cluster_plan() {
+    static ClusterPlan plan;
+    static std::once_flag once;
+    std::call_once(once, [&]() {
+        long cpus = sysconf(_SC_NPROCESSORS_CONF);
+        if (cpus <= 0 || cpus > 1024) return;
+        std::vector<s2a::CpuCapacity> cap;
+        std::set<unsigned> tiers;
+        for (long i = 0; i < cpus; ++i) {
+            char path[128];
+            std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/cpu_capacity", i);
+            FILE *f = std::fopen(path, "r");
+            if (!f) return;
+            int v = 0; bool ok = std::fscanf(f, "%d", &v) == 1 && v > 0; std::fclose(f);
+            if (!ok) return;
+            cap.push_back({static_cast<unsigned>(i), static_cast<unsigned>(v)});
+            tiers.insert(static_cast<unsigned>(v));
+        }
+        if (tiers.size() < 2) return;
+        unsigned lo_cap = *tiers.begin();
+        for (const auto &c_ : cap) if (c_.capacity == lo_cap) plan.little_cpus.push_back(c_.id);
+        const auto groups = s2a::capacity_groups(cap);
+        if (tiers.size() >= 4 && groups.second.size() >= 3 && plan.little_cpus.size() >= 2) {
+            plan.active_4tier = true;
+            plan.guest_cpus = groups.rest;
+            plan.mid_a_cpus = groups.second;
+            for (unsigned id : groups.rest) {
+                if (std::find(plan.little_cpus.begin(), plan.little_cpus.end(), id) == plan.little_cpus.end())
+                    plan.mid_all_cpus.push_back(id);
+            }
+            placement_log("[s2a-capacity] 4-tier SD8G3 energy policy: midA=%s midAll=%s little=%s (parking prime)",
+                          ids_string(plan.mid_a_cpus).c_str(), ids_string(plan.mid_all_cpus).c_str(),
+                          ids_string(plan.little_cpus).c_str());
+        }
+        plan.ready = true;
+    });
+    return plan;
+}
+void apply_cpu_list_tid(pid_t tid, const std::vector<unsigned> &target, bool intersect_cur) {
+    if (target.empty()) return;
+    long cpus = sysconf(_SC_NPROCESSORS_CONF);
+    if (cpus <= 0 || cpus > 1024) return;
+    size_t bytes = CPU_ALLOC_SIZE(static_cast<size_t>(cpus));
+    cpu_set_t *cur = CPU_ALLOC(static_cast<size_t>(cpus));
+    cpu_set_t *want = CPU_ALLOC(static_cast<size_t>(cpus));
+    if (!cur || !want) { if (cur) CPU_FREE(cur); if (want) CPU_FREE(want); return; }
+    CPU_ZERO_S(bytes, cur); CPU_ZERO_S(bytes, want);
+    bool have_cur = (sched_getaffinity(tid, bytes, cur) == 0);
+    int cnt = 0;
+    for (unsigned id : target) {
+        if (static_cast<long>(id) < cpus && (!intersect_cur || !have_cur || CPU_ISSET_S(id, bytes, cur))) {
+            CPU_SET_S(id, bytes, want); cnt++;
+        }
+    }
+    if (cnt > 0 && (!have_cur || !CPU_EQUAL_S(bytes, cur, want)))
+        (void)sched_setaffinity(tid, bytes, want);
+    CPU_FREE(cur); CPU_FREE(want);
+}
+void apply_cpu_list_self(const std::vector<unsigned> &target) {
+    apply_cpu_list_tid(0, target, true);
+}
+#if !defined(S2A_CAPACITY_TEST)
+struct TidTrack {
+    uint64_t last_ticks = 0;
+    int tier = -1;       // 0 = little (A520), 1 = midA (A720A), 2 = midAll (A720A+B)
+    int cool_ticks = 0;
+    uint32_t gen = 0;
+};
+} // namespace
+extern "C" void s2a_sd8g3_rebalance_tick(void) {
+    const auto &p = cluster_plan();
+    if (!p.ready || !p.active_4tier || p.mid_a_cpus.empty() || p.little_cpus.empty()) return;
+    static std::unordered_map<pid_t, TidTrack> tracked;
+    static uint32_t tick_gen = 0;
+    static uint32_t call_cnt = 0;
+    static int last_heavy = -1, last_light = -1, last_wide = -1;
+    static bool wide_active = false;
+    static int wide_cool = 0;
+    call_cnt++;
+    // Run every 1s during warmup (first 15s) or wide burst; relax to every 2s in calm steady-state
+    const uint64_t period_s = (!wide_active && call_cnt > 15) ? 2ULL : 1ULL;
+    if (period_s == 2ULL && (call_cnt & 1U) != 0U) return;
+    tick_gen++;
+    const long hz = sysconf(_SC_CLK_TCK);
+    if (hz <= 0) return;
+    const pid_t self_tid = static_cast<pid_t>(syscall(SYS_gettid));
+    const pid_t main_pid = getpid();
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir) return;
+    std::vector<pid_t> heavy_tids, light_tids;
+    uint64_t total_heavy_pct = 0;
+    struct dirent *de;
+    while ((de = readdir(dir)) != nullptr) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        pid_t tid = static_cast<pid_t>(std::atoi(de->d_name));
+        if (tid <= 0 || tid == self_tid) continue;
+        char path[96], buf[512];
+        std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+        FILE *f = std::fopen(path, "r");
+        if (!f) continue;
+        size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        if (n == 0) continue;
+        buf[n] = '\0';
+        char *lp = std::strchr(buf, '(');
+        char *rp = std::strrchr(buf, ')');
+        if (!lp || !rp || rp <= lp) continue;
+        std::string comm(lp + 1, static_cast<size_t>(rp - lp - 1));
+        const char *q = rp + 2;
+        unsigned long long ut = 0, st = 0;
+        int fld = 3;
+        while (*q && fld <= 15) {
+            while (*q == ' ') q++;
+            if (fld == 14) ut = std::strtoull(q, nullptr, 10);
+            else if (fld == 15) { st = std::strtoull(q, nullptr, 10); break; }
+            while (*q && *q != ' ') q++;
+            fld++;
+        }
+        uint64_t ticks = static_cast<uint64_t>(ut + st);
+        auto &tr = tracked[tid];
+        uint64_t dt = (tr.gen > 0 && ticks >= tr.last_ticks) ? (ticks - tr.last_ticks) : 0;
+        tr.last_ticks = ticks;
+        const bool first_seen = (tr.gen == 0);
+        tr.gen = tick_gen;
+        const uint64_t pct = (dt * 100ULL) / (static_cast<uint64_t>(hz) * period_s);
+
+        // Pin EVERY thread in the process so ZERO threads ever leak onto policy5 (cpu5-6) or policy7 (cpu7) in steady state!
+        if (tid == main_pid || comm == "RenderThread" || comm == "s2a-vk-record") {
+            heavy_tids.push_back(tid);
+            total_heavy_pct += pct;
+            continue;
+        }
+        const bool is_nx = (comm.rfind("nx-", 0) == 0);
+        if (!is_nx) {
+            if (pct >= 20) {
+                heavy_tids.push_back(tid);
+                total_heavy_pct += pct;
+            } else {
+                light_tids.push_back(tid);
+            }
+            continue;
+        }
+        if (first_seen) {
+            heavy_tids.push_back(tid);
+            total_heavy_pct += 10;
+            continue;
+        }
+        if (tr.tier == 0) {
+            if (pct >= 8) {
+                tr.cool_ticks = 0;
+                heavy_tids.push_back(tid);
+                total_heavy_pct += (pct / 2 + 1);
+            } else {
+                light_tids.push_back(tid);
+            }
+        } else {
+            if (pct <= 2) {
+                if (++tr.cool_ticks >= 4) {
+                    light_tids.push_back(tid);
+                } else {
+                    heavy_tids.push_back(tid);
+                    total_heavy_pct += pct;
+                }
+            } else {
+                tr.cool_ticks = 0;
+                heavy_tids.push_back(tid);
+                total_heavy_pct += pct;
+            }
+        }
+    }
+    closedir(dir);
+    for (auto it = tracked.begin(); it != tracked.end(); ) {
+        if (it->second.gen != tick_gen) it = tracked.erase(it);
+        else ++it;
+    }
+    if (!wide_active) {
+        if (total_heavy_pct > 235 && !p.mid_all_cpus.empty()) {
+            wide_active = true;
+            wide_cool = 0;
+        }
+    } else {
+        if (total_heavy_pct < 180) {
+            if (++wide_cool >= 3) {
+                wide_active = false;
+                wide_cool = 0;
+            }
+        } else {
+            wide_cool = 0;
+        }
+    }
+    const auto &heavy_cpus = wide_active ? p.mid_all_cpus : p.mid_a_cpus;
+    const int heavy_tier = wide_active ? 2 : 1;
+    for (pid_t tid : heavy_tids) {
+        auto &tr = tracked[tid];
+        if (tr.tier != heavy_tier) {
+            apply_cpu_list_tid(tid, heavy_cpus, false);
+            tr.tier = heavy_tier;
+        }
+    }
+    for (pid_t tid : light_tids) {
+        auto &tr = tracked[tid];
+        if (tr.tier != 0) {
+            apply_cpu_list_tid(tid, p.little_cpus, false);
+            tr.tier = 0;
+        }
+    }
+    if ((int)heavy_tids.size() != last_heavy || (int)light_tids.size() != last_light || (int)wide_active != last_wide) {
+        last_heavy = (int)heavy_tids.size(); last_light = (int)light_tids.size(); last_wide = (int)wide_active;
+        placement_log("[s2a-capacity] sd8g3-energy: heavy=%d (%llu%%) on %s, light=%d on %s (policy5=%s, policy7=parked)",
+                      last_heavy, (unsigned long long)total_heavy_pct, ids_string(heavy_cpus).c_str(),
+                      last_light, ids_string(p.little_cpus).c_str(),
+                      wide_active ? "active" : "parked");
+    }
+}
+#endif
+extern "C" void s2a_capacity_pin_guest_cluster(void) {
+    const auto &p = cluster_plan();
+    if (p.ready && p.active_4tier) apply_cpu_list_self(p.mid_a_cpus.empty() ? p.guest_cpus : p.mid_a_cpus);
+}
+extern "C" void s2a_capacity_pin_little(void) {
+    const auto &p = cluster_plan();
+    if (p.ready && !p.little_cpus.empty()) apply_cpu_list_self(p.little_cpus);
+}
 extern "C" void s2a_capacity_child(void) {
     if(!enabled()) return;
     std::lock_guard<std::mutex> lock(mu);
@@ -332,8 +580,13 @@ extern "C" void s2a_capacity_child(void) {
         Slot &s=slots[i]; if(!s.applied || s.tid==tid || !s.bytes) continue;
         cpu_set_t *cur=static_cast<cpu_set_t *>(std::malloc(s.bytes)); if(!cur) return;
         if(!sched_getaffinity(tid,s.bytes,cur) && CPU_EQUAL_S(s.bytes,cur,s.preferred)) {
-            int rc=sched_setaffinity(tid,s.bytes,s.original);
-            debug_log("[s2a-capacity] child tid=%d inherited role=%d mask=%s widened=%s errno=%d\n",tid,i,mask_string(s.preferred,s.bytes).c_str(),mask_string(s.original,s.bytes).c_str(),rc?errno:0);
+            const auto &cp_ = cluster_plan();
+            if (cp_.ready && cp_.active_4tier) {
+                apply_cpu_list_tid(tid, cp_.mid_a_cpus.empty() ? cp_.guest_cpus : cp_.mid_a_cpus, false);
+            } else {
+                int rc=sched_setaffinity(tid,s.bytes,s.original);
+                debug_log("[s2a-capacity] child tid=%d inherited role=%d mask=%s widened=%s errno=%d\n",tid,i,mask_string(s.preferred,s.bytes).c_str(),mask_string(s.original,s.bytes).c_str(),rc?errno:0);
+            }
             std::free(cur); return;
         }
         std::free(cur);

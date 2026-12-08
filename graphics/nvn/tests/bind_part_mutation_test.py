@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""部分沿用（rp_draw.c nvk_bind_part：只换常量缓冲地址的阶段，没变的项沿用上一组绑定）的负对照。
+"""部分沿用（rp_draw.c nvk_bind_part：只换常量缓冲地址、或只改写了部分常量缓冲内容的阶段，没变的项沿用上一组绑定）的负对照。
 正对照三档（关 / 沿用 / 沿用并逐项比对）整套必须绿；每个变异体拿掉一条沿用条件，沿用或比对那档必须红，关那档必须仍绿。
 段号那条是等价的（换段一律重立脏，部分沿用不成立），不列；GPU 待写回（g_ub_pq）那条没有单独的用例（沿用只在没有待写回时成立，靠读码）。
 用法：python3 bind_part_mutation_test.py
@@ -18,10 +18,10 @@ CC = os.environ.get('CC', 'cc')
 RES = 'graphics/nvn/replay/rp_draw.c'
 
 mutations = [
-    ('不核写代号','g_lb[pi].gen == rp_cpu_write_gen && g_lb[pi].reg_gen == rp_tex_reg_gen() && g_lb[pi].pg == pg &&','g_lb[pi].reg_gen == rp_tex_reg_gen() && g_lb[pi].pg == pg &&'),
+    ('不核写入区间','(part_clean || !rp_write_touched(g_lb[pi].wmark, cb->addr, (uint32_t)cbuf_len(cb)))','1'),   # 写代号变了不再一律否掉部分沿用：被写过的常量缓冲项必须重取
     ('不核 base instance','(!prog_stage_reads_drv0(pg, pi) || g_lb[pi].base_instance == base_instance);','1;'),   # 只有读 DRV0 的阶段核首实例（#2684）；变异成都不核
     ('不核常量地址','g_lb[pi].ub_a[i] == cb->addr && ',''),
-    ('不核常量长度','&& g_lb[pi].ub_s[i] == cb->size;',';'),
+    ('不核常量长度','&& g_lb[pi].ub_s[i] == cb->size &&','&&'),
     ('存储缓冲脏也算部分沿用','g_bind_part_dirty[st] = !rp_args_dirty[st] && rp_bind_dirty[st];','g_bind_part_dirty[st] = 1;'),
 ]
 srcs = ['graphics/nvn/tests/t_nvn_replay.c', 'graphics/nvn/tests/nvn_clear_view_unused.c',
