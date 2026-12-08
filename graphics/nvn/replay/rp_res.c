@@ -3191,6 +3191,11 @@ uint64_t rp_tex_fact_sig(const uint64_t *handles, int n, int tex_base, int tex_p
 // 贴图号 → 登记时的贴图描述快照（着色器编译事实用；不建图）。1 = 有
 static int g_treg_lf = -1; static unsigned g_treg_lfk;
 uint64_t s2a_treg_lf_hits, s2a_treg_lf_retries;   // 读数 / 用例：无锁读成了几次、序号变了退回持锁几次
+#ifdef S2A_TEST_TREG_MIDREAD
+// 宿主单测：无锁读拷快照拷到一半时回调一次，用例在这一刻插入写方动作（同号重登记 / 扩容换表），让「写到一半被读」「旧表被放」确定地发生，
+//   负对照不靠两线程碰运气撞时机（12-07：门禁机满载时两线程撞不上，负对照 3 次都没变红，先红后绿放行过 4 次）
+void (*s2a_test_treg_midread)(int id);
+#endif
 // 无锁读：1 = 读到（ok 照登记表），0 = 没读成（序号变了或正在写），调用方持锁重读
 static int treg_snap_lockfree(int id, tex_t *t, view_t *v, int *has_v, int *ok) {
     const uint64_t s1 = __atomic_load_n(&g_treg_seq, __ATOMIC_ACQUIRE);
@@ -3199,7 +3204,12 @@ static int treg_snap_lockfree(int id, tex_t *t, view_t *v, int *has_v, int *ok) 
     treg_t tmp = {0}; uint8_t rok = 0, rhv = 0;   // 置零只为 gcc -Wmaybe-uninitialized：tmp 只在 rok 时读
     if (arr && id >= 0 && id < n) {
         const uint32_t *src = (const uint32_t *)(const void *)&arr[id]; uint32_t *dst = (uint32_t *)(void *)&tmp;
-        for (int i = 0; i < TREG_SNAP_WORDS; i++) dst[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+        for (int i = 0; i < TREG_SNAP_WORDS; i++) {
+#ifdef S2A_TEST_TREG_MIDREAD
+            if (i == TREG_SNAP_WORDS / 2 && s2a_test_treg_midread) s2a_test_treg_midread(id);
+#endif
+            dst[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+        }
         rok = __atomic_load_n(&arr[id].ok, __ATOMIC_RELAXED); rhv = __atomic_load_n(&arr[id].has_v, __ATOMIC_RELAXED);
     }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);

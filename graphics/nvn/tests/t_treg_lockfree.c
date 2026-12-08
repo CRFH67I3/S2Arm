@@ -2,6 +2,8 @@
 //   ① 单线程：开 / 关两档对同一串登记 / 注销 / 扩容读到的快照逐字节相同；
 //   ② 两线程：写线程不停登记（快照每个字都由同一个数推出）、注销、扩容，读线程开着无锁读不停读，读到的快照必须自洽（不撕裂），
 //      且没登记的号读不到；用例本身在 TSan / ASan 下各跑一遍（tests/treg_lockfree_test.sh）。
+//   ③ 确定性插入（编译带 S2A_TEST_TREG_MIDREAD）：无锁读拷到一半时同线程插一次「同号重登记」/「扩容换表」，读方必须退回持锁、读到期望的那份；
+//      负对照（读方不核序号 / 写方不推序号 / 扩容立刻放旧表）靠这一组一次必红，不靠 ② 两线程碰时机。
 // 编译与链接同 t_nvn_replay（重命名它的 main 与开关替身后 include）。
 #define main replay_main
 #define nvn_plat_flag base_plat_flag
@@ -54,6 +56,31 @@ static void *reader(void *u) {
     }
     return NULL;
 }
+#ifdef S2A_TEST_TREG_MIDREAD
+// ③ 确定性插入（rp_res.c s2a_test_treg_midread）：无锁读拷到一半时，同一线程里插一次写方动作，读方必须认出序号变了、退回持锁重读，读到自洽的新 / 原快照
+extern void (*s2a_test_treg_midread)(int);
+static int g_mid_grow_id;   // 0 = 同号重登记换内容；> 0 = 登记这个大号（超出表长）逼扩容换表
+static void midread(int id) {
+    s2a_test_treg_midread = NULL;   // 只插一次
+    tex_t t; view_t v;
+    if (g_mid_grow_id) { fill(&t, &v, 777); nvn_be_reg_tex(g_mid_grow_id, &t, &v); }
+    else { fill(&t, &v, 555); nvn_be_reg_tex(id, &t, &v); }
+}
+static int mid_case(const char *name, int grow_id, uint32_t want_k) {   // 0 = 通过
+    pass_fresh(); g_lf = 1;
+    tex_t t; view_t v; fill(&t, &v, 333); nvn_be_reg_tex(5, &t, &v);
+    const uint64_t r0 = s2a_treg_lf_retries;
+    g_mid_grow_id = grow_id; s2a_test_treg_midread = midread;
+    int hv = 0; memset(&t, 0, sizeof t); memset(&v, 0, sizeof v);
+    const int ok = rp_tex_snap_by_id(5, &t, &v, &hv);
+    tex_t wt; view_t wv; fill(&wt, &wv, want_k);
+    const int fired = s2a_test_treg_midread == NULL, retried = s2a_treg_lf_retries == r0 + 1;
+    const int right = ok && hv && check(&t, &v) && !memcmp(&t, &wt, sizeof t) && !memcmp(&v, &wv, sizeof v);
+    printf("插入（%s）：插入点%s、退回持锁 %s、读到%s\n", name, fired ? "触发" : "没触发", retried ? "1 次" : "0 次", right ? "自洽且是期望的那份" : "撕裂 / 不是期望的那份");
+    s2a_test_treg_midread = NULL;
+    return !(fired && retried && right);
+}
+#endif
 int main(void) {
     int fails = 0;
     // ① 单线程两档对比
@@ -79,6 +106,10 @@ int main(void) {
            (unsigned long long)s2a_treg_lf_retries, atomic_load(&g_torn), atomic_load(&g_ghost));
     if (atomic_load(&g_torn) || atomic_load(&g_ghost)) fails++;
     if (s2a_treg_lf_hits < 1000) { printf("红：无锁读走得太少\n"); fails++; }
+#ifdef S2A_TEST_TREG_MIDREAD
+    fails += mid_case("同号重登记", 0, 555);       // 期望：重读到新登记的 555
+    fails += mid_case("扩容换表", 5000, 333);      // 期望：号 5 没动，重读到 333；旧表不放（放了 ASan 当场报读已释放）
+#endif
     pass_fresh();
     printf("t_treg_lockfree：%d 红\n", fails);
     printf("%s t_treg_lockfree：%s\n", fails ? "✗" : "✓", fails ? "有不通" : "全过");
