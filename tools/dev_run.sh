@@ -26,6 +26,7 @@ J=$(cd "${1:?作业目录}" && pwd -P); TOOLS=$(cd "$(dirname "${BASH_SOURCE[0]}
 . "$J/job.env"
 O=$J/out_$(date +%m%d%H%M%S); mkdir -p "$O"
 t() { echo "[$(date +%T)] $*" | tee -a "$O/run.log"; }
+cutc() { local l; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "${l:0:$1}"; done; }   # 每行按字符截前 N 个（UTF-8 环境）；GNU cut -c 按字节截会切断汉字，下游 grep 把整段输出当二进制
 # 统一账本（11-04 能耗线）：进了测试段的局（done / red / suspect）收局时把帧率 / GPU 时间 / 整机功率 / 热状态 / 内存足迹记一行进 维护方工具 的账本，
 #   不论红绿、满不满屏（五问格会把读数压成「—」）；写不成只记黄、不改结论
 #   账本 ${S2A_DEVICE_LEDGER:-${S2A_RUN_ROOT:-~/.s2arm/run}维护方工具/ledger.tsv}；同成本账本约定，单测（S2A_TEST_ROOT 设了）没显式给 S2A_DEVICE_LEDGER 就不记
@@ -75,7 +76,7 @@ else:
 bad = [f'{k}：本地 {v} 字节，机上{"没有" if k not in got else " " + str(got[k]) + " 字节"}' for k, v in sorted(want.items()) if got.get(k) != v]
 print('\n'.join(bad)); sys.exit(1 if bad else 0)
 PY
-    t "推 $dst 后机上核对不符（第 $i 次）：$(head -3 "$O/vpush.diff" 2> /dev/null | tr '\n' '；')"
+    t "推 $dst 后机上核对不符（第 $i 次）：$(head -3 "$O/vpush.diff" 2> /dev/null | awk '{printf "%s；", $0}')"
   done; return 1
 }
 cpfrom() {   # 慢调用记日志（10-19 测试设备1：起局后首次拉文件等隧道 2 分 41 秒，根因未定）；调用方没给 CPF_T 时超时 120 秒、挂了重试一次
@@ -118,7 +119,7 @@ pso_keep() {   # pso_keep <拉回的 pso_user.tsv> <标签>：非空就按时间
 deadlog() {   # App 起来就退出时先把机上 host.log 拉回（10-23 010074F013262000 冒烟 5 秒退出、什么证据都没留）：限 30 秒拉一次，打出最能说明问题的一行（【红】/ CRASH 优先，否则末行）
   CPF_T=30 cpfrom Documents/host.log "$O/host.log" && [ -s "$O/host.log" ] || { echo "host.log 没拉回"; return 0; }
   local l; l=$(LC_ALL=C /usr/bin/grep -aE '【红】|CRASH' "$O/host.log" | tail -1); [ -n "$l" ] || l=$(LC_ALL=C /usr/bin/grep -av '^[[:space:]]*$' "$O/host.log" | tail -1)
-  echo "host.log 末要：$(cut -c1-160 <<< "$l")"
+  echo "host.log 末要：$(cutc 160 <<< "$l")"
 }
 jget() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]))
 for k in sys.argv[2].split('.'): d=d[int(k)] if isinstance(d,list) else d[k]
@@ -140,7 +141,7 @@ trap oncap TERM; arm $DCAP
 
 # —— 部署段 ——
 IPA=$(ls "$J"/*.ipa 2>/dev/null | head -1); [ -n "$IPA" ] || fin install "作业里没有 ipa"
-IB=$(unzip -p "$IPA" 'Payload/*.app/Info.plist' 2>/dev/null | plutil -extract CFBundleIdentifier raw - 2>/dev/null)
+IB=$(unzip -p "$IPA" 'Payload/*.app/Info.plist' 2>/dev/null | python3 -c 'import plistlib,sys; print(plistlib.loads(sys.stdin.buffer.read()).get("CFBundleIdentifier",""))' 2>/dev/null)   # plistlib 读二进制 / XML 两种 plist，Mac 与 Linux 门禁台都有（plutil 只在 macOS）
 [ "$IB" = "$B" ] || { t "【红】包名不符：ipa 是 ${IB:-读不出}，job.env BUNDLE=${B}（起的会是机上别的 App）"; fin red bundle; }
 # 白名单二次核：devicectl 报的硬件 UDID 必须等于选中的测试设备（输出格式变了取不到 → 停，不静默跳过）
 HW=$(dcp 60 device info details --device "$D" 2>/dev/null | sed -En 's/.*[Uu][Dd][Ii][Dd]: *([0-9A-Fa-f-]+).*/\1/p' | head -1)
@@ -252,9 +253,9 @@ else
   #   照样把新哈希写进机上 app.id，之后的局都判「机上已是同一包」、跑的是机上旧 App）。只有空间类错误先腾空间再装一次
   if ! dcp 600 device install app --device "$D" "$IPA" > "$O/install.log" 2>&1; then
     if grep -qiE 'space|storage|disk.*full|insufficient' "$O/install.log"; then   # 空间类错误：腾一次再装一次
-      t "装包失败（空间不足：$(tail -1 "$O/install.log" | cut -c1-120)）"; space_need $(( $(du -k "$IPA" | cut -f1) * 3 / 1024 + 1024 )) "装包"
-      dcp 600 device install app --device "$D" "$IPA" > "$O/install.log" 2>&1 || { t "装包失败：$(tail -2 "$O/install.log" | tr '\n' ' ' | cut -c1-200)"; fin install "装包失败"; }
-    else t "装包失败：$(grep -a -m1 -E 'ERROR|Failed' "$O/install.log" | cut -c1-200)"; fin install "装包失败"; fi
+      t "装包失败（空间不足：$(tail -1 "$O/install.log" | cutc 120)）"; space_need $(( $(du -k "$IPA" | cut -f1) * 3 / 1024 + 1024 )) "装包"
+      dcp 600 device install app --device "$D" "$IPA" > "$O/install.log" 2>&1 || { t "装包失败：$(tail -2 "$O/install.log" | tr '\n' ' ' | cutc 200)"; fin install "装包失败"; }
+    else t "装包失败：$(grep -a -m1 -E 'ERROR|Failed' "$O/install.log" | cutc 200)"; fin install "装包失败"; fi
   fi
   echo "$IS $(appurl)" > "$O/app.id"; cpto "$O/app.id" Documents/app.id; t "装包 $(basename "$IPA")（${IS}）"
 fi
@@ -282,7 +283,7 @@ applied_line() { tail -n +$((u0 + 1)) "$O/r.unpack.log" 2>/dev/null | grep -q "�
 WANT=$(jget "$J/pack/manifest.json" index_sha256); cpfrom "Documents/资源包/.applied" "$O/r.applied"
 if [ "$(cat "$O/r.applied" 2>/dev/null)" != "$WANT" ] || [ "$PUSH_K" -gt 0 ]; then   # 推了包就一定收（账没变、只是补推丢了的文件时 .applied 本来就对得上）
   ta=$(date +%s); cpfrom Documents/unpack.log "$O/r.unpack.log"; u0=$(wc -l < "$O/r.unpack.log" 2>/dev/null || echo 0); u0=${u0// /}
-  dcp 90 device process launch --device "$D" --terminate-existing --environment-variables '{"S2A_PACK_APPLY_ONLY":"1"}' --json-output "$O/apply_launch.json" "$B" > "$O/apply_launch.log" 2>&1 || { t "起包收推送失败：$(tail -1 "$O/apply_launch.log" | cut -c1-160)"; fin push "起包收推送失败"; }
+  dcp 90 device process launch --device "$D" --terminate-existing --environment-variables '{"S2A_PACK_APPLY_ONLY":"1"}' --json-output "$O/apply_launch.json" "$B" > "$O/apply_launch.log" 2>&1 || { t "起包收推送失败：$(tail -1 "$O/apply_launch.log" | cutc 160)"; fin push "起包收推送失败"; }
   AW=$(( DCAP - ($(date +%s) - T_LOCK) - 60 )); AP=$(jget "$O/apply_launch.json" result.process.processIdentifier)
   until cpfrom "Documents/资源包/.applied" "$O/r.applied" && [ "$(cat "$O/r.applied")" = "$WANT" ] && cpfrom Documents/unpack.log "$O/r.unpack.log" && applied_line; do
     if [ $(( $(date +%s) - ta )) -gt $AW ]; then   # 超时当场留现场：机上 .incoming 还剩几个推送包（剩得多 = App 没在解 / 中途没了）
@@ -295,12 +296,12 @@ if [ "$(cat "$O/r.applied" 2>/dev/null)" != "$WANT" ] || [ "$PUSH_K" -gt 0 ]; th
       cpfrom "Documents/资源包/.applied" "$O/r.applied" && [ "$(cat "$O/r.applied")" = "$WANT" ] && cpfrom Documents/unpack.log "$O/r.unpack.log" && applied_line && break
       t "App 没走到解包：收推送的 App（pid ${AP}）起来 $(( $(date +%s) - ta )) 秒后进程已退出，.applied 没对上本包、unpack.log 本次新增 $(( $(wc -l < "$O/r.unpack.log" 2>/dev/null || echo "$u0") - u0 )) 行"; DL=$(deadlog); t "$DL"; fin push "App 没走到解包；$DL"
     fi
-    cpfrom Documents/unpack.log "$O/r.unpack.log"; tail -n +$((u0 + 1)) "$O/r.unpack.log" 2>/dev/null | grep -q '返回 -' && { t "机上收推送失败：$(tail -1 "$O/r.unpack.log" | cut -c1-200)"; fin push "收推送失败"; }
+    cpfrom Documents/unpack.log "$O/r.unpack.log"; tail -n +$((u0 + 1)) "$O/r.unpack.log" 2>/dev/null | grep -q '返回 -' && { t "机上收推送失败：$(tail -1 "$O/r.unpack.log" | cutc 200)"; fin push "收推送失败"; }
     sleep "${S2A_POLL_APPLY_S:-5}"
   done
   # 解开的包数 = 本次推的批数（10-25 测试设备2：推 4 批、App 记「解开 0 个包」照写 .applied，执行器只看 .applied 当成功）
   nu=$(tail -n +$((u0 + 1)) "$O/r.unpack.log" 2>/dev/null | grep -o '解开 [0-9]* 个包' | tail -1 | grep -o '[0-9]*')
-  [ "${nu:-0}" -ge "$PUSH_K" ] || { t "【红】资源包：推了 ${PUSH_K} 批，机上只解开 ${nu:-?} 个包（$(tail -1 "$O/r.unpack.log" | cut -c1-120)）"; fin push "收推送包数不符"; }
+  [ "${nu:-0}" -ge "$PUSH_K" ] || { t "【红】资源包：推了 ${PUSH_K} 批，机上只解开 ${nu:-?} 个包（$(tail -1 "$O/r.unpack.log" | cutc 120)）"; fin push "收推送包数不符"; }
   t "资源包：机上解开推送包、写 .applied（$(( $(date +%s) - ta )) 秒）"
   # 收推送的 App 写完 .applied 还要收尾（冲刷日志、优雅退出），进程还在：等它真退出再盖空 / 起局，到点没退就结束它，结束不了报红。
   #   11-05 能耗线 Switch Sports 冷装局：原先不等，它与真局同时活着、比真局晚轮换 host.log，把真局日志挤成 host.prev.log，拉回的 host.log 只剩它自己的 760 字节
@@ -313,7 +314,7 @@ if [ "$(cat "$O/r.applied" 2>/dev/null)" != "$WANT" ] || [ "$PUSH_K" -gt 0 ]; th
 fi
 
 SV=; if [ -d "$J/save" ]; then   # 存档（服务接入线 S2A_SAVE_DIR）：save/ 下按类型分 device/ account/；以目录为源推到新子目录（新目录推送快），起局时服务层清空再整棵拷入
-  SV=sv_$(date +%H%M%S); vpush "$J/save" "Documents/$SV" || { t "推存档失败"; fin push "推存档失败（机上核对：$(head -2 "$O/vpush.diff" 2> /dev/null | tr '\n' '；')）"; }
+  SV=sv_$(date +%H%M%S); vpush "$J/save" "Documents/$SV" || { t "推存档失败"; fin push "推存档失败（机上核对：$(head -2 "$O/vpush.diff" 2> /dev/null | awk '{printf "%s；", $0}')）"; }
   t "存档 $(ls "$J/save" | tr '\n' ' ')→ Documents/$SV"
 fi
 if [ -s "$J/pso.metallib" ]; then   # 管线归档按 sha 比，同一份不重推
@@ -332,7 +333,7 @@ if [ "${SMOKE:-0}" = 1 ]; then
   # 先清机上旧 host.log（收推送那次起的 App 也写它）：冒烟退出时拉回的才一定是这次起包的
   : > "$O/hl0"; cpto "$O/hl0" Documents/host.log || t "冒烟：清机上旧 host.log 失败（退出时拉回的可能是旧的）"
   # 不带 --environment-variables：真 devicectl 拒收空对象 '{}'（「Unable to decode environment variables」，10-22 线上第一单冒烟三次起包失败）
-  dcp 90 device process launch --device "$D" --terminate-existing --json-output "$O/launch.json" "$B" > "$O/launch.log" 2>&1 || { t "冒烟：起包失败：$(grep -m1 -i 'error' "$O/launch.log" | cut -c1-160)"; smoke_fin red "冒烟起包失败"; }
+  dcp 90 device process launch --device "$D" --terminate-existing --json-output "$O/launch.json" "$B" > "$O/launch.log" 2>&1 || { t "冒烟：起包失败：$(grep -m1 -i 'error' "$O/launch.log" | cutc 160)"; smoke_fin red "冒烟起包失败"; }
   PID=$(jget "$O/launch.json" result.process.processIdentifier); [ -n "$PID" ] || { t "冒烟：起包没回 pid"; smoke_fin red "冒烟起包没回 pid"; }
   ts=$(date +%s); SM=${S2A_SMOKE_S:-30}; t "冒烟：起 App（pid ${PID}），看 $SM 秒"
   while :; do
@@ -405,7 +406,7 @@ if [ "$CONS" = 1 ]; then
   $DC device process launch --console --device "$D" --terminate-existing --environment-variables "$ENV" --json-output "$O/launch.json" "$B" > "$O/live/con.raw" 2> "$O/launch.log" &
   CPID=$!
 else
-  dcp 90 device process launch --device "$D" --terminate-existing --environment-variables "$ENV" --json-output "$O/launch.json" "$B" > "$O/launch.log" 2>&1 || t "起包失败：$(tail -1 "$O/launch.log" | cut -c1-160)"
+  dcp 90 device process launch --device "$D" --terminate-existing --environment-variables "$ENV" --json-output "$O/launch.json" "$B" > "$O/launch.log" 2>&1 || t "起包失败：$(tail -1 "$O/launch.log" | cutc 160)"
 fi
 BR=; if [ "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get("S2A_VISION_REMOTE",""))' "$ENV")" = 1 ]; then
   # 信箱目录跟自动玩家的文档根走（tests/autoplay/autoplay.c：<文档根>/vision）：多款容器包按启动上下文的游戏号是 Documents/games/<号>/vision，
@@ -514,7 +515,7 @@ while :; do
   CEND=; [ "$CONS" = 1 ] && ! kill -0 "$CPID" 2> /dev/null && { con2log; CEND=1; }
   # GPU 卡死即停（11-07 维护者：测试设备2 hang 之后局还跑了几分钟，整机卡死要人重启）：一见签名就收局、跳过收局前截屏、立刻结束 App
   if GHL=$(s2a_gpu_hang "$O/live/host.log"); then RED=1; GPUHANG=1; WHY="GPU 卡死即停：${GHL}"
-  elif [ "${FS_STOP:-0}" = 1 ] && hasl '【红】出图未满屏'; then RED=1; WHY="首帧满屏红即停：$(LC_ALL=C /usr/bin/grep -a '【红】出图未满屏' "$O/live/host.log" | head -1 | sed 's/.*【红】//' | cut -c1-120)"
+  elif [ "${FS_STOP:-0}" = 1 ] && hasl '【红】出图未满屏'; then RED=1; WHY="首帧满屏红即停：$(LC_ALL=C /usr/bin/grep -a '【红】出图未满屏' "$O/live/host.log" | head -1 | sed 's/.*【红】//' | cutc 120)"
   elif [ -n "$CEND" ]; then RED=1; WHY="App 提前退出（控制台流结束，$(texit)）"
   elif [ -z "${SEEN:-}" ] && [ $el -ge 30 ]; then RED=1; WHY="起局 ${el} 秒 host.log 仍为空"
   elif [ $el -ge 60 ] && ! hasl 'S2A 就绪'; then RED=1; WHY="起局 ${el} 秒没有「S2A 就绪」"
@@ -602,7 +603,7 @@ elif [ "$(rem)" -ge 20 ]; then mkdir -p "$O/shcache_rt"
   nr=$(ls "$O/shcache_rt" | wc -l | tr -d ' '); [ "$nr" = 4 ] && t "着色器缓存：拉回 shcache_rt/ 4 个文件 $(du -sk "$O/shcache_rt" | cut -f1) KB（程序号 ${TIDL}）" || t "着色器缓存拉回不全：${nr}/4 个文件（程序号 ${TIDL}，不判红）"
   # 同时把这局装的包的缓存克隆进 pkg_shcache/（APFS 克隆不占盘）：收集器核「包干不干净」原先只认作业里 PKG 指的包快照，快照按 gc 规则只留最近几版，
   #   收集器晚到时已删 → 整局「不收」（10-23 丝之歌 8 局 7 局如此）；局目录自带包缓存后核查不再依赖快照存活
-  [ "$nr" = 4 ] && [ -f "$J/pack/shaders/shcache/$TIDL/shared.toc" ] && { rm -rf "$O/pkg_shcache"; cp -cR "$J/pack/shaders/shcache/$TIDL/." "$O/pkg_shcache" 2> /dev/null || t "包缓存克隆进 pkg_shcache/ 失败（收集器回退到包快照）"; }
+  [ "$nr" = 4 ] && [ -f "$J/pack/shaders/shcache/$TIDL/shared.toc" ] && { rm -rf "$O/pkg_shcache"; { cp -cR "$J/pack/shaders/shcache/$TIDL/." "$O/pkg_shcache" 2> /dev/null || cp -R --reflink=auto "$J/pack/shaders/shcache/$TIDL/." "$O/pkg_shcache" 2> /dev/null; } || t "包缓存克隆进 pkg_shcache/ 失败（收集器回退到包快照）"; }
 else t "着色器缓存拉回跳过：测试段只剩 $(rem) 秒"; fi
 # 直连兜底现编产物（现编回收 R1，docs/研究/现编回收方案.md）：Documents/wire/<程序号大写>/shaders/ 整个目录拉回 direct_rt/，出包时 graphics/tools/direct/rt_collect.py 出线索表、本机重出；
 #   拉不到 / 没有这个目录（通用模式局、没现编过）只记一行、不判红
@@ -635,7 +636,7 @@ nred=$(LC_ALL=C /usr/bin/grep -a '【红】' "$O/host.log" 2>/dev/null | grep -v
 LC_ALL=C /usr/bin/grep -a '【红】未实现' "$O/host.log" 2>/dev/null | LC_ALL=C /usr/bin/grep -av -E "$RED_EMPTY" | sed 's/.*【红】未实现：//; s/[（ ].*//' | sort | uniq -c | sort -rn > "$O/unimpl.txt"
 python3 "$TOOLS/frame_gate.py" "$O" > "$O/gate.txt"; GATE=$(cat "$O/gate.txt")
 t "拉回 host.log $(wc -c < "$O/host.log" 2>/dev/null | tr -d ' ') 字节；CRASH ${cr}；宿主报红 $nred 行（未实现 $(wc -l < "$O/unimpl.txt" | tr -d ' ') 种）；分配闸门 ${GATE/	/：}"
-GM=$(grep -a -m1 -E '图形模式：(直连|通用)' "$O/host.log" 2> /dev/null | sed 's/^.*图形模式：//' | cut -c1-160); echo "${GM:-未知}" > "$O/gfx_mode.txt"
+GM=$(grep -a -m1 -E '图形模式：(直连|通用)' "$O/host.log" 2> /dev/null | sed 's/^.*图形模式：//' | cutc 160); echo "${GM:-未知}" > "$O/gfx_mode.txt"
 t "本局图形模式：${GM:-未知（host.log 没有「图形模式」行）}"   # 记分板按它分直连 / 通用格（tools/score_cells.py gfx_mode）
 # 五问帧率格（11-02 维护者：真机局按 frames.tsv 墙钟出，与记分板 / quality_check 同口径 tools/score_cells.py fps_window；
 #   不引用 host.log「帧节拍：交换间隔」——那是游戏请求的节拍不是实测：回归 E2 一款第一方动作冒险游戏照抄成「60 帧」，实测 19.99 帧/秒、慢帧 99.92%）。--diag=1 只打印不写记分板
@@ -643,7 +644,7 @@ FR=$(python3 "$TOOLS/score_cells.py" "$O" --game="${GAME:-?}" --diag=1 2> "$O/sc
 t "五问帧率格：${FR%%	*}（${FR#*	}）"
 [ "$cr" -gt 0 ] && [ -z "$RED" ] && { RED=1; WHY=崩溃; }
 case "$GATE" in 红*) [ -z "$RED" ] && { RED=1; WHY="分配闸门红：${GATE#*	}"; };; esac
-uf=$(LC_ALL=C /usr/bin/grep -a '【红】出图未满屏' "$O/host.log" 2>/dev/null | head -1 | sed 's/.*【红】//' | cut -c1-160)
+uf=$(LC_ALL=C /usr/bin/grep -a '【红】出图未满屏' "$O/host.log" 2>/dev/null | head -1 | sed 's/.*【红】//' | cutc 160)
 [ -n "$uf" ] && t "【红】${uf}（只进画面格，不停局）"
 # 判据缺席不当通过（10-26 维护者：直连上屏 nvn_mtl.m 不打「[画] 满屏判据 已开」/「【红】出图未满屏」，没红行不等于满屏）：直连局一条满屏判据行都没有 → 记未验（画面格由 score_cells.fs_unverified 判未测）
 if LC_ALL=C /usr/bin/grep -aq '图形模式：直连' "$O/host.log" 2>/dev/null && ! LC_ALL=C /usr/bin/grep -aq '\[画\] 满屏判据 已开' "$O/host.log" 2>/dev/null; then t "满屏：未验（直连无判据：host.log 没有「[画] 满屏判据 已开」，没红行不算满屏）"; fi
@@ -662,13 +663,13 @@ fi
 # 有就并进结论（红 / 绿都带），只是提示，不改红绿
 nuw=$(LC_ALL=C /usr/bin/grep -ac '【未写先采样】' "$O/host.log" 2>/dev/null); nuw=${nuw:-0}
 if [ "$nuw" -gt 0 ]; then
-  uw1=$(LC_ALL=C /usr/bin/grep -a '【未写先采样】' "$O/host.log" | head -1 | sed 's/.*【未写先采样】//' | cut -c1-120)
+  uw1=$(LC_ALL=C /usr/bin/grep -a '【未写先采样】' "$O/host.log" | head -1 | sed 's/.*【未写先采样】//' | cutc 120)
   UWL="未写先采样 ${nuw} 张（首张${uw1}）"; t "【黄】${UWL}"; FOC="${FOC:+${FOC}；}${UWL}"
 fi
 # 有前台失焦的局一律记可疑（10-26 维护者）：弹框挡着时的红 / 绿都说明不了游戏，不给绿也不记红；执行器原判写在后面备查
 [ "$nuf" -gt 0 ] && fin suspect "可疑：系统弹框致前台失焦；${FOC}$([ -n "$RED" ] && echo "；执行器原判红：$WHY")" 1
 if [ -n "$RED" ]; then   # 结论带上宿主最后一条红行（执行器只看得到「出图停住」，真正原因如 GPU 卡死在宿主日志里，曾被读漏）
-  hr=$(LC_ALL=C /usr/bin/grep -a '【红】' "$O/host.log" 2>/dev/null | grep -v '出图未满屏' | LC_ALL=C /usr/bin/grep -av -E "$RED_EMPTY" | tail -1 | sed 's/.*【红】//' | cut -c1-120)
+  hr=$(LC_ALL=C /usr/bin/grep -a '【红】' "$O/host.log" 2>/dev/null | grep -v '出图未满屏' | LC_ALL=C /usr/bin/grep -av -E "$RED_EMPTY" | tail -1 | sed 's/.*【红】//' | cutc 120)
   [ -n "$hr" ] && WHY="${WHY}；宿主最后红行：$hr"
   fin red "$WHY${FOC:+；$FOC}"
 fi
