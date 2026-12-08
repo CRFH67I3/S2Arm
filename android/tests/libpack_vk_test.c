@@ -483,17 +483,17 @@ int main(void) {
         for (int i = 0; i < 2; i++) {   // 旧链号目录里放进真容器
             snprintf(src, sizeof src, "%s/%s", tmpl, i ? "lib.000.pak" : "lib.idx");
             snprintf(dst, sizeof dst, "%s/%s", d, i ? "lib.000.pak" : "lib.idx");
-            CHECK(link(src, dst) == 0, "link fixture into old-chain dir (%d)", i);
+            CHECK(link(src, dst) == 0, "link fixture into old-chain dir");
         }
         rl = (void *)1;
         CHECK(s2a_libpack_open_root(&rl, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_STALE && !rl &&
               !strcmp(stale, "b-000000000000-vk") && strstr(dir, "/shaders/direct/b-" CHAIN "-vk"),
-              "only an old-chain library → STALE naming it (%s), dir is this build's (%s)", stale, dir);
+              "only an old-chain library → STALE naming it, dir is this build's");
         snprintf(d, sizeof d, "%s/shaders/direct/b-%s-vk", root, CHAIN); mkdir(d, 0700);
         for (int i = 0; i < 2; i++) {
             snprintf(src, sizeof src, "%s/%s", tmpl, i ? "lib.000.pak" : "lib.idx");
             snprintf(dst, sizeof dst, "%s/%s", d, i ? "lib.000.pak" : "lib.idx");
-            CHECK(link(src, dst) == 0, "link fixture into this build's dir (%d)", i);
+            CHECK(link(src, dst) == 0, "link fixture into this build's dir");
         }
         CHECK(s2a_libpack_open_root(&rl, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_OPEN && rl && !stale[0],
               "this build's library present (old one too) → OPEN with a handle");
