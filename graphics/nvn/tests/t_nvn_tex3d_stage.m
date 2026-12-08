@@ -2,9 +2,11 @@
 //   tex_fit 把它交给着色器，读到的是这张贴图自己的纹素，不是零贴图。原先只看片元着色器（pr->sh[1]、S.tex[1]），
 //   顶点着色器的 3D 槽照旧读 0（一款游戏战斗画面的顶点着色器 6d820d025855ac1f：8 / 9 号槽声明 3D、绑 8x8 RGBA8 2D）。
 // 期望按规则手写，不由被测实现推出：2D 贴图第 (x, y) 个纹素 = (x * 16 + y + 1, 0x40 + x, 0x80 + y, 0xff)；
-//   ① 顶点阶段 8 号槽：贴图号 3 有 3D 副本（alt_copy、深 1、同格式同宽高），副本逐纹素等于上面的值
+//   ① 顶点阶段 8 号槽：贴图号 3 有 3D 副本（t3、深 1、同格式同宽高），副本逐纹素等于上面的值
 //   ② 片元阶段（原有路径）2 号槽：贴图号 4 同样有副本、逐纹素相等
 //   ③ 反证：顶点阶段声明 2D 的槽（不是 3D）绑 2D 贴图：贴图号 5 不建副本
+//   ⑤ 同一张贴图（贴图号 3）再被别的着色器当 2D 数组读（tex_fit 建类型视图）：3D 副本仍在、tex_fit 仍交出它（#2685：两者原先共用一个槽，
+//     换视图就把副本扔了，下一笔 3D 读重建副本、插拷贝断渲染通道，一个地图页每帧约 1800 次）。12-07 在改前的树上加这一项跑过：⑤ 不过
 // 旧代码 ① 红（只看片元），② ③ 绿。需要 GPU：真 MTLTexture，副本用独立的拷贝命令读回
 #include "../gfx/nvn/nvn_mtl.m"
 
@@ -38,7 +40,7 @@ static int copy_matches(id<MTLTexture> c) {
     for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) { uint8_t w[4]; texel(x, y, w); bad += memcmp(p + (y * W + x) * 4, w, 4) != 0; }
     return bad == 0;
 }
-static id<MTLTexture> alt_of(int tid) { treg_t *r = &g_treg[tid]; return r->alt && r->alt_copy ? (__bridge id<MTLTexture>)r->alt : nil; }
+static id<MTLTexture> alt_of(int tid) { treg_t *r = &g_treg[tid]; return r->t3 ? (__bridge id<MTLTexture>)r->t3 : nil; }
 
 int main(void) {
     @autoreleasepool {
@@ -64,6 +66,10 @@ int main(void) {
         id<MTLTexture> fit = nil; uint64_t rid = 0;
         os_unfair_lock_lock(&g_rmu); fit = tex_fit(3, t3, MTLTextureType3D, NVN_DPF_FLOAT, &rid); os_unfair_lock_unlock(&g_rmu);
         VERIFY(fit && fit == a && rid == a.gpuResourceID._impl, "④ tex_fit 给顶点阶段的 3D 槽交出这份副本（%s）", fit && fit == a ? "是" : "否");
+        id<MTLTexture> arr = nil, fit2 = nil; uint64_t rid2 = 0;
+        os_unfair_lock_lock(&g_rmu); arr = tex_fit(3, t3, MTLTextureType2DArray, NVN_DPF_FLOAT, &rid2); fit2 = tex_fit(3, t3, MTLTextureType3D, NVN_DPF_FLOAT, &rid2); os_unfair_lock_unlock(&g_rmu);
+        VERIFY(arr && arr.textureType == MTLTextureType2DArray && alt_of(3) == a && fit2 == a,
+               "⑤ 同一张贴图再当 2D 数组读（建了视图 %s）：3D 副本仍在 %s、tex_fit 仍交出它 %s", arr ? "是" : "否", alt_of(3) == a ? "是" : "否", fit2 == a ? "是" : "否");
     }
     if (failures) { printf("✗ t_nvn_tex3d_stage：%u / %u 项不过\n", failures, checks); return 1; }
     printf("✓ t_nvn_tex3d_stage：%u 项全过（3D 桥接覆盖顶点与片元阶段）\n", checks);
