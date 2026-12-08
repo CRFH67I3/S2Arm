@@ -373,6 +373,10 @@ sec_aoc() {
   wait
   r1=$(cat $T/a1.rc); r2=$(cat $T/a2.rc)
   ck "追加内容① 旧 / 共享入口都成功（rc=${r1}/${r2}）" '[ $r1 = 0 ] && [ $r2 = 0 ] && [ -s "$(cur a1)/aoc.tsv" ]'
+  # 12-07：joewin 上红过一次（a1 rc=1、aoc.tsv 缺），30 遍复现 0 次；不通时打出两份入口的输出，下次红能看出走的是哪条退出
+  if ! { [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ -s "$(cur a1)/aoc.tsv" ]; }; then
+    for x in a1 a2; do echo "    ── $x 输出（末 30 行）："; tail -30 $T/$x.out | sed 's/^/    | /'; done
+  fi
   k1=$(cat "$(cur a1)/.stage_aoc" 2> /dev/null)
   ck "追加内容① aoc/ 逐字节一致、清单一致、键一致（${k1}）、标签一致（$(tagof "$(cur a1)")）" \
      'same_tree "$(cur a1)/aoc" "$(cur a2)/aoc" && cmp -s "$(cur a1)/aoc.tsv" "$(cur a2)/aoc.tsv" && [ ${#k1} = 16 ] && [ "${k1}" = "$(cat "$(cur a2)/.stage_aoc")" ] && [ "$(tagof "$(cur a1)")" = "$(tagof "$(cur a2)")" ]'
