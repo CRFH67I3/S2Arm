@@ -44,14 +44,15 @@ wait_ev '[ -s "$T/o1" ] && [ -s "$T/o2" ]'
 P_READY=$T/ready S2A_MTL_SLOTS=2 S2A_MTL_SLOT_DIR=$D "$T/p" 0 > "$T/o3" & P3=$!
 wait_ev '[ -e "$T/ready" ]'; sleep 0.6; touch "$T/go"; wait
 r=$(cat "$T/o1" "$T/o2" "$T/o3" | tr '\n' ' ')
-ck "① N=2：两个持有者各拿到不同名额且没等（第 3 列 <0.5），第三个在两人都持有时起、take 阻塞 ≥0.5 秒后拿到 1..2（${r}）" "cat '$T/o1' '$T/o2' '$T/o3' | awk '{k[NR]=\$1; w[NR]=\$3} END {exit !(w[1] < 0.5 && w[2] < 0.5 && k[1] != k[2] && k[1] >= 1 && k[1] <= 2 && k[2] >= 1 && k[2] <= 2 && w[3] >= 0.5 && k[3] >= 1 && k[3] <= 2)}'"
+#   「两个持有者没等」不判第 3 列 <0.5 秒：两人都在放行（go）之前就写出了结果 = 同时持有、谁也没等谁（12-07 墙钟判据清单第 57 项：原余量 0.5 秒）
+ck "① N=2：两个持有者各拿到不同名额（放行前都已拿到），第三个在两人都持有时起、take 阻塞 ≥0.5 秒后拿到 1..2（${r}）" "cat '$T/o1' '$T/o2' '$T/o3' | awk '{k[NR]=\$1; w[NR]=\$3} END {exit !(k[1] != k[2] && k[1] >= 1 && k[1] <= 2 && k[2] >= 1 && k[2] <= 2 && w[3] >= 0.5 && k[3] >= 1 && k[3] <= 2)}'"
 # ②
-o=$(S2A_MTL_SLOTS=1 S2A_MTL_SLOT_DIR=$D timeout 5 "$T/p" 0 twice)
+o=$(S2A_MTL_SLOTS=1 S2A_MTL_SLOT_DIR=$D timeout 30 "$T/p" 0 twice)
 ck "② 同一进程两次：第二次 0、不自锁（${o}）" '[ "$o" = "1 0" ]'
 # ③
-o=$(S2A_MTL_SLOTS=2 S2A_MTL_SLOT_DIR=$D timeout 5 "$T/p" 0 exec | awk '{print $1}' | tr '\n' ' ')
+o=$(S2A_MTL_SLOTS=2 S2A_MTL_SLOT_DIR=$D timeout 30 "$T/p" 0 exec | awk '{print $1}' | tr '\n' ' ')
 ck "③ exec：锁随 exec 放掉、新程序重拿到 1（${o}）" '[ "$o" = "1 1 " ]'
-o=$(S2A_MTL_SLOTS=2 S2A_MTL_SLOT_DIR=$D timeout 5 "$T/p" 0 fork | awk '{print $1}' | tr '\n' ' ')
+o=$(S2A_MTL_SLOTS=2 S2A_MTL_SLOT_DIR=$D timeout 30 "$T/p" 0 fork | awk '{print $1}' | tr '\n' ' ')
 ck "③ fork：子进程 pid 不同、另拿到 2（${o}）" '[ "$o" = "1 2 " ]'
 # ④
 o=$(S2A_MTL_SLOTS=0 S2A_MTL_SLOT_DIR=$T/off "$T/p" 0 | awk '{print $1}')
@@ -61,9 +62,10 @@ mkdir -p "$T/home"; o=$(env -u S2A_MTL_SLOT_DIR -u S2A_RUN_ROOT -u S2A_MTL_SLOTS
 ck "⑤ 没有运行区（玩家机器）：返回 0、不建东西（${o}）" '[ "$o" = 0 ] && [ -z "$(ls -A "$T/home")" ]'
 # ⑥
 S2A_MTL_SLOTS=1 S2A_MTL_SLOT_DIR=$T/k "$T/p" 0 hold 30 > /dev/null & h=$!; sleep 0.5; kill -9 $h; wait $h 2> /dev/null
-t=$(now); o=$(S2A_MTL_SLOTS=1 S2A_MTL_SLOT_DIR=$T/k timeout 5 "$T/p" "$t")
+t=$(now); o=$(S2A_MTL_SLOTS=1 S2A_MTL_SLOT_DIR=$T/k timeout 30 "$T/p" "$t")
 # ⑥ 判「拿名额这一步」的阻塞时长（第 3 列），不判从 shell 记时到拿到（第 2 列含起 python + 起被测程序，11-02 gate-host 负载 200+ 时 1.17 秒误红）
-ck "⑥ 持有者 kill -9 后名额放回：拿名额不阻塞（<1 秒）（${o}）" "echo '$o' | awk '\$1==1 && \$3<1 {ok=1} END {exit !ok}'"
+#   名额只有 1 个：拿到 = 被杀那份放了（没放就一直阻塞到 30 秒闹钟、没有输出）；不再判阻塞 <1 秒
+ck "⑥ 持有者 kill -9 后名额放回：拿到名额 1（${o}）" "echo '$o' | awk '\$1==1 {ok=1} END {exit !ok}'"
 # ⑦
 ck "⑦ 接线：nxgal_init 与 mtl_init 都在建设备前拿名额" \
   'grep -B1 "g_gdev = MTLCreateSystemDefaultDevice()" "$H/graphics/metal/gal_core.m" | grep -q s2a_mtl_slot_take && grep -B1 "g_dev = MTLCreateSystemDefaultDevice()" "$H/graphics/nvn/gfx/nvn/nvn_mtl.m" | grep -q s2a_mtl_slot_take'
