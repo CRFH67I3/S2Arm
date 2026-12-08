@@ -410,7 +410,6 @@ void apply_cpu_list_tid(pid_t tid, const std::vector<unsigned> &target, bool int
 void apply_cpu_list_self(const std::vector<unsigned> &target) {
     apply_cpu_list_tid(0, target, true);
 }
-#if !defined(S2A_CAPACITY_TEST)
 struct TidTrack {
     uint64_t last_ticks = 0;
     int tier = -1;       // 0 = little (A520), 1 = midA (A720A), 2 = midAll (A720A+B)
@@ -418,6 +417,7 @@ struct TidTrack {
     uint32_t gen = 0;
 };
 } // namespace
+#if !defined(S2A_CAPACITY_TEST)
 extern "C" void s2a_sd8g3_rebalance_tick(void) {
     const auto &p = cluster_plan();
     if (!p.ready || !p.active_4tier || p.mid_a_cpus.empty() || p.little_cpus.empty()) return;
