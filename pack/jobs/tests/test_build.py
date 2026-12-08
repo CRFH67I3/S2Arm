@@ -186,7 +186,18 @@ class BuildTests(JobCase):
         #   没有游戏封面时 Dock / Cmd+Tab 回退到它；更早的引擎快照没有配方 / 原图 → 不写、返回 False，照旧不挡编宿主
         import build
         app = self.root / "S2ArmGame.app"
-        self.assertTrue(build.write_host_icon(self.c, app, self.root / "icon.log"))
+        env = {}
+        if sys.platform != "darwin":
+            # 配方只用 macOS 自带的 sips / iconutil（宿主包只在 Mac 上编）；别的系统上换成桩，测的是作业层接线（调配方、写进 Resources、旧快照不写），
+            #   iconutil 桩照 .icns 文件头写 "icns"，真格式转换只在 Mac 上测
+            stub = self.root / "stub-bin"; stub.mkdir()
+            (stub / "sips").write_text('#!/bin/sh\nsrc=; out=\nwhile [ $# -gt 0 ]; do case $1 in --out) out=$2; shift;; -z) shift 2;; *) src=$1;; esac; shift; done\ncp "$src" "$out"\n')
+            (stub / "iconutil").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && printf icns > "$2"; shift; done\n')
+            for f in stub.iterdir():
+                f.chmod(0o755)
+            env["PATH"] = f"{stub}{os.pathsep}{os.environ.get('PATH', '')}"
+        with patch.dict(os.environ, env):
+            self.assertTrue(build.write_host_icon(self.c, app, self.root / "icon.log"))
         icon = app / "Contents/Resources" / build.HOST_ICON
         self.assertTrue(icon.is_file())
         self.assertEqual(icon.read_bytes()[:4], b"icns")
