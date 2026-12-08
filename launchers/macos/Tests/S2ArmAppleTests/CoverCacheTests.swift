@@ -55,16 +55,16 @@ import AppKit
             if previous == nil {
                 XCTAssertFalse(Thread.isMainThread, "文件读取不能发生在 UI 线程")
                 started.fulfill()
-                _ = release.wait(timeout: .now() + 0.5)
+                _ = release.wait(timeout: .now() + 60)   // 卡到测试放行为止（原 0.5 秒：停顿时先自己放开、缓存提前有图，判「不阻塞」的断言假红）
             }
             return CoverCache.Loaded(version: "fixture", image: NSImage(size: NSSize(width: 2, height: 2)))
         })
         let begin = ProcessInfo.processInfo.systemUptime
         for _ in 0..<10 { XCTAssertNil(cache.image("slow-artwork")) }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - begin, 0.1, "慢图片不能阻塞视图读取缓存")
-        await fulfillment(of: [started], timeout: 1)
+        await fulfillment(of: [started], timeout: 30)   // 防挂死上限，不是判据（12-07：原 1 秒）
         release.signal()
-        for _ in 0..<100 where cache.image("slow-artwork") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<3000 where cache.image("slow-artwork") == nil { try await Task.sleep(for: .milliseconds(10)) }   // 最多等 30 秒（原 1 秒）
         XCTAssertNotNil(cache.image("slow-artwork"))
     }
 }

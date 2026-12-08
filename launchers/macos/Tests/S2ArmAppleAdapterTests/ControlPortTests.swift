@@ -8,7 +8,7 @@ import XCTest
         let r = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-port-" + UUID().uuidString)
         try? FileManager.default.createDirectory(at: r, withIntermediateDirectories: true); return r
     }
-    private func waitFor(_ cond: () -> Bool) { let end = Date().addingTimeInterval(5); while Date() < end && !cond() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
+    private func waitFor(_ cond: () -> Bool) { let end = Date().addingTimeInterval(30); while Date() < end && !cond() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } }
 
     func testTokenFailureThrowsInsteadOfZeros() throws {
         XCTAssertThrowsError(try ControlPort.makeToken { _ in errSecAllocate })
@@ -33,7 +33,7 @@ import XCTest
             URLSession.shared.dataTask(with: req) { d, resp, _ in
                 out = ((resp as? HTTPURLResponse)?.statusCode ?? 0, (d.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]); done.fulfill()
             }.resume()
-            wait(for: [done], timeout: 5); return out
+            wait(for: [done], timeout: 30); return out
         }
         XCTAssertEqual(call("GET", "/state", token: nil).0, 401)
         XCTAssertEqual(call("GET", "/state", token: "0000").0, 401)

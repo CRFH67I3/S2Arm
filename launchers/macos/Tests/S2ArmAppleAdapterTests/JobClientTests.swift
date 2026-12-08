@@ -8,7 +8,7 @@ final class JobClientTests: XCTestCase {
         let runner = FakeRunner()
         let done = expectation(description: "finish")
         let handle = try client(box, runner).start(operation: "catalog", extra: ["gameId": "0100ABCD"], onFinish: { _ in done.fulfill() })
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
 
         let s = try XCTUnwrap(runner.starts.first)
         XCTAssertEqual(s.executable.path, box.resources.appendingPathComponent("Runtime/python/bin/python3").path)
@@ -67,7 +67,7 @@ final class JobClientTests: XCTestCase {
         try client(box, runner).start(operation: "catalog",
                                       onEvent: { seen.append("\($0.type):\($0.state ?? "")"); order.append("event"); XCTAssertEqual($0.taskId.isEmpty, false) },
                                       onFinish: { outcome = $0; order.append("finish"); done.fulfill() })
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(seen, ["stage:running", "progress:running", "result:completed"])
         XCTAssertEqual(order.last, "finish")
         XCTAssertEqual(order.filter { $0 == "finish" }.count, 1)
@@ -89,7 +89,7 @@ final class JobClientTests: XCTestCase {
             let done = expectation(description: "finish \(code)")
             var outcome: JobOutcome?
             try client(box, runner).start(operation: "launch", onFinish: { outcome = $0; done.fulfill() })
-            wait(for: [done], timeout: 5)
+            wait(for: [done], timeout: 30)
             XCTAssertEqual(outcome?.state, state)
             XCTAssertEqual(outcome?.exitCode, code)
             XCTAssertEqual(outcome?.message, message)
@@ -104,7 +104,7 @@ final class JobClientTests: XCTestCase {
         let done = expectation(description: "finish")
         var outcome: JobOutcome?
         try client(box, runner).start(operation: "launch", onFinish: { outcome = $0; done.fulfill() })
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(outcome?.state, .failed)
         XCTAssertEqual(outcome?.diagnostics.first?["code"] as? String, "runtime_invalid")
     }
@@ -117,7 +117,7 @@ final class JobClientTests: XCTestCase {
         var outcome: JobOutcome?
         let handle = try client(box, runner).start(operation: "launch", onFinish: { outcome = $0; done.fulfill() })
         handle.cancel()
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertTrue(handle.cancelling)
         XCTAssertEqual(runner.handles.first?.terminated, 1)
         XCTAssertEqual(outcome?.state, .cancelled)

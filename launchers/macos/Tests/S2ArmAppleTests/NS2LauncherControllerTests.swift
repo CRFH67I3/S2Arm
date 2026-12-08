@@ -249,7 +249,7 @@ final class NS2LauncherControllerTests: XCTestCase {
         XCTAssertEqual(controller.flashingPlayers.count, 2, "认不出的不亮")
         let exp = expectation(description: "fade")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { exp.fulfill() }
-        wait(for: [exp], timeout: 2)
+        wait(for: [exp], timeout: 30)   // 防挂死上限，不是判据（12-07：原 2 秒）
         XCTAssertTrue(controller.flashingPlayers.isEmpty, "0.6 秒后熄")
     }
 
