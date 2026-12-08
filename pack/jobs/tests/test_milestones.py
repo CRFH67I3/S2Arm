@@ -204,7 +204,7 @@ class WatcherLifecycle(unittest.TestCase):
             roots = mock.Mock()
             def glob(pattern):
                 entered.set()
-                if not release.wait(15):
+                if not release.wait(120):   # 比下面的等待上限都长：退出不设界时 exited 等满 60 秒也等不到 → 红（12-07：原 15 秒、等待 5 / 6 秒，门禁机停顿时假红）
                     raise RuntimeError("fixture release missing")
                 return [Path(d) / "合成款@dl-1.tmp"]
             roots.glob.side_effect = glob
@@ -220,24 +220,24 @@ class WatcherLifecycle(unittest.TestCase):
             closer = threading.Thread(target=close)
             try:
                 w.__enter__()
-                self.assertTrue(entered.wait(5), "observer did not reach blocking point")
+                self.assertTrue(entered.wait(30), "observer did not reach blocking point")
                 closer.start()
-                self.assertTrue(exited.wait(6), "exit must return with the observer still blocked")
+                self.assertTrue(exited.wait(60), "exit must return with the observer still blocked")
                 self.assertEqual(errors, [])
                 self.assertTrue(w.t.is_alive(), "fixture must still hold the filesystem observation")
                 ms.enter(c, "host")
                 before = list(writes)
                 release.set()
-                w.t.join(5)
+                w.t.join(30)
                 self.assertFalse(w.t.is_alive())
                 self.assertEqual(c.milestone, "host")
                 self.assertEqual(writes, before, "no late stage write after exit")
             finally:
                 release.set()
                 w.stop.set()
-                w.t.join(5)
+                w.t.join(30)
                 if closer.ident is not None:
-                    closer.join(5)
+                    closer.join(30)
                 self.assertFalse(w.t.is_alive())
                 self.assertFalse(closer.is_alive())
 

@@ -146,12 +146,13 @@ class CheatsTests(unittest.TestCase):
             worker = Thread(target=launcher_save)
             worker.start()
             try:
-                self.assertTrue(attempted.wait(1))
+                self.assertTrue(attempted.wait(30))   # 防挂死上限，不是判据（12-07：原 1 秒，门禁机停顿时假红）
                 self.assertFalse(done.wait(0.15), "launcher bypassed the game panel’s write lock")
                 cheats.atomic_text(enabled, key1 + "\n")
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                worker.join(2)
+                worker.join(60)   # 放锁后写入方必须写完：判它退出了，不判几秒内（原 join(2) 到点就去读文件）
+        self.assertFalse(worker.is_alive(), "launcher save still blocked after the panel released the lock")
         self.assertEqual(errors, [])
         self.assertEqual(enabled.read_text().splitlines(), sorted([key1, key2]))
 

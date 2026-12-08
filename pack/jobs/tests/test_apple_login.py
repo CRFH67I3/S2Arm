@@ -229,16 +229,17 @@ class AppleLogin(unittest.TestCase):
     def test_cancel_during_cooldown_never_contacts_apple(self):
         import time
         f = self.t / "private/login/cooldown.json"; f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps(dict(until=time.time() + 60, n=2)), encoding="utf-8")
+        until = time.time() + 60
+        f.write_text(json.dumps(dict(until=until, n=2)), encoding="utf-8")
         class Cancelled(Exception): pass
         def emit(kind="progress", message="", *a, **k): self.c.cancelled = True
         def check():
             if self.c.cancelled: raise Cancelled()
         self.c.emit, self.c.check = emit, check
-        t0 = time.monotonic()
         with self.assertRaises(Cancelled):
             apple_login.login(self.c)
-        self.assertLess(time.monotonic() - t0, 3)
+        # 判先后不判秒数（12-07：原判 <3 秒，门禁机停顿时假红）：取消在冷却到点之前生效；取消不生效时要等满 60 秒冷却 → 红
+        self.assertLess(time.time(), until, "取消没有打断冷却等待")
         self.assertFalse(self.rec.exists(), "取消了就不起 plumesign")
         self.assertTrue(f.exists(), "取消不清冷却")
 
