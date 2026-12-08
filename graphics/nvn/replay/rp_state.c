@@ -192,7 +192,7 @@ static int state_apply(struct rp_state *S, struct rp_target *R, int live, uint8_
                 }
                 return 1;
             }
-            /* fall through：带 AT 的槽要读游戏内存里的句柄，走通用解包 */
+            __attribute__((fallthrough));   // 带 AT 的槽要读游戏内存里的句柄，走通用解包
         }
         case OP_BIND_TEX: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
             if (b->n < 0 || b->n > 32) { LIVE_UNIMPL("rec", "bind_tex_count_overwritten", a); return 1; }
