@@ -191,8 +191,11 @@ def main():
         # 124 只有兜底给（_exit 124）；用时只判下限（兜底没提前开火，停顿只会让用时更长、不会误红）。
         #   不判上限：兜底没开火 = 进程一直挂着，由 command 的 15 s 硬超时报红（原上限 3.0 s 余量 1.5 s，12-07 墙钟判据清单第 14 项）
         assert "优雅退出完成" not in log and elapsed > 1.3, (mode, elapsed)
-        # 兜底结束进程前有一行明确标识（stderr 管道满时写不进也不阻塞，照常 124）
-        assert ("原生兜底" in log) == mode.startswith("hang"), log
+        # 兜底结束进程前尽力打一行标识（stderr 管道满时写不进也不阻塞，照常 124）。标识由独立诊断线程写，主兜底只给它 1 ms 调度机会就 _exit
+        #   （lifecycle_android.c「缺行不能当作收局成功」）：进程树一停，hang 模式也可能缺这行，故只判管道满时没有、不判 hang 时必有
+        #   （12-07 冻结注入复测 5 遍红 1 次正是这里）
+        if mode.startswith("full-stderr"):
+            assert "原生兜底" not in log, log
         progress = [line for line in log.splitlines() if "收局进度 +" in line and "（原生）" in line]
         if mode == "hang-threaded":
             # 收局进度（原生诊断，拆线程）：兜底结束进程前每 250 ms 一行，带收局线程的内核态与 guest 写者快照
@@ -275,9 +278,9 @@ def main():
             ours, _ = command([binary, mode], "false-" + mode, expect)
             theirs, _ = command([baseline, mode], "baseline-" + mode, expect)
             if expect == 124:
-                # 唯一的差别：兜底结束进程前的标识行
+                # 唯一的差别：兜底结束进程前的标识行（尽力写，可能缺：见上面 hang 模式的说明）
                 marker = [line for line in ours.splitlines() if "原生兜底" in line]
-                assert len(marker) == 1, ours
+                assert len(marker) <= 1, ours
                 ours = "\n".join(line for line in ours.splitlines() if "原生兜底" not in line) + ("\n" if ours.endswith("\n") else "")
             assert normalize(ours) == normalize(theirs), (mode, ours, theirs)
     receipt("lifecycle order and error propagation only; fixture writers are not production quiescence")
