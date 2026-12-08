@@ -152,6 +152,22 @@ class PickTests(unittest.TestCase):
             lint = subprocess.run(["plutil", "-lint", str(root / "S2ArmSigning.xcodeproj/project.pbxproj")], capture_output=True, text=True, timeout=60)
             self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin", "引导项目只在 Mac 上生成、用 Xcode 打开")
+    def test_signing_project_builds_unsigned(self):
+        xcodebuild = shutil.which("xcodebuild")
+        if not xcodebuild:
+            self.skipTest("没有 xcodebuild")
+        sdk = subprocess.run([xcodebuild, "-version", "-sdk", "iphoneos", "Path"],
+                             capture_output=True, text=True, timeout=60)
+        if sdk.returncode != 0:
+            self.skipTest("Xcode 或 iOS SDK 不可用")
+        with tempfile.TemporaryDirectory() as d:
+            project = install.signing_project(types.SimpleNamespace(private=Path(d)))["path"]
+            build = subprocess.run([xcodebuild, "-quiet", "-project", project, "-scheme", "S2ArmSigning",
+                                    "-destination", "generic/platform=iOS", "-derivedDataPath", str(Path(d) / "DerivedData"),
+                                    "CODE_SIGNING_ALLOWED=NO", "build"], capture_output=True, text=True, timeout=300)
+            self.assertEqual(build.returncode, 0, (build.stdout + build.stderr)[-4000:])
+
     def test_prefs_with_control_characters_still_show_account(self):
         body = plistlib.dumps(dict(DVTDeveloperAccountManagerAppleIDLists=dict(a=[dict(identifier="x")]))).replace(b"<dict>", b"<dict><key>ext\x1bkey</key><string>v</string>", 1)
         with um.patch.object(install.subprocess, "run", return_value=um.Mock(returncode=0, stdout=body)):
