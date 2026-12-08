@@ -4,6 +4,7 @@
 # 11-01 维护者：c3c296ac1（10-28）让 settings.m 调 s2a_caps_apply、工作台工程没带 caps.c，main 上链不过三天没人发现——它不在门禁里。
 # 期望：当前工程链得过、放行的弱符号在每个目标文件里都是弱引用；反证 = 去掉 runtime/src/caps.c 的工程（10-28 起的状态）链接失败、点名 _s2a_caps_apply
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0
+[ "$(uname -s)" = Darwin ] && command -v xcrun > /dev/null || { echo "ios_lab_link：iPhoneOS SDK 编链要 macOS + Xcode，本机 $(uname -s) 没跑（环境未就绪）"; exit 75; }
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 source "$H/tools/toolchain.sh"
 o=$(python3 "$H/tools/ios_lab_link.py" --out "$T/now" 2>&1); r=$?

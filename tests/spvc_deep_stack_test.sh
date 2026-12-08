@@ -8,6 +8,8 @@
 #   期望（手写）：嵌套 50 层与 3000 层都退出 0、打印「msl … chars」；
 #   负对照：同一支 3000 层直接在 1.5 MB 栈的线程上调同一份库（tests 里不另编，用 python ctypes 起线程）→ 进程被信号杀（不是一律放过）
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d "${TMPDIR:-/tmp}/spvc_deep.XXXXXX"); trap 'rm -rf "$T"' EXIT; bad=0
+# libspvc_cli 只有 Mac（xcrun clang++ 出 .dylib）与 Windows 出包机的编法，判的又是 macOS 线程池线程的缺省栈：缺 macOS + Xcode 退 75（环境未就绪）
+[ "$(uname -s)" = Darwin ] && command -v xcrun > /dev/null || { echo "spvc_deep_stack：libspvc_cli 要 macOS + Xcode 编，本机 $(uname -s) 没跑（环境未就绪）"; exit 75; }
 ck() { if [ "$2" = "$3" ]; then echo "✓ $1"; else echo "✗ $1：期望 $2，实际 $3"; bad=1; fi; }
 LIB=$(cd "$H/translator" && python3 -c 'import spvc_inproc; print(spvc_inproc.lib_path())') && [ -f "$LIB" ] || { echo "✗ 取不到 libspvc_cli"; exit 1; }
 (cd "$H/translator" && python3 -c 'import dsh_batch, shlex; print(shlex.join(dsh_batch.build()[0]))') > "$T/cmd" 2> "$T/b.log" || { echo "✗ dsh_batch 编不过：$(tail -2 "$T/b.log")"; exit 1; }
