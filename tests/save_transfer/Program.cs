@@ -76,7 +76,10 @@ if (args.Length == 1 && args[0] == "--export-unstarted")
 {
     // 存档从电脑推进来、这款在这台设备上还没起过局：有 bis/user/save，没有用户档案与存档索引（第一次起局时模拟器才建）。
     //   导出要报 save_user 并说清「先进一次游戏」，不再是读档案时找不到文件归成的笼统 save_invalid。期望手写
-    string tmp = Directory.CreateDirectory(Path.Combine(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/private/tmp", "s2a-export-unstarted-" + Guid.NewGuid().ToString("N"))).FullName,
+    // 宿主目录原语：苹果实现按 Darwin 的 open 标志位与 stat 布局直调 libc，在 Linux 上读错 st_mode 偏移、普通文件也回 EINVAL（归成 save_invalid）；
+    //   Linux 换安卓那份（原生库由 save_export_unstarted_test.sh 从 android/native/s2a_savecommit.c 现编到程序旁），即安卓玩家走的同一条路
+    if (OperatingSystem.IsLinux()) Ryujinx.HLE.FileSystem.S2AHostFileSystem.Transaction = new S2A.Android.SaveCommit.AndroidDirectoryTransaction();
+    string tmp = Directory.CreateDirectory(Path.Combine(OperatingSystem.IsMacOS() ? "/private/tmp" : Path.GetTempPath(), "s2a-export-unstarted-" + Guid.NewGuid().ToString("N"))).FullName,
     root = Path.Combine(tmp, "data"), work = Path.Combine(tmp, "work");
     string save = Path.Combine(root, "bis", "user", "save", "0000000000000001", "0");
     Directory.CreateDirectory(save); File.WriteAllText(Path.Combine(save, "slot.bin"), "progress");

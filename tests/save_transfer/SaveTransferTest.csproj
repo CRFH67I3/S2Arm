@@ -15,6 +15,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="ZipVariants.cs" />
     <Compile Include="OwnershipVariant.cs" />
+    <Compile Include="../../android/cs/savecommit/AndroidDirectoryTransaction.cs" />
     <Compile Include="../../services/S2A.Services/SaveTransfer.cs" />
     <Compile Include="../../services/S2A.Services/SaveTransferArchive.cs" />
     <Compile Include="../../services/S2A.Services/SaveTransferTransaction.cs" />
