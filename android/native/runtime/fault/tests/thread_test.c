@@ -333,6 +333,7 @@ static uint8_t *svc_target;static _Atomic int svc_done;static uint64_t svc_resul
 static void svc_setup(void){
     void *window=NULL;check(!plat_vm_reserve(16u<<20,2u<<20,1ull<<39,&window),"real reserved window");svc_target=(uint8_t*)window+0x400000;
     s2a_mem_test_setup((uintptr_t)svc_target,0x200000,(uintptr_t)window,16u<<20,(uint8_t*)window+0x800000,0);s2a_mem_test_sysres(0x4000,0x200000);
+    s2a_layout *layout=(s2a_layout*)(uintptr_t)s2a_layout_get();layout->tlsio_base=(uintptr_t)window+0xc00000;layout->tlsio_size=0x40000;   // 真实 s2a_tlr_alloc 从 TLS/IO 区分 TLR（同 writers_gate_test.c）
     check(!s2a_android_tracking_vm_prepare()&&!s2a_track_runtime_prepare(),"real tracker and VM hooks");
 }
 static void *svc_unmap(void*a){(void)a;uint64_t regs[32]={(uintptr_t)svc_target,0x4000,0};svc_mem(0x2D,regs,0);svc_result=regs[0];atomic_store(&svc_done,1);return NULL;}
