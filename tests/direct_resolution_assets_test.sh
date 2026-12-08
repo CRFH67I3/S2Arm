@@ -4,7 +4,7 @@
 set -euo pipefail
 # 要编出 Metal 库：spirv-cross 命令行出 MSL、xcrun metal / metallib 编译，只有装了 Xcode 的 Mac 上有。缺了就退 75（环境未就绪，不当绿）；
 #   Linux 门禁按 tools/contrib_tools.tsv 交 Mac 门禁，不在本机选它
-for t in spirv-val spirv-cross xcrun; do command -v "$t" > /dev/null || { echo "— 本机没有 $t（要 Mac + Xcode），跳过 direct_resolution_assets_test"; exit 75; }; done
+for t in spirv-val spirv-cross xcrun; do command -v "$t" > /dev/null || { echo "— 本机没有 ${t}（要 Mac + Xcode），跳过 direct_resolution_assets_test"; exit 75; }; done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
