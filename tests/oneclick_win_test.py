@@ -878,21 +878,28 @@ class InstallWin(unittest.TestCase):
 
 
 class GlslcGate(unittest.TestCase):
-    """要离线编 GLSLC 而 Windows 跑不了：不再退 75，设 S2A_GLSLC_RUNTIME_ONLY 让 extract.py 跳过（运行时现编）；不需要 / 有宿主时不设（11-08 DQB2）"""
+    """要离线编 GLSLC：拿 gamedec（GLSLC 模式）设 DM_GLSLC_HOST，不设 S2A_GLSLC_RUNTIME_ONLY；gamedec 拿不到 → 退 75（负对照：不许降级成运行时现编）；
+    不需要 / 已有宿主时不动（12-07，取代 11-08 DQB2 的跳过离线编）"""
     class Run:
         def step(self, name, f): return f()
-    def go(self, why, host=None):
+    def go(self, why, host=None, dec='gd.exe'):
         env = {k: v for k, v in os.environ.items() if k not in ('S2A_GLSLC_RUNTIME_ONLY', 'DM_GLSLC_HOST')}
         if host: env['DM_GLSLC_HOST'] = host
-        saved = oneclick_win.glslc_need; oneclick_win.glslc_need = lambda x: why
+        def fake_dec(run):
+            if dec is None: raise oneclick_win.Fail('缺 .NET SDK', 1)
+            return Path(dec)
+        saved = oneclick_win.glslc_need, oneclick_win.gamedec; oneclick_win.glslc_need = lambda x: why; oneclick_win.gamedec = fake_dec
         try:
             with patch.dict(os.environ, env, clear=True):
                 oneclick_win.glslc_gate(self.Run(), Path('.'))
-                return os.environ.get('S2A_GLSLC_RUNTIME_ONLY')
-        finally: oneclick_win.glslc_need = saved
-    def test_need_sets_runtime_only(self): self.assertEqual(self.go('subsdk0 带 glslcCompile，认出 6 支'), '1')
-    def test_not_needed(self): self.assertIsNone(self.go(None))
-    def test_host_given(self): self.assertIsNone(self.go('x', host='h'))
+                return os.environ.get('DM_GLSLC_HOST'), os.environ.get('S2A_GLSLC_RUNTIME_ONLY')
+        finally: oneclick_win.glslc_need, oneclick_win.gamedec = saved
+    def test_need_sets_gamedec_host(self): self.assertEqual(self.go('subsdk0 带 glslcCompile，认出 6 支'), ('gd.exe', None))
+    def test_need_without_gamedec_is_red(self):
+        with self.assertRaises(oneclick_win.Fail) as c: self.go('subsdk0 带 glslcCompile，认出 6 支', dec=None)
+        self.assertEqual(c.exception.code, 75); self.assertIn('gamedec', str(c.exception)); self.assertIn('更新到最新版', str(c.exception))
+    def test_not_needed(self): self.assertEqual(self.go(None), (None, None))
+    def test_host_given(self): self.assertEqual(self.go('x', host='h'), ('h', None))
 
 
 

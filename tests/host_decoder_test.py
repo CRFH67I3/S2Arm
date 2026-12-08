@@ -14,7 +14,8 @@
   ⑪ uepak.oodle_host_find：宿主是 gamedec 时模块目录认 exefs/main；Mac 宿主照旧要 main.fixups.tsv
   ⑫ Windows 一键出包的运行时 GLSLC 门（oneclick_win.glslc_need / glslc_gate；11-05 普查 c1105_r4 GRID Autosport 跑到直连库才报「没有 Mac 宿主」rc=1）：
      替身判据（同 glslc_offline 主流程）——需要且认出源码 → 要；需要但认不出源码（运行时现编）→ 不要；不需要 → 不要（且不去找源码）。
-     门：要 → 不退回 Mac、照常往下并置 S2A_GLSLC_RUNTIME_ONLY=1（11-08 DQB2：跳过出包期离线编，运行时现编）、计时表最后一步是「判运行时 GLSLC」；不要 → 照常往下、不置；设了 DM_GLSLC_HOST → 不判、照常往下"""
+     门（12-07 起出包期离线编走 gamedec 的 GLSLC 模式，不再降级成运行时现编）：要 → 拿 gamedec、DM_GLSLC_HOST = 它、照常往下，计时表最后一步是「编游戏解码器」；
+     要但 gamedec 拿不到 → 退 75、点名缺 gamedec、不设 DM_GLSLC_HOST（负对照：不许悄悄降级）；不要 → 照常往下、不设、不拿 gamedec；设了 DM_GLSLC_HOST → 不判、照常往下"""
 import os, struct, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -96,9 +97,9 @@ with tempfile.TemporaryDirectory() as t:
     def no_build(run): raise oneclick_win.Fail('gamedec_build.log：rc=1；编译错', 1)
     oneclick_win.gamedec = no_build; run = oneclick_win.Run(Path(t, 'out'))
     try: oneclick_win.host_decoder_gate(run, x); got = None
-    except oneclick_win.Fail as e: got = (e.code, 'gamedec 编不出' in str(e))
+    except oneclick_win.Fail as e: got = (e.code, 'gamedec' in str(e) and '编译错' in str(e) and '更新到最新版' in str(e))
     run.timing.close()
-    chk('⑧ 一键出包：要游戏解码器、gamedec 编不出 → 退 75、点名原因', (75, True), got)
+    chk('⑧ 一键出包：要游戏解码器、gamedec 拿不到 → 退 75、点名缺 gamedec + 原话 + 补齐办法', (75, True), got)
     chk('⑧ 计时表最后一步是「编游戏解码器」（之后不再起步骤）', '编游戏解码器', Path(t, 'out', 'timing.tsv').read_text(encoding='utf-8').splitlines()[-1].split('\t')[0])
     exe = Path(t, 'bin/gamedec_x/gamedec.exe')
     oneclick_win.gamedec = lambda run: exe; run = oneclick_win.Run(Path(t, 'out1'))
@@ -162,21 +163,31 @@ with tempfile.TemporaryDirectory() as t:
     chk('⑫ 判据：需要但认不出源码（运行时现编）→ 不要', None, oneclick_win.glslc_need(x, FakeG('subsdk1', [])))
     g0 = FakeG(None, [('main@0x10', b'#version 450\n')])
     chk('⑫ 判据：不需要 → 不要、不去找源码', (None, False), (oneclick_win.glslc_need(x, g0), g0.asked))
-    real = oneclick_win.glslc_need
-    def gate(answer, host=None, out='o'):
+    real, real_dec = oneclick_win.glslc_need, oneclick_win.gamedec
+    gexe = Path(t, 'bin/gamedec_y/gamedec.exe')
+    def gate(answer, host=None, out='o', dec=True):
         oneclick_win.glslc_need = lambda xx: answer; os.environ.pop('DM_GLSLC_HOST', None); os.environ.pop('S2A_GLSLC_RUNTIME_ONLY', None)
+        asked = []
+        def fake_dec(run):
+            asked.append(1)
+            if not dec: raise oneclick_win.Fail('gamedec_build.log：rc=1；缺 .NET SDK', 1)
+            return gexe
+        oneclick_win.gamedec = fake_dec
         if host: os.environ['DM_GLSLC_HOST'] = host
         run = oneclick_win.Run(Path(t, out))
         try: oneclick_win.glslc_gate(run, x); got = 'ok'
-        except oneclick_win.Fail as e: got = (e.code, '交回 Mac' in str(e))
-        got = (got, os.environ.pop('S2A_GLSLC_RUNTIME_ONLY', None))
-        run.timing.close(); os.environ.pop('DM_GLSLC_HOST', None)
+        except oneclick_win.Fail as e: got = (e.code, 'gamedec' in str(e) and '缺 .NET SDK' in str(e) and '更新到最新版' in str(e))
+        got = (got, os.environ.pop('DM_GLSLC_HOST', None), os.environ.pop('S2A_GLSLC_RUNTIME_ONLY', None), len(asked))
+        run.timing.close()
         tm = Path(t, out, 'timing.tsv').read_text(encoding='utf-8').splitlines()
         return got, (tm[-1].split('\t')[0] if tm else '')
-    chk('⑫ 门：要 → 照常往下、置运行时现编、计时表最后一步是「判运行时 GLSLC」', (('ok', '1'), '判运行时 GLSLC'), gate('subsdk1 带 glslcCompile，认出 5 支', out='g1'))
-    chk('⑫ 门：不要 → 照常往下、不置', (('ok', None), '判运行时 GLSLC'), gate(None, out='g2'))
-    chk('⑫ 门：设了 DM_GLSLC_HOST → 不判、照常往下、不置', (('ok', None), ''), gate('要', host=str(Path(t, 's2arm-host')), out='g3'))
-    oneclick_win.glslc_need = real
+    chk('⑫ 门：要 → 拿 gamedec、DM_GLSLC_HOST = 它、不置运行时现编、计时表最后一步是「编游戏解码器」', (('ok', str(gexe), None, 1), '编游戏解码器'), gate('subsdk1 带 glslcCompile，认出 5 支', out='g1'))
+    print('【负对照开始】', flush=True)
+    chk('⑫ 门（负对照）：要但 gamedec 拿不到 → 退 75 点名缺 gamedec 与补齐办法、不设宿主、不降级成运行时现编、计时表停在「编游戏解码器」', (((75, True), None, None, 1), '编游戏解码器'), gate('subsdk1 带 glslcCompile，认出 5 支', out='g4', dec=False))
+    print('【负对照结束】', flush=True)
+    chk('⑫ 门：不要 → 照常往下、不设、不拿 gamedec', (('ok', None, None, 0), '判运行时 GLSLC'), gate(None, out='g2'))
+    chk('⑫ 门：设了 DM_GLSLC_HOST → 不判、照常往下（宿主原样留着）', (('ok', str(Path(t, 's2arm-host')), None, 0), ''), gate('要', host=str(Path(t, 's2arm-host')), out='g3'))
+    oneclick_win.glslc_need, oneclick_win.gamedec = real, real_dec
 
 # Mac 刷新与抽取共用的保守容器判据：Trinity 必须先等改写产物，不能只在 Windows 的精确判据里识别。
 with tempfile.TemporaryDirectory(prefix='decoder need ') as t:

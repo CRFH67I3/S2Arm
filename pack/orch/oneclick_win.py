@@ -491,14 +491,22 @@ def host_decoder_gate(run, x):
     """要游戏自带解码器（Oodle / LZ5）的款（判法在 pack/orch/host_decoder.py，只读 RomFS / 追加内容的文件头与容器头）：解包后、轻阶段前判出，
     编好 gamedec 并设 DM_OODLE_HOST（它）/ DM_OODLE_MODULES（解包目录，游戏原样 main 在 exefs/main），后面各阶段的 OodleHost 都用它
     （11-05 维护者：Oodle / LZ5 包要在 Windows 上自己解，不长期靠 Mac；Windows 出包机对照勇者斗恶龙 XI S LZ5 400 块、一款 UE 游戏 Oodle 91 块与 Mac 宿主逐字节相同）。
-    gamedec 编不出才退 75（环境缺件），Windows 出包机道落回 Mac 出包"""
+    gamedec 拿不到才退 75（环境缺件，gamedec_must），Windows 出包机道落回 Mac 出包"""
     from pack.orch import host_decoder
     why = run.step('判游戏解码器', lambda: host_decoder.need([str(x / 'romfs'), *sorted(str(d) for d in (x / 'aoc').glob('*') if d.is_dir())]))
     if not why: return
     print(f'[游戏解码器] 要（{why[0]}{f" 等 {len(why)} 处" if len(why) > 1 else ""}）：用 gamedec 在本机执行游戏自带解码器', flush=True)
-    try: exe = run.step('编游戏解码器', lambda: gamedec(run))
-    except Fail as e: raise Fail(f'要游戏自带解码器，但 gamedec 编不出（{e}），交回 Mac 出包', 75) from None
+    exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
     os.environ['DM_OODLE_HOST'] = str(exe); os.environ['DM_OODLE_MODULES'] = str(x)
+
+
+def gamedec_must(run, what):
+    """拿 gamedec（预编件或现编，同一身份只编一次）；拿不到 → 退 75（环境缺件），原因写给玩家：缺的是哪件、怎么补齐。
+    退 75 是「环境缺件」的统一口径：玩家机上就停在这里报原因；维护方的 Windows 出包机道（tools/tianyan_lane.py）见 75 才改交 Mac 出包"""
+    try: return run.step('编游戏解码器', lambda: gamedec(run))
+    except Fail as e:
+        raise Fail(f'这款要在本机{what}，靠启动器自带的 gamedec 工具，但它不在或与引擎版本对不上、本机也编不出来（{e}）。'
+                   f'补齐办法：把启动器更新到最新版（自带对应版本的 gamedec）；或装 .NET 10 SDK 后重新出包（本机现编）', 75) from None
 
 
 def glslc_need(x, G=None):
@@ -514,14 +522,15 @@ def glslc_need(x, G=None):
 
 
 def glslc_gate(run, x):
-    """出包期离线编 GLSLC 要 Mac 宿主的工具模式（runtime/src/glslc_tool.c：调游戏自带 glslcCompile，要 SDK 初始化与 C# 服务层），Windows 还没有对应工具：
-    解包后、轻阶段前判出要编就跳过离线编（S2A_GLSLC_RUNTIME_ONLY，extract.py 认），运行时现编。设了 DM_GLSLC_HOST（有能用的宿主）就照常离线编"""
+    """运行时 GLSLC 款的出包期离线编（Windows / Linux）：gamedec 的 GLSLC 模式（pack/gamedec/Glslc.cs）用 ARMeilleure 执行游戏自带的 glslcCompile，
+    协议同 Mac 宿主工具模式（runtime/src/glslc_tool.c），编出的与 Mac 逐字节相同（12-07 以撒 忏悔 59 支：Windows 出包机与 Mac 宿主 9 份输出逐字节同）。
+    解包后、轻阶段前判出要编 → 拿 gamedec、设 DM_GLSLC_HOST，抽取阶段的 translator/glslc_offline.py 起它编；拿不到 → 退 75 报原因（gamedec_must），不降级成运行时现编。
+    已设 DM_GLSLC_HOST（指定了宿主）就用它"""
     if os.environ.get('DM_GLSLC_HOST'): return
     why = run.step('判运行时 GLSLC', lambda: glslc_need(x))
     if not why: return
-    # 11-08 DQB2：Windows 还跑不了游戏自带的 GLSLC（gamedec GLSLC 模式在做），不再退回 Mac：出包跳过离线编，运行时由游戏自带编译器编、直连首遇现编接住；GLSL 多的款首次进局会多等一下
-    print(f'[GLSLC] 本平台跳过出包期离线编（{why}）：运行时现编，首次进局可能多等一下', flush=True)
-    os.environ['S2A_GLSLC_RUNTIME_ONLY'] = '1'
+    print(f'[GLSLC] 要出包期离线编（{why}）：用 gamedec 在本机执行游戏自带的 glslcCompile', flush=True)
+    os.environ['DM_GLSLC_HOST'] = str(gamedec_must(run, '用游戏自带的着色器编译器（GLSLC）离线编着色器'))
 
 
 def stages(run, game, x, src_dir, own=False):
@@ -1074,7 +1083,7 @@ def main(argv=None):
         if a.rt_shaders:
             if a.from_extract: raise Fail('--rt-shaders 不和 --from-extract 同用（那是别人的解包目录，不往里写）：把转储放进解包目录的 rt_shaders/')
             run.say(f'现编转储 {put_rt(x, a.rt_shaders)} 支并进解包目录 rt_shaders/（内部验证包；转储是游戏内容、不分发）')
-        if WIN or LINUX: host_decoder_gate(run, x); glslc_gate(run, x)   # 两处都没有 Mac 宿主工具模式：游戏解码器用 gamedec，GLSLC 运行时现编
+        if WIN or LINUX: host_decoder_gate(run, x); glslc_gate(run, x)   # 两处都没有 Mac 宿主工具模式：游戏解码器与 GLSLC 离线编都用 gamedec
         if a.patches: community_patches(run, x, tid, a.target)
         game = 't' + tid.lower()
         run.span = [0, refresh_units(a.target)]

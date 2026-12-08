@@ -128,15 +128,12 @@ def main(argv):
                 say(f'🔴 直连库失败：Unreal 着色器存档抽不出（{why(X + "/ue_pak.log")}；{X}/ue_pak.log）'); raise Exit(3)
             say(last_line(X + '/ue_pak.log'))
         tu = secs() - s; s = secs()
-        # 运行时 GLSLC 款：出包期用游戏自带的编译器离线编（要不要编由 glslc_offline.py 自己判）。
-        #   Windows 还不能在出包期跑游戏自带的 GLSLC（pack/orch/oneclick_win.py glslc_gate 设 S2A_GLSLC_RUNTIME_ONLY=1）：不编，运行时由游戏自带编译器编、直连首遇现编接住
-        if os.environ.get('S2A_GLSLC_RUNTIME_ONLY') == '1':
-            prog('GLSLC 离线编（本平台跳过）'); say('GLSLC 离线编：本平台跳过，运行时现编'); os.makedirs(X + '/glslc_capture', exist_ok=True)
-        else:
-            prog(f'GLSLC 离线编（{JR} 路）')
-            if run([PY, R + '/tools/nostall.py', '--watch', X, NS, '--', PY, NX + '/../../translator/glslc_offline.py', ROOT, X + '/glslc_capture'], X + '/glslc.log') != 0:
-                say(f'🔴 直连库失败：GLSLC 离线编失败（{why(X + "/glslc.log")}；{X}/glslc.log）'); raise Exit(3)
-            say(last_line(X + '/glslc.log'))
+        # 运行时 GLSLC 款：出包期用游戏自带的编译器离线编（要不要编由 glslc_offline.py 自己判；宿主 DM_GLSLC_HOST：Mac 是 s2arm-host 工具模式，
+        #   Windows / Linux 是 gamedec 的 GLSLC 模式，pack/orch/oneclick_win.py glslc_gate 设）
+        prog(f'GLSLC 离线编（{JR} 路）')
+        if run([PY, R + '/tools/nostall.py', '--watch', X, NS, '--', PY, NX + '/../../translator/glslc_offline.py', ROOT, X + '/glslc_capture'], X + '/glslc.log') != 0:
+            say(f'🔴 直连库失败：GLSLC 离线编失败（{why(X + "/glslc.log")}；{X}/glslc.log）'); raise Exit(3)
+        say(last_line(X + '/glslc.log'))
         env = dict(os.environ, DM_UE_SHADERS=X + '/ue_shaders', DM_OODLE_LOG_DIR=X)
         if glob.glob(glob.escape(X + '/glslc_capture') + '/*.glslc'): env['DM_GLSLC_CAPTURE'] = X + '/glslc_capture'   # 编出了才指给 shader_split
         tg = secs() - s; s = secs()
