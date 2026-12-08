@@ -77,7 +77,7 @@ chmod +x "$T/bin/python3"; : > "$T/calls"
 PATH="$T/bin:$PATH" REAL_PYTHON="$real_python" CLOSURE_CALLS="$T/calls" GATE_CHANGED="$h $alias_h" S2A_RUN_ROOT=$T/rr11 \
   bash runtime/gate.sh > "$T/11.out" 2>&1
 calls=$(wc -l < "$T/calls" | tr -d ' ')
-ck "⑫ 完整门禁、两个有源依赖的头：只跑 a h（真 $(built)），闭包脚本只起一次（真 $calls）" \
+ck "⑫ 完整门禁、两个有源依赖的头：只跑 a h（真 $(built)），闭包脚本只起一次（真 ${calls}）" \
   '[ "$(built)" = "a h" ] && [ "$calls" = 1 ]'
 
 mk "$T/12"; fullday "$T/rr12"
