@@ -10,9 +10,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# main 上每次推送都跑完、按提交分组（12-07：cancel-in-progress 让 main 连续推送时每轮都被下一轮取消，main 永远拿不到跑完的结论）；
+#   只有 PR 的旧轮次被新推送取消
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux:
     runs-on: ubuntu-latest
