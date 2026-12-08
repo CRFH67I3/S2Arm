@@ -95,7 +95,7 @@ def build_glslang(work: Path) -> Path:
          "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DBUILD_SHARED_LIBS=OFF",
          "-DENABLE_HLSL=OFF", "-DENABLE_OPT=OFF", "-DENABLE_GLSLANG_BINARIES=ON", "-DGLSLANG_TESTS=OFF", "-DBUILD_EXTERNAL=OFF",
          "-DENABLE_PCH=OFF", "-DGLSLANG_ENABLE_INSTALL=OFF"], work / "cmake.log")
-    run(["cmake", "--build", work / "build", "--target", "glslang-standalone", "-j", str(os.cpu_count() or 4)], work / "build.log")
+    run(["cmake", "--build", work / "build", "--target", "glslang-standalone", "-j", str(pool_workers.env_jobs("J", "S2A_JOBS"))], work / "build.log")
     exe = next((p for p in (work / "build").rglob("glslangValidator") if p.is_file()), None)
     if exe is None:
         raise SystemExit("error: glslang 构建完没找到 glslangValidator")
