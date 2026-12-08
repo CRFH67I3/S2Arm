@@ -688,6 +688,7 @@ struct ubo_need { uint8_t key[8], st, used, n; struct { uint16_t word; uint8_t c
 static struct ubo_need g_ubo_need[UBO_NEED_SLOTS];
 static unsigned g_ubo_need_n;     // 有坐标的项数：0 时 input_sig / fill_facts 一步不多走（绝大多数游戏）
 static int g_ubo_learned;         // 本次现编学到了新坐标（resolve_slow 据此当场重编一次）
+static _Atomic uint64_t g_ubo_seeded, g_ubo_learnt;   // 程序累计行「句柄坐标 种 / 学」：种 = 照库补上的坐标数，学 = 编译器报缺后学到的
 static struct ubo_need *ubo_need_at(int st, const uint8_t key[8], int add) {
     uint64_t h = 1469598103934665603ull;
     for (int i = 0; i < 8; i++) { h ^= key[i]; h *= 1099511628211ull; }
@@ -738,7 +739,6 @@ static pthread_mutex_t g_lp_mu;   // 出包预编库句柄锁（定义在下面�
 static struct s2a_libpack *libpack_for_locked(const char *root);
 enum { UBO_SEED_SEEN = 8192 };
 static uint64_t g_ubo_seed_seen[UBO_SEED_SEEN];   // (键 ^ 阶段) 的指纹，0 = 空格；表满就不记（只是多查几次库）
-static _Atomic uint64_t g_ubo_seeded, g_ubo_learnt;   // 程序累计行「句柄坐标 种 / 学」：种 = 照库补上的坐标数，学 = 编译器报缺后学到的
 static void ubo_need_seed(int st, const uint8_t key[8]) {
     const char *root = getenv("S2A_SHADER_REVISION_ROOT");
     if (!root || !*root || nvn_plat_flag("no_libpack", 0) || ubo_need_at(st, key, 0)) return;
