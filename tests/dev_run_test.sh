@@ -235,8 +235,8 @@ LIVEF=1; n=0; n0=0; stl=0; tch=$(date +%s); S2A_LIVE_PULL_T=30; lp=
 livepull() { lp="$lp ${CPF_T:-?}"; }
 SEC=100; T0=$(date +%s)
 reframe; ck "剩余 100 秒、S2A_LIVE_PULL_T=30 → 重读按 30 秒（实得 ${lp# }），帧号 3" '[[ "${lp# }" = 30 ]] && [ "$n" = 3 ]'
-lp=; T0=$(( $(date +%s) - 97 ))   # 剩余 ~3 秒
-reframe; ck "剩余不足 S2A_LIVE_PULL_T → 超时截短到剩余秒数（实得 ${lp# }）" '[ -n "${lp# }" ] && [ "${lp# }" -ge 1 ] && [ "${lp# }" -le 4 ]'
+lp=; T0=$(( $(date +%s) - 90 ))   # 剩余 ~10 秒（原 ~3 秒判 1..4：记时刻到 reframe 之间停 3 秒剩余就 ≤0、不重读，误红；12-07 墙钟判据清单第 55 项）
+reframe; ck "剩余不足 S2A_LIVE_PULL_T → 超时截短到剩余秒数（实得 ${lp# }）" '[ -n "${lp# }" ] && [ "${lp# }" -ge 1 ] && [ "${lp# }" -le 10 ]'
 lp=; rc=0; T0=$(( $(date +%s) - 101 )); reframe || rc=$?
 ck "剩余 ≤ 0 → 不重读（返回 1）、一次都没拉（实得 rc=${rc}、拉取「${lp}」）" '[ "$rc" = 1 ] && [ -z "$lp" ]'
 }

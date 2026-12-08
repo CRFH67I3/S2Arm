@@ -22,7 +22,7 @@ wait "\$pid"
 echo 不该走到这里
 EOF
 bash "$T/h.sh" > "$T/out" 2>&1 & hp=$!
-for i in $(seq 1 50); do [ -s "$T/child" ] && break; sleep 0.1; done; sleep 0.2
+for i in $(seq 1 300); do [ -s "$T/child" ] && break; sleep 0.1; done; sleep 0.2   # 等子进程就位只防挂死（30 秒）；原 5 秒（12-07 墙钟判据清单第 60 项）
 kill -TERM $hp; wait $hp; rc=$?
 o=$(cat "$T/out"); child=$(cat "$T/child" 2> /dev/null)
 ck "退出码 143（rc=${rc}）" '[ "$rc" = 143 ]'

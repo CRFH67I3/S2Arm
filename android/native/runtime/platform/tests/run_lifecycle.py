@@ -159,9 +159,11 @@ def main():
         log, _ = command([binary, mode + "-threaded"], mode + "-threaded")
         assert marks(log)[:8] == ["unfreeze", "vk-drain", "cancel", "park", "writers", "cs-shutdown", "cleanup-result", "vm-low"], log
         assert "优雅退出完成" in log and "读 maps 用时" in log, log
-    # 拆线程读 maps 卡住（mmap_lock 竞争）：收局照常完成，只打一行黄
-    log, elapsed = command([binary, "maps-stuck-threaded"], "maps-stuck-threaded")
-    assert "优雅退出完成" in log and "【黄】地址余量 [收局]" in log and elapsed < 1.3, log
+    # 拆线程读 maps 卡住（mmap_lock 竞争）：收局照常完成，只打一行黄。
+    #   「没被卡住」靠退出码判：卡住就等到 1.5 s 兜底 _exit(124)，退出 0 + 优雅退出完成即证收局没等 maps；
+    #   原先另判用时 < 1.3 s，余量 0.3 s，门禁机满载停顿一下就误红（12-07 墙钟判据清单第 14 项）
+    log, _ = command([binary, "maps-stuck-threaded"], "maps-stuck-threaded")
+    assert "优雅退出完成" in log and "【黄】地址余量 [收局]" in log, log
     assert log.index("cs-shutdown") < log.index("vm-low"), log
     # 单线程读 maps 卡住：与基线相同（在取消之前卡住，1.5 s 兜底结束）
     log, _ = command([binary, "maps-stuck"], "maps-stuck", 124)
@@ -186,9 +188,14 @@ def main():
     assert "[exit125] services cleanup not confirmed" in log, log
     for mode in ("hang", "full-stderr", "hang-threaded", "full-stderr-threaded"):
         log, elapsed = command([binary, mode], mode, 124)
-        assert "优雅退出完成" not in log and 1.3 < elapsed < 3.0
-        # 兜底结束进程前有一行明确标识（stderr 管道满时写不进也不阻塞，照常 124）
-        assert ("原生兜底" in log) == mode.startswith("hang"), log
+        # 124 只有兜底给（_exit 124）；用时只判下限（兜底没提前开火，停顿只会让用时更长、不会误红）。
+        #   不判上限：兜底没开火 = 进程一直挂着，由 command 的 15 s 硬超时报红（原上限 3.0 s 余量 1.5 s，12-07 墙钟判据清单第 14 项）
+        assert "优雅退出完成" not in log and elapsed > 1.3, (mode, elapsed)
+        # 兜底结束进程前尽力打一行标识（stderr 管道满时写不进也不阻塞，照常 124）。标识由独立诊断线程写，主兜底只给它 1 ms 调度机会就 _exit
+        #   （lifecycle_android.c「缺行不能当作收局成功」）：进程树一停，hang 模式也可能缺这行，故只判管道满时没有、不判 hang 时必有
+        #   （12-07 冻结注入复测 5 遍红 1 次正是这里）
+        if mode.startswith("full-stderr"):
+            assert "原生兜底" not in log, log
         progress = [line for line in log.splitlines() if "收局进度 +" in line and "（原生）" in line]
         if mode == "hang-threaded":
             # 收局进度（原生诊断，拆线程）：兜底结束进程前每 250 ms 一行，带收局线程的内核态与 guest 写者快照
@@ -209,11 +216,17 @@ def main():
         command(cmd, "build-" + name)
         for mode in ("hang", "hang-threaded"):
             start = time.monotonic()
-            with (out / (name + "-" + mode + ".stderr")).open("w") as log:
-                result = subprocess.run([str(target), mode], stdout=subprocess.PIPE, stderr=log, text=True, timeout=3)
+            stderr = out / (name + "-" + mode + ".stderr")
+            with stderr.open("w") as log:
+                result = subprocess.run([str(target), mode], stdout=subprocess.PIPE, stderr=log, text=True, timeout=30)
             elapsed = time.monotonic() - start
             records.append({"name": name + "-" + mode, "exit": result.returncode, "seconds": elapsed, "stdout": result.stdout})
-            assert result.returncode == 124 and 1.3 < elapsed < 1.9, (name, mode, elapsed, result.stdout)
+            # 兜底不等被阻塞的标识写入、自己 _exit：按内容判，不按用时（12-07 墙钟判据清单第 14 项：原判 1.3< 用时 <1.9、timeout 3，余量 0.4 s）。
+            #   watchdog_write.c 让写普通文件的标识行先睡 10 s 再真写（stdout 的 INJECT 行 = 写入被阻塞了）。标识行由独立诊断线程尽力写，
+            #   主兜底只给它 1 ms 调度机会就 _exit，INJECT 行可有可无；要判的是：标识行没进文件 = 进程没等那次写完就结束了
+            #   （兜底若等写完，10 s 后标识行落盘再退，这里就红）。用时只判下限（没提前开火）；硬超时 30 s 只防真挂死，远大于 10 s 的阻塞
+            assert result.returncode == 124, (name, mode, result.returncode, result.stdout)
+            assert "原生兜底" not in stderr.read_text(errors="replace") and elapsed > 1.3, (name, mode, elapsed)
         return target
     blocked_file(helper, "blocked-file")
 
@@ -265,9 +278,9 @@ def main():
             ours, _ = command([binary, mode], "false-" + mode, expect)
             theirs, _ = command([baseline, mode], "baseline-" + mode, expect)
             if expect == 124:
-                # 唯一的差别：兜底结束进程前的标识行
+                # 唯一的差别：兜底结束进程前的标识行（尽力写，可能缺：见上面 hang 模式的说明）
                 marker = [line for line in ours.splitlines() if "原生兜底" in line]
-                assert len(marker) == 1, ours
+                assert len(marker) <= 1, ours
                 ours = "\n".join(line for line in ours.splitlines() if "原生兜底" not in line) + ("\n" if ours.endswith("\n") else "")
             assert normalize(ours) == normalize(theirs), (mode, ours, theirs)
     receipt("lifecycle order and error propagation only; fixture writers are not production quiescence")

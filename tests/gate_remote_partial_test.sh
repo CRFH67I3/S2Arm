@@ -41,5 +41,6 @@ ck "⑤ 远端慢 5 秒、收尾限时 1 秒：远端子 shell 不被收掉，�
 eval "$(sed -n '/^tailwait() {/,/^  wait 2> \/dev\/null; }$/p' "$GS")"
 o=$(bash -c "$(declare -f tailwait 2> /dev/null); sleep 30 & sp=\$!; echo \$sp > $T/sp; t0=\$SECONDS; GATE_TAIL_WAIT_S=2 tailwait; echo 用时 \$((SECONDS - t0))" 2>&1)
 sp=$(cat $T/sp 2> /dev/null); u=$(sed -n 's/.*用时 \([0-9]*\).*/\1/p' <<< "$o")
-ck "④ 收尾限时：${u:-?} 秒返回、点名并收掉 30 秒的子进程" '[ -n "$u" ] && [ "$u" -le 8 ] && grep -q "秒不退，收掉：.*sleep 30" <<< "$o" && ! kill -0 "$sp" 2> /dev/null'
+#   用时判「没等满子进程的 30 秒」（< 25），不判「≤ 8 秒」：原余量约 5 秒，满载停顿即误红（12-07 墙钟判据清单第 8 项）
+ck "④ 收尾限时：${u:-?} 秒返回（没等满 30 秒）、点名并收掉 30 秒的子进程" '[ -n "$u" ] && [ "$u" -lt 25 ] && grep -q "秒不退，收掉：.*sleep 30" <<< "$o" && ! kill -0 "$sp" 2> /dev/null'
 [ $bad = 0 ] && echo "gate_remote_partial 单测全过" || { echo "gate_remote_partial 单测有不通"; tail -6 $T/out; exit 1; }

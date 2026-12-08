@@ -1,10 +1,10 @@
 #!/bin/bash
 # 门禁覆盖：tools/dotnet_lock.c graphics/gate.sh runtime/gate.sh
 # 同一棵树 C# 编译串行（tools/dotnet_lock.c，门禁开头现编；11-10 / 11-11）：假 dotnet 也是编出来的程序（记子命令、开始 / 结束时刻、两个环境变量，睡 NAP 秒），约 15 秒
-#   期望按规则手写：① 两份 build 同时起 → 运行区间不重叠；② 别人持锁时 dotnet x.dll 不等锁、1 秒内跑完；③ 持锁的 build 被 kill -9 → 下一份 3 秒内跑完；
+#   期望按规则手写：① 两份 build 同时起 → 运行区间不重叠；② 别人持锁时 dotnet x.dll 不等锁（持锁者没结束它就跑完）；③ 持锁的 build 被 kill -9 → 下一份照常跑完；
 #   ⑥ env -i 只给 DOTNET（S2A_DOTNET_REAL 不在）：自己按 PATH 找真 dotnet、跳过自己（启动器作业环境单测 userenv ③，11-11）
 #   ④ 真 dotnet 看到 MSBUILDDISABLENODEREUSE=1；⑤ 调用方给的 DYLD_INSERT_LIBRARIES 原样到真 dotnet（脚本包装会被 SIP 清掉，11-11 服务层 t_native_provider 红）
-#   ⑦ 真 dotnet 拉起一个常驻子进程（同 Roslyn 编译服务 VBCSCompiler：继承打开的文件描述符、构建结束后不退）再退出 → 下一份 build 3 秒内跑完
+#   ⑦ 真 dotnet 拉起一个常驻子进程（同 Roslyn 编译服务 VBCSCompiler：继承打开的文件描述符、构建结束后不退）再退出 → 下一份 build 照常跑完
 #      （11-11 门禁机：锁 fd 随 exec 留在 dotnet 里、被编译服务继承，锁永远不放，graphics/gate.sh 连挂两次）；⑧ 包装的退出码 = 真 dotnet 的退出码
 #   ③ 的「被杀」按门禁的杀法杀整个进程组（包装 + 真 dotnet）
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill $(jobs -p) 2> /dev/null; rm -rf "$T"' EXIT; bad=0
@@ -33,19 +33,23 @@ s = [float(x[2]) for x in ev if x[1] == "开始"]; e = [float(x[2]) for x in ev 
 print("不重叠" if len(s) == 2 and max(s) >= min(e) - 0.05 else "重叠 %s %s" % (s, e))' $T/log)
 ck "① 两份 build 同时起 → 运行区间不重叠（${ov}）" '[ "$ov" = 不重叠 ]'
 ck "④ 真 dotnet 看到 MSBUILDDISABLENODEREUSE=1" 'grep -q "nr=1" $T/log'
-: > $T/log; NAP=5 "$D" build & a=$!; sleep 0.5; t0=$SECONDS; "$D" x.dll; dt=$((SECONDS - t0)); wait $a
-ck "② 别人持锁时 dotnet x.dll 不等锁（${dt} 秒）" '[ $dt -le 1 ]'
-. "$H/tools/safe_killpg.sh"; set -m; : > $T/log; NAP=30 "$D" build & a=$!; set +m; sleep 0.5; safe_killpg KILL "$a" "$D build"; wait $a 2> /dev/null; t0=$SECONDS; NAP=0 "$D" build; dt=$((SECONDS - t0))
-ck "③ 持锁的 build 被 kill -9 → 下一份 3 秒内跑完（${dt} 秒）" '[ $dt -le 3 ]'
+# ②③⑦⑫ 按先后与退出码判，不按秒数（12-07 墙钟判据清单第 1 项：原判 ≤1 / ≤3 / ≤2 秒，门禁机满载停顿一两秒即误红；同 plock_test ①③⑧⑨ 的修法）。
+#   「持锁者已拿到锁」看假 dotnet 写下的「build 开始」行（它在拿到锁之后才写），不靠 sleep 赌；等它的 20 秒只防真挂死
+. "$H/tools/safe_killpg.sh"
+held() { local i; for i in $(seq 200); do grep -q "^build 开始" $T/log && return 0; sleep 0.1; done; return 1; }
+set -m; : > $T/log; NAP=60 "$D" build & a=$!; set +m; held; "$D" x.dll; r2=$?; o2=$(awk '{print $1 $2}' $T/log | tr '\n' ' '); safe_killpg KILL "$a" "$D build"; wait $a 2> /dev/null
+ck "② 别人持锁时 dotnet x.dll 不等锁：持锁的 build 还没结束它就跑完了（rc=${r2}，先后 ${o2}）" '[ $r2 = 0 ] && [ "$o2" = "build开始 x.dll开始 x.dll结束 " ]'
+set -m; : > $T/log; NAP=60 "$D" build & a=$!; set +m; held; safe_killpg KILL "$a" "$D build"; wait $a 2> /dev/null; NAP=0 perl -e 'alarm 20; exec @ARGV' "$D" build; r3=$?
+ck "③ 持锁的 build 被 kill -9 → 下一份照常拿到锁跑完（rc=${r3}；锁没放会一直等到 20 秒闹钟、rc=142）" '[ $r3 = 0 ] && grep -q "^build 结束" $T/log'
 printf 'int s2a_dl_test_marker(void) { return 1; }\n' > $T/e.c; cc -shared -o $T/empty.dylib $T/e.c   # 真能插入的空库（插不存在的库 dyld 直接中止）
 : > $T/log; env DYLD_INSERT_LIBRARIES=$T/empty.dylib "$D" x.dll 2> /dev/null
 ck "⑤ DYLD_INSERT_LIBRARIES 原样传到真 dotnet（$(grep -o 'dy=[^ ]*' $T/log | head -1)）" 'grep -q "dy=$T/empty.dylib" $T/log'
 mkdir -p $T/sh $T/rb $T/h; cp $T/dotnet $T/sh/dotnet; cp $T/fake $T/rb/dotnet; : > $T/log
 env -i HOME=$T/h PATH=$T/sh:$T/rb LOGF=$T/log $T/sh/dotnet x.dll; r6=$?
 ck "⑥ env -i 只给包装：PATH 上跳过自己、找到真 dotnet（rc=${r6}）" '[ $r6 = 0 ] && grep -q "^x.dll 开始" $T/log'
-: > $T/log; DAEMON=1 NAP=0 "$D" build; t0=$SECONDS; NAP=0 perl -e 'alarm 10; exec @ARGV' "$D" build; r7=$?; dt=$((SECONDS - t0))
+: > $T/log; DAEMON=1 NAP=0 "$D" build; NAP=0 perl -e 'alarm 20; exec @ARGV' "$D" build; r7=$?
 pkill -f "$T/fake" 2> /dev/null
-ck "⑦ 真 dotnet 留下常驻子进程后，下一份 build 3 秒内跑完（${dt} 秒，rc=${r7}）" '[ $r7 = 0 ] && [ $dt -le 3 ]'
+ck "⑦ 真 dotnet 留下常驻子进程（睡 60 秒）后，下一份 build 照常跑完（rc=${r7}；锁被子进程继承会等到 20 秒闹钟、rc=142）" '[ $r7 = 0 ]'
 RC=3 NAP=0 "$D" build; r8=$?
 ck "⑧ 包装退出码 = 真 dotnet 退出码（${r8}，应 3）" '[ $r8 = 3 ]'
 # ⑨ 编译并发封顶（11-13）：没自己给 -m 的编译类子命令紧跟子命令补 -m:4；显式 -m / -maxcpucount、S2A_DOTNET_M=0、restore、dotnet x.dll 都不补；S2A_DOTNET_M=6 补 -m:6
@@ -62,10 +66,13 @@ for hk in graphics/gate.sh runtime/gate.sh; do
      'grep -q "S2A_DOTNET_LOCK=\$PWD/build/.dotnet_build.lock DOTNET=\$PWD/build/dotnet_lock/dotnet" "$H/$hk"'
 done
 # ⑪–⑬ 编译时限 S2A_DOTNET_TIMEOUT_S 从拿到锁后起算（12-05：npdm_isa_test「timeout 500」把等锁 250 秒算进去，门禁机满载时假红）
-: > $T/log; NAP=3 "$D" build & a=$!; sleep 0.3; t0=$SECONDS; NAP=1 S2A_DOTNET_TIMEOUT_S=2 "$D" build 2> /dev/null; r11=$?; dt=$((SECONDS - t0)); wait $a
-ck "⑪ 等锁约 3 秒 + 编 1 秒、时限 2 秒 → 不算超时（rc=${r11}，${dt} 秒）" '[ $r11 = 0 ] && [ $dt -ge 2 ]'
-: > $T/log; t0=$SECONDS; NAP=6 S2A_DOTNET_TIMEOUT_S=1 "$D" build 2> $T/e12; r12=$?; dt=$((SECONDS - t0))
-ck "⑫ 拿到锁后编 6 秒、时限 1 秒 → 退出 124、2 秒内停（rc=${r12}，${dt} 秒）" '[ $r12 = 124 ] && [ $dt -le 2 ] && grep -q "编译超过 1 秒" $T/e12 && ! grep -q "结束" $T/log'
+#   ⑪ 持锁者睡 8 秒、等锁者自己编 0 秒、时限 5 秒：等锁若算进时限必超（8 > 5）；不算则离时限还有 5 秒，停顿几秒也不误红
+#      （12-07 墙钟判据清单第 1 项冻结注入复测抓到：原「等 3 秒 + 编 1 秒、时限 2 秒」余量只有 1 秒，假 dotnet 被停 1.5 秒就 124）
+: > $T/log; NAP=8 "$D" build & a=$!; held; t0=$SECONDS; NAP=0 S2A_DOTNET_TIMEOUT_S=5 "$D" build 2> /dev/null; r11=$?; dt=$((SECONDS - t0)); wait $a
+ck "⑪ 等锁约 8 秒 + 编 0 秒、时限 5 秒 → 不算超时（rc=${r11}，${dt} 秒）" '[ $r11 = 0 ] && [ $dt -ge 5 ]'
+: > $T/log; NAP=6 S2A_DOTNET_TIMEOUT_S=1 "$D" build 2> $T/e12; r12=$?; p12=$(pgrep -f "^$T/fake build" | tr '\n' ' ')
+#   「停了」按进程判：包装返回时假 dotnet 已不在（没被杀会睡满 6 秒、再写「结束」）；不按「2 秒内」判
+ck "⑫ 拿到锁后编 6 秒、时限 1 秒 → 退出 124、假 dotnet 已被停（rc=${r12}，残留 [${p12}]）" '[ $r12 = 124 ] && [ -z "$p12" ] && grep -q "编译超过 1 秒" $T/e12 && ! grep -q "结束" $T/log'
 : > $T/log; NAP=6 S2A_DOTNET_LOCK= S2A_DOTNET_TIMEOUT_S=1 "$D" build 2> /dev/null; r13=$?
 ck "⑬ 不拿锁（S2A_DOTNET_LOCK 空）时限照样生效（rc=${r13}）" '[ $r13 = 124 ]'
 w14=$(cd "$H" && git grep -nE 'timeout +[0-9]+[smh]? +("?\$\{?DOTNET\}?"?|dotnet) +(build|publish|restore|test|pack|msbuild) ' -- '*.sh' 2> /dev/null)

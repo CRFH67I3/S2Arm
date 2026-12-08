@@ -14,8 +14,9 @@ nc=$(getconf _NPROCESSORS_ONLN); bad=0
 ck() { if [ "$1" = "$2" ]; then echo "通 $3：期望 $2 → 真结果 $1"; else echo "不通 $3：期望 $2 → 真结果 $1"; bad=$((bad + 1)); fi; }
 run() { env -u S2A_JOBS -u S2A_CPU_BAKE -u S2A_LANES S2A_LANE_DIR="$D" S2A_MEM_TOTAL_GB=1024 S2A_CORES_QUIET=1 "$@" bash -c "source '$H/tools/cores.sh'; s2a_cores; echo \$S2A_JOBS"; }
 hold() { env -u S2A_JOBS -u S2A_CPU_BAKE -u S2A_LANES S2A_LANE_DIR="$D" S2A_MEM_TOTAL_GB=1024 S2A_CORES_QUIET=1 bash -c "source '$H/tools/cores.sh'; s2a_cores; exec sleep 60" & }
+# 等各道登记就位的轮询只防挂死（30 秒）；原 5 秒，满载起 bash 慢一点就往下走、判据误红（12-07 墙钟判据清单第 10 项）
 hold; P1=$!; hold; P2=$!
-for i in $(seq 1 50); do [ "$(ls "$D" | wc -l)" -ge 2 ] && break; sleep 0.1; done
+for i in $(seq 1 300); do [ "$(ls "$D" | wc -l)" -ge 2 ] && break; sleep 0.1; done
 ck "$(run)" "$(( nc / 3 > 0 ? nc / 3 : 1 ))" "① 另 2 道在跑"
 kill $P1 $P2; wait $P1 $P2 2> /dev/null
 ck "$(run)" "$nc" "② 那 2 道退了"
@@ -35,10 +36,10 @@ nice_of() { env -u S2A_JOBS -u S2A_CPU_BAKE -u S2A_LANES S2A_LANE_DIR="$D" S2A_M
 ck "$(nice_of)" "$want" "⑥ 入口进程降到 nice $want"
 ck "$(nice_of env S2A_NICE=0)" "$n0" "⑥ S2A_NICE=0 不动"
 # ⑨ 8 核、另 1 道在跑 → 核数 ÷ 道数 = 4
-hold; P3=$!; for i in $(seq 1 50); do [ -e "$D/$P3" ] && break; sleep 0.1; done
+hold; P3=$!; for i in $(seq 1 300); do [ -e "$D/$P3" ] && break; sleep 0.1; done
 ck "$(run env S2A_NCPU=8)" "4" "⑨ 8 核、另 1 道在跑 → 4"; kill $P3; wait $P3 2> /dev/null
 # ⑩ 已进跑局的道不摊核（11-02 普查本机：同机 9–11 单多数在排 / 跑 Mac 局，冷翻译单只分到 2 核）：另 2 道在跑、其中 1 道登记标 mac → 只算本道 + 1 道 → nc ÷ 2
-hold; P4=$!; hold; P5=$!; for i in $(seq 1 50); do [ -e "$D/$P4" ] && [ -e "$D/$P5" ] && break; sleep 0.1; done
+hold; P4=$!; hold; P5=$!; for i in $(seq 1 300); do [ -e "$D/$P4" ] && [ -e "$D/$P5" ] && break; sleep 0.1; done
 echo mac > "$D/$P5"
 ck "$(run)" "$(( nc / 2 > 0 ? nc / 2 : 1 ))" "⑩ 另 2 道在跑、其中 1 道已进跑局（登记 mac）→ 只摊出包中的 → 核数 ÷ 2"; kill $P4 $P5; wait $P4 $P5 2> /dev/null
 # ⑫ 直连库编译路数 S2A_DIRECT_J（11-04 玩家路径 J）= min(S2A_JOBS, 1 + (物理 × 0.75 ÷ 道数 − 1740 − 1065) ÷ 420 MB)，下限 1；期望手算：
