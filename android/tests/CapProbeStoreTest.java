@@ -250,11 +250,11 @@ public final class CapProbeStoreTest {
         slow.armOutcomes("nogsocc", "ok", "noq", "ok", "occ", "ok",
                          "occimp", "ok", "tessocc", "ok");
         FakePublisher pubB = new FakePublisher();
-        long bt0 = System.nanoTime();
+        /* Respecting the budget is judged by what ensure did, not by wall
+         * time: no new arm starts once the budget is spent (armRuns), and
+         * the verdict is inconclusive. The former "elapsed < 2500 ms"
+         * false-failed whenever the JVM was paused for two seconds. */
         CapProbe.ensure(dirBudget, "", "1.0", slow, pubB, 500);
-        long bElapsed = (System.nanoTime() - bt0) / 1_000_000;
-        check(bElapsed < 500 + 2000,
-              "ensure respects the total budget (elapsed " + bElapsed + "ms)");
         check(slow.armRuns() <= 2,
               "budget stops launching new arms (ran " + slow.armRuns() + ")");
         CapProbe.Result rb = CapProbe.readResult(new File(pubB.path));

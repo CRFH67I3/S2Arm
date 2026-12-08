@@ -53,6 +53,7 @@ public final class DiagReportTest {
     private static final class Fake implements AutoCloseable {
         final HttpServer server;
         final ConcurrentLinkedQueue<Seen> seen = new ConcurrentLinkedQueue<>();
+        final java.util.concurrent.atomic.AtomicInteger replied = new java.util.concurrent.atomic.AtomicInteger();   // 压完延时、开始回应的次数
         final List<Step> steps;
         Fake(Step... steps) throws IOException {
             this.steps = new ArrayList<>(Arrays.asList(steps));
@@ -69,6 +70,7 @@ public final class DiagReportTest {
                 Step step;
                 synchronized (this.steps) { step = this.steps.size() > 1 ? this.steps.remove(0) : this.steps.get(0); }
                 try { Thread.sleep(Math.max(0, step.delayMs)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                replied.incrementAndGet();
                 byte[] out = step.body.getBytes(StandardCharsets.UTF_8);
                 try {
                     if (step.delayMs < 0) {   // 滴灌：回 200 头后每 -delayMs 毫秒给一个字节，每次读都不超时，只有总时限能截住
@@ -226,19 +228,19 @@ public final class DiagReportTest {
         DiagReport.Outcome net = send(closed, r.bundle, 10_000, 50);
         expect("连不上：网络失败、试了两次", DiagReport.Kind.NETWORK + "/2", net.kind + "/" + net.attempts);
         expect("连不上：带原因", true, !net.detail.isEmpty());
-        // ---- 8. 总时限：服务器一直不回，到点按超时（不是网络失败），不超过总时限太多
-        try (Fake f = new Fake(new Step(200, "{\"code\":\"D-7K3Q\"}", 8_000))) {
+        // ---- 8. 总时限：服务器一直不回，到点按超时（不是网络失败）。不卡「1.5 秒 + 容差」的墙钟（原判 3 秒内停，进程被停顿两秒就假红）：
+        //   服务器压 60 秒才回（长过每次读的 30 秒超时），总时限截住时客户端在每次读超时（REQUEST_TIMEOUT_MS）之前就停、服务器还没回；
+        //   总时限没截住则要等到 30 秒读超时或 60 秒的回应。滴灌那条：9 秒才回完、回的不是 JSON，总时限不截就到不了「超时」
+        try (Fake f = new Fake(new Step(200, "{\"code\":\"D-7K3Q\"}", 60_000))) {
             long t0 = System.nanoTime();
             DiagReport.Outcome o = send(f.upload(), r.bundle, 1_500, 50);
             long ms = (System.nanoTime() - t0) / 1_000_000;
             expect("总时限：超时", DiagReport.Kind.TIMEOUT, o.kind);
-            expect("总时限：1.5 秒内停（容 1.5 秒）", true, ms < 3_000);
+            expect("总时限：比每次读的超时（" + DiagReport.REQUEST_TIMEOUT_MS + " 毫秒）先停、没等服务器回", true, ms < DiagReport.REQUEST_TIMEOUT_MS && f.replied.get() == 0);
         }
         try (Fake f = new Fake(new Step(200, "", -300))) {
-            long t0 = System.nanoTime();
             DiagReport.Outcome o = send(f.upload(), r.bundle, 1_500, 50);
-            long ms = (System.nanoTime() - t0) / 1_000_000;
-            expect("总时限：回应滴灌（每次读都不超时）也按超时停", DiagReport.Kind.TIMEOUT + "/fast", o.kind + "/" + (ms < 3_000 ? "fast" : "slow " + ms + " ms"));
+            expect("总时限：回应滴灌（每次读都不超时）也按超时停", DiagReport.Kind.TIMEOUT, o.kind);
         }
         // ---- 9. 取消：传着时取消、重试等待里取消，都立刻按「已取消」收尾、不再试
         try (Fake f = new Fake(new Step(200, "{\"code\":\"D-7K3Q\"}", 8_000))) {

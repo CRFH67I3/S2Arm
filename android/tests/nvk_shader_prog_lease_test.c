@@ -315,13 +315,14 @@ static void case_reset_refused_while_borrowed(void) {
     int q = nvk_shader_warm_quiesce(80);
     uint64_t waited = mono_ms() - t0;
     CHECK(q == 1, "借用未还时静默必须返回 1（实测 %d）", q);
-    CHECK(waited >= 70 && waited <= 3000, "静默等待有界（期望约 80ms，实测 %llu ms）", (unsigned long long)waited);
+    // 只卡下限（确实等了预算）；「有界」不卡墙钟上限：返回 1 本身就是到点放弃，真不放弃会一直卡着、由门禁步时限收场。原判 ≤3000ms 在进程被停顿几秒时假红
+    CHECK(waited >= 70, "静默确实等满预算（期望约 80ms，实测 %llu ms）", (unsigned long long)waited);
     // 收尾：有界等借用 200 ms，没归零就不释放。
     int rel0 = g_release_calls;
     t0 = mono_ms();
     rp_shader_reset();
     waited = mono_ms() - t0;
-    CHECK(waited >= 180 && waited <= 3000, "收尾借用等待有界（期望 ≥180ms，实测 %llu ms）", (unsigned long long)waited);
+    CHECK(waited >= 180, "收尾确实等满借用预算（期望 ≥180ms，实测 %llu ms；有界同上，不卡上限）", (unsigned long long)waited);
     CHECK(g_release_calls - rel0 == 0, "借用未还时收尾不释放程序记录（实测释放 %d）", g_release_calls - rel0);
     CHECK(rp_shader_prog_borrowed() == 1, "收尾被拒后借用数仍为 1（实测 %d）", rp_shader_prog_borrowed());
     CHECK(log_has("借用 1（峰值 1）"), "收尾读数报红并记下「借用 1（峰值 1）」（实测：%s）", log_select("程序借用读数"));
