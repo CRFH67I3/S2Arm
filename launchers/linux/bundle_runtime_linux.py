@@ -3,7 +3,7 @@
 """Linux 启动器随包运行时（同 launchers/windows/bundle_runtime_win.py 的口径）。在 x86_64 Linux 出包机上：
   python3 launchers/linux/bundle_runtime_linux.py <目标> --python <Python 安装根> [--zstd <zstd 可执行文件>]
 → <目标>/Runtime/（不许已存在：不混旧件）：
-  python/        给的 Python 3.12 安装根整份拷入（要可搬：bin/python3 + lib/python3.12 同根、libpython 静态链接或随根，
+  python/        给的 Python ≥ 3.12 安装根整份拷入（要可搬：bin/python3 + 对应版本的标准库同根、libpython 静态链接或随根，
                  如 python.org 源码 ./configure --prefix=<根> 编的那种）；钉版 capstone / lz4 / numpy / Pillow / zstandard
                  （launchers/macos/requirements-runtime.txt）要已装进它的 site-packages，这里只核、不联网装
   zstd/          钉版 zstd 命令行（pack/orch/stages.py LAYOUT_ZSTD；缺省取 PATH 上的 zstd）+ LICENSE（同目录有就带）
@@ -42,12 +42,16 @@ def python(rt, root, versions):
     py = rt / "python/bin/python3"
     # 拷过去的那份自己起得来、prefix 认的是新位置（不可搬的安装会指回原根），钉版包版本逐个对得上
     probe = ("import sys, importlib.metadata as m; want = sys.argv[2:]; "
-             "bad = [w for w in want if m.version(w.split('==')[0]) != w.split('==')[1]]; "
-             "print('prefix', sys.prefix); print('bad', bad); print('ver', sys.version.split()[0])")
+             "supported = sys.version_info >= (3, 12); "
+             "bad = [w for w in want if m.version(w.split('==')[0]) != w.split('==')[1]] if supported else []; "
+             "print('prefix', sys.prefix); print('bad', bad); print('ver', sys.version.split()[0]); "
+             "print('supported', supported)")
     p = subprocess.run([str(py), "-I", "-c", probe, str(rt / "python"), *pins()], capture_output=True, text=True)
     out = dict(l.split(" ", 1) for l in p.stdout.splitlines() if " " in l)
     if p.returncode or "prefix" not in out:
         raise SystemExit(f"【红】拷进来的 Python 起不来：{(p.stdout + p.stderr).strip()[-300:]}")
+    if out["supported"] == "False":
+        raise SystemExit(f"【红】{root} 是 Python {out['ver']}（要 ≥ 3.12）")
     if Path(out["prefix"]).resolve() != (rt / "python").resolve():
         raise SystemExit(f"【红】{root} 不可搬：拷进来后 sys.prefix 仍是 {out['prefix']}（要按 bin/ 位置找 prefix 的安装）")
     if out.get("bad") != "[]":

@@ -12,10 +12,12 @@ from unittest.mock import patch
 
 JOBS = Path(__file__).resolve().parents[1]
 ROOT = JOBS.parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(JOBS))
 import core
 import toolchain
 import jobcase
+from launchers.linux import bundle_runtime_linux
 
 ENV_SCRIPT = ROOT / "launchers/linux/s2arm_env.sh"
 
@@ -77,6 +79,37 @@ class RuntimeEnv(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.splitlines(), [str(app / "Engine"), str(app / "Fonts"), "/bin/bash", "1", "无",
                                                  f"{app}/Runtime/python/bin:{app}/Runtime/zstd:/usr/bin:/bin"])
+
+
+class BundledPython(unittest.TestCase):
+    def bundle(self, version):
+        run = subprocess.run
+        version_info = tuple(map(int, version.split(".")))
+
+        def run_probe(args, **kwargs):
+            _, isolated, command, script, prefix, *pins = args
+            fixture = f"import sys; sys.version_info = {version_info!r}; sys.version = {version!r}; sys.prefix = {prefix!r}; "
+            return run([sys.executable, isolated, command, fixture + script, prefix, *pins], **kwargs)
+
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t, "install")
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/python3").touch()
+            rt = Path(t, "Runtime")
+            rt.mkdir()
+            versions = {}
+            with patch.object(bundle_runtime_linux, "pins", return_value=[]), patch.object(subprocess, "run", side_effect=run_probe):
+                bundle_runtime_linux.python(rt, root, versions)
+            return versions["python"]
+
+    def test_rejects_python_3_11_9(self):
+        with self.assertRaisesRegex(SystemExit, r"Python 3\.11\.9（要 ≥ 3\.12）"):
+            self.bundle("3.11.9")
+
+    def test_accepts_python_3_12_and_later(self):
+        for version in ("3.12.0", "3.13.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.bundle(version), version)
 
 
 class ContextEnv(unittest.TestCase):
