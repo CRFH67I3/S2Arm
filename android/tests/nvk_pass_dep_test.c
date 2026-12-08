@@ -57,6 +57,23 @@ int main(void) {
     // ⑮ 可留到通道里再补的写正好是附件写和只写图像的传输两种（后端 pd_pass_begin 按这个掩码决定先不补）
     CHECK("⑮", NVK_PD_W_IMG_ONLY == (NVK_PD_W_ATTACH | NVK_PD_W_XFER_IMG) && !(NVK_PD_W_IMG_ONLY & (NVK_PD_W_XFER | NVK_PD_W_COMPUTE | NVK_PD_W_GSTORE)));
 
+    // ⑯ 只读深度模板留在原通道（nvk_fb_read_keep_ds）。位：颜色 bit0..7、深度模板 bit8。期望按「留下后与当前只读面完全一致才留」手算。
+    { const uint16_t DS = 1u << 8, C0 = 1u << 0, C1 = 1u << 1;
+      // a 典型乒乓：当前只读深度，本笔不采样不写深度 → 留，不拆
+      CHECK("⑯a", nvk_fb_read_keep_ds(DS, 0, 0) == DS);
+      // b 本笔写深度（深度测试 + 写，或模板有写）→ 不留，按重建结果拆回可写
+      CHECK("⑯b", nvk_fb_read_keep_ds(DS, 0, DS) == 0);
+      // c 本笔只写颜色、不碰深度 → 留
+      CHECK("⑯c", nvk_fb_read_keep_ds(DS, 0, C0 | C1) == DS);
+      // d 当前通道深度可写（不在只读态）→ 不凭空进只读
+      CHECK("⑯d", nvk_fb_read_keep_ds(0, 0, 0) == 0 && nvk_fb_read_keep_ds(C0, 0, 0) == 0);
+      // e 本笔本来就采样深度 → 原样
+      CHECK("⑯e", nvk_fb_read_keep_ds(DS, DS, 0) == DS && nvk_fb_read_keep_ds(0, DS | C0, 0) == (DS | C0));
+      // f 颜色面变了、反正要拆：不带只读深度进新通道
+      CHECK("⑯f", nvk_fb_read_keep_ds(DS | C0, 0, 0) == 0 && nvk_fb_read_keep_ds(DS, C1, 0) == C1);
+      // g 颜色只读面不变、只差深度 → 留
+      CHECK("⑯g", nvk_fb_read_keep_ds(DS | C0, C0, C1) == (DS | C0)); }
+
     if (fails) { printf("nvk_pass_dep_test：%d / %d 条不通过\n", fails, checks); return 1; }
     printf("PASS: nvk_pass_dep %d 条\n", checks);
     return 0;
