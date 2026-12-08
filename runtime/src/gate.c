@@ -241,6 +241,9 @@ static const char *ipc_name(uint32_t h) {
 const char *s2a_gate_ipc_name(uint32_t h) { return ipc_name(h); }   // 会话句柄 → 服务名（认不出「?」）：停世界到期明细用（thread_android.inc）
 // 诊断注入（调试包 debug.s2a.ipc_stall_at=N、ipc_stall_ms=毫秒；玩家包里 nvn_plat_flag 恒回缺省 = 关）：第 N 次服务调用在宿主回调里
 //   用不登记的普通睡眠卡住，模拟停世界不认得的未知阻塞（#2817 联机 SSL 握手那类），真机证「到期放开重试、不闪退、明细点名在途调用」
+//   只在 ELF 平台（安卓 / 鸿蒙）编：nvn_plat_flag 只在那两端的图形平台层有定义，ELF 弱引用未定义时为空、运行时判空即可；
+//   Mach-O（iOS / Mac）弱引用未定义在静态链接时就报 Undefined symbols（12-08 门禁 iOS 全量编译 / graphics gate［gl］红），所以苹果端编成空函数。
+#if defined(__ANDROID__) || defined(__OHOS__)
 __attribute__((weak)) int nvn_plat_flag(const char *name, int dflt);
 static void ipc_stall_inject(const char *name) {
     int at = nvn_plat_flag ? nvn_plat_flag("ipc_stall_at", 0) : 0;
@@ -252,6 +255,9 @@ static void ipc_stall_inject(const char *name) {
     while (nanosleep(&ts, &ts)) {}   // 被停车信号打断（EINTR）就睡完剩下的
     LOG("【黄】诊断注入：第 %d 次服务调用 %s 卡满 %d 毫秒，放行", at, name, ms);
 }
+#else
+static void ipc_stall_inject(const char *name) { (void)name; }
+#endif
 void s2a_gate_ipc_recent(const char *why) {   // 崩溃现场（crash.c，崩的那条线程上调）：本线程最近 16 次 IPC，旧 → 新
     unsigned n = t_ipc_n, k0 = n > 16 ? n - 16 : 0;
     LOG("%s：本线程最近 %u 次 IPC（共 %u 次；句柄 → 服务名只认 sm 直接给的会话，子对象 / 克隆打 ?）", why, n - k0, n);
