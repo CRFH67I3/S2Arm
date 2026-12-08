@@ -362,7 +362,7 @@ class ShellCache(unittest.TestCase):
         barrier = threading.Barrier(2)
         original = cache._publish
         def publish(*args):
-            barrier.wait(timeout=5)
+            barrier.wait(timeout=60)   # 防挂死上限，不是判据（12-07：原 5 秒，门禁机停顿时假红）
             return original(*args)
         with patch.object(cache, "_publish", side_effect=publish), ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: self.ensure(), range(2)))
