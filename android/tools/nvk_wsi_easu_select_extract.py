@@ -30,6 +30,14 @@ if mode == "omit_integer_guard":
     if easu.count(guard) != 1:
         raise SystemExit("Expected exactly one production integer-scale guard")
     easu = easu.replace(guard, "")
+elif mode == "skip_logged_as_failure":
+    # 变异体：EASU_RECT_SKIP（er=-1）被当作失败记录 "回落" 日志；
+    # "same" 场景 eligible=1, er=-1，logs 从 0 变 1，CHECK(logs==failed) 必红。
+    pass  # dispatch 在下方替换
+elif mode == "return_zero_as_success":
+    # 变异体：把 wsi_compose_easu 返回 0 误判为成功；
+    # "fractional-failure" 场景 er=0 → upscaled 从 0 变 1，测试必须拦截。
+    pass  # easu/wsi 源文本不变；dispatch 在下方替换
 elif mode == "candidate":
     print("WSI_SHA256", hashlib.sha256(wsi.encode()).hexdigest())
     print("EASU_SHA256", hashlib.sha256(easu.encode()).hexdigest())
@@ -38,6 +46,16 @@ else:
 
 present = section(wsi, "\nnvn_gpu_rc nvn_gpu_present(", "\n}")
 dispatch = section(present, "    int upscaled = 0, elig = 0;", "    // 内部段：")
+if mode == "return_zero_as_success":
+    needle = "upscaled = er > 0;"
+    if dispatch.count(needle) != 1:
+        raise SystemExit("Expected exactly one upscaled assignment in dispatch")
+    dispatch = dispatch.replace(needle, "upscaled = er >= 0;")
+elif mode == "skip_logged_as_failure":
+    needle = 'if (er == 0) nvn_plat_log'
+    if dispatch.count(needle) != 1:
+        raise SystemExit("Expected exactly one er==0 log in dispatch")
+    dispatch = dispatch.replace(needle, 'if (er <= 0) nvn_plat_log')
 parts = [
     section(easu, "struct easu_rects {", "// 无效矩形"),
     section(wsi, "enum wsi_single_fallback {", "static int wsi_single_fallback("),
