@@ -71,7 +71,7 @@ if [ -d "$ROOT/build/rewriter-deps" ] && [ ! -d "$OUT/src/build/rewriter-deps" ]
     cp -a "$ROOT/build/rewriter-deps" "$OUT/src/build/rewriter-deps"
 fi
 
-say "备外部下载（缓存 $CACHE）"
+say "备外部下载（缓存 ${CACHE}）"
 FONT_SRC=$(pin NotoSansSC-Regular.otf \
     https://raw.githubusercontent.com/notofonts/noto-cjk/165c01b46ea533872e002e0785ff17e44f6d97d8/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf \
     faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9)
