@@ -1297,7 +1297,7 @@ int s2a_shell_game_install_state(const char *gid) {
 int s2a_img_scan_source(const char *proc_docs, const char *dir, const char *srcid, const char *skip); int s2a_pack_source_forget(const char *proc_docs, const char *srcid);   // pack_apply.c
 int s2a_shell_scan_game_source(const char *dir, const char *source_id, const char *skip) { char d[1024]; s2a_container_docs(d, sizeof d); return s2a_img_scan_source(d, dir, source_id, skip); }
 int s2a_shell_forget_game_source(const char *source_id) { char d[1024]; s2a_container_docs(d, sizeof d); return s2a_pack_source_forget(d, source_id); }
-// 程序约定号对不上本宿主、或直连着色器库只有别的翻译链版本（runtime s2a_launch_ctx_game_needs_update）：每款读一次清单后记下，点开被拒的（S2A_SELECT_NEEDS_UPDATE）也记上；
+// 程序约定号对不上本宿主（runtime s2a_launch_ctx_game_needs_update）：每款读一次清单后记下，点开被拒的（S2A_SELECT_NEEDS_UPDATE）也记上；
 //   库每秒重判只查这里。主线程（s2a_shell.h）
 int s2a_shell_game_needs_host_update(const char *gid) {
 #if !TARGET_OS_TV
@@ -1306,9 +1306,11 @@ int s2a_shell_game_needs_host_update(const char *gid) {
     if (!gid || !*gid) return 0;
     if (!g_host_update) g_host_update = [NSMutableDictionary dictionary];
     NSString *k = @(gid); NSNumber *v = g_host_update[k];
-    if (!v) { v = @(s2a_launch_ctx_game_needs_update(gid)); g_host_update[k] = v; if (v.intValue) LOG("游戏库：%s 的程序约定号或着色器库翻译链对不上本宿主，卡片标「需要在电脑上更新」", gid); }
+    if (!v) { v = @(s2a_launch_ctx_game_needs_update(gid)); g_host_update[k] = v; if (v.intValue) LOG("游戏库：%s 的程序约定号对不上本宿主，卡片标「需要在电脑上更新」", gid); }
     return v.intValue;
 }
+// 直连着色器库只有别的翻译链版本（runtime s2a_launch_ctx_game_direct_stale）：库里照样可玩、卡片说一句（s2a_shell.h）。只读一个目录、不缓存：电脑上更新这款后下一秒就消失
+int s2a_shell_game_direct_stale(const char *gid) { return gid && *gid ? s2a_launch_ctx_game_direct_stale(gid) : 0; }
 // 库里后台解开传完的那款（装机阶段 2，s2a_shell.h）：同一条 s2a_pack_apply（解包日志、.applied、清旧文件都同起局闸门），同时只解一款；
 //   解的时候关自动锁屏（锁屏 = 挂起 = 解包停住），进度经 s2a_pack_apply_progress 记下给库画蒙版，解完回主线程让库重判
 unsigned s2a_pack_repair_tree(const char *dir); int s2a_pack_apply(const char *docs); extern void (*s2a_pack_apply_progress)(int done, int total); const char *s2a_pack_apply_failure(void); const char *s2a_pack_apply_code(void);   // pack_apply.c

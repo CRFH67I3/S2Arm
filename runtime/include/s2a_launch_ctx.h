@@ -94,6 +94,7 @@ int s2a_program_snapshot(const char *home, const char *gid, const char *module_d
 //   （s2a_direct_chain_stale）→ 1（卡片标「需要在电脑上更新」；链号不符不阻断，进局首遇现编）；对得上 / 不是容器 /
 //   核不了（路径太长、清单读不了：交给点开时 s2a_launch_ctx_select 的完整校验报）→ 0。只读文件，不冻结、不改任何状态
 int s2a_launch_ctx_game_needs_update(const char *gid);
+int s2a_launch_ctx_game_direct_stale(const char *gid);   // 直连库只有别链版本 → 1（可玩，库里说一句）
 // 资源包根 game_data 下的直连着色器库只有别的翻译链版本：shaders/direct/ 里有 b-<别的链>/、没有 b-<DMSH_CHAIN>/ → 1，别的链号写进 other；
 //   有本链的库、没有 NVN 库（Vulkan vk/ / OpenGL gl/ 款或没带库）、目录读不了 → 0。宿主读不了别链的库（gfxmode.c），游戏库据此标要更新。
 //   写成头文件内联：gfxmode.c 也在 Linux 出包宿主（android/builder/prebuilt_host.sh）里编，那里不链 launchctx.c（Darwin 专用头）

@@ -487,8 +487,15 @@ int s2a_launch_ctx_game_needs_update(const char *gid) {
     if (!g_container) return 0;
     s2a_launch_ctx c; char w[600], prog[S2A_LCTX_PATH], app[S2A_LCTX_PATH];
     if (s2a_launch_ctx_resolve_game(&c, g_bundle, getenv("HOME"), gid, w, sizeof w) || join(app, g_bundle, "s2a_catalogue.json")) return 0;
-    if (s2a_host_abi_check(!c.from_program || s2a_program_catalogue_path(prog, sizeof prog, c.game_data) ? NULL : prog, app, gid, NULL, w, sizeof w) == 1) return 1;
-    return s2a_direct_chain_stale(c.game_data, NULL, 0);   // 着色器库是别的翻译链出的：照样能进（首遇现编），只标要更新（12-08 总指挥定，不阻断）
+    return s2a_host_abi_check(!c.from_program || s2a_program_catalogue_path(prog, sizeof prog, c.game_data) ? NULL : prog, app, gid, NULL, w, sizeof w) == 1;
+}
+// 库界面预判：这款资源包里的 NVN 直连着色器库只有别的翻译链版本（宿主读不了，进局退回通用、首遇现编）→ 1。
+//   不并进 needs_update：那个状态库里是「打不开」，这里照样能玩，只在卡片上说一句（壳 emptyDirectLibrary 同一句）
+int s2a_launch_ctx_game_direct_stale(const char *gid) {
+    if (!g_container) return 0;
+    s2a_launch_ctx c; char w[600];
+    if (s2a_launch_ctx_resolve_game(&c, g_bundle, getenv("HOME"), gid, w, sizeof w)) return 0;
+    return s2a_direct_chain_stale(c.game_data, NULL, 0);
 }
 
 static int g_sel_kind;   // 上一次 s2a_launch_ctx_select 被拒的类别（S2A_SELECT_*）：库界面按它给玩家说人话，原文只进日志
