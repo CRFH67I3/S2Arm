@@ -21,7 +21,11 @@ import run as host  # noqa: E402  (只复用源清单/用例表/哈希，不执�
 
 ROOT = host.ROOT
 FAULT = host.FAULT
-SOURCES = host.SOURCES
+# 真机 Bionic 链接比宿主源清单多两份：svc_mem.c 的背板调用（plat_backing_*）在 backing.c，
+# guest_signal.c / crash_android_fatal.inc 的红行落盘出口 s2a_android_redlog_write 在 redlog.c。
+# 宿主 run.py 在 glibc 上编不过 guest_signal.c，从没链到这一步，缺口只在真机入口暴露（12-08 vivo 链接报 undefined symbol）。
+ANDROID_EXTRA = [Path("android/native/runtime/vm/backing.c"), Path("android/native/redlog.c")]
+SOURCES = host.SOURCES + [p for p in ANDROID_EXTRA if p not in host.SOURCES]
 CASES = host.CASES
 W3_CASES = [
     "race-stack", "race-unmap", "race-heap",

@@ -19,13 +19,15 @@ static _Atomic int checks;
 static void check(int yes,const char *name){++checks;if(!yes){fprintf(stderr,"FAIL %s\n",name);exit(1);}}
 pthread_key_t g_key18,g_keytls,g_keytlr,g_keygate;
 void sw_gate(void){abort();}
+char sw_gate_end[4];   // crash.c 栈指针未对齐分派按 [sw_gate, sw_gate_end) 认门（本夹具不走那条路；同 thread_test.c）
+int s2a_emul_sp_unaligned(void *u){(void)u;return 0;}   // 同上：不替做，照崩溃处理
 uint64_t plat_tsd_base(void){return 0;}
 int plat_tsd_init(void){return 0;}
 int plat_tsd_offset(uint32_t key,uint64_t *offset){*offset=(uint64_t)key*8;return 0;}
 module_t *module_of(const void *pc){static module_t m; m.base=(void*)s2a_thread_test_guest_start; m.patch_off=s2a_thread_test_guest_end-s2a_thread_test_guest_start; uintptr_t p=(uintptr_t)pc;return p>=(uintptr_t)s2a_thread_test_guest_start&&p<(uintptr_t)s2a_thread_test_guest_end?&m:NULL;}
 int s2a_direct_fault(void*a,int w,void*c){(void)a;(void)w;(void)c;return 0;}
 // 前两个字段与已有 thread_guest.S 的测试循环共享布局。
-struct job{_Atomic uint64_t count,stop;_Atomic int phase,release;thr_t*thread; uint64_t result; int mode; uint8_t *target; int svc; uint64_t pc, size;};
+struct job{_Atomic uint64_t count,stop;_Atomic int phase,release;thr_t*thread; uint64_t result; int mode; uint8_t *target; int svc; uint64_t pc, size; int rejected;};   // rejected：本 job 期望客体结果 0xD401（被拒、不改映射），worker 照此核
 static _Thread_local struct job *job;
 int svc_mem(int, uint64_t *, uint64_t);
 static _Atomic int busy_go, busy_done, busy_owner_ready, busy_owner_release;
@@ -130,11 +132,11 @@ static void *worker(void *arg){
     }
     atomic_store(&busy_done,1);
     int svc=job->svc?job->svc:active_svc; uint8_t *dst=job->target?job->target:target; uint64_t length=job->size?job->size:0x4000;
-    check(request_result==(svc==3?0xCC01:0),"actual gate retains correct guest result");
+    check(request_result==(job->rejected?0xD401:svc==3?0xCC01:0),"actual gate retains correct guest result");
     check(!android_vm_active&&!android_vm_beginning&&!android_vm_memory_scope&&!t->vm_admission_wait,"no leaked thread admission state");
     check(!atomic_load(&android_vm_epoch),"own epoch ended before guest return");
     if(core_mode)check(atomic_load(&t->held_core)!=0,"normal return reacquired virtual core");
-    if(svc==3||svc==6)check(!s2a_mem_mapped((uintptr_t)dst,length),"non-mapping SVC leaves metadata unchanged");
+    if(svc==3||svc==6||job->rejected)check(!s2a_mem_mapped((uintptr_t)dst,length),"non-mapping or rejected SVC leaves metadata unchanged");
     else if(svc==0x2D)check(!s2a_mem_mapped((uintptr_t)dst,length),"actual physical unmap metadata");
     else {check(s2a_mem_mapped((uintptr_t)dst,length),"actual mapped metadata");if(job->mode==2)check(dst[7]==0,"new physical page is zero");else {dst[7]=0x6b;check(dst[7]==0x6b,"actual target writable");}}
     svc_exit(t);atomic_store(&job->phase,3);
@@ -256,7 +258,7 @@ static int run_partial16(int with_callback){
         printf("PASS map-partial16: modeled 16K partial host page rejected\n"); return 0;
     }
     struct job callback; pthread_t a=start_callback(&callback);
-    struct job action; memset(&action,0,sizeof action); action.mode=2; action.target=target; action.svc=0x2C; action.size=0x1000;
+    struct job action; memset(&action,0,sizeof action); action.mode=2; action.target=target; action.svc=0x2C; action.size=0x1000; action.rejected=1;
     pthread_t b; check(!pthread_create(&b,NULL,worker,&action),"create partial16 action");
     until(&action.phase,1); atomic_store(&busy_go,1);
     usleep(2500000);   // 只串行不得接住部分宿主页：全体停稳等回调，2 s 到期（errno=110）后放开全体重试，不 die
