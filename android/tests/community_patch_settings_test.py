@@ -133,8 +133,9 @@ class CommunityPatchSettingsTest(unittest.TestCase):
         stubs = dict(STUBS)
         stubs['org/s2arm/android/R.java'] = r_stub()
         stubs['org/s2arm/android/CommunityPatchSettings.java'] = source
-        for name in ('CommunityPatches.java', 'CommunityPatchStrings.java'):
+        for name in ('CommunityPatches.java', 'CommunityPatchStrings.java', 'Streams.java'):
             stubs['org/s2arm/android/' + name] = (JAVA / name).read_text(encoding='utf-8')
+        stubs['android/os/Build.java'] = (ANDROID / 'tests/stubs/android/os/Build.java').read_text(encoding='utf-8')
         stubs['org/s2arm/android/PatchProbe.java'] = PROBE
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

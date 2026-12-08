@@ -238,7 +238,7 @@ android {
         if (runVersionFile.isFile()) runVersionFile.withInputStream { runVersion.load(it) }
         buildConfigField 'String', 'S2A_DISPLAY_VERSION', '"' + (runVersion.getProperty('displayVersion') ?: '').replaceAll('[^0-9A-Za-z.+-]', '') + '"'
         buildConfigField 'String', 'S2A_COMMIT', '"' + (runVersion.getProperty('commit') ?: '').replaceAll('[^0-9a-f]', '') + '"'
-        minSdk 34
+        minSdk 30
         targetSdk 36
         // 通用 App 的版本（12-05 D-79BG）：导出源码树时 write_run_version 按界面版本字算好写进同一份 s2a-version.properties
         //   （package.py app_version：v0.7.1 → versionName 0.7.1、versionCode 7001）；开发机直接编（没有这份）→ 1 / 0.1.0-dev
@@ -248,6 +248,7 @@ android {
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake {
             arguments "-DS2A_ANDROID_NATIVE_MODE=${nativeMode}"
+            arguments "-DANDROID_PLATFORM=android-34"   // 原生编译目标钉 34、不跟 minSdk 30 走：编译命令与 minSdk 34 时逐字相同（原生强引用系统符号最高 API 30）
             // Opt-in native PGO for the game provider. CMake validates the mode and profile.
             if (pgoMode != null) arguments "-DS2A_ANDROID_PGO=${pgoMode}"
             if (pgoProfile != null) arguments "-DS2A_ANDROID_PGO_PROFILE=${file(pgoProfile).absolutePath}"

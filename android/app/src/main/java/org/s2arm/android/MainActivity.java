@@ -164,8 +164,10 @@ public class MainActivity extends Activity
             }
             gameLifecycle("created");
             getWindow().setSustainedPerformanceMode(true);
-            android.app.GameManager gameManager = getSystemService(android.app.GameManager.class);
-            if (gameManager != null) android.util.Log.i("S2Arm", "game mode=" + gameManager.getGameMode());
+            if (Build.VERSION.SDK_INT >= 31) {
+                android.app.GameManager gameManager = getSystemService(android.app.GameManager.class);
+                if (gameManager != null) android.util.Log.i("S2Arm", "game mode=" + gameManager.getGameMode());
+            }
             GameSession.clearDirectCache = getIntent().getBooleanExtra("s2arm.clear_direct_cache", false);
             if (getIntent().getBooleanExtra(GameActivity.LIFECYCLE_TEST_EXTRA,false)
                     && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -184,9 +186,11 @@ public class MainActivity extends Activity
                     gameLifecycle("process-birth-failed " + error);
                 }
             }
-            gameBackCallback = this::onGameBack;
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, gameBackCallback);
+            if (Build.VERSION.SDK_INT >= 33) {
+                gameBackCallback = this::onGameBack;
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, gameBackCallback);
+            }
             // A5/#163 读数落 logcat（采集的 logcat.txt）：数值变化才写一行，插电时
             // unavailable 只在状态变化时报一次；rails 是 Android 15+ 的 CPU/GPU 轨功耗
             //（插电也可读），event 是低频原始值行（保留电流原号，供真机对账）。
@@ -1290,7 +1294,7 @@ public class MainActivity extends Activity
         else if (host != 0) NativeBridge.destroy(host);
         host = 0;
         if (library != null) library.close();
-        if (gameBackCallback != null)
+        if (Build.VERSION.SDK_INT >= 33 && gameBackCallback != null)
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(gameBackCallback);
         if (current == this) current = null;
         super.onDestroy();
@@ -1302,6 +1306,12 @@ public class MainActivity extends Activity
         stopGame("back requested", true);
     }
 
+    // API 30-32 use onBackPressed; API 33+ is registered with the predictive-back dispatcher above.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (Build.VERSION.SDK_INT < 33 && gameMode) onGameBack();
+        else super.onBackPressed();
+    }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) clearInput();

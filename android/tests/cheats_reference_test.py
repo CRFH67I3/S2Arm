@@ -241,8 +241,11 @@ class CheatsReferenceTest(unittest.TestCase):
             pkg.mkdir(parents=True)
             (pkg / 'Cheats.java').write_text(source, encoding='utf-8')
             shutil.copy(JAVA / 'Json.java', pkg / 'Json.java')
+            shutil.copy(JAVA / 'Streams.java', pkg / 'Streams.java')
+            (tmp / 'src/android/os').mkdir(parents=True)
+            shutil.copy(ANDROID / 'tests/stubs/android/os/Build.java', tmp / 'src/android/os/Build.java')
             (pkg / 'CheatsProbe.java').write_text(JAVA_PROBE, encoding='utf-8')
-            subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(tmp / 'out')] + [str(p) for p in pkg.glob('*.java')], check=True)
+            subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(tmp / 'out')] + [str(p) for p in (tmp / 'src').rglob('*.java')], check=True)
             run = subprocess.run(['java', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', str(tmp / 'out'), 'org.s2arm.android.CheatsProbe'] + [str(a) for a in args],
                                  capture_output=True)
             if run.returncode != 0:

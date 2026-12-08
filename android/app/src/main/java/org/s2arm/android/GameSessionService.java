@@ -10,6 +10,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -59,7 +60,10 @@ public final class GameSessionService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         try {
-            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else   // 安卓 11–13 没有 specialUse 类型常量：用两参版本，类型取清单里声明的
+                startForeground(NOTIFICATION, notification());
             active = this;
             // A fast exit can precede this callback. Fulfil the pending promotion, then retire it.
             if (!playing) finishSession();

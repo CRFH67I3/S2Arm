@@ -202,6 +202,8 @@ s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/GlibcProcess.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/Tar.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/PackPayload.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/pack/PackEnvTest.java" \
     "$android_dir/tests/pack/GlibcProcessTest.java" \
     "$android_dir/tests/pack/PackPayloadTest.java"
@@ -611,8 +613,16 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.ImportReceiverTest
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/SaveExport.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GameStorage.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/SaveExportTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.SaveExportTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
+# InputStream 的 API 33 方法（Streams，minSdk 30）：33+ 照调原方法、30–32 自己读，两边结果逐字节同 JDK 原方法；低版本一次不碰新方法
+s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
+    "$android_dir/tests/StreamsTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.StreamsTest
 # 游戏库「社区补丁…」（CommunityPatches，#528 第 13 项）：iOS 同一组真表夹具读表分组、中文名、三态写回；页面开着的与运行时（cpatch.c 手抄口径）逐行一致；文案对 iOS
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/CommunityPatches.java" \
@@ -642,6 +652,8 @@ s2a_gate_step "$PY" "$android_dir/tests/game_volume_settings_test.py"
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/Json.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/Cheats.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/CheatsTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CheatsTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 s2a_gate_step "$PY" "$android_dir/tests/cheats_reference_test.py"

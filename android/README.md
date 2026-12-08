@@ -9,8 +9,8 @@
 | Separate track / 单独跑道 | Kirin with Maleoon GPU (HarmonyOS): served by the HarmonyOS port (`ohos/` and its integration branch), not by this APK.<br>麒麟 Maleoon GPU（鸿蒙）：走鸿蒙移植（`ohos/` 及其集成分支），不走本 APK。 |
 | Not supported / 不支持 | GPUs that only expose Vulkan 1.0; 32-bit devices or systems.<br>只支持 Vulkan 1.0 的 GPU；32 位设备或系统。 |
 
-- Android 14 is the policy floor and the package floor: minSdk 34 (Android 14).
-  Android 14 是支持范围与包的下限：最低 Android 14（minSdk 34）。
+- The package floor is Android 11 (minSdk 30); Android 14+ is guaranteed. Native code is still built for API 34 (`-DANDROID_PLATFORM=android-34`).
+  最低支持 Android 11（minSdk 30），保证支持 Android 14+。原生库仍按 API 34 编译（`-DANDROID_PLATFORM=android-34`）。
 - Dimensity (Mali / Immortalis) devices are verified by the community on real hardware.
   天玑（Mali / Immortalis）机型由社区真机验证。
 - A GPU that only supports Vulkan 1.0 is rejected when the Vulkan device is created (`android/native/direct/vk_device.c`), and the player sees a readable reason on the failed start. Nothing is checked before the start.
@@ -258,7 +258,7 @@ AOT hosts). The sections below keep the Docker recipe for Linux / WSL hosts.
 
 Pinned tools: JDK 17, Gradle 9.8.1, Android Gradle Plugin 9.4.1, SDK / target 36,
 build-tools 36.0.0, NDK 29.0.14206865, CMake 3.31.6. The current package declares
-minSdk 34 (Android 14, see "Supported devices" above). Only `arm64-v8a` is packaged. Native code queries the actual host page
+minSdk 30 (Android 11, see "Supported devices" above); native code is built for API 34. Only `arm64-v8a` is packaged. Native code queries the actual host page
 size, and the library / APK are built with 16 KB alignment.
 
 From the repository root:

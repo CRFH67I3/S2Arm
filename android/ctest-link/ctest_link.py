@@ -24,7 +24,7 @@
 
 --parts apk：安卓单库 libs2arm_android.so（APK 里那个库）同一套真编真链。起因 #1086：共享前端 hle_nvn.c 每帧调用
 nvn_be_tex_tick，只有 Apple 后端有定义，单库缺符号；core-link/link_symbols.py 的 -z defs 真链只在合入后层，合入前没拦住。
-  1. 用 NDK 自带的 build/cmake/android.toolchain.cmake（与 Gradle 同一工具链、arm64-v8a、android-34 = minSdk、Debug）按
+  1. 用 NDK 自带的 build/cmake/android.toolchain.cmake（与 Gradle 同一工具链、arm64-v8a、android-34 = App 原生编译目标（ANDROID_PLATFORM）、Debug）按
      android/CMakeLists.txt 的 if(ANDROID) 分支配置，APK_CONFIGS 三种组合各配一次：诊断 / 游戏 × nvk 后端
      （引擎恒开：共享前端 hle_nvn.c 等编进来；旧回放层与「引擎关」构建已删除，#1501），外加 Gradle 缺省的诊断构建
      （S2A_CS_SERVICES=0、不带探针，#557）；
