@@ -217,9 +217,11 @@ _ONLINE_DEVICES = install.online_devices   # AssembleTests 的夹具把它换成
 
 
 def _jobs_setup_no_phone_games(self):
-    """JobsTests 的夹具 + 手机上没有别的游戏（install.phone_games 替身：这些用例不测「读手机游戏清单」，那条另有用例）"""
+    """JobsTests 的夹具 + 手机上没有别的游戏（install.phone_games 替身：这些用例不测「读手机游戏清单」，那条另有用例）。
+    平台钉成 Mac：iPhone 那条路（devicectl + Xcode）的用例按 Mac 核，跑在 Linux 开发机上也不跟着变成 Linux 分支。"""
     tj.JobsTests.setUp(self)
     p = um.patch.object(install, "phone_games", lambda c, ph: set()); p.start(); self.addCleanup(p.stop)
+    p = um.patch.object(install, "host_platform", lambda: "mac"); p.start(); self.addCleanup(p.stop)
 
 
 class FlowTests(unittest.TestCase):
@@ -346,7 +348,7 @@ class FlowTests(unittest.TestCase):
 
     def test_assemble_shell_real(self):
         """ipa.assemble_shell 不换替身（#1758：tvOS 那份组壳函数在别处都被换成替身，调了已改名的函数没测出来）：只桩子进程，
-        期望（手写）：依次组壳（--shell-only）→ 签名（非 Windows）→ 写 ipa，返回 (dest/S2Arm.ipa, [], 壳号)，S2Arm.app 不留"""
+        期望（手写）：依次组壳（--shell-only）→ 签名（仅 Mac）→ 写 ipa，返回 (dest/S2Arm.ipa, [], 壳号)，S2Arm.app 不留"""
         import ipa as packer
         shell = self.c.private / "shell"; shell.mkdir(); (shell / "manifest.json").write_text("{}")
         runs = []
@@ -362,7 +364,7 @@ class FlowTests(unittest.TestCase):
              um.patch.object(self.c, "run", run):
             got = packer.assemble_shell(self.c, dest=dest)
         self.assertEqual(got, (dest / "S2Arm.ipa", [], "SID1"))
-        self.assertEqual(runs, ["container", "write_ipa"] if os.name == "nt" else ["container", "sign", "write_ipa"])
+        self.assertEqual(runs, ["container", "sign", "write_ipa"] if sys.platform == "darwin" else ["container", "write_ipa"])
         self.assertTrue((dest / "S2Arm.ipa").is_file()); self.assertFalse((dest / "S2Arm.app").exists())
 
     def test_container_assemble_uses_each_games_kit(self):
@@ -398,7 +400,7 @@ class FlowTests(unittest.TestCase):
             self.assertEqual((cmd[cmd.index("--sign") + 1], cmd[cmd.index("--shell") + 1]), ("none", str(shell)))
         signs = [i for i, a in enumerate(runs) if len(a) > 5 and a[5] == "sign"]
         conts = [i for i, a in enumerate(runs) if len(a) > 5 and a[5] == "container"]
-        self.assertEqual(len(signs), 2)   # 每次组装签一次，排在各自的 container 之后
+        self.assertEqual(len(signs), 2 if sys.platform == "darwin" else 0)   # Mac 每次组装签一次，排在各自的 container 之后；Windows / Linux 不签（ipa.sign_container 只在 Mac 上签）
         for ci, si in zip(conts, signs):
             self.assertLess(ci, si); self.assertEqual(runs[si][runs[si].index("--sign") + 1], "adhoc")
         self.assertEqual([c1[i + 1] for i, x in enumerate(c1) if x == "--game"], [str(kits[A].resolve())])
@@ -1679,10 +1681,10 @@ class AssembleTests(unittest.TestCase):
         import target
         rows = [dict(udid="U1", wired=True, tunnel=False), dict(udid="U1", wired=False, tunnel=False),
                 dict(udid="U2", wired=False, tunnel=True), dict(udid="U3", wired=False, tunnel=False)]
-        with um.patch.object(install.os, "name", "posix"), um.patch.object(target, "devices", return_value=rows) as dv:
+        with um.patch.object(install, "host_platform", return_value="mac"), um.patch.object(target, "devices", return_value=rows) as dv:
             self.assertEqual(_ONLINE_DEVICES(self.c), {"U1", "U2"})
             self.assertEqual(dv.call_args.kwargs.get("timeout"), 10, "游戏库每次都读：超时要短，不能卡 60 秒")
-        with um.patch.object(install.os, "name", "posix"), um.patch.object(target, "devices", side_effect=OSError("no xcode")):
+        with um.patch.object(install, "host_platform", return_value="mac"), um.patch.object(target, "devices", side_effect=OSError("no xcode")):
             self.assertEqual(_ONLINE_DEVICES(self.c), set())
 
     def test_phone_updates_lists_kept_modules_on_current_shell(self):
