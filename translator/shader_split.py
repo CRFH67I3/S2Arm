@@ -1204,11 +1204,21 @@ def unity_kw_pairs(progs):
     for g, st, kw, key in progs: by[g][0 if st == 'vs' else 1].append((kw, key))
     pairs = set()
     for vss, pss in by.values():
-        if not pss: continue
+        if not vss or not pss: continue
+        ps_by_kw = collections.defaultdict(list)
+        for pkw, pk in pss: ps_by_kw[pkw].append(pk)
+        near = {}
         for kw, vk in vss:
-            same = [pk for pkw, pk in pss if pkw == kw]
-            if not same:
-                d = min(len(kw ^ pkw) for pkw, _ in pss); same = [pk for pkw, pk in pss if len(kw ^ pkw) == d]
+            same = ps_by_kw.get(kw)
+            if same is None:
+                same = near.get(kw)
+                if same is None:
+                    best_d, same = None, []
+                    for pkw, pks in ps_by_kw.items():
+                        d = len(kw ^ pkw)
+                        if best_d is None or d < best_d: best_d, same = d, list(pks)
+                        elif d == best_d: same.extend(pks)
+                    near[kw] = same
             pairs.update((vk, pk) for pk in same)
     return pairs
 
