@@ -451,6 +451,29 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(report['findings'], [])
 
+    def test_first_party_title_blocks_in_code_paths(self):
+        # 12-07：游戏名规则原先只管 README / docs，代码与单测里新增的游戏名 0 命中（外部 PR 带进 4 行没拦住）。
+        # 名字按码位拼，本文件不明文写游戏名。
+        title = ''.join(map(chr, (0x5B9D, 0x53EF, 0x68A6)))
+        base = self.commit({'pack/a.py': 'x = 1\n', 'pack/display_names.tsv': 'k\tv\n'})
+        self.commit({'pack/jobs/core.py': f'# {title} 需要这个开关\n',
+                     'pack/jobs/tests/test_x.py': f'NAME = "{title}"\n',
+                     'launchers/linux/bundle.py': f'print("{title}")\n',
+                     'pack/display_names.tsv': f'{title}\tSample\n'})
+        proc, report = self.scan('--base', base)
+        self.assertEqual(proc.returncode, 1)
+        hits = sorted(f['path'] for f in report['findings'] if f['category'] == 'compliance_copy')
+        self.assertEqual(hits, ['launchers/linux/bundle.py', 'pack/jobs/core.py', 'pack/jobs/tests/test_x.py'])
+        self.assertNotIn(title, proc.stdout)
+        # 存量不追溯：整仓扫描时代码里已有的游戏名不阻断（上游游戏 ID 表这类）；docs 里照旧全量判
+        proc, report = self.scan()
+        self.assertEqual({f['path'] for f in report['findings'] if f['category'] == 'compliance_copy'}, set())
+        self.assertEqual(proc.returncode, 0)
+        self.commit({'docs/guide.md': f'{title}\n'})
+        proc, report = self.scan()
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual([f['path'] for f in report['findings'] if f['category'] == 'compliance_copy'], ['docs/guide.md'])
+
     def test_team_forms(self):
         for line in ['"F1X2T3U4R5"', 'teamID": "F1X2T3U4R5"',
                      's2arm.f1x2t3u4r5.012345', 'TEAM_ID=F1X2T3U4R5',

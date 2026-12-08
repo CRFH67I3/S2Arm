@@ -80,6 +80,9 @@ def load_rules():
                 raise ValueError
             archive_paths.add(path)
         rules['added_only_rules'] = load_private_rules()
+        # 12-07：规则写了 added_only_outside_paths → paths 里照旧全量判，paths 以外再只判新增行（与私有规则同口径，存量不追溯）
+        rules['added_only_file_rules'] = [{**{k: v for k, v in row.items() if k != 'paths'}, 'not_paths': row['paths']} for row in rules['content_rules']
+                                          if row.get('added_only_outside_paths') and 'paths' in row]
         return rules
     except (OSError, ValueError, KeyError, TypeError, re.error):
         raise ScanError('invalid_rules_table') from None
@@ -130,6 +133,8 @@ def content_hits(line, path, rules, key='content_rules'):
         if row.get('messages_only'):   # 只扫提交信息的规则（内部线名：文件存量待 v0.2.0 后一次清完再打开）
             continue
         if 'paths' in row and not matches(path, row['paths']):   # 只管指定文件的规则（如 README 不写 LibHac / hactool；上游代码里照常有）
+            continue
+        if 'not_paths' in row and matches(path, row['not_paths']):   # paths 里已由原规则全量判过，不重复记
             continue
         for match in row['compiled'].finditer(line):
             value = match[row.get('group', 0)]
@@ -403,8 +408,9 @@ def scan(repo, ref, paths, list_only=False, base=None):
                             for category in sorted({c for c, _ in content_hits(line, path, rules)}):
                                 findings.append({**location, 'status': 'changed' if added else 'existing',
                                                  'line': number, 'category': category})
-                            if added:   # 私有规则只判新增行（不计存量）
-                                for category in sorted({c for c, _ in content_hits(line, path, rules, 'added_only_rules')}):
+                            if added:   # 私有规则 / added_only_outside_paths 只判新增行（不计存量）
+                                for category in sorted({c for k in ('added_only_rules', 'added_only_file_rules')
+                                                        for c, _ in content_hits(line, path, rules, k)}):
                                     findings.append({**location, 'status': 'changed', 'line': number, 'category': category})
                 else:
                     # strings -a semantics, without executing or decoding the binary.
