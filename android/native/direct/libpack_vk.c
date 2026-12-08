@@ -156,6 +156,31 @@ int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir,
     return found ? S2A_LIBPACK_ROOT_STALE : S2A_LIBPACK_ROOT_NONE;
 }
 
+static int jf_u32(struct s2a_jv o, const char *name, uint32_t *v);
+static int jf_str(struct s2a_jv o, const char *name, char *out, size_t cap);
+int s2a_libpack_ubo_texture_coords(const struct s2a_libpack *lp, const uint8_t key[8], uint8_t *cbuf, uint16_t *word, int cap) {
+    if (!lp || !key || cap < 0 || (cap && (!cbuf || !word))) return -1;
+    uint8_t *json = NULL; size_t n = 0; char why[160];
+    if (s2a_libpack_get(lp, key, 1, &json, &n, why, sizeof why)) { free(json); return -1; }
+    struct s2a_jv top = {(const char *)json, n}, arr;
+    int got = 0;
+    if (!s2a_jv_obj_find(top, "bindings", &arr) && s2a_jv_is_array(arr)) {
+        int nb = s2a_jv_arr_count(arr);
+        for (int i = 0; i < nb && got < cap; i++) {
+            struct s2a_jv b; char kind[24] = "", ty[96] = ""; uint32_t reg = 0, off = 0;
+            if (s2a_jv_arr_item(arr, i, &b) || jf_str(b, "kind", kind, sizeof kind)) continue;
+            if (strcmp(kind, "tex_ubo") && strcmp(kind, "tbuf_ubo")) continue;
+            if (!jf_str(b, "msl_type", ty, sizeof ty) && !strncmp(ty, "array<", 6)) continue;   // 句柄数组按 8k 逐项取，编译器另有坐标口径：不种
+            if (jf_u32(b, "reg", &reg) || jf_u32(b, "off", &off) || reg >= 16 || (off & 3) || off / 4 >= 0x4000) continue;
+            uint8_t c = (uint8_t)(reg + 3); uint16_t w = (uint16_t)(off / 4); int dup = 0;
+            for (int k = 0; k < got; k++) if (cbuf[k] == c && word[k] == w) dup = 1;
+            if (!dup) { cbuf[got] = c; word[got] = w; got++; }
+        }
+    }
+    free(json);
+    return got;
+}
+
 static uint64_t lp_key8(const uint8_t key[8]) {
     uint64_t k = 0;
     for (int i = 0; i < 8; i++) k = (k << 8) | key[i];   // lp_key 的同值：文件名 16 位 hex = 8 字节大端

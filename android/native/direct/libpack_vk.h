@@ -62,6 +62,12 @@ enum {
 int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
                           char *stale, size_t stale_size);
 
+// 这把键的库件 _b.json 里「句柄在游戏用户常量缓冲」的贴图坐标（tex_ubo / tbuf_ubo：reg = cbuf − 3、off = 字节偏移），
+//   换成编译器 MISSING_FACT 的同一坐标口径（cbufSlot = reg + 3、handle = off / 4），去重后写进 cbuf[] / word[]，最多 cap 个。
+//   出包时翻译器已解出这些坐标；宿主现编前照它补事实，就不用每份着色器先失败一次再学（12-08 安卓线：一局 39 个坐标被报缺 733 次）。
+//   返回坐标个数；-1 = 库里没有这把键（或参数错）。句柄数组（msl_type array<…>）不种，照旧按编译器报缺学。
+int s2a_libpack_ubo_texture_coords(const struct s2a_libpack *lp, const uint8_t key[8], uint8_t *cbuf, uint16_t *word, int cap);
+
 // Proof that a binding is a scalar combined image sampler in the reflected module.
 int s2a_libpack_single_combined(const uint8_t *spv, size_t n, uint32_t set, uint32_t binding);
 
