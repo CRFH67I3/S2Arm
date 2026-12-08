@@ -1297,7 +1297,7 @@ int s2a_shell_game_install_state(const char *gid) {
 int s2a_img_scan_source(const char *proc_docs, const char *dir, const char *srcid, const char *skip); int s2a_pack_source_forget(const char *proc_docs, const char *srcid);   // pack_apply.c
 int s2a_shell_scan_game_source(const char *dir, const char *source_id, const char *skip) { char d[1024]; s2a_container_docs(d, sizeof d); return s2a_img_scan_source(d, dir, source_id, skip); }
 int s2a_shell_forget_game_source(const char *source_id) { char d[1024]; s2a_container_docs(d, sizeof d); return s2a_pack_source_forget(d, source_id); }
-// 程序约定号对不上本宿主（runtime s2a_launch_ctx_game_needs_update）：每款读一次清单后记下，点开被拒的（S2A_SELECT_NEEDS_UPDATE）也记上；
+// 程序约定号对不上本宿主、或直连着色器库只有别的翻译链版本（runtime s2a_launch_ctx_game_needs_update）：每款读一次清单后记下，点开被拒的（S2A_SELECT_NEEDS_UPDATE）也记上；
 //   库每秒重判只查这里。主线程（s2a_shell.h）
 int s2a_shell_game_needs_host_update(const char *gid) {
 #if !TARGET_OS_TV
@@ -1306,7 +1306,7 @@ int s2a_shell_game_needs_host_update(const char *gid) {
     if (!gid || !*gid) return 0;
     if (!g_host_update) g_host_update = [NSMutableDictionary dictionary];
     NSString *k = @(gid); NSNumber *v = g_host_update[k];
-    if (!v) { v = @(s2a_launch_ctx_game_needs_update(gid)); g_host_update[k] = v; if (v.intValue) LOG("游戏库：%s 的程序约定号对不上本宿主，卡片标「需要在电脑上更新」", gid); }
+    if (!v) { v = @(s2a_launch_ctx_game_needs_update(gid)); g_host_update[k] = v; if (v.intValue) LOG("游戏库：%s 的程序约定号或着色器库翻译链对不上本宿主，卡片标「需要在电脑上更新」", gid); }
     return v.intValue;
 }
 // 库里后台解开传完的那款（装机阶段 2，s2a_shell.h）：同一条 s2a_pack_apply（解包日志、.applied、清旧文件都同起局闸门），同时只解一款；

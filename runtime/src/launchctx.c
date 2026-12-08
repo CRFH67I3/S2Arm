@@ -487,7 +487,8 @@ int s2a_launch_ctx_game_needs_update(const char *gid) {
     if (!g_container) return 0;
     s2a_launch_ctx c; char w[600], prog[S2A_LCTX_PATH], app[S2A_LCTX_PATH];
     if (s2a_launch_ctx_resolve_game(&c, g_bundle, getenv("HOME"), gid, w, sizeof w) || join(app, g_bundle, "s2a_catalogue.json")) return 0;
-    return s2a_host_abi_check(!c.from_program || s2a_program_catalogue_path(prog, sizeof prog, c.game_data) ? NULL : prog, app, gid, NULL, w, sizeof w) == 1;
+    if (s2a_host_abi_check(!c.from_program || s2a_program_catalogue_path(prog, sizeof prog, c.game_data) ? NULL : prog, app, gid, NULL, w, sizeof w) == 1) return 1;
+    return s2a_direct_chain_stale(c.game_data, NULL, 0);   // 着色器库是别的翻译链出的：照样能进（首遇现编），只标要更新（12-08 总指挥定，不阻断）
 }
 
 static int g_sel_kind;   // 上一次 s2a_launch_ctx_select 被拒的类别（S2A_SELECT_*）：库界面按它给玩家说人话，原文只进日志
