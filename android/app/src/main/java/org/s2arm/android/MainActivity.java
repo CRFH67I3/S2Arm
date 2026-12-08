@@ -186,7 +186,7 @@ public class MainActivity extends Activity
                     gameLifecycle("process-birth-failed " + error);
                 }
             }
-            if (Build.VERSION.SDK_INT >= 33) {
+            if (Build.VERSION.SDK_INT >= 34) {   // activity 级 enableOnBackInvokedCallback 34 起生效，33 上登记了也不被调用
                 gameBackCallback = this::onGameBack;
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, gameBackCallback);
@@ -1294,7 +1294,7 @@ public class MainActivity extends Activity
         else if (host != 0) NativeBridge.destroy(host);
         host = 0;
         if (library != null) library.close();
-        if (Build.VERSION.SDK_INT >= 33 && gameBackCallback != null)
+        if (Build.VERSION.SDK_INT >= 34 && gameBackCallback != null)
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(gameBackCallback);
         if (current == this) current = null;
         super.onDestroy();
@@ -1306,10 +1306,11 @@ public class MainActivity extends Activity
         stopGame("back requested", true);
     }
 
-    // API 30-32 use onBackPressed; API 33+ is registered with the predictive-back dispatcher above.
+    // API 30-33 use onBackPressed; API 34+ is registered with the predictive-back dispatcher above
+    // (the activity-level enableOnBackInvokedCallback only takes effect from API 34).
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() {
-        if (Build.VERSION.SDK_INT < 33 && gameMode) onGameBack();
+        if (Build.VERSION.SDK_INT < 34 && gameMode) onGameBack();
         else super.onBackPressed();
     }
     @Override public void onWindowFocusChanged(boolean focused) {

@@ -118,29 +118,33 @@ public class PanelBackFixture {
         check(g.events.equals(List.of("stop")), "in game, back when not editing stops the game: " + g.events);
         g.touchPad=null; g.events.clear(); g.onGameBack();
         check(g.events.equals(List.of("stop")), "in game, back without touch pad stops the game: " + g.events);
-        // API 30–32（安卓 11–12）：没有返回回调接口，不建回调对象、不登记；返回走 onBackPressed，面板开着先收面板，游戏里同 onGameBack
-        android.os.Build.VERSION.SDK_INT=30;
-        LibraryFixture o=new LibraryFixture();
-        check(o.panelBack==null, "API 30: no OnBackInvokedCallback object is created");
-        o.togglePanel(LibraryFixture.PANEL_APP);
-        check(shown(o.moreScroll) && o.dispatcher.stack.isEmpty() && !o.panelBackRegistered, "API 30: opening the panel registers nothing");
-        o.onBackPressed();
-        check(o.panelShown==-1 && !shown(o.moreScroll) && o.defaultBacks==0, "API 30: back closes the panel and stays on the page");
-        o.onBackPressed();
-        check(o.defaultBacks==1, "API 30: back with the panel closed leaves the page");
-        GameFixture g30=new GameFixture(); g30.touchPad.editing=true; g30.onBackPressed();
-        check(g30.events.equals(List.of("end_edit","load_layout")) && g30.defaultBacks==0, "API 30: in-game back cancels the touch edit first: " + g30.events);
-        g30.events.clear(); g30.onBackPressed();
-        check(g30.events.equals(List.of("stop")) && g30.defaultBacks==0, "API 30: in-game back stops the game: " + g30.events);
-        g30.gameMode=false; g30.events.clear(); g30.onBackPressed();
-        check(g30.events.isEmpty() && g30.defaultBacks==1, "API 30: outside game mode back is the default");
-        // API 33+：onBackPressed 不接管（返回归回调；本页声明了 enableOnBackInvokedCallback，系统也不调它）
-        android.os.Build.VERSION.SDK_INT=33;
+        // API 30–33：不建回调对象、不登记；返回走 onBackPressed，面板开着先收面板，游戏里同 onGameBack
+        //   （30–32 没有回调接口；33 有接口，但 activity 级 enableOnBackInvokedCallback 34 起才生效，登记了也不被调用）
+        for (int api : new int[]{30, 33}) {
+            android.os.Build.VERSION.SDK_INT=api;
+            String at="API " + api + ": ";
+            LibraryFixture o=new LibraryFixture();
+            check(o.panelBack==null, at + "no OnBackInvokedCallback object is created");
+            o.togglePanel(LibraryFixture.PANEL_APP);
+            check(shown(o.moreScroll) && o.dispatcher.stack.isEmpty() && !o.panelBackRegistered, at + "opening the panel registers nothing");
+            o.onBackPressed();
+            check(o.panelShown==-1 && !shown(o.moreScroll) && o.defaultBacks==0, at + "back closes the panel and stays on the page");
+            o.onBackPressed();
+            check(o.defaultBacks==1, at + "back with the panel closed leaves the page");
+            GameFixture g30=new GameFixture(); g30.touchPad.editing=true; g30.onBackPressed();
+            check(g30.events.equals(List.of("end_edit","load_layout")) && g30.defaultBacks==0, at + "in-game back cancels the touch edit first: " + g30.events);
+            g30.events.clear(); g30.onBackPressed();
+            check(g30.events.equals(List.of("stop")) && g30.defaultBacks==0, at + "in-game back stops the game: " + g30.events);
+            g30.gameMode=false; g30.events.clear(); g30.onBackPressed();
+            check(g30.events.isEmpty() && g30.defaultBacks==1, at + "outside game mode back is the default");
+        }
+        // API 34+：onBackPressed 不接管（返回归回调；本页声明了 enableOnBackInvokedCallback，34 起生效，系统也不调它）
+        android.os.Build.VERSION.SDK_INT=34;
         LibraryFixture n=new LibraryFixture(); n.togglePanel(LibraryFixture.PANEL_APP); n.onBackPressed();
-        check(n.panelShown!=-1 && n.defaultBacks==1 && n.dispatcher.stack.size()==1, "API 33: onBackPressed leaves the panel to the callback");
-        GameFixture g33=new GameFixture(); g33.onBackPressed();
-        check(g33.events.isEmpty() && g33.defaultBacks==1, "API 33: in-game onBackPressed is the default (callback handles back)");
-        if (fails==0) System.out.println("PASS: library panel back/close-button/scrim close and unregister; in-game back cancels touch edit first; API 30 onBackPressed / API 33 callback");
+        check(n.panelShown!=-1 && n.defaultBacks==1 && n.dispatcher.stack.size()==1, "API 34: onBackPressed leaves the panel to the callback");
+        GameFixture g34=new GameFixture(); g34.onBackPressed();
+        check(g34.events.isEmpty() && g34.defaultBacks==1, "API 34: in-game onBackPressed is the default (callback handles back)");
+        if (fails==0) System.out.println("PASS: library panel back/close-button/scrim close and unregister; in-game back cancels touch edit first; API 30/33 onBackPressed / API 34 callback");
         System.out.println("BOUNDARY: actual source methods with fake views and dispatcher; real gesture dispatch and drawing need device validation");
         System.exit(fails==0 ? 0 : 1);
     }
