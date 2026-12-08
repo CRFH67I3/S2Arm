@@ -3769,6 +3769,20 @@ static void alias_key_of(alias_key *k, const tex_t *t) {
 static nvn_hmap g_alias = {.klen = sizeof(alias_key)};
 static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last lookup or creation (alias_take_over spares entries looked up lately)
 static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last GPU write (gpw_mark), under g_smu
+static nvn_hmap g_alias_usage = {.klen = sizeof(alias_key)};   // key → extra MTLTextureUsage learned from tex_upgrade (under g_smu, capped at 4096)
+static void alias_usage_drop_pool_locked(const void *pool) {
+    if (!g_alias_usage.n || !pool) return;
+    alias_key *dk = NULL; uint32_t dn = 0, dc = 0; uint64_t pk = (uint64_t)(uintptr_t)pool;
+    for (uint32_t i = 0; i < g_alias_usage.cap; i++) {
+        if (!g_alias_usage.vals[i]) continue;
+        const alias_key *k = (const alias_key *)(g_alias_usage.keys + (size_t)i * g_alias_usage.klen);
+        if (k->pool != pk) continue;
+        if (dn == dc) { uint32_t nc = dc ? 2 * dc : 16; alias_key *q = realloc(dk, nc * sizeof *q); if (!q) break; dk = q; dc = nc; }
+        dk[dn++] = *k;
+    }
+    for (uint32_t i = 0; i < dn; i++) nvn_hm_del(&g_alias_usage, &dk[i]);
+    free(dk);
+}
 // GPU writes over a virtual pool, for the textures read through its page table there (#2382, 01007EF00011E000's hero path: a COMPRESSIBLE R8 target the GPU draws the route into,
 //   sampled through another descriptor of the same storage with no flags; the sampled one was read from the pages, which hold none of what the GPU drew, and the route came out empty).
 //   key → the mapping generation and dirty stamp at the shared texture's last GPU write (alias_note_write), under g_smu: a sampled texture over that storage reads the shared texture
@@ -3869,6 +3883,7 @@ void nvn_be_alias_drop_pool(const void *pool) {
         alias_pool_free_cb(pl);
     }
     if (n) { g_ser_gen++; g_alias_evicted += n; }
+    alias_usage_drop_pool_locked(pool);
     pthread_mutex_unlock(&g_smu);
     pthread_mutex_unlock(&g_wb_mu);
     treg_drop_pool_views(pool);   // outside g_smu: the texture ID registry lock g_rmu is taken before g_smu
@@ -4856,6 +4871,17 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
         defer_obj_release(base);
     }
     MLOG("texture upgraded to allow %s ser=%llu base format %lu → view format %lu (upgrades=%llu)", root ? "image atomics (R32 storage, an RGBA8 view of the same bytes in its place)" : add & MTLTextureUsageRenderTarget ? "render-target use" : add & MTLTextureUsageShaderWrite ? "shader writes" : "format views", t->serial, (unsigned long)base.pixelFormat, (unsigned long)view_pf, ++g_pfv_upgrades);
+    if (!root && !view && !upd_pkg && t && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
+        MTLTextureUsage learn = add & (MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget);
+        if (learn) {
+            alias_key ak; alias_key_of(&ak, t);
+            pthread_mutex_lock(&g_smu);
+            if (g_alias_usage.n >= 4096 && !nvn_hm_get(&g_alias_usage, &ak)) nvn_hm_clear(&g_alias_usage, NULL);
+            MTLTextureUsage prev = (MTLTextureUsage)(uintptr_t)nvn_hm_get(&g_alias_usage, &ak);
+            nvn_hm_put(&g_alias_usage, &ak, (void *)(uintptr_t)(prev | learn));
+            pthread_mutex_unlock(&g_smu);
+        }
+    }
     { int pk2; uintptr_t post = upd_under(tex_get(t->serial), &pk2); tex_upgrade_diag(t, holder, upd_pre, upd_pkg, asked, add, post); }
     return upgraded_view ? upgraded_view : upgraded;
 }
@@ -7709,6 +7735,12 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
         double fit = rs_fit_tex(t);   // 边长超设备上限的按比例缩建（nvn_rscale.inc 文件头）
         MTLTextureDescriptor *d = tex_desc_fit(t, 0, fit);
         if (!d) return nil;
+        if (g_alias_usage.n && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
+            pthread_mutex_lock(&g_smu);
+            MTLTextureUsage extra = (MTLTextureUsage)(uintptr_t)nvn_hm_get(&g_alias_usage, &ak);
+            pthread_mutex_unlock(&g_smu);
+            if (extra) d.usage |= extra;
+        }
         uint64_t stl0 = stl_now();
         mt = rh_texture(t, d); if (!mt) mt = [g_dev newTextureWithDescriptor:d];   // 能进回收内存的先进（rh_texture）
         stl_add(STL_GNEW, stl0);
