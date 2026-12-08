@@ -27,9 +27,11 @@
 // ---------- 开关与日志替身 ----------
 static int g_tm_stride_flag = INT_MIN;   // INT_MIN = 没设（取产品缺省 32）
 static int g_tm_full_flag;
+static int g_tm_floor_flag = INT_MIN;   // INT_MIN = 没设（取产品缺省 1000 毫秒）
 int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_tm_stride") && g_tm_stride_flag != INT_MIN) return g_tm_stride_flag;
     if (!strcmp(name, "nvk_tm_full")) return g_tm_full_flag;
+    if (!strcmp(name, "nvk_tm_floor_ms") && g_tm_floor_flag != INT_MIN) return g_tm_floor_flag;
     return fixture_plat_flag(name, dflt);
 }
 // 抓「分时」里要比对的几行（INFO 级；每个前缀留最后一条）
@@ -102,6 +104,17 @@ static void t_tm_frames(void) {
     int all = 1; for (int f = 0; f < 10; f++) { all &= rp_tm() != 0; rp_tm_frame_end(); }
     CHECK(all);                                                                             // 每帧都计：每帧都是采样帧
     rp_perf_take(pf); CHECK(pf[RP_PERF_TM_FRAMES] == 10);
+    // 按时间保底：间隔 1024 帧时按帧数要第 1024 帧才计；一帧拖过 1 秒（停帧），下一帧照样计（只卡「睡够 1.1 秒」这一下限，不受机器快慢影响）
+    if (!neg_full()) {
+        g_tm_floor_flag = 0; set_tm(1024, 0); rp_tm_frame_end();
+        struct timespec nap0 = {1, 100000000}; nanosleep(&nap0, NULL);
+        rp_tm_frame_end(); CHECK(rp_tm() == 0);                                   // 保底关着（nvk_tm_floor_ms=0）：拖 1.1 秒也不计
+        g_tm_floor_flag = INT_MIN;
+        set_tm(1024, 0); rp_tm_frame_end(); CHECK(rp_tm() == 0);                 // 缺省保底 1 秒：刚开会话，第 1 帧不计
+        struct timespec nap = {1, 100000000}; nanosleep(&nap, NULL);
+        rp_tm_frame_end(); CHECK(rp_tm() == 1);                                   // 这一帧拖了 1.1 秒 → 下一帧计
+        rp_tm_frame_end(); CHECK(rp_tm() == 0);                                   // 计完重新起算：紧接着的下一帧不计
+    }
     set_tm(INT_MIN, 0);
 }
 
@@ -253,13 +266,17 @@ static void tm_run_lines(int stride, int full, char out[L_N][1400]) {
 }
 static void t_tm_lines(void) {
     static char full[L_N][1400], samp[L_N][1400];
+    // 只比按帧数抽样：第 16 帧把假时钟拨快 6 秒好让 5 秒一行的读数打出来，开着 1 秒保底会让下一帧也计，
+    //   上屏自己那次取锁就按下一帧的抽样标志记进本窗口，与全量差这一笔（保底本身由 t_tm_frames 测）
+    g_tm_floor_flag = 0;
     tm_run_lines(1, 1, full);                          // 全量：nvk_tm_full=1，每帧都计
     tm_run_lines(4, neg_full(), samp);                 // 抽样：每 4 帧计 1 帧（负对照时强制成全量）
+    g_tm_floor_flag = INT_MIN;
     CHECK(g_tm_bad == 0);
     for (int i = 0; i < L_NOTE; i++) CHECK(full[i][0] && samp[i][0]);                 // 三行读数都打出来了
     for (int i = 0; i < L_NOTE; i++) CHECK(!strcmp(full[i], samp[i]));                // 抽样与全量逐字相同（按计时过的帧数求每帧值）
-    CHECK(strstr(full[L_NOTE], "每 1 帧完整计 1 帧，本窗口计了 16 帧") != NULL);      // 说明行：全量 = 每帧都计、16 帧
-    CHECK(strstr(samp[L_NOTE], "每 4 帧完整计 1 帧，本窗口计了 4 帧") != NULL);       // 抽样：第 4、8、12、16 帧
+    CHECK(strstr(full[L_NOTE], "每 1 帧（最长隔 1 秒）完整计 1 帧，本窗口计了 16 帧") != NULL);      // 说明行：全量 = 每帧都计、16 帧
+    CHECK(strstr(samp[L_NOTE], "每 4 帧（最长隔 1 秒）完整计 1 帧，本窗口计了 4 帧") != NULL);       // 抽样：第 4、8、12、16 帧
     if (getenv("T_NVN_TM_VERBOSE")) { printf("  [全量] %s\n  [抽样] %s\n  [说明] %s\n", full[L_DRAW], samp[L_DRAW], samp[L_NOTE]); }
 }
 #endif
