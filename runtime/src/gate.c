@@ -239,6 +239,19 @@ static const char *ipc_name(uint32_t h) {
     return "?";
 }
 const char *s2a_gate_ipc_name(uint32_t h) { return ipc_name(h); }   // 会话句柄 → 服务名（认不出「?」）：停世界到期明细用（thread_android.inc）
+// 诊断注入（调试包 debug.s2a.ipc_stall_at=N、ipc_stall_ms=毫秒；玩家包里 nvn_plat_flag 恒回缺省 = 关）：第 N 次服务调用在宿主回调里
+//   用不登记的普通睡眠卡住，模拟停世界不认得的未知阻塞（#2817 联机 SSL 握手那类），真机证「到期放开重试、不闪退、明细点名在途调用」
+__attribute__((weak)) int nvn_plat_flag(const char *name, int dflt);
+static void ipc_stall_inject(const char *name) {
+    int at = nvn_plat_flag ? nvn_plat_flag("ipc_stall_at", 0) : 0;
+    static _Atomic int seen, fired;
+    if (at <= 0 || atomic_fetch_add(&seen, 1) + 1 != at || atomic_exchange(&fired, 1)) return;
+    int ms = nvn_plat_flag("ipc_stall_ms", 12000);
+    LOG("【黄】诊断注入：第 %d 次服务调用 %s 在宿主回调里卡 %d 毫秒（不登记安全等待，模拟未知阻塞）", at, name, ms);
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&ts, &ts)) {}   // 被停车信号打断（EINTR）就睡完剩下的
+    LOG("【黄】诊断注入：第 %d 次服务调用 %s 卡满 %d 毫秒，放行", at, name, ms);
+}
 void s2a_gate_ipc_recent(const char *why) {   // 崩溃现场（crash.c，崩的那条线程上调）：本线程最近 16 次 IPC，旧 → 新
     unsigned n = t_ipc_n, k0 = n > 16 ? n - 16 : 0;
     LOG("%s：本线程最近 %u 次 IPC（共 %u 次；句柄 → 服务名只认 sm 直接给的会话，子对象 / 克隆打 ?）", why, n - k0, n);
@@ -349,6 +362,7 @@ static uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig) {
         void s2a_thread_ipc_now(uint32_t, int);
         if (num == 0x21 || num == 0x22) { const ipc_rec *now = &t_ipc[(t_ipc_n - 1) & 15]; s2a_thread_ipc_now(now->handle, now->cmd); }
         if (ipc) s2a_core_leave();   // IPC 阻塞在服务线程上：放开虚拟核（S2A_CORES，thread.c）
+        if (num == 0x21 || num == 0x22) ipc_stall_inject(ipcname);
         t_in_cs = 1; int done = g_cs.svc(&c) == S2A_SVC_HANDLED;
         if (num == 0x21 || num == 0x22) s2a_thread_ipc_now(0, 0);
         { void s2a_svc_cs_returned(void); s2a_svc_cs_returned(); }   // 回复已写好：先记一笔（即时存档核对「判齐后完成了没有」，thread.c）
