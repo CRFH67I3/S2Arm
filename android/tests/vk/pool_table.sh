@@ -55,6 +55,10 @@ cmutations = {
  '-race-neg-view-link-bucket': (
    "    struct nvn_gpu_view_s **bucket = &vk->pool_views[pool_view_bucket(v)];",
    "    struct nvn_gpu_view_s **bucket = &vk->pool_views[(pool_view_bucket(v) + 1) & (POOL_VIEW_BUCKETS - 1)];"),
+ # 摘除侧不同步：只摘全链表、不摘桶链 → 视图销毁后索引里还留着它，查找把死视图当活的
+ '-race-neg-view-unlink': (
+   "    pp = &vk->pool_views[pool_view_bucket(v)];\n    while (*pp && *pp != v) pp = &(*pp)->pool_next;\n    if (*pp) *pp = v->pool_next;\n    v->pool_next = NULL;\n",
+   "    v->pool_next = NULL;   // mutation: 摘除时不摘桶链\n"),
 }
 # 查的桶与登记的桶差一
 mutations['-race-neg-view-bucket'] = ('g.pool_views[pool_view_bucket(h)]',
@@ -95,6 +99,7 @@ PYRACE
         -race-neg-view-link-bucket) expected='FAIL pool view equivalence' ;;
         -race-neg-view-bucket) expected='FAIL pool view equivalence' ;;
         -race-neg-view-released) expected='FAIL pool view equivalence' ;;
+        -race-neg-view-unlink) expected='FAIL pool view equivalence' ;;
         *) exit 2 ;;
     esac
     grep -qE "$expected" "$out/race.log" || { echo "mutation $mode failed somewhere else" >&2; exit 1; }
