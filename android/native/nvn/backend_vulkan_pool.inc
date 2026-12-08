@@ -112,6 +112,60 @@ int nvn_gpu_vk_test_pool_view_lookup(uint32_t count, uint64_t *probes) {
     free(views);
     return bad;
 }
+// 等价性对拍：同一串随机的登记 / 摘除 / released 翻转 / 句柄查找，按地址分桶的索引必须与原全链表遍历
+// 逐次给出相同结果。期望值由旧算法（走 g.views 的 all_next）现算，不读索引自己的桶链。
+static struct nvn_gpu_view_s *pool_expect_live_locked(nvn_gpu_view h) {
+    for (struct nvn_gpu_view_s *v = g.views; v; v = v->all_next) if (v == h) return v->released ? 0 : v;
+    return NULL;
+}
+int nvn_gpu_vk_test_pool_view_equiv(uint32_t count, uint32_t ops, uint32_t seed, uint32_t *mismatch) {
+    if (!count || !ops) return 1;
+    struct nvn_gpu_view_s *views = calloc(count, sizeof *views);
+    uint8_t *linked = calloc(count, 1), *rel = calloc(count, 1);
+    if (!views || !linked || !rel) { free(views); free(linked); free(rel); return 1; }
+    char foreign[64] = {0};
+    uint32_t bad = 0, want = 0, x = seed ? seed : 0x9E3779B9u;
+    pthread_mutex_lock(&g_mu);
+    for (uint32_t step = 0; step < ops && !bad; step++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        const uint32_t at = x % count, what = (x >> 8) % 100;
+        if (what < 6) {                       // 登记（新视图，或同一地址重新登记）
+            if (!linked[at]) { views[at].released = rel[at]; view_link_locked(&g, &views[at]); linked[at] = 1; }
+        } else if (what < 12) {               // 摘除
+            if (linked[at]) { view_unlink_locked(&g, &views[at]); linked[at] = 0; }
+        } else if (what < 18) {               // released 翻转：链表位置不动，与原实现同语义
+            rel[at] ^= 1; if (linked[at]) views[at].released = rel[at];
+        }
+        for (uint32_t k = 0; k < 4 && !bad; k++) {   // 每步改完逐次核：桶索引 == 全链表遍历
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            const uint32_t j = x % count;
+            nvn_gpu_view h = (x & 1) ? (nvn_gpu_view)&views[j] : (nvn_gpu_view)&foreign[j & 63];
+            if (pool_live_view(h) != pool_expect_live_locked(h)) bad++;
+        }
+    }
+    if (!bad) {                               // 集合等价：每个视图恰在自己的桶里，桶里的节点总数等于登记数
+        uint32_t nodes = 0;
+        for (uint32_t i = 0; i < count && !bad; i++) {
+            struct nvn_gpu_view_s *v = g.pool_views[pool_view_bucket(&views[i])];
+            uint32_t n = 0; int hit = 0;
+            for (; v && n <= count; v = v->pool_next, n++) if (v == &views[i]) { hit = 1; break; }
+            if (n > count) bad++;             // 桶里有环，或串进不属于这桶的视图
+            if (hit != (int)linked[i]) bad++;
+        }
+        for (uint32_t b = 0; b < POOL_VIEW_BUCKETS && !bad; b++) {
+            uint32_t n = 0;
+            for (struct nvn_gpu_view_s *v = g.pool_views[b]; v && n <= count; v = v->pool_next, n++) {}
+            nodes += n; if (n > count) bad++;
+        }
+        for (uint32_t i = 0; i < count; i++) want += linked[i];
+        if (nodes != want) bad++;
+    }
+    for (uint32_t i = 0; i < count; i++) if (linked[i]) view_unlink_locked(&g, &views[i]);
+    pthread_mutex_unlock(&g_mu);
+    free(views); free(linked); free(rel);
+    *mismatch = bad;
+    return 0;
+}
 #endif
 static struct nvn_gpu_samp_s *pool_live_samp(nvn_gpu_samp h) {
     struct nvn_gpu_samp_s *s = g.samps;
