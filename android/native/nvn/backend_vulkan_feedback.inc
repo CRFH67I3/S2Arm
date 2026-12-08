@@ -359,7 +359,8 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
     }
     uint16_t writes = feedback_writes(c);
     // 每笔由实际采样集合重建：不再采样（包括没有描述符组）就退出 NONE。
-    // 不遗留旧槽位的只读状态，避免另一附件别名到同一范围并开始写时漏恢复。
+    // 不遗留旧槽位的只读状态，避免另一附件别名到同一范围并开始写时漏恢复。唯一例外是深度模板（bit8）：
+    // 它是独立的一个物理附件、写判定两面都算进 writes，本笔不写也不采样时留在只读态（nvk_fb_read_keep_ds）。
     uint16_t read_mask = 0;
     int pool_skipped = 0;   // 这一笔里整池数组与写着的附件重叠而免拷的视图有没有（读数）
     for (int st = 0; st < 5; st++) {
@@ -398,6 +399,11 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
     }
     if (pool_skipped && g_draw_tm) __atomic_fetch_add(&g_feedback_stats[3], 1, __ATOMIC_RELAXED);
     if (read_mask && g_draw_tm) __atomic_fetch_add(&g_feedback_stats[0], 1, __ATOMIC_RELAXED);
+    {   // 本笔不碰深度模板：留在只读通道里，免一次拆通道（见 nvn_vk_pass_dep.h nvk_fb_read_keep_ds）
+        const uint16_t kept = nvk_fb_read_keep_ds(c->feedback_read_mask, read_mask, writes);
+        if (kept != read_mask && g_draw_tm) __atomic_fetch_add(&g_feedback_stats[4], 1, __ATOMIC_RELAXED);
+        read_mask = kept;
+    }
     if (c->feedback == c->feedback_stop && read_mask == c->feedback_read_mask) {
         if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
         return 1;

@@ -61,4 +61,18 @@ static inline int nvk_pd_pass_begin(nvk_pd_track *t, uint32_t use) {
 static inline void nvk_pd_pass_end(nvk_pd_track *t, int storage_writes) {
     t->pending |= NVK_PD_W_ATTACH | (storage_writes ? NVK_PD_W_GSTORE : 0u);
 }
+
+// ---- 只读深度模板留在原通道（backend_vulkan_feedback.inc feedback_prepare）----
+// 只读掩码（feedback_read_mask）：颜色 bit0..7、深度模板物理附件 bit8，置位的附件这一物理通道 LOAD + STORE_NONE、可被原地采样。
+// 每笔按实际采样集合重建只读掩码；掩码一变就拆通道重开。典型乒乓：一笔采样深度（深度测试不写）→ 只读重开，
+// 下一笔不采样深度也不写深度 → 按重建结果又拆回可写，再下一笔采样深度又拆回只读。
+// 本笔既不采样也不写深度模板（两面都算，写判定见 feedback_writes）时，深度模板留在只读态对本笔同样合法：
+// 只在「留下之后与当前通道的只读面完全一致」时留——这样本笔不拆通道（或能借上一份快照）；别的面反正要拆的，
+// 按本笔真实集合重建（深度模板回到可写），不把只读态带进新开的通道。
+// cur = 当前物理通道的只读掩码；want = 本笔重建出的只读掩码；writes = 本笔会写的附件（同一位编号）。返回本笔用的只读掩码。
+#define NVK_FB_READ_DS ((uint16_t)(1u << 8))
+static inline uint16_t nvk_fb_read_keep_ds(uint16_t cur, uint16_t want, uint16_t writes) {
+    if (!(cur & NVK_FB_READ_DS) || (want & NVK_FB_READ_DS) || (writes & NVK_FB_READ_DS)) return want;
+    return (uint16_t)(want | NVK_FB_READ_DS) == cur ? cur : want;
+}
 #endif
