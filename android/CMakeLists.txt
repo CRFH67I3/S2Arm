@@ -3,6 +3,11 @@ project(s2arm_android LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# 出库可复现：源码树 / 构建目录的绝对路径不进产物（Debug 留着断言，assert 的 __FILE__ 会把路径编进 .so，Build ID 随之变）。
+#   12-08 实测：同一提交在两个目录出库，libs2arm_android.so 只差 backend_vulkan_dirty_dispatch.inc 的绝对路径与随之变的 Build ID。
+#   判据：同一提交在两个不同目录各从零出 w2 包，libs2arm_android.so 逐字节相同。改写器依赖目录在 core-link/Runtime.cmake 另映射。
+get_filename_component(S2A_REPRO_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${S2A_REPRO_SRC_ROOT}/=" "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=build/")
 option(S2A_ANDROID_EXPERIMENTAL_TOUCH "Build opt-in touch transport and HID consumer" OFF)
 # 性能构建：APK 仍走 Debug 安装流程（-g/断言/符号），但游戏 native 热点必须优化。
 # 不能只优化探针 target 或 Java；NativeAOT 已是 Release。
