@@ -42,10 +42,11 @@ def xfp_files():   # → 翻译器指纹输入的仓库相对路径（排好序�
         if not os.access(dn, os.X_OK): dn = shutil.which('dotnet') or 'dotnet'
         r = subprocess.run([dn, 'msbuild', DSH_PROJ, '-getItem:DshXfpInput'], capture_output=True, text=True, cwd=os.path.dirname(DSH_PROJ))
         if r.returncode != 0: sys.exit(f'[RED] dotnet msbuild -getItem:DshXfpInput failed: {(r.stdout + r.stderr).strip()[-300:]}')
-        full = sorted({os.path.normpath(i['FullPath']) for i in json.loads(r.stdout)['Items']['DshXfpInput']})
-        bad = [f for f in full if os.path.relpath(f, ROOT).startswith('..')]
+        root = os.path.realpath(ROOT).rstrip(os.sep) + os.sep
+        full = sorted({os.path.realpath(i['FullPath']) for i in json.loads(r.stdout)['Items']['DshXfpInput']})
+        bad = [f for f in full if not f.startswith(root)]
         if bad: sys.exit(f'[RED] translation fingerprint inputs outside the repository: {bad[:3]}')
-        _XFP_FILES = sorted(os.path.relpath(f, ROOT).replace(os.sep, '/') for f in full)
+        _XFP_FILES = sorted(f[len(root):].replace(os.sep, '/') for f in full)
     return _XFP_FILES
 INPUT_TABLES = ['shader_facts.tsv', 'shader_map.tsv', 'shader_map.tsv.conflicts.tsv', 'shader_pairs.tsv', 'bf_want.tsv', 'fout_want.tsv', 'se_want.tsv']   # in the game profile folder
 TOOL_KEYS = ('spirv-cross', 'metal_macosx', 'metal_iphoneos')   # 锁里的工具行（环境事实，--update-tools 才改）
