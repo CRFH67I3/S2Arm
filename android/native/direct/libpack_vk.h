@@ -53,12 +53,7 @@ void s2a_libpack_close(struct s2a_libpack *lp);
 //   库件里不存 profileHash / translatorClosure（合成时取本局现值，见 s2a_libpack_program_v1），所以链号是唯一会随 App 变的闸。
 // dir 回填本版要的目录；STALE 时 stale 回填找到的那个旧库目录名（如 b-0123456789ab-vk）。
 // out 非空且返回 OPEN 时交出打开的句柄（调用方 close）；out 为空只判不留。
-enum {
-    S2A_LIBPACK_ROOT_BAD = -1,   // 本版目录里的容器坏（lp_open 已报红）
-    S2A_LIBPACK_ROOT_NONE = 0,   // 包里没有任何预编库（包本来就不带这一层）
-    S2A_LIBPACK_ROOT_OPEN = 1,   // 本版链号的库开着
-    S2A_LIBPACK_ROOT_STALE = 2,  // 本版的不在，但有别的链号的库：包要重新出（不阻断，照样能现编着玩）
-};
+#include "s2a_libpack_state.h"   // S2A_LIBPACK_ROOT_*（公开给平台壳的那一半）
 int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
                           char *stale, size_t stale_size);
 

@@ -122,6 +122,10 @@ void s2a_libpack_close(struct s2a_libpack *lp) {
     free(lp);
 }
 
+int s2a_libpack_root_state(const char *root) {
+    char dir[1200], stale[256];
+    return s2a_libpack_open_root(NULL, root, dir, sizeof dir, stale, sizeof stale);
+}
 int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
                           char *stale, size_t stale_size) {
     if (out) *out = NULL;
