@@ -100,8 +100,8 @@ elif mode == '--negative-zremap-off':
     after = 'if (0 && !compute && nvn == 0 && gfx && gfx->zremap) {'
 elif mode == '--negative-zremap-raw':
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
-    before = 'if (le) { le->prog.z_raw = (lib_state != LIBPACK_ZREMAP);'
-    after = 'if (le) { le->prog.z_raw = 1;'
+    before = '            le->prog.z_raw = (lib_state != LIBPACK_ZREMAP); le->prog.lib_sourced = 1;'
+    after = '            le->prog.z_raw = 1; le->prog.lib_sourced = 1;'
 elif mode == '--negative-zremap-memo':
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
     before = 'memcpy(k + 52, &state, 4);'

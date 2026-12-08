@@ -429,8 +429,10 @@ void main() {{
             ('no-vs-only', '(!ckey && stages != 0x1u && stages != 0x3u && stages != 0x7u)', '(!ckey && stages != 0x3u && stages != 0x7u)',
              'libpack VS-only: hit from the library, compiler not called'),
             # 库件结果备忘（11-26）：关掉备忘 = 同一组阶段键每次重读库件、重合成，必须红在「没重读库」那条
-            # 变换反馈开着还取出包预编库：库里程序不声明 Xfb（真机崩），必须红在「bypasses the library」那条
-            ('tf-uses-lib', 'if (!bytes && !s->tf_on && libpack_fetch(', 'if (!bytes && libpack_fetch(',
+            # 变换反馈开着还取出包预编库：库里程序不声明 Xfb（真机崩），必须红在「bypasses the library」那条。
+            #   两道闸（取库处 !s->tf_on、状态闸 tf_on → 其他状态）各自都挡得住，单撤一道不红，所以两道一起撤
+            ('tf-uses-lib', (('if (!bytes && !s->tf_on && libpack_fetch(', 'if (!bytes && libpack_fetch('),
+                             ('    if (tf_on) return LIBPACK_OTHER_STATE;\n', '')), None,
              'transform feedback on bypasses the library'),
             ('memo-off', 'const int memo_ok = stages != 0x7u;', 'const int memo_ok = 0;',
              'libpack memo: the same stage keys are served from the memo'),
@@ -438,9 +440,12 @@ void main() {{
             ('memo-not-counted', 'atomic_fetch_add_explicit(&g_n_lp_memo_hit, 1, memory_order_relaxed);', '(void)0;',
              'libpack memo: tally counts exactly one more memo hit'),
         ):
-            assert code.count(old) == 1, (name, 'mutation anchor')
+            mutant = code
+            for o, n in (old if isinstance(old, tuple) else ((old, new),)):
+                assert mutant.count(o) == 1, (name, 'mutation anchor', o)
+                mutant = mutant.replace(o, n)
             path = out / ('gs-libpack-mutant-' + name + '.c')
-            path.write_text(code.replace(old, new))
+            path.write_text(mutant)
             result = run('gs-libpack-' + name, path, args=('--gs-libpack',))
             assert result.returncode != 0 and expected in result.stderr, (name, result.stdout, result.stderr)
             print(f'{name}: expected assertion failure: {expected}', flush=True)

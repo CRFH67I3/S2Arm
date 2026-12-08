@@ -45,9 +45,9 @@
 #include "direct/input_identity.h"
 #include "../../../runtime/src/s2a_sha256.h"
 
-// 一款一份、固定名（不再按翻译器闭包分文件：身份载入时按本机 + 本局闭包重算）。旧版本的文件（programs-v1*.bin）落盘成功后删掉。
+// 一款一份、固定名（不再按翻译器闭包分文件：身份载入时按本机 + 本局闭包重算）。旧版本的文件（programs-v*.bin 里不是本版名字的）落盘成功后删掉。
 #define NVK_PROG_WARM_NAME "programs-v6.bin"
-#define NVK_PROG_WARM_OLD_PREFIX "programs-v1"
+#define NVK_PROG_WARM_OLD_PREFIX "programs-v"
 #define NVK_PROG_WARM_MAGIC 0x31575053u     // "SPW1" little-endian：S P W 1
 #define NVK_PROG_WARM_VERSION 6u            // 6：条目头第 4 个状态字节改为分位标志（位 0 变体、位 1 VS 深度重映射）。
                                             //   5：该字节只记变体，不具备重映射事实，整份按「旧版清单」作废重采
@@ -58,14 +58,14 @@ enum {
     REC_C1_OK = REC_KEYS + NVK_PROG_REC_STAGES * 8,
     REC_LP_OK = REC_C1_OK + 1,
     REC_LP_SSBO_WINDOW = REC_LP_OK + 1,
-    REC_FLAGS = REC_LP_SSBO_WINDOW + 1,   // 标志字节（v6 起分位）：位 0 = 同内容组的变体（rec.alias），位 1 = VS 深度重映射（rec.lp_zremap），其余位写 0
+    REC_FLAGS = REC_LP_SSBO_WINDOW + 1,   // 标志字节（v6 起分位）：位 0 = 同内容组的变体（rec.alias），位 1 = VS 深度重映射（rec.lp_zremap），其余位非 0 的条目过滤
     REC_C1_LEN = REC_C1_OK + 4,
     REC_USES = REC_C1_LEN + NVK_PROG_REC_STAGES * 4,
     REC_LAST_USE = REC_USES + 4,
     NVK_PROG_WARM_ENTRY = REC_LAST_USE + 8,   // 112 字节 + 有效阶段按顺序补齐到 4 字节的 c1，
                                               //   再接规范输入原文：长度4 + 字节（补齐到 4 字节；闭包空串、profile 摘要与 directABI 置 0，identity 是写入方本局的身份）
 };
-enum { REC_FLAG_ALIAS = 1u << 0, REC_FLAG_LP_ZREMAP = 1u << 1 };
+enum { REC_FLAG_ALIAS = 1u << 0, REC_FLAG_LP_ZREMAP = 1u << 1, REC_FLAGS_KNOWN = REC_FLAG_ALIAS | REC_FLAG_LP_ZREMAP };
 static uint8_t rec_flags(const struct nvk_prog_rec *r) {
     return (uint8_t)((r->alias ? REC_FLAG_ALIAS : 0u) | (r->lp_zremap ? REC_FLAG_LP_ZREMAP : 0u));
 }
@@ -306,7 +306,8 @@ static void warm_drop_old(const char *dir) {
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         const size_t n = strlen(e->d_name);
-        if (n < pl + 4 || strncmp(e->d_name, NVK_PROG_WARM_OLD_PREFIX, pl) || strcmp(e->d_name + n - 4, ".bin")) continue;
+        if (n < pl + 4 || strncmp(e->d_name, NVK_PROG_WARM_OLD_PREFIX, pl) || strcmp(e->d_name + n - 4, ".bin") ||
+            !strcmp(e->d_name, NVK_PROG_WARM_NAME)) continue;
         char pth[NVK_PROG_WARM_MAX_PATH];
         if (snprintf(pth, sizeof pth, "%s/%s", dir, e->d_name) < (int)sizeof pth) unlink(pth);
     }
@@ -622,7 +623,7 @@ int nvk_prog_warm_load(void) {
         const uint32_t il = get_u32(buf + eoff);
         const uint8_t *blank = buf + eoff + 4;
         eoff += 4 + pad4(il);
-        if (!rec_well_formed(&s.rec)) { filtered++; continue; }
+        if ((flags & ~REC_FLAGS_KNOWN) || !rec_well_formed(&s.rec)) { filtered++; continue; }
         uint8_t now_id[32];
         reident_n++;
         if (reident(dec, enc, blank, il, s.rec.stage_mask, pc_abi, closure, profile_sha, now_id)) { input_bad++; continue; }
