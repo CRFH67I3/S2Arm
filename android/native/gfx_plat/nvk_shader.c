@@ -2823,6 +2823,13 @@ static void last_put(uint64_t key, uint64_t session, uint64_t generation, const 
     t->next[b] = (uint8_t)((w + 1) & (LAST_WAYS - 1));
     t->e[b][w] = (struct last_ent){key, session, generation, prog};
 }
+// 失败也走快路：同一摘要 = 同一编译请求 = 同一身份（成功那条快路靠的就是这一点），而身份的失败项一经发布就不再被替换
+//   （progs_publish 先到先得；只有出库拒收 lib_bad 例外，失败项不是出库件）。所以慢路判定「这份身份是已发布的失败项、
+//   且这次没学到新的常量缓冲坐标」之后，把这个标记存进快表：之后同摘要的每笔直接取不到，不再每笔重做事实收集、身份编码、
+//   SHA-256 和查表。学到坐标会进摘要（ubo_fact_sig）、换键，不撞这个标记。
+//   起因：真机进 3D 后一批程序因池表被拒编，之后每笔都走一遍慢路才发现是失败项。
+static const struct rp_prog g_prog_failed_mark;
+static int g_failed_perm;   // 慢路最近一次返回 -1 是不是「已发布的失败项、不会再变」（提交线程独占；慢路入口清零）
 // 快路读数（平台件读不到回放核心的 rp_perf）：开关 nvk_shader_cache_log=1 时每 4096 次取程序打一行，真机 A/B 看命中率
 // 与两条路的平均耗时。计时只在开关打开时做（此时那点 clock_gettime 相对 3.5µs 可忽略）。
 static uint64_t g_cache_calls, g_cache_hits, g_cache_misses, g_cache_hit_ns, g_cache_miss_ns, g_sig_recomp;
@@ -2858,11 +2865,13 @@ static void cs_cache_log(void) {
     g_mark_cs_hits = g_cs_hits; g_mark_cs_misses = g_cs_misses; g_mark_cs_hit_ns = g_cs_hit_ns; g_mark_cs_miss_ns = g_cs_miss_ns;
 }
 uint64_t nvk_shader_cs_fast_hits(void) { return g_cs_hits; }   // 读数出口：计算快路累计命中次数（单测用；会话清空时归零）
+uint64_t nvk_shader_gfx_fast_hits(void) { return g_cache_hits; }   // 读数出口：图形快路累计命中次数（单测用；会话清空时归零）
 // 快表的单测出口：键由测试自己造（用来钉「同一旧桶里的 5 个键能不能共存」），session / generation 固定为 1；allocated 说明表现在有没有分配
 // （会话外 / 收尾后应当没有）。
 int nvk_shader_last_allocated(void) { return g_last_tab != NULL; }
 void nvk_shader_last_test_put(uint64_t key, const struct rp_prog *prog) { last_put(key, 1, 1, prog); }
 const struct rp_prog *nvk_shader_last_test_find(uint64_t key) { const struct last_ent *e = last_find(key, 1, 1); return e ? e->prog : NULL; }
+void nvk_shader_last_test_drop(void) { struct last_tab *t = g_last_tab; g_last_tab = NULL; free(t); }   // 单测：丢掉快表，让下一次取程序走慢路（量身份计算本身）
 // 阶段键一律经核心导出接口取（rp_shader_stage_key）：没绑定 / 键缺失给全 0，不读可能过期的核心内部分量。
 static const uint8_t *stage_key(unsigned st) {
     static uint8_t k[RP_PROG_STAGES][8], kc[8];
@@ -3052,6 +3061,13 @@ static int shader_resolve_graphics(const struct rp_shader_req *q, const struct r
     g_cache_calls++;
     struct last_ent *le = last_find(key, pc.session, pc.generation);
     if (le && le->prog->lib_bad) le = NULL;   // 绑定核对拒收的出库版：快路不落命中，走慢路取现编
+    if (le && le->prog == &g_prog_failed_mark) {   // 已知失败项：本笔取不到（与慢路命中失败项同义）
+        *out = NULL;
+        if (check) { const struct rp_prog *chk = NULL; if (!resolve_slow(q, &chk, &pc, stages, nst, 0)) red1("resolve_fast_path_mismatch", "快路径记的失败项，慢路径取到了程序"); }
+        g_cache_hits++;
+        if (g_cache_log) { g_cache_hit_ns += now_ns() - t0; if (!(g_cache_calls & 4095)) cache_log(); }
+        return -1;
+    }
     if (le) {
         *out = le->prog;   // 快路径不记 draw_hits：同一份程序会被画几千笔，计数口径是「份数」不是「笔数」
         if (check) { const struct rp_prog *chk = NULL; int rc = resolve_slow(q, &chk, &pc, stages, nst, 0); if (rc || chk != le->prog) red1("resolve_fast_path_mismatch", "快路径给的程序与慢路径不一致"); }
@@ -3061,6 +3077,7 @@ static int shader_resolve_graphics(const struct rp_shader_req *q, const struct r
     }
     int rc = resolve_slow(q, out, &pc, stages, nst, group);
     if (!rc) last_put(key, pc.session, pc.generation, *out);
+    else if (g_failed_perm) last_put(key, pc.session, pc.generation, &g_prog_failed_mark);
     g_cache_misses++;
     if (g_cache_log) { g_cache_miss_ns += now_ns() - t0; if (!(g_cache_calls & 4095)) cache_log(); }
     return rc;
@@ -3172,6 +3189,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
         sha256(pc.profile_json, pc.profile_bytes, g_profile.sha);
         g_profile.session = pc.session; g_profile.generation = pc.generation; g_profile.ok = 1;
     }
+    g_failed_perm = 0;
     fill_facts(q, &pc, f, stages, nst);
     struct s2a_input_identity id; memset(&id, 0, sizeof id);
     id.direct_abi = (int)pc.direct_abi; id.translator_closure = pc.translator_closure; memcpy(id.profile_sha, g_profile.sha, 32);
@@ -3208,7 +3226,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     if (e_adopted) note_warm_adoption(e, sha);   // 预建对象第一次被真实 draw 采用（每份一次）
     if (e && e->prog.lib_bad) e = NULL;   // 绑定核对拒收的出库版：不落命中，下去取现编
     if (e) {
-        if (e_failed) return -1;
+        if (e_failed) { g_failed_perm = 1; return -1; }
         *out = &e->prog;
         prog_note_use(sha, stages, nst, &id, idbuf, idlen, &e->prog);
         return 0;
@@ -3245,7 +3263,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     int w = await_inflight(sha, &win);
     if (w < 0) return -1;
     if (w > 0 && !(win && win->prog.lib_bad)) {   // 发布的是绑定核对拒收的出库版：不用它，下去认领现编
-        if (win->failed) return -1;
+        if (win->failed) { g_failed_perm = 1; return -1; }
         *out = &win->prog;   // 预建对象的采用计数在 await_inflight 的锁内记（每份一次）
         // 同一处的 c1 记账（原因见 prog_note_use）：预建对象里有 c1 就记进清单。
         { struct nvk_prog_rec rec; memset(&rec, 0, sizeof rec); memcpy(rec.identity, sha, 32); rec.stage_mask = stages;
@@ -3271,7 +3289,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
             if (w > 0) {
                 if (win && win->prog.lib_bad) { /* 对方发布的是被拒收的出库版：下去认领现编，不返回它 */ }
                 else if (win && !win->failed) { *out = &win->prog; return 0; }
-                else return -1;                    // 对方给的是失败项：与本线程自己失败同义
+                else { g_failed_perm = win && win->failed; return -1; }   // 对方给的是失败项：与本线程自己失败同义
             }
             // 对方撤销了认领却没发布（快照失败 / 停局前中止）：重试认领，认领成功就自己同步做这一笔。
             pthread_mutex_lock(&g_progs_mu);
@@ -3327,7 +3345,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
         // 编译器报缺的是用户常量缓冲里的句柄事实、且刚学到这个坐标：带上它当场重建请求（身份随事实变，不撞上面这份失败项）。
         // 每轮至少多学一个坐标、每份着色器至多 UBO_NEED_COORDS 个，深度有界（facts 是静态的，递归不占大栈）；同一笔绘制就能画出来，不必等下一帧。
         static int depth;
-        if (!g_ubo_learned || depth >= UBO_NEED_COORDS) return -1;
+        if (!g_ubo_learned || depth >= UBO_NEED_COORDS) { g_failed_perm = 1; return -1; }
         g_ubo_learned = 0; depth++;
         int rc = resolve_slow(q, out, pcp, stages, nst, group);
         depth--;
@@ -3512,6 +3530,12 @@ static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在�
     if (check < 0) { check = nvn_plat_flag("nvk_resolve_check", 0); fast = nvn_plat_flag("nvk_cs_fast", 1) != 0; }
     struct last_ent *le = fast ? last_find(key, pc.session, pc.generation) : NULL;
     if (le && le->prog->lib_bad) le = NULL;   // 绑定核对拒收的出库版：快路不落命中，走慢路取现编
+    if (le && le->prog == &g_prog_failed_mark) {   // 已知失败项：本次取不到（与慢路命中失败项同义）
+        if (check) { const struct rp_prog *chk = NULL; if (!resolve_compute_slow(&chk, &pc)) red1("resolve_fast_path_mismatch", "快路径记的失败项，慢路径取到了程序"); }
+        g_cs_hits++;
+        if (logging) { g_cs_hit_ns += now_ns() - t0; if (!((g_cs_hits + g_cs_misses) & 255)) cs_cache_log(); }
+        return -1;
+    }
     if (le) {   // 不清任何状态：调用方只用 *out
         *out = le->prog;
         compute_warm_note(*out, &pc, NULL, 0);
@@ -3522,6 +3546,7 @@ static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在�
     }
     int rc = resolve_compute_slow(out, &pc);
     if (!rc && fast) last_put(key, pc.session, pc.generation, *out);
+    else if (rc && fast && g_failed_perm) last_put(key, pc.session, pc.generation, &g_prog_failed_mark);
     if (!rc && *out) compute_warm_note(*out, &pc, g_cs_input, g_cs_input_len);
     g_cs_misses++;
     if (logging) { g_cs_miss_ns += now_ns() - t0; if (!((g_cs_hits + g_cs_misses) & 255)) cs_cache_log(); }
@@ -3530,6 +3555,7 @@ static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在�
 static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_direct_compile_context *pcp) {
     struct s2a_direct_compile_context pc = *pcp;
     *out = NULL;
+    g_failed_perm = 0;
     static struct s2a_record_dispatch_state st; memset(&st, 0, sizeof st);
     memcpy(st.keys[0], rp_S.skey[5], 8); st.stages = 32;
     { uint32_t m = 0; for (int i = 0; i < 16; i++) if (rp_S.ubo[5][i].size) m |= 1u << i; st.ubo_use[5] = m << 3; }   // 用户常量缓冲从 c3 起
@@ -3642,7 +3668,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
                 }
                 nvk_compute_request_release(&rq);
                 static int depth;   // 只提交线程进这里；每轮至少多学一个坐标、每份着色器至多 UBO_NEED_COORDS 个，深度有界（图形那条同款）
-                if (!learned || depth >= UBO_NEED_COORDS) return -1;
+                if (!learned || depth >= UBO_NEED_COORDS) { g_failed_perm = 1; return -1; }
                 depth++;
                 const int rc = resolve_compute_slow(out, pcp);
                 depth--;
@@ -3665,7 +3691,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
     if (!e) { nvk_compute_request_release(&rq); return -1; }
     memcpy(g_cs_input, rq.canonical, rq.canonical_bytes); g_cs_input_len = rq.canonical_bytes;   // 释放前留一份原文给清单（compute_warm_note）
     nvk_compute_request_release(&rq);
-    if (e->failed) return -1;
+    if (e->failed) { g_failed_perm = 1; return -1; }
     *out = &e->prog;
     return 0;
 }
