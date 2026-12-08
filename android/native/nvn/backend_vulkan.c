@@ -10597,10 +10597,6 @@ static void clear_view_ds(nvn_gpu_cmd ch, nvn_gpu_view vh, uint32_t aspects, flo
     image_barrier(c, t, layout);
     VkClearDepthStencilValue ds = {depth, stencil};
     vkCmdClearDepthStencilImage(c->cb, t->image, layout, &ds, 1, &range);
-#if __has_include("backend_vulkan_late_depth.inc")
-    if (aspects & VK_IMAGE_ASPECT_DEPTH_BIT)   // 只清模板不能撤掉深度的 late-depth 标记（该特性树才有此 include）
-        late_depth_record(c, t, range.baseMipLevel, range.levelCount, range.baseArrayLayer, range.layerCount, 0);
-#endif
     if (!batched) {
         if (g.xfer_general) full_barrier(c);
         else image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
