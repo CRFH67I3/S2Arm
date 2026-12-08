@@ -3,6 +3,7 @@
 //   只能 Linux（抽象命名空间与 SO_PEERCRED）。
 #define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -24,7 +25,10 @@ static size_t ask(const char *req, char *out, size_t cap) {
     struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
     size_t len = strlen(g_name); memcpy(a.sun_path + 1, g_name, len);
     assert(!connect(c, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + len)));
-    assert(write(c, req, strlen(req)) == (ssize_t)strlen(req));
+    // 对端身份不符 / 坏请求时口读到就关：关得比这次写还早时写会撞上 EPIPE / ECONNRESET（不带 MSG_NOSIGNAL 就是 SIGPIPE，整个进程被杀、失败行没刷出来，
+    //   run.py 的变异负对照因此偶发判成「没变红」）。这几项的期望本来就是读回 0 字节，写失败照常往下读
+    ssize_t w = send(c, req, strlen(req), MSG_NOSIGNAL);
+    assert(w == (ssize_t)strlen(req) || (w < 0 && (errno == EPIPE || errno == ECONNRESET)));
     size_t got = 0; ssize_t r;
     while (got < cap - 1 && (r = read(c, out + got, cap - 1 - got)) > 0) got += (size_t)r;
     out[got] = 0; close(c); return got;
