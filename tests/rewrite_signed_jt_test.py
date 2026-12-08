@@ -436,7 +436,7 @@ int main(void) {
             def once(image, disp, key, idx):
                 try:
                     proc = subprocess.run([QEMU, str(exec_bin), str(image), hex(disp), key, str(idx)],
-                                          capture_output=True, text=True, timeout=3)
+                                          capture_output=True, text=True, timeout=30)   # 只防挂死：原 3 秒，qemu 进程被停几秒就记「超时」判红
                 except subprocess.TimeoutExpired:
                     return "超时"
                 if proc.returncode != 0:
