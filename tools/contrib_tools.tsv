@@ -24,6 +24,7 @@ iOS 全量编译	Xcode
 # 只在 macOS 上成立的单测（缺条件退 75）：Linux 自检按 Xcode 记「交 Mac 门禁」不选它们，否则整份自检只因它们退 75
 单测 linux_ctest_colima_test	Xcode
 单测 dmsh_sc_identity_test	Xcode
+单测 direct_resolution_assets_test	.NET 10 SDK,Xcode
 单测 macos_native_input_test	Xcode
 单测 macos_pro_motion_test	Xcode
 单测 macos_perf_brief_test	Xcode
