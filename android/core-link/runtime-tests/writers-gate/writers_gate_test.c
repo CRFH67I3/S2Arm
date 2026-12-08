@@ -30,6 +30,8 @@ static _Thread_local struct job *job;
 int svc_mem(int, uint64_t *, uint64_t);
 static _Atomic int busy_go, busy_done, busy_owner_ready, busy_owner_release;
 static int stop_mode; static _Atomic int serial_acquired,allow_serial_return; static int timeout_mode, progress_mode;
+static int ipc_mode;   // callback-ipc-stuck：回调线程登记了在途服务调用（gate.c 进 C# 前的 s2a_thread_ipc_now），到期明细要点名它
+void s2a_thread_ipc_now(uint32_t handle, int cmd);
 // The native authority is production code; only the host boundary/shared lock is controlled.
 #include "backing_test.h"
 static uint64_t *external_backing;
@@ -160,6 +162,7 @@ static void *callback_worker(void *arg){
     check(core_part(t)==core_mode,"callback core participation");
     core_acquire(t);
     s2a_core_leave();   // 生产回调入口：off_guest=1 且不持虚拟核
+    if(ipc_mode)s2a_thread_ipc_now(0x1234,7);   // 句柄没经 sm 登记：服务名应为「?」
     atomic_store(&j->phase,1);
     while(!atomic_load(&j->release)) usleep(100);
     s2a_core_enter();   // 普通上下文回到 guest 侧
@@ -437,7 +440,7 @@ static int run_two_stack(void) {
     printf("PASS actual-gate two memory SVCs: svc=%#x result=%#llx/%#llx; second blocked during unlocked callback\n",active_svc,(unsigned long long)first.result,(unsigned long long)second.result); return 0;
 }
 int main(int argc,char**argv){
- check(argc==2||argc==3,"window argument");if(!strcmp(argv[1],"renew-budget"))return run_renew_budget();core_mode=argc==3&&!strcmp(argv[2],"cores");if(argc==3&&!strcmp(argv[2],"default"))unsetenv("S2A_CORES");else setenv("S2A_CORES",argc==3&&!strcmp(argv[2],"ondemand")?"ondemand":core_mode?"1":"0",1);active_svc=!strcmp(argv[1],"callback-unmap")||!strcmp(argv[1],"callback-unmap-stuck")?0x2D:!strcmp(argv[1],"callback-map")?0x2C:!strcmp(argv[1],"race-heap")?1:!strcmp(argv[1],"race-unmap")?5:(!strcmp(argv[1],"race-stack")||!strcmp(argv[1],"diag-race-stack")||!strncmp(argv[1],"diag-",5))?4:!strncmp(argv[1],"unmap",5)?0x2D:!strncmp(argv[1],"stack",5)?4:!strncmp(argv[1],"query",5)?6:!strncmp(argv[1],"invalid",7)?3:0x2C;timeout_mode=!strncmp(argv[1],"timeout",7);progress_mode=!strncmp(argv[1],"progress-stall",14)?2:!strncmp(argv[1],"progress",8)?1:0;stop_mode=!strncmp(argv[1],"stop-acquired",13)?2:(!strncmp(argv[1],"stop",4)||strstr(argv[1],"-stop"))?1:0;
+ check(argc==2||argc==3,"window argument");if(!strcmp(argv[1],"renew-budget"))return run_renew_budget();core_mode=argc==3&&!strcmp(argv[2],"cores");if(argc==3&&!strcmp(argv[2],"default"))unsetenv("S2A_CORES");else setenv("S2A_CORES",argc==3&&!strcmp(argv[2],"ondemand")?"ondemand":core_mode?"1":"0",1);ipc_mode=!strcmp(argv[1],"callback-ipc-stuck");active_svc=!strcmp(argv[1],"callback-unmap")||!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode?0x2D:!strcmp(argv[1],"callback-map")?0x2C:!strcmp(argv[1],"race-heap")?1:!strcmp(argv[1],"race-unmap")?5:(!strcmp(argv[1],"race-stack")||!strcmp(argv[1],"diag-race-stack")||!strncmp(argv[1],"diag-",5))?4:!strncmp(argv[1],"unmap",5)?0x2D:!strncmp(argv[1],"stack",5)?4:!strncmp(argv[1],"query",5)?6:!strncmp(argv[1],"invalid",7)?3:0x2C;timeout_mode=!strncmp(argv[1],"timeout",7);progress_mode=!strncmp(argv[1],"progress-stall",14)?2:!strncmp(argv[1],"progress",8)?1:0;stop_mode=!strncmp(argv[1],"stop-acquired",13)?2:(!strncmp(argv[1],"stop",4)||strstr(argv[1],"-stop"))?1:0;
  if(!strncmp(argv[1],"diag-",5) || (argc==3 && !strcmp(argv[2],"diag"))) setenv("S2A_MAP_DIAG","1",1);
  if(!strncmp(argv[1],"external",8)){
    const char *path=getenv("S2A_BACKING_SHARED");check(path!=NULL,"external shared page path");
@@ -470,7 +473,7 @@ int main(int argc,char**argv){
  if(active_svc==4){layout->stack_base=(uintptr_t)target;layout->stack_size=0x4000;check(mmap(source,0x4000,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS|MAP_FIXED,-1,0)==source,"real source pages");source[7]=0x32;}
   if(!strcmp(argv[1],"callback-map"))return run_callback(0);
   if(!strcmp(argv[1],"callback-unmap"))return run_callback(1);
-  if(!strcmp(argv[1],"callback-unmap-stuck"))run_callback_stuck();
+  if(!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode)run_callback_stuck();
   if(!strcmp(argv[1],"callback-map-adjacent"))return run_callback_adjacent();
   if(!strcmp(argv[1],"callback-map-16k-adjacent"))return run_callback_adjacent16();
   if(!strcmp(argv[1],"callback-map-partial16"))return run_partial16(1);

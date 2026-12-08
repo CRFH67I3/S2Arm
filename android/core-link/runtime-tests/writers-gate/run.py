@@ -47,7 +47,7 @@ CASES = {
     "invalid-published": ["invalid-published", "cores"],
     "timeout-published": [], "nested-fatal": [], "progress-published": [], "progress-stall-published": [],
     "stop-published": [], "stop-acquired-published": [], "query-stop-published": [],
-    "callback-map": [], "callback-unmap": [], "callback-unmap-stuck": [],
+    "callback-map": [], "callback-unmap": [], "callback-unmap-stuck": [], "callback-ipc-stuck": [],
     "callback-map-adjacent": [], "callback-map-16k-adjacent": [], "callback-map-partial16": [], "map-partial16": [],
     "fast-map-rollback": [], "fast-stop": [], "race-map-map": [], "race-map-unmap": [],
 }
@@ -91,6 +91,9 @@ def main():
         elif name in ("callback-unmap-stuck", "callback-map-partial16"):
             passed &= ("writer协调到期" in log and "state=host-callback" in log
                        and "callback=unknown" in log and "errno=110" in log)
+        elif name == "callback-ipc-stuck":   # #2817：卡在服务调用里的线程，到期明细点名服务（没登记的句柄是「?」）、命令号、句柄
+            passed &= ("writer协调到期" in log and "state=host-callback" in log
+                       and "callback=ipc:?#7(h=0x1234)" in log and "errno=110" in log)
         result["commands"].append({"argv": command, "exit": p.returncode,
                                    "expected_exit": expected, "passed": passed, "log": name + ".log"})
         (out / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
@@ -175,7 +178,7 @@ def main():
         print("PASS two-guest admission regression; Android and managed GPU not executed")
         return
     for case in args.case or [c for c in CASES if c != "external-published"]:
-        expected = -6 if case == "det-poison" else 134 if case in ("timeout-published", "nested-fatal", "progress-stall-published", "diag-writer-fatal", "diag-mprotect-fatal", "callback-unmap-stuck", "callback-map-partial16") else 0
+        expected = -6 if case == "det-poison" else 134 if case in ("timeout-published", "nested-fatal", "progress-stall-published", "diag-writer-fatal", "diag-mprotect-fatal", "callback-unmap-stuck", "callback-ipc-stuck", "callback-map-partial16") else 0
         message = ("确定性共享内存无法恢复地址保留" if case == "det-poison" else
                    "宿主writer协调失败 errno=" + ("35" if case == "nested-fatal" else "110") if expected else
                    {"callback-map": "PASS callback-map", "callback-unmap": "PASS callback-unmap",

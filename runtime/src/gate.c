@@ -238,6 +238,7 @@ static const char *ipc_name(uint32_t h) {
     for (unsigned i = 0; i < lim; i++) { unsigned k = (n - 1 - i) & 511; if (atomic_load(&g_hname[k].h) == h) return g_hname[k].nm; }
     return "?";
 }
+const char *s2a_gate_ipc_name(uint32_t h) { return ipc_name(h); }   // 会话句柄 → 服务名（认不出「?」）：停世界到期明细用（thread_android.inc）
 void s2a_gate_ipc_recent(const char *why) {   // 崩溃现场（crash.c，崩的那条线程上调）：本线程最近 16 次 IPC，旧 → 新
     unsigned n = t_ipc_n, k0 = n > 16 ? n - 16 : 0;
     LOG("%s：本线程最近 %u 次 IPC（共 %u 次；句柄 → 服务名只认 sm 直接给的会话，子对象 / 克隆打 ?）", why, n - k0, n);
@@ -345,8 +346,11 @@ static uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig) {
         if (msg) trace(&c, msg, 1);
         extern int g_det; uint64_t keep[8]; if (g_det) memcpy(keep, regs, sizeof keep);
         void s2a_core_leave(void), s2a_core_enter(void); int ipc = num == 0x21 || num == 0x22 || num == 0x23;
+        void s2a_thread_ipc_now(uint32_t, int);
+        if (num == 0x21 || num == 0x22) { const ipc_rec *now = &t_ipc[(t_ipc_n - 1) & 15]; s2a_thread_ipc_now(now->handle, now->cmd); }
         if (ipc) s2a_core_leave();   // IPC 阻塞在服务线程上：放开虚拟核（S2A_CORES，thread.c）
         t_in_cs = 1; int done = g_cs.svc(&c) == S2A_SVC_HANDLED;
+        if (num == 0x21 || num == 0x22) s2a_thread_ipc_now(0, 0);
         { void s2a_svc_cs_returned(void); s2a_svc_cs_returned(); }   // 回复已写好：先记一笔（即时存档核对「判齐后完成了没有」，thread.c）
         t_in_cs = 0; atomic_fetch_sub(&g_cs_inflight, 1);   // 进 / 出配对：与上面的 fetch_add 一一对应（10-20 曾被下一行注释吞掉，收局在途计数只增不减）
         // 重取核放在出账之后：在途只记「人在 C# 里」，等核不算；已在收局就不再取核、直接停住（取核可能永远等不到）

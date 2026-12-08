@@ -155,6 +155,7 @@ typedef struct thr {
     _Atomic uint64_t sig_pc, sig_lr;   // 诊断：最近一次 SIGURG 落点（宿主区也记）
     _Atomic uint64_t sig_bt[4];          // 诊断：落点往上 4 层帧指针链返回地址（只沿本栈 1 MiB 内的 fp 走）
     _Atomic uint64_t blk_ra;   // 诊断：最外层 DM_BLOCK 的调用点（停世界到期时报出线程在哪段宿主活里）
+    _Atomic uint32_t ipc_handle; _Atomic int32_t ipc_cmd;   // 诊断：正在进行的服务调用（会话句柄 + 命令号，0 = 不在服务里；gate.c 进出 C# 时写）
 #endif
     uint64_t tsd;                      // 本宿主线程 TSD 基址：别的线程据此读本线程的 K18 / KTLS / KTLR 槽
     void *tlr;                         // ThreadLocalRegion（窗口 TLS/IO 区，svc_mem.c 分配）
@@ -226,6 +227,15 @@ static void sleep_wait_boundary(thr_t *);
 #if !defined(__APPLE__)
 #include "../../android/native/runtime/fault/thread_android.inc"
 #endif
+// 本线程正在进行的服务调用（gate.c 进 C# 前记、回来后清 0）：停世界到期时点名卡在哪个服务的哪条命令（#2817：日志只看得出「在宿主回调里」）
+void s2a_thread_ipc_now(uint32_t handle, int cmd) {
+#if !defined(__APPLE__)
+    thr_t *t = thread_current_or_null(); if (!t) return;
+    atomic_store_explicit(&t->ipc_cmd, cmd, memory_order_relaxed); atomic_store_explicit(&t->ipc_handle, handle, memory_order_release);
+#else
+    (void)handle; (void)cmd;
+#endif
+}
 static int thread_condition_wait(thr_t *t, pthread_cond_t *cv, const struct timespec *deadline) {
 #if defined(__APPLE__)
     (void)t;

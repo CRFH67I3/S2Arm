@@ -29,7 +29,7 @@ W3_CASES = [
     "stack-before", "stack-published", "query-default", "query-ondemand",
     "invalid-published", "timeout-published", "nested-fatal",
     "stop-published", "stop-acquired-published", "query-stop-published",
-    "callback-map", "callback-unmap", "callback-unmap-stuck",
+    "callback-map", "callback-unmap", "callback-unmap-stuck", "callback-ipc-stuck",
     "callback-map-adjacent", "callback-map-16k-adjacent", "callback-map-partial16", "map-partial16",
     "fast-map-rollback", "fast-stop", "race-map-map", "race-map-unmap",
     "lifetime-peer", "lifetime-wake", "lifetime-publication",
@@ -97,6 +97,9 @@ def main():
         if check_case in ("callback-unmap-stuck", "callback-map-partial16"):
             passed &= ("writer协调到期" in log and "state=host-callback" in log
                        and "callback=unknown" in log and "errno=110" in log)
+        if check_case == "callback-ipc-stuck":   # #2817：到期明细点名在途服务调用
+            passed &= ("writer协调到期" in log and "state=host-callback" in log
+                       and "callback=ipc:?#7(h=0x1234)" in log and "errno=110" in log)
         if check_case.startswith("diag-") and expected:
             passed &= (log.count("MapMemory首失败：") <= 1)
         result["commands"].append({"argv": ["adb", "shell", command], "exit": p.returncode,
@@ -162,7 +165,7 @@ def main():
         for case in cases:
             expected = 134 if case in ("timeout-published", "nested-fatal", "progress-stall-published",
                                        "diag-writer-fatal", "diag-mprotect-fatal",
-                                       "callback-unmap-stuck", "callback-map-partial16", "det-poison") else 0
+                                       "callback-unmap-stuck", "callback-ipc-stuck", "callback-map-partial16", "det-poison") else 0
             if case == "det-poison":
                 contains = "确定性共享内存无法恢复地址保留"
             elif expected:
