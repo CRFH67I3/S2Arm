@@ -5,7 +5,7 @@
 """脏页日志事件序号（nvn_dirty_log_serial）的点变异。
 
 正对照：t_dirty_log 整套绿。每个变异体在 build/ 下的副本里重编 nvn_dirty.c：
-  恒返 0 / 总是 settled=1 / pub 在 ser 前加 / 不发布 pub，
+  恒返 0 / 总是 settled=1 / pub 在 ser 前加 / pub 在槽 seq 发布前加 / 不发布 pub，
   t_dirty_log 的序号断言必须红。源码树不动。
 
 用法：python3 dirty_log_serial_mutation_test.py
@@ -37,6 +37,7 @@ SERIAL_FN = '''uint64_t nvn_dirty_log_serial(int *settled) {
 }'''
 SER = '    atomic_fetch_add_explicit(&g_log_ser, 1, memory_order_acq_rel);'
 PUB = '    atomic_fetch_add_explicit(&g_log_pub, 1, memory_order_release);'
+SLOT_B = '    atomic_store_explicit(&e->b, b, memory_order_relaxed);'
 
 
 def mutate(source, old, new, name):
@@ -74,6 +75,8 @@ def main():
          SERIAL_FN.replace('if (settled) *settled = pub == s2;', 'if (settled) *settled = 1;'),
          'st == 0 && s_mid > s_after'),
         ('pub 在 ser 前加', None, None, 'st == 0 && s_mid > s_after'),
+        # 槽的区间写完、seq 还没发布就让 pub 追上：读者见 settled=1，读日志却停在这条前面（回放会把漏了这条的解析结果给下一笔）
+        ('pub 在槽 seq 发布前加', None, None, 'st == 0 && s_mid > s_after'),
         ('不发布 pub', None, None, 'st == 1'),
     ]
 
@@ -81,6 +84,9 @@ def main():
         if name == 'pub 在 ser 前加':
             code = mutate(base, SER, SER + '\n' + PUB, name)
             code = mutate(code, PUB + '\n}', '\n}', name)
+        elif name == 'pub 在槽 seq 发布前加':
+            code = mutate(base, PUB + '\n}', '\n}', name)
+            code = mutate(code, SLOT_B, SLOT_B + '\n' + PUB, name)
         elif name == '不发布 pub':
             code = mutate(base, PUB + '\n}', '}', name)
         else:

@@ -386,17 +386,17 @@ static void log_append(dirty_log *lg, uintptr_t a, uintptr_t b) {
     // 入口先记「已开始」：读方看到 ser 增加、pub 还没跟上，就知道不能拿这一笔的解析结果给下一笔。
     // acq_rel：后面的槽写 / mprotect 不能跑到这次自增前面（写方先发布日志、再让页变可写）。
     atomic_fetch_add_explicit(&g_log_ser, 1, memory_order_acq_rel);
-#ifdef S2A_TEST_DIRTY_LOG
-    // 测试钩子：停在「ser 已加、槽未发布」，核中途读者看到 settled=0。生产构建不编。
-    void nvn_dirty_test_log_append_mid(void) __attribute__((weak));
-    if (nvn_dirty_test_log_append_mid) nvn_dirty_test_log_append_mid();
-#endif
     const uint64_t i = atomic_fetch_add_explicit(&lg->head, 1, memory_order_acq_rel);
     __typeof__(&lg->ev[0]) e = &lg->ev[i % lg->cap];
     atomic_store_explicit(&e->seq, 0, memory_order_relaxed);
     atomic_thread_fence(memory_order_release);
     atomic_store_explicit(&e->a, a, memory_order_relaxed);
     atomic_store_explicit(&e->b, b, memory_order_relaxed);
+#ifdef S2A_TEST_DIRTY_LOG
+    // 测试钩子：停在「ser 已加、槽已占、区间已写、seq 还没发布」——发布前的最后一刻，核此刻读者看到 settled=0、读日志也读不到这一条。生产构建不编。
+    void nvn_dirty_test_log_append_mid(void) __attribute__((weak));
+    if (nvn_dirty_test_log_append_mid) nvn_dirty_test_log_append_mid();
+#endif
     atomic_store_explicit(&e->seq, i + 1, memory_order_release);
     atomic_fetch_add_explicit(&g_log_pub, 1, memory_order_release);
 }

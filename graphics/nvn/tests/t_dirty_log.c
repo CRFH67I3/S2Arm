@@ -41,7 +41,7 @@ static int mp_hook(void *addr, size_t len, int prot) {   // 解保护（PROT_WRI
 }
 static void *writer(void *p) { *(volatile uint8_t *)p = 0x6d; return NULL; }   // 真缺页：回调解保护后重新执行这次写
 
-// 追加中途停住（nvn_dirty.c 在 S2A_TEST_DIRTY_LOG 下调用）：ser 已加、槽还没发布，读者必须看到 settled=0。
+// 追加中途停住（nvn_dirty.c 在 S2A_TEST_DIRTY_LOG 下、槽的 seq 发布前一刻调用）：ser 已加、槽还没发布，读者必须看到 settled=0。
 static _Atomic int g_log_mid_hold, g_log_mid_entered, g_log_mid_release;
 void nvn_dirty_test_log_append_mid(void) {
     if (!atomic_load(&g_log_mid_hold)) return;
@@ -276,10 +276,14 @@ int main(void) {
     while (!atomic_load(&g_log_mid_entered)) sched_yield();
     const uint64_t s_mid = nvn_dirty_log_serial(&st);
     CK(st == 0 && s_mid > s_after);
+    // settled=0 的这一刻正是读者读不到这条事件的时候：游标停在它前面、不交出第 90 页（回放据此不把这一笔的解析结果给下一笔）
+    const uint64_t cur_mid = cur;
+    CK(read_log(span, id, &cur) && !g_hit[90] && cur == cur_mid);
     atomic_store(&g_log_mid_release, 1); pthread_join(t2, NULL); atomic_store(&g_log_mid_hold, 0);
     const uint64_t s_done = nvn_dirty_log_serial(&st);
     CK(st == 1 && s_done == s_mid);
     CK(mem[90 * pg] == 0x6d);
+    CK(read_log(span, id, &cur) && g_hit[90]);   // 发布后（settled=1）同一个游标读得到
 
     // 读者游标之后只有自己没读过的：另一个游标（另一份镜像）各读各的
     uint64_t id2 = 0, cur2 = 0; CK(nvn_dirty_log_open(span, &id2, &cur2) && id2 == id);
