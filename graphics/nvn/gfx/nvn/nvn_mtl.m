@@ -6629,9 +6629,13 @@ static void land_finish(land_job *j, int ok) {
 static void gpu_land_x(const tex_t *t, int async) {
     if (g_land_off < 0) { const char *e = getenv("DM_NVN_GPU_LAND"); g_land_off = e && atoi(e) == 0; }
     int off = g_land_off;
-    // CPU-accessible pools only (the shared criterion): in a CPU_NO_ACCESS pool a render target's bytes on the Switch may be a compressed layout, not plain texels, and
-    //   the game never reads them as data (Splatoon 3, 10-28: a lighting volume over such storage is zeroed instead, tex_init_fill); those stale runs stay zero as before
-    if (off || !t->mem || !t->pool || !t->L.size || (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) || nvn_sparse_pool(t->pool)) return;
+    // A CPU_NO_ACCESS pool too, but only before an upload (async = 0): the CPU cannot read such a pool, so the eager landing (async, for CPU reads) leaves it alone; a texture
+    //   uploading its initial content from it reads it on the Switch just like a CPU-accessible one. #2227 (D-YJH9, 0.7.3, two cricket games on iPad): the players' skin /
+    //   kit textures (256x256 0x2f, 512x512 0x25) are first used over storage the GPU had rendered into through another description (near-miss: other format / size);
+    //   the writer's texels stayed in its Metal texture, the guest bytes were stale, and 15–44 textures a run were built all zero → black players. A compressed layout
+    //   stays out on both sides (a COMPRESSIBLE writer: alias_wb_eligible; a COMPRESSIBLE reader: tex_init_fill), and Inf / NaN landed into such a pool is still
+    //   refused as initial content (fill_nonfinite, the 10-28 lighting volume case)
+    if (off || !t->mem || !t->pool || !t->L.size || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || (async && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) || nvn_sparse_pool(t->pool)) return;
     if (!atomic_load(&g_sub_thread_set) || !on_sub_thread()) return;
     { uint64_t *r0 = NULL, b0 = 0; int n0 = gpw_stale(t->mem, t->L.size, &r0, &b0); free(r0); if (!n0) return; }
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
