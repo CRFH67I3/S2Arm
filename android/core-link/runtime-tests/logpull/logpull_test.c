@@ -34,6 +34,7 @@ static size_t ask(const char *req, char *out, size_t cap) {
     out[got] = 0; close(c); return got;
 }
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);   // 中途崩了已打的行也留得下（输出走管道，缺省整块缓冲）
     char path[] = "/tmp/s2a-logpull-XXXXXX";
     int wfd = mkstemp(path); assert(wfd >= 0);
     assert(write(wfd, "hello\nworld\n", 12) == 12);
