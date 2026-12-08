@@ -5,10 +5,11 @@
 
 查（只读，不替你装系统级东西）：macOS（arm64 出全套；x86_64 只出包壳与出包工具，不在 Intel Mac 上跑游戏）；Xcode（同出包的 tools/toolchain.sh 解析：S2A_DEVELOPER_DIR / tools/machine.local → xcode-select）
   与 iOS SDK、Metal 编译器——编译器版本与 translator/dmsh_chain.lock 不同只出 note（出包时直连库按本机编译器重编，不报错）；
+  Mac App 与发版壳——macOS SDK、本机最新 Xcode 的 iOS / tvOS SDK；打包用钉版 IANA 时区源码（缺了显式运行 make_tzdata.sh --prepare-sources）。
   .NET SDK——在 compat/tree 里跑 dotnet --version，由 dotnet 按 compat/tree/global.json（版本 + rollForward）判定，不另抄版本号；
   Homebrew 公式（运行环境打包 bundle_runtime.py 收的工具 + C 改写器的 CMake + dav1d 的 meson / ninja——本机探测有 AV1 硬件解码时 dav1d 整条不要，meson / ninja 不需要）；Rust（pack/devpush）。
 准备（可逆、只写在你给的目录或本树 build/ 下；--check 时跳过）：
-  GNU Make 4（本机没装时从钉版源码编到 build/macos/gmake，出预编 iPhone 壳要）；
+  GNU Make 4（本机没装时从钉版源码编到 build/macos/gmake，出预编壳要）；
   构建用 Python 虚拟环境（缺省本树 build/venv，基准解释器跟着 runtime_sources.py 的钉版独立 Python 走；brew 在则用 brew 的 python@3.12）装齐三份钉版清单：tools/rewriter-requirements.txt、
   pack/fonts/requirements.txt（字体生成器 fonttools / skia-pathops）、launchers/macos/requirements-runtime.txt；
   C 改写器钉版源码（runtime/rewriter/prepare_deps.py → 本树 build/rewriter-deps；已有完整的一份就不下载）。
@@ -27,6 +28,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # 按文件加载本脚本时（单测 importlib）同目录也找得到
 import runtime_sources   # noqa: E402  同目录：构建 venv 的基准解释器跟着随包 Python 的钉版走
+from build_app import release_shell_sdk  # noqa: E402
 REQS = ["tools/rewriter-requirements.txt", "pack/fonts/requirements.txt", "launchers/macos/requirements-runtime.txt"]
 # 公式 → 谁要：出包脚本本身要的 bash 5（随包 Runtime/bin/bash 11-28 起由 runtime_sources.py 钉版源码编，不拷这份）+ C 改写器（runtime/rewriter，CMake 3.18+）+ dav1d 软解兜底（AV1；S2A_DAV1D 缺省 auto 探测本机，
 #   有 AV1 硬解时整条不进构建，见 dav1d_wanted；只有它要 meson / ninja）
@@ -110,6 +112,38 @@ def check_xcode():
     return dev
 
 
+def check_release_xcode(dev):
+    env = dict(os.environ, DEVELOPER_DIR=dev)
+    sdks = []
+    pins = dict(line.split("=", 1) for line in (ROOT / "tools/toolchain.env").read_text().splitlines()
+                if line.startswith(("IPHONEOS_SDK_MAJOR=", "TVOS_SDK_MAJOR=")))
+    try:
+        for sdk, label, key in (("iphoneos", "iOS", "IPHONEOS_SDK_MAJOR"), ("appletvos", "tvOS", "TVOS_SDK_MAJOR")):
+            version = release_shell_sdk(env, sdk, label)
+            pinned = pins.get(key, "未设置")
+            if str(version[0]) != pinned:
+                row("发版 Xcode / SDK", False, f"{label} SDK 主版本为 {version[0]}，tools/toolchain.env 的 {key} 要求 {pinned}",
+                    "使用符合仓库 SDK 主版本的 Xcode；升级 Xcode 大版本时须同步更新仓库出壳配置")
+                return
+            sdks.append(f"{label} SDK {'.'.join(map(str, version))}")
+        p = run(["xcrun", "--sdk", "macosx", "--show-sdk-version"], env=env)
+        if p.returncode or not p.stdout.strip():
+            raise SystemExit("读不到 macOS SDK 版本，无法构建 Mac App")
+    except (SystemExit, OSError) as e:
+        row("发版 Xcode / SDK", False, str(e).removeprefix("【红】"),
+            "去掉 S2A_DEVELOPER_DIR（包括 tools/machine.local 里的设置）以选最新 Xcode，并在 Xcode → Settings → Components 补齐所需平台")
+        return
+    row("发版 Xcode / SDK", True, "；".join([f"macOS SDK {p.stdout.strip()}", *sdks]))
+
+
+def check_tzdata_sources():
+    script = Path("services/systemdata/make_tzdata.sh")
+    p = run(["bash", script, "--check-sources"], cwd=ROOT)
+    detail = "钉版归档已校验" if p.returncode == 0 else (p.stderr or p.stdout).strip() or f"校验失败（退出码 {p.returncode}）"
+    row("IANA 时区源码", p.returncode == 0, detail,
+        f"bash {script} --prepare-sources [本地目录]")
+
+
 def find_dotnet():
     d = shutil.which("dotnet")
     if d:
@@ -171,13 +205,17 @@ def gmake_path():
 
 
 def prepare_gmake(check_only):
-    """出 iPhone 壳要 GNU Make ≥ 4（系统 3.81 的 -j 会卡死）；本机没装就从钉版源码编到 build/。"""
+    """出壳要 GNU Make ≥ 4；本机没装就从钉版源码编到 build/。"""
     target = gmake_path()
-    if target.is_file() and "GNU Make 4" in run([target, "--version"]).stdout:
-        row("GNU Make 4", True, str(target))
-        return str(target)
-    if check_only:
-        row("GNU Make 4", False, "本机没有 gmake 4，也没有构建好的 " + str(target), f"python3 {Path(__file__).relative_to(ROOT)}")
+    probe = ["bash", "-c", 'source "$1" && s2a_gmake', "_", ROOT / "tools/gmake.sh"]
+    p = run(probe)
+    if p.returncode == 0:
+        row("GNU Make 4", True, p.stdout.strip())
+        return p.stdout.strip()
+    selected = os.environ.get("S2A_GMAKE") or shutil.which("gmake")
+    if check_only or selected:
+        fix = f"修正 S2A_GMAKE 或 PATH 中的 gmake（当前：{selected}），使其指向 GNU Make 4 以上" if selected else f"python3 {Path(__file__).relative_to(ROOT)}"
+        row("GNU Make 4", False, p.stderr.strip().removeprefix("【红】"), fix)
         return None
     cache = ROOT / "build/macos/runtime-sources/downloads" / f"make-{GMAKE_VERSION}.tar.gz"
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -198,8 +236,9 @@ def prepare_gmake(check_only):
             p = run(args, cwd=source)
             if p.returncode != 0:
                 raise RuntimeError((p.stderr or p.stdout).strip()[-300:])
-        row("GNU Make 4", target.is_file(), str(target) if target.is_file() else "编完没找到产物")
-        return str(target) if target.is_file() else None
+        p = run(probe)
+        row("GNU Make 4", p.returncode == 0, p.stdout.strip() or p.stderr.strip().removeprefix("【红】"))
+        return p.stdout.strip() if p.returncode == 0 else None
     except (OSError, RuntimeError, tarfile.TarError) as e:
         row("GNU Make 4", False, f"从钉版源码编 GNU Make 失败：{e}")
         return None
@@ -214,11 +253,11 @@ def check_cargo():
 
 def prepare_venv(venv, brew, check_only):
     py = venv / "bin/python3"
-    base = (Path(run([brew, "--prefix", "python@3.12"]).stdout.strip() or "/nonexistent") / "bin/python3.12") if brew else (runtime_sources.python() / "bin/python3.12")
     if not py.is_file():
         if check_only:
             row("构建 venv", False, f"{venv} 还没建", f"python3 {Path(__file__).relative_to(ROOT)} --venv {venv}")
             return None
+        base = (Path(run([brew, "--prefix", "python@3.12"]).stdout.strip() or "/nonexistent") / "bin/python3.12") if brew else (runtime_sources.python() / "bin/python3.12")
         if not base or not base.is_file():
             row("构建 venv", False, f"没有可用的 Python 3.12+（{base}），建不了构建 venv", "装 Python 3.12+ 并让它出现在 PATH")
             return None
@@ -275,6 +314,9 @@ def main():
     if platform.machine() == "x86_64":
         print("ℹ️ Intel Mac：构建只出包壳与出包工具；s2arm-host 是 AArch64 原生执行体，不在本机起游戏。")
     dev = check_xcode()
+    if dev:
+        check_release_xcode(dev)
+    check_tzdata_sources()
     dav1d, why = dav1d_wanted(dev)
     row("AV1 解码路线", True, why)
     vpx, whyv = vpx_wanted(dev)

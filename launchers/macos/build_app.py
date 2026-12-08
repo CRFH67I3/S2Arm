@@ -16,6 +16,7 @@ from runtime_audit import declared_minimum_macos, verify_minimum_macos, verify_p
 import runtime_sources
 from bundle_runtime import TOOLS, runtime_deps_fingerprint
 import frontend_layout
+import toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -104,6 +105,18 @@ def release_identity(engine_json):
                 S2ABuildID=f"{commit}{dirty}-{source[:8]}", S2ADisplayVersion=display)
 
 
+def release_shell_sdk(env, sdk_name, label):
+    newest = toolchain.detect_xcode()
+    want = subprocess.run(["xcrun", "--sdk", sdk_name, "--show-sdk-version"], env=dict(env, DEVELOPER_DIR=newest or env["DEVELOPER_DIR"]),
+                          capture_output=True, text=True)
+    version = want.stdout.strip()
+    if want.returncode or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        raise SystemExit(f"【红】读不到最新 Xcode（{newest}）的 {label} SDK 版本，发版壳无从核对")
+    if env["DEVELOPER_DIR"] != newest:
+        raise SystemExit(f"【红】发版要用装着的最新 Xcode（{newest}）出，这次选的是 {env['DEVELOPER_DIR']}：去掉 --developer-dir / S2A_DEVELOPER_DIR 重来")
+    return tuple(int(x) for x in (version.split(".") + ["0", "0"])[:3])
+
+
 def bundle_shell(engine_json, dest, env, apple_os="ios", sid=None):
     """iOS 预编壳随应用分发（11-07 启动器线：玩家打 iPhone 包不再现出壳 → 不要 .NET SDK；壳里的 NativeAOT C# 库只能用 SDK 编，与游戏无关、按提交编一次）。
     壳编号取引擎清单 shellId；出包机壳缓存（同 pack/ipa.sh：S2A_SHELL_CACHE 或 <运行区>/s2arm/cache/shell/<壳编号>）有就核清单后用，没有就 pack/shell_build.sh 现出进缓存。
@@ -118,15 +131,8 @@ def bundle_shell(engine_json, dest, env, apple_os="ios", sid=None):
     env = dict(env, S2A_APPLE_OS="tvos") if tv else env
     # 玩家拿到的壳必须用本机装着的最新 iOS SDK 链接（11-07 Duo 定因：26.5 SDK 链接的壳在 iOS 27 新机型 iPhone Duo 上整个 App 按旧 iPhone 尺寸缩小居中）。
     #   壳编号不含编译器（跨平台要算得出），缓存里旧 SDK 出的同号壳当没命中、重出；出完再核一遍，不符报红不出 App
-    sys.path.insert(0, str(ROOT / "pack/jobs")); from install import linked_sdk; from toolchain import detect_xcode
-    newest = detect_xcode()
-    want = subprocess.run(["xcrun", "--sdk", sdk_name, "--show-sdk-version"], env=dict(env, DEVELOPER_DIR=newest or env["DEVELOPER_DIR"]),
-                          capture_output=True, text=True).stdout.strip()
-    want = tuple(int(x) for x in (want.split(".") + ["0", "0"])[:3]) if want else None
-    if not want:
-        raise SystemExit(f"【红】读不到最新 Xcode（{newest}）的 {label} SDK 版本，发版壳无从核对")
-    if env["DEVELOPER_DIR"] != newest:
-        raise SystemExit(f"【红】发版要用装着的最新 Xcode（{newest}）出，这次选的是 {env['DEVELOPER_DIR']}：去掉 --developer-dir / S2A_DEVELOPER_DIR 重来")
+    from install import linked_sdk
+    want = release_shell_sdk(env, sdk_name, label)
     if (cache / "manifest.json").is_file() and linked_sdk(cache / "root/S2Arm") != want:
         print(f"壳缓存 {cache} 是 {label} SDK {linked_sdk(cache / 'root/S2Arm')} 出的，发版要 {want}：挪开重出")
         cache.rename(cache.parent / f".tmp.stale.{sid}.{os.getpid()}")   # 同 pack/ipa.sh：挪开不删（别的出包单可能正读它），.tmp.* 由维护方内部清扫器清
@@ -139,7 +145,7 @@ def bundle_shell(engine_json, dest, env, apple_os="ios", sid=None):
         raise SystemExit(f"【红】壳缓存 {cache} 的壳编号 {doc['details']['shellId']} 与引擎 {sid} 不符")
     if linked_sdk(cache / "root/S2Arm") != want:
         raise SystemExit(f"【红】发版壳 {cache} 链接的 {label} SDK 是 {linked_sdk(cache / 'root/S2Arm')}，不是本机最新 Xcode 的 {want}")
-    print(f"发版{label}壳：{sid}，{label} SDK {'.'.join(map(str, want))}（{newest}）")
+    print(f"发版{label}壳：{sid}，{label} SDK {'.'.join(map(str, want))}（{env['DEVELOPER_DIR']}）")
     if dest is None:   # 只备缓存（--shells-only）
         return cache
     shutil.copytree(cache, dest, symlinks=True)
