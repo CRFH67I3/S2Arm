@@ -28,5 +28,5 @@ s2a_gpu_hang() {
   l=$(tail -c +$((pos + 1)) "$f" 2> /dev/null | LC_ALL=C /usr/bin/grep -aE -m1 "$S2A_GPU_HANG_RE")
   printf '%s\n' "$sz" > "$st" 2> /dev/null
   [ -n "$l" ] || return 1
-  printf '%s\n' "$(printf '%s' "$l" | cut -c1-160)"
+  printf '%s\n' "${l:0:160}"   # 按字符截（UTF-8 环境）；GNU cut -c 按字节截会切断汉字，下游 grep 把半个字当二进制
 }
