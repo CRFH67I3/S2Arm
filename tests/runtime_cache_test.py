@@ -8,7 +8,6 @@ import socket
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.request
 
@@ -114,13 +113,20 @@ class Download(unittest.TestCase):
         self.dest = Path(self.tmp.name) / "a.zip"
 
     def test_stalled_server_gives_up_and_reports(self):
-        # 12-06 Windows 出包机：连上了一个字节不给，urlretrieve 的 .part 停在 0 字节一直挂着。期望：timeout=1、tries=2 → 约 2 秒内报错，地址在报错里，不留文件
+        # 12-06 Windows 出包机：连上了一个字节不给，urlretrieve 的 .part 停在 0 字节一直挂着。期望：timeout=1、tries=2 → 报错（试了 2 次），地址在报错里，不留文件
+        # 判「报错返回」不判秒数（12-07：原判 <6 秒，门禁机进程树停顿几秒就假红）。假服务器一直攥着连接到收尾，超时不生效时 download 一直挂着 →
+        #   60 秒防挂死上限到点、线程还活着 → 红
         srv = Server("stall"); self.addCleanup(srv.close)
-        t0 = time.monotonic()
-        with self.assertRaises(OSError) as e:
-            download(srv.url, self.dest, timeout=1, tries=2)
-        self.assertLess(time.monotonic() - t0, 6)
-        self.assertIn(srv.url, str(e.exception)); self.assertIn("2 次", str(e.exception))
+        box = {}
+        def run():
+            try:
+                download(srv.url, self.dest, timeout=1, tries=2)
+            except BaseException as error:
+                box["error"] = error
+        t = threading.Thread(target=run, daemon=True); t.start(); t.join(60)
+        self.assertFalse(t.is_alive(), "download 没按超时返回")
+        self.assertIsInstance(box.get("error"), OSError)
+        self.assertIn(srv.url, str(box["error"])); self.assertIn("2 次", str(box["error"]))
         self.assertFalse(self.dest.exists())
 
     def test_old_urlretrieve_hangs_on_same_server(self):

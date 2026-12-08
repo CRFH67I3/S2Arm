@@ -2599,7 +2599,7 @@ class JobsTests(unittest.TestCase):
             self.assertFalse(finished.is_set(), "delete finished while another process still held the lock")
             self.assertEqual([g["id"] for g in self.c.catalog()["games"]], [game["id"]])
             holder.stdin.write("release\n"); holder.stdin.flush()
-            self.assertEqual(holder.wait(timeout=5), 0)
+            self.assertEqual(holder.wait(timeout=30), 0)
             self.assertTrue(finished.wait(10), "delete did not finish after the execution lock was released")
             worker.join()
             self.assertEqual(errors, [])
@@ -2607,9 +2607,9 @@ class JobsTests(unittest.TestCase):
         finally:
             if holder.poll() is None:
                 holder.kill()
-            holder.communicate(timeout=5)
+            holder.communicate(timeout=30)
             if worker.ident is not None:
-                worker.join(5)
+                worker.join(30)
             self.assertFalse(worker.is_alive(), "delete worker remained after lock-holder cleanup")
 
     def test_lock_timeout_failure_event_is_library_busy_with_holder(self):
@@ -2631,7 +2631,7 @@ class JobsTests(unittest.TestCase):
             self.assertNotIn("holder", self.c.describe_failure(Failure("别的失败")))
         finally:
             holder.stdin.write("release\n"); holder.stdin.flush()
-            holder.communicate(timeout=5)
+            holder.communicate(timeout=30)
 
     def test_proven_dead_lock_holder_uses_stuck_code(self):
         import filelock

@@ -74,7 +74,7 @@ class Recorder:
         return [call.args[1] for call in self.enter.call_args_list]
 
 
-def wait_for(c, mid, seconds=6):
+def wait_for(c, mid, seconds=60):   # 防挂死上限，不是判据（12-07：原 6 秒等每秒一次的观察者，门禁机停顿时假红）
     end = time.monotonic() + seconds
     while time.monotonic() < end and getattr(c, "milestone", None) != mid:
         time.sleep(0.05)

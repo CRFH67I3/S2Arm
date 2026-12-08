@@ -20,7 +20,7 @@ class NativeImport(unittest.TestCase):
     def test_core_import_succeeds_without_posix_runtime(self):
         code = "import sys;sys.path.insert(0,sys.argv[1]);import core;print('imported')"
         p = subprocess.run([sys.executable, '-B', '-c', code, str(JOBS)],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.strip(), 'imported')
 
@@ -78,7 +78,7 @@ class FileLocks(unittest.TestCase):
         def stop():
             if p.poll() is None:
                 p.kill()
-            p.communicate(timeout=5)
+            p.communicate(timeout=30)
         self.addCleanup(stop)
         self.assertEqual(p.stdout.readline().strip(), 'locked')
         return p
@@ -95,7 +95,7 @@ with open(sys.argv[2],'a') as f:
         print('acquired')
 '''
         p = subprocess.run([sys.executable, '-B', '-c', code, str(JOBS), str(self.path)],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.strip()
 
@@ -114,7 +114,7 @@ with open(sys.argv[2],'a') as f:
     def test_owner_process_exit_releases_lock(self):
         p = self.holder()
         self.assertEqual(self.probe(), 'busy')
-        p.kill(); p.wait(timeout=5)
+        p.kill(); p.wait(timeout=30)
         self.assertEqual(self.probe(), 'acquired')
 
     def test_context_reports_original_failure_on_busy(self):
@@ -135,7 +135,7 @@ with open(sys.argv[2],'a') as f:
                 caught = error
             self.assertIsInstance(caught, core.Failure)
         self.assertEqual(str(caught), '另一个任务正在使用游戏库，请稍后重试。')
-        p.stdin.write('release\n'); p.stdin.flush(); p.wait(timeout=5)
+        p.stdin.write('release\n'); p.stdin.flush(); p.wait(timeout=30)
         with patch.object(context, 'check'), patch.object(context, 'require_library'):
             with context.lock(): pass
         self.assertEqual(self.probe(), 'acquired')
@@ -198,7 +198,7 @@ class QueuedLibraryLock(unittest.TestCase):
         p = subprocess.Popen([sys.executable, '-B', '-u', '-c', code, str(JOBS), str(self.lock),
                               __import__('json').dumps(holder) if holder else '', str(seconds)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate(timeout=5)))
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate(timeout=30)))
         self.assertEqual(p.stdout.readline().strip(), 'locked')
         return p
 
@@ -208,15 +208,27 @@ class QueuedLibraryLock(unittest.TestCase):
         return c
 
     def test_short_job_waits_for_lock_instead_of_failing(self):
-        # 占锁 0.5 秒后放；等待上限 5 秒 → 拿到锁（旧代码：立刻抛「另一个任务正在使用游戏库」）
-        self.hold(0.5)
-        c = self.context(5)
-        with patch.object(c, 'check'), patch.object(c, 'require_library'), patch.object(c, 'emit'):
-            t0 = __import__('time').monotonic()
-            with c.lock('execution'):
-                got = 'acquired'
-        self.assertEqual(got, 'acquired')
-        self.assertLess(__import__('time').monotonic() - t0, 5)
+        # 另一进程占锁、等放行才放；等待上限 60 秒 → 排队（发 waiting_lock 进度）→ 放行后拿到锁（旧代码：立刻抛「另一个任务正在使用游戏库」）
+        # 判先后不判秒数（12-07：原占 0.5 秒、上限 5 秒、判 <5 秒，门禁机停顿时假红）：拿到锁时放行必须已经发生；60 秒只防挂死
+        import threading
+        p = self.hold(-1)
+        c = self.context(60)
+        queued, released, got = threading.Event(), threading.Event(), []
+
+        def take():
+            try:
+                with c.lock('execution'):
+                    got.append(released.is_set())
+            except Exception as error:
+                got.append(error)
+        with patch.object(c, 'check'), patch.object(c, 'require_library'), patch.object(c, 'emit', side_effect=lambda *a, **k: queued.set()):
+            worker = threading.Thread(target=take, daemon=True)
+            worker.start()
+            self.assertTrue(queued.wait(60), f'没有排队等锁（{got}）')
+            released.set(); p.stdin.write('release\n'); p.stdin.flush()
+            worker.join(60)
+        self.assertFalse(worker.is_alive(), '放锁后没拿到锁')
+        self.assertEqual(got, [True], '拿到锁时占锁方必须已放行')
 
     def test_timeout_names_the_holder_and_reports_waiting(self):
         # 出包任务 t7（游戏 0100000000010000）一直占着；上限 0.6 秒 → 报原句；internal 写「出包 · 0100000000010000（任务 t7）」；
@@ -237,7 +249,7 @@ class QueuedLibraryLock(unittest.TestCase):
         self.assertEqual(len(waits), 1)
         self.assertEqual(waits[0]['holder'], holder)
         self.assertEqual(events[0][0][1], '在等「出包 · 0100000000010000（任务 t7）」结束…')
-        p.stdin.write('release\n'); p.stdin.flush(); p.wait(timeout=5)
+        p.stdin.write('release\n'); p.stdin.flush(); p.wait(timeout=30)
 
     def test_holder_record_is_removed_on_release(self):
         c = self.context(1)
@@ -269,13 +281,13 @@ class SharedLibraryLock(unittest.TestCase):
         def stop():
             if p.poll() is None:
                 p.stdin.write('x\n'); p.stdin.flush()
-            p.communicate(timeout=5)
+            p.communicate(timeout=30)
         self.addCleanup(stop)
         self.assertEqual(p.stdout.readline().strip(), 'locked', p.stderr.read() if p.poll() is not None else '')
         return p
 
     def release(self, p):
-        p.stdin.write('x\n'); p.stdin.flush(); p.wait(timeout=5)
+        p.stdin.write('x\n'); p.stdin.flush(); p.wait(timeout=30)
 
     def try_held(self, name, shared):
         import filelock
@@ -314,7 +326,7 @@ class SharedLibraryLock(unittest.TestCase):
         self.assertIn(e.exception.holder.get('taskId'), ('a', 'b'))
         self.release(a)
         self.assertEqual([filelock._read(f)['taskId'] for f in filelock.shared_holders(lock)], ['b'])   # 放锁只删自己那份
-        b.kill(); b.wait(timeout=5)   # 崩溃：共享记录留下
+        b.kill(); b.wait(timeout=30)   # 崩溃：共享记录留下
         self.assertEqual(len(filelock.shared_holders(lock)), 1)
         with filelock.held(lock, holder=dict(taskId='c')):   # 独占拿到 = 共享方都不在：留下的记录清掉
             self.assertEqual(filelock.shared_holders(lock), [])

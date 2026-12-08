@@ -345,14 +345,15 @@ class PatchesTests(unittest.TestCase):
         # 三个包同时下（下载站单条连接限速，串行 13.6–16.6 秒、同时 5.1–5.5 秒）：假下载要等三个都开始了才放行（串行时第一个等 5 秒超时、没取到）
         import threading
         self.pso = b"R\t" + b"00" * 432 + b"\n"; self.publish()
-        real, gate = patches._get, threading.Barrier(3, timeout=5)
+        # 栅栏上限 60 秒只防挂死（12-07：原 5 秒，门禁机停顿时假红）；串行下载时第一个等满 60 秒、栅栏破，三个包都取不到 → 红
+        real, gate = patches._get, threading.Barrier(3, timeout=60)
         def get(url, tick=None):
             if not url.endswith("index.json"):
                 gate.wait()
             return real(url) if tick is None else real(url, tick)
         patches._get = get; self.addCleanup(setattr, patches, "_get", real)
         c = self.prefetch_ctx("pre")
-        patches.start_prefetch(c, dict(id=GID), self.t, {}).thread.join(20)
+        patches.start_prefetch(c, dict(id=GID), self.t, {}).thread.join(120)
         got = sorted(p.name for p in (self.t / "pre/priv/community-cache/v2").rglob("*.gz"))
         self.assertEqual(got, sorted([f"{GID}.json.gz", f"{GID}.pso.tsv.gz", "FF1D1C05670DB602.json.gz"]))
 

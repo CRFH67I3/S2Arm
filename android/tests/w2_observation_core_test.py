@@ -56,7 +56,7 @@ int main(void) {
             subprocess.run(cc + ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic"] +
                            defines + ["-c", str(source), "-o", str(obj)], check=True, timeout=30)
             output = subprocess.run(nm + ["-a", str(obj)], check=True, text=True,
-                                    capture_output=True, timeout=5).stdout
+                                    capture_output=True, timeout=30).stdout
             symbols = {fields[-1].lstrip("_"): fields[-2]
                        for line in output.splitlines() if len(fields := line.split()) >= 2}
             observer = sorted(s for s in symbols if s.startswith(("s2a_w2_", "w2_")))
@@ -77,7 +77,7 @@ int main(void) {
             binary = root / (name + "-no-observer")
             # No pthread/provider link shim: the production inline no-ops must stand alone.
             subprocess.run(cc + objects + ["-o", str(binary)], check=True, timeout=30)
-            subprocess.run([str(binary)], check=True, timeout=5)
+            subprocess.run([str(binary)], check=True, timeout=30)
         print(f"PASS build mode {name}: " + ("real Debug symbols/state" if active else "no observer symbols/state; no-op link/run"), flush=True)
 
 
@@ -193,7 +193,7 @@ int main(void) {
 ''')
         subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
                              str(off), "-o", str(root / "engine-off")], check=True, timeout=30)
-        subprocess.run([str(root / "engine-off")], check=True, timeout=5)
+        subprocess.run([str(root / "engine-off")], check=True, timeout=30)
         print("PASS: 46 metadata/lifetime/serialization cases, tiny exporter, 15 assertion-based negative controls, engine-off link; "
               "no device, GPU, request-set, strict or W2 acceptance claim")
 

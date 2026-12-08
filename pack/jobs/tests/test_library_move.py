@@ -426,7 +426,7 @@ class MoveTests(unittest.TestCase):
                 self.run_setup(new, moveFrom=str(old))
             self.assertEqual((e.exception.code, e.exception.holder), ("library_busy", info)); self.assert_untouched(old, new)
         finally:
-            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=5)
+            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=30)
 
     def test_interrupted_rename_rolls_back(self):
         old, new = self.old(), self.root / "new"

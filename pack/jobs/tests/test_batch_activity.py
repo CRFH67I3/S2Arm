@@ -200,7 +200,7 @@ sys.exit(int(sys.argv[2]))
                 self.assertIsNone(self.c._batch_activity.data)
                 self.assertFalse(self.c.children)
                 with patch.object(self.c, 'emit', wraps=self.c.emit) as emit:
-                    self.c.run([sys.executable, '-c', 'import time; time.sleep(1.2)'], env=env, timeout=4)
+                    self.c.run([sys.executable, '-c', 'import time; time.sleep(1.2)'], env=env, timeout=60)   # 阶段上限只防挂死（原 4 秒，门禁机停顿时撞上限）
                 self.assertFalse(any('activity' in call.kwargs for call in emit.call_args_list))
 
     def test_cancellation_clears_observer_and_reaps_child(self):

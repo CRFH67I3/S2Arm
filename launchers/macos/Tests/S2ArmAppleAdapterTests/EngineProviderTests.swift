@@ -220,7 +220,7 @@ final class EngineProviderSettingsAndRunTests: XCTestCase {
         provider.control(RunningGame(gameId: "0100A", taskId: "not-this-one"), .stop)
         XCTAssertEqual(runner.handles[0].terminated, 0)
         provider.control(running, .stop)
-        await fulfillment(of: [finished], timeout: 5)
+        await fulfillment(of: [finished], timeout: 30)
         XCTAssertEqual(runner.handles[0].terminated, 1)
         XCTAssertEqual(log.kinds, ["stage", "result"])
         XCTAssertEqual(log.events.last?.fields["state"] as? String, "cancelled")

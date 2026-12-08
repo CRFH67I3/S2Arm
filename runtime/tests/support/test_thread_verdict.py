@@ -11,7 +11,7 @@ spec=importlib.util.spec_from_file_location("thread_runner",ROOT/"android/native
 runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
 class Verdict(unittest.TestCase):
     def child(self,body):
-        p=subprocess.run([sys.executable,"-c",body],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=5)
+        p=subprocess.run([sys.executable,"-c",body],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
         return runner.valid_output(p.returncode,p.stdout,contains="PASS"),p
     def test_pass(self):
         self.assertTrue(self.child('print("PASS 4096")')[0])

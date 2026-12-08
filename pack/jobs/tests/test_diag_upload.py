@@ -20,7 +20,6 @@ import shutil
 from pathlib import Path
 import tempfile
 import threading
-import time
 from unittest import mock
 import urllib.request
 import zipfile
@@ -215,7 +214,7 @@ class DiagUploadTests(JobCase):
         class Slow(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
-                stall.wait(10)   # 收下就不回
+                stall.wait(120)   # 收下就不回（比总时限长得多：时限不生效时客户端一直挂到这里放开，报的就不是「超过」）
 
             def log_message(self, *a):
                 pass
@@ -225,18 +224,20 @@ class DiagUploadTests(JobCase):
         try:
             with mock.patch.dict(os.environ, {"S2A_DIAG_UPLOAD_URL": f"http://127.0.0.1:{srv.server_port}/diag"}), \
                     mock.patch.object(diag_upload, "TOTAL_S", 1.5), self.assertRaises(Failure) as e:
-                t0 = time.monotonic(); diag_upload.upload(self.c)
-            took = time.monotonic() - t0
+                diag_upload.upload(self.c)
         finally:
             stall.set(); srv.shutdown(); srv.server_close()
         self.assertEqual(e.exception.code, "diag_upload_failed")
         self.assertIn("上传诊断超过", str(e.exception)); self.assertIn("网络太慢", str(e.exception)); self.assertIn("导出诊断包", str(e.exception))
-        self.assertLess(took, 4.0)
+        # 判「按总时限收尾」由报错原句证（只有时限分支说「超过」），不判秒数（12-07：原判 <4.0 / <2.5 秒，门禁机进程树停顿几秒就假红）
         self.assertEqual(self.leftovers(), before)
-        # 打包这步一直不完：同样按时限收尾，不去连上传服务
-        real = library.diagnostics
-        with mock.patch.object(diag_upload, "TOTAL_S", 1.0), mock.patch.object(library, "diagnostics", lambda c: (time.sleep(3), real(c))), \
-                mock.patch.object(diag_upload, "send", side_effect=AssertionError("不该上传")), self.assertRaises(Failure) as e:
-            t0 = time.monotonic(); diag_upload.upload(self.c)
+        # 打包这步一直不完：同样按时限收尾，不去连上传服务。打包卡到测试放开为止（原 sleep 3：进程树停顿时 3 秒先走完，就去上传了）
+        hold = threading.Event()
+        try:
+            with mock.patch.object(diag_upload, "TOTAL_S", 1.0), mock.patch.object(library, "diagnostics", lambda c: hold.wait(60)), \
+                    mock.patch.object(diag_upload, "send", side_effect=AssertionError("不该上传")), self.assertRaises(Failure) as e:
+                diag_upload.upload(self.c)
+        finally:
+            hold.set()
         # 打包是本机整理日志：超时不能说成网络问题（11-14 玩家日志「打包诊断超过 90 秒（网络太慢…）」被读成网络问题）
-        self.assertIn("打包诊断超过", str(e.exception)); self.assertIn("和网络无关", str(e.exception)); self.assertNotIn("网络太慢", str(e.exception)); self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertIn("打包诊断超过", str(e.exception)); self.assertIn("和网络无关", str(e.exception)); self.assertNotIn("网络太慢", str(e.exception))

@@ -323,7 +323,7 @@ class RelocateDefaultTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, "library_busy")
             self.assertTrue(win.is_dir()); self.assertFalse(self.target.exists())
         finally:
-            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=5)
+            holder.stdin.write("\n"); holder.stdin.flush(); holder.communicate(timeout=30)
 
     def test_rename_refused_leaves_library_and_no_moving_marker(self):
         # 旧库里有文件被别的程序开着（Windows 上整目录改不了名）：库原样不动、照旧用旧位置，不留「正在搬」的标记，下次再试；绝不半搬

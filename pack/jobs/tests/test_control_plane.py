@@ -72,7 +72,7 @@ class ControlPlaneTests(unittest.TestCase):
         for child in self.children:
             if child.poll() is None:
                 child.kill()
-                child.wait(timeout=5)
+                child.wait(timeout=30)
         self.tmp.cleanup()
 
     # ---- helpers ----
@@ -670,16 +670,29 @@ class ControlPlaneTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"孙进程 {pid} 还活着：阶段结束时进程组没被回收")
 
+    def stage_clock(self):
+        """阶段时限看的时钟：孙进程拉起（pidfile 写好）之前停在起点，之后照真钟走 → 「到点」一定在孙进程出现之后。
+        12-07：原先用真钟、timeout=1 要盖住 group.py 起 Python 并写 pidfile，门禁机进程树停顿一次就先到点，孙进程还没起、用例假红。
+        时限不生效时 group.py 睡满 60 秒正常退出、不抛 stage_timeout → 红"""
+        import core
+        from unittest.mock import patch
+        start, pidfile = time.monotonic(), self.pidfile
+
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return time.monotonic() if pidfile.exists() and pidfile.read_text().strip() else start
+        return patch.object(core, "time", Clock())
+
     def test_stage_timeout_stops_the_whole_process_group(self):
         from core import Failure
         c = self.context()
         c.stage = "导出 2/3"
-        started = time.monotonic()
-        with self.assertRaises(Failure) as caught:
+        with self.assertRaises(Failure) as caught, self.stage_clock():
             c.run([sys.executable, str(self.group), str(self.pidfile)], timeout=1)
-        elapsed = time.monotonic() - started
         self.assertEqual(caught.exception.code, "stage_timeout")
-        self.assertLess(elapsed, 20, "超时没有在合理时间内停下来")
         self.assert_dead(self.grandchild())          # the `sleep 60` inside the stage's group, not just the stage's own process
         record = self.journal()
         self.assertEqual(record["diagnostics"][-1]["code"], "stage_timeout")
@@ -693,7 +706,7 @@ class ControlPlaneTests(unittest.TestCase):
         c.stage = "运行游戏"
         sent, procs = [], []
         with patch.object(type(c), "signal_child", lambda self, p, sig: (sent.append(sig), procs.append(p))):   # 信号「发了却不生效」
-            with self.assertRaises(Failure) as caught:
+            with self.assertRaises(Failure) as caught, self.stage_clock():
                 c.run([sys.executable, str(self.group), str(self.pidfile)], timeout=1)
         self.assertEqual(caught.exception.code, "stage_timeout")
         self.assertEqual(sent, ["TERM", "KILL"])

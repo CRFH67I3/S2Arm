@@ -97,7 +97,7 @@ class MapMemory(unittest.TestCase):
                     for key, _ in ready:
                         line = key.fileobj.readline()
                         if not line:
-                            _, error = key.data.communicate(timeout=5)
+                            _, error = key.data.communicate(timeout=30)
                             self.fail(f'映射子进程未返回读数就退出：{error}')
                         readings.append(json.loads(line))
                         selector.unregister(key.fileobj)
@@ -105,7 +105,7 @@ class MapMemory(unittest.TestCase):
                 process.stdin.write('\n')
                 process.stdin.flush()
             for process in processes:
-                _, error = process.communicate(timeout=5)
+                _, error = process.communicate(timeout=30)
                 self.assertEqual(process.returncode, 0, error)
             return readings
         finally:

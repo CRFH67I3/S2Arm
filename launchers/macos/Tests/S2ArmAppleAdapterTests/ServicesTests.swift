@@ -17,7 +17,7 @@ final class LibraryProviderTests: XCTestCase {
         let done = expectation(description: "load")
         var games: [GameSummary] = []
         LibraryProvider(client: client(box, runner)).load { if case .success(let g) = $0 { games = g }; done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(runner.starts.first?.request["operation"] as? String, "catalog")
         XCTAssertEqual(games.map(\.id), ["0100A", "0100B"])
         XCTAssertEqual(games[0].display, "1.2.0")
@@ -39,7 +39,7 @@ final class LibraryProviderTests: XCTestCase {
         XCTAssertNil(provider.lastKnownGames(), "没读过：没有列表可显示")
         let done = expectation(description: "load")
         provider.load { _ in done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         let starts = runner.starts.count
         let fresh = LibraryProvider(client: client(box, runner))
         XCTAssertEqual(fresh.lastKnownGames()?.map(\.id), ["0100A"])
@@ -58,7 +58,7 @@ final class LibraryProviderTests: XCTestCase {
         let provider = LibraryProvider(client: client(box, runner))
         let done = expectation(description: "load")
         provider.load { _ in done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(provider.lastKnownGames()?.map(\.id), ["0100A"], "库标记在时缓存列表可用")
         // 文件夹还在、库标记没了：这里已经不是这个游戏库，不给旧列表
         try FileManager.default.removeItem(atPath: (box.environment().library as NSString).appendingPathComponent(".s2arm-library.json"))
@@ -93,7 +93,7 @@ final class LibraryProviderTests: XCTestCase {
         let provider = LibraryProvider(client: client(box, runner, env: env))
         let done = expectation(description: "load")
         provider.load { _ in done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(LibraryProvider(client: client(box, runner, env: env)).lastKnownGames()?.map(\.location.state), ["none"], "文件夹在：上次的列表照常可用")
         // 挪走（同一盘上改名）：文件夹不在
         let moved = env.library + "-moved"
@@ -108,7 +108,7 @@ final class LibraryProviderTests: XCTestCase {
         let failed = expectation(description: "load gone")
         var error: JobClientError?
         gone.load { if case .failure(let e) = $0 { error = e }; failed.fulfill() }
-        wait(for: [failed], timeout: 5)
+        wait(for: [failed], timeout: 30)
         XCTAssertEqual(error?.code, LibraryProvider.libraryOfflineCode)
         XCTAssertTrue(error?.message.contains("游戏库文件夹找不到了") == true, error?.message ?? "")
         XCTAssertEqual(JobEnvironment.load(privateRoot: box.privateRoot, resources: box.resources).library, env.library, "设置里的游戏库不清")
@@ -121,7 +121,7 @@ final class LibraryProviderTests: XCTestCase {
         let reloaded = expectation(description: "load back")
         var games: [GameSummary]?
         back.load { if case .success(let g) = $0 { games = g }; reloaded.fulfill() }
-        wait(for: [reloaded], timeout: 5)
+        wait(for: [reloaded], timeout: 30)
         XCTAssertEqual(games?.map(\.id), ["0100A"])
         XCTAssertEqual(back.lastKnownGames()?.map(\.location.state), ["none"], "回来后不再标未连接")
     }
@@ -137,7 +137,7 @@ final class LibraryProviderTests: XCTestCase {
         let done = expectation(description: "load")
         var error: JobClientError?
         provider.load { if case .failure(let e) = $0 { error = e }; done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(runner.starts.count, 1, "照旧起作业")
         XCTAssertEqual(error?.code, LibraryProvider.libraryOfflineCode)
         XCTAssertTrue(provider.libraryFolderGone, "不忘掉这个库（忘掉了库路径就是空的、不算离线）")
@@ -151,7 +151,7 @@ final class LibraryProviderTests: XCTestCase {
         let done = expectation(description: "load")
         var message: String?
         LibraryProvider(client: client(box, runner)).load { if case .failure(let e) = $0 { message = e.message }; done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(message, "游戏库所在的磁盘没有连接。")
     }
 }
@@ -256,7 +256,7 @@ final class PlayServiceTests: XCTestCase {
         XCTAssertNil(req["S2A_SAVE_DIR"])
         testQueue.sync {}   // 先把已吐的阶段事件收完再停
         play.stop()
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         testQueue.sync {}
         XCTAssertEqual(stages, ["验证运行文件", "游戏运行中"])
         XCTAssertEqual(outcome?.state, .cancelled)
@@ -271,7 +271,7 @@ final class PlayServiceTests: XCTestCase {
         let play = PlayService(client: c)
         let done = expectation(description: "finish")
         try play.play(gameId: "0100A", uiLanguage: "fr", onFinish: { _ in done.fulfill() })
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertEqual(runner.starts.first?.request["uiLanguage"] as? String, "fr")
     }
 }
