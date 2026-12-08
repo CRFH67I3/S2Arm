@@ -824,11 +824,6 @@ public final class LibraryActivity extends Activity {
         }
         if (libraryStale.contains(titleId) && GameActivity.runningPid(this) == 0)   // 预编库是旧版的：只说事实，不拦（12-08 拍板：退回现编照样能玩，只是新场景首次会卡）
             android.widget.Toast.makeText(this, getString(R.string.library_stale_text, names.getOrDefault(titleId, titleId)), android.widget.Toast.LENGTH_LONG).show();
-        start(titleId, waited);
-    }
-
-    // 起局本体（launch 过了缺数据 / 起不来两道说明以后；预编库旧版只提示不拦）
-    private void start(String titleId, int waited) {
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
         options.removeExtra(GameActivity.SWITCH_EXTRA);
@@ -842,7 +837,7 @@ public final class LibraryActivity extends Activity {
                 String active = GameResume.activeTitle(getCacheDir());
                 if ((active == null || active.equals(titleId)) && waited < 20) {   // 还在启动：每 0.5 秒再看一次，最多 10 秒
                     show(getString(R.string.library_game_starting));
-                    ui.postDelayed(() -> { if (!isDestroyed()) start(titleId, waited + 1); }, 500);
+                    ui.postDelayed(() -> { if (!isDestroyed()) launch(titleId, waited + 1); }, 500);
                     return;
                 }
                 confirmSwitch(active, titleId);
@@ -883,7 +878,7 @@ public final class LibraryActivity extends Activity {
         if (request != REQUEST_GAME_NOTIFICATIONS) return;
         String titleId = pendingNotificationLaunch;
         pendingNotificationLaunch = null;
-        if (titleId != null && !isFinishing() && !isDestroyed()) start(titleId, 0);   // 玩家已过了 launch 的说明（含预编库旧版那句），不再问一遍
+        if (titleId != null && !isFinishing() && !isDestroyed()) launch(titleId);
     }
 
     private String label(String titleId) {

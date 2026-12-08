@@ -1688,7 +1688,7 @@ static struct s2a_libpack *libpack_for_locked(const char *root) {
             if (orc == S2A_LIBPACK_ROOT_BAD) { if (!lp_red++) red1("libpack_container_rejected", dir); }
             else if (strcmp(said_root, root)) {   // 不在 / 旧版：每个资源根只说一次（之后每次取程序都还会再试开，不重复打）
                 snprintf(said_root, sizeof said_root, "%s", root);
-                char b[1600];
+                char b[2048];   // 旧版那句要放下 stale（≤255）+ dir（≤1199）+ 说明
                 if (orc == S2A_LIBPACK_ROOT_STALE)
                     snprintf(b, sizeof b, "【黄】出包预编库是旧版：包里是 %s，本版要 %s（App 更新换了着色器链号，这个包要重新出；本局首遇的程序只能靠跨局缓存或现场编）", stale, dir);
                 else
