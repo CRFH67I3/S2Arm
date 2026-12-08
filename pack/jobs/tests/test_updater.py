@@ -1,6 +1,6 @@
-import hashlib
 import io
 import http.server
+import hashlib
 import json
 import os
 import shutil
@@ -801,6 +801,96 @@ class LegacyCleanupTests(unittest.TestCase):
             self.assertEqual(updater.install_dir(mac / "Contents/Resources/Engine/pack/jobs/updater.py"), mac.resolve())
             self.assertEqual(updater.install_dir(win / "Engine/pack/jobs/updater.py"), win.resolve())
             self.assertIsNone(updater.install_dir())   # 本文件在源码树 pack/jobs/ 下
+
+    def _engine(self, d, ident, listed, extra, removed=None):
+        inst = Path(d) / "Programs/S2Arm"; eng = inst / "Engine"; eng.mkdir(parents=True); (inst / "S2Arm.exe").write_text("x")
+        for rel in listed + extra:
+            f = eng / rel.replace("\\", "/"); f.parent.mkdir(parents=True, exist_ok=True); f.write_text("x")
+        manifest = {"schema": 1, "id": ident, "files": {k: [1, "0" * 64] for k in listed}}
+        if removed is not None:
+            manifest["removed"] = removed
+        (eng / "engine.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return inst
+
+    def _files(self, root):
+        return sorted(str(p.relative_to(root)).replace(os.sep, "/") for p in Path(root).rglob("*") if p.is_file())
+
+    @staticmethod
+    def _sum(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_engine_strays_removes_files_old_releases_shipped_once_per_engine(self):
+        """D-4688 现场：0.7.3 清单里是 dsh/pull/Pull.cs（Windows 发版机写的反斜杠键），覆盖解压留下了旧版的 dsh/Pull.cs；
+        下一版 engine.json 的 removed 表列着它和 0.7.2 发出时的哈希。期望手写：哈希对得上的旧 Pull.cs 删掉、清单内的和 engine.json 不动、
+        update.log 记一行 engine_stray_removed；同一引擎号再开不再扫（新放回的不删）；换了引擎号再扫一遍"""
+        listed = ["graphics\\tools\\direct\\dsh\\pull\\Pull.cs", "graphics\\tools\\direct\\dsh\\Chain.cs", "Binaries\\Prepare\\dsh_batch\\.src_digest"]
+        old = "graphics/tools/direct/dsh/Pull.cs"
+        with tempfile.TemporaryDirectory() as d:
+            inst = self._engine(d, "a" * 64, listed, [old], {old: ["1" * 64, self._sum("old pull")]})
+            eng = inst / "Engine"
+            (eng / old).write_text("old pull", encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [old])
+            self.assertEqual(self._files(eng), sorted([k.replace("\\", "/") for k in listed] + ["engine.json"]))
+            self.assertEqual((Path(d) / "logs/update.log").read_text(encoding="utf-8").count("engine_stray_removed"), 1)
+            (eng / old).write_text("old pull", encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [])   # 同一引擎号：做过了
+            self.assertTrue((eng / old).is_file())
+            m = json.loads((eng / "engine.json").read_text(encoding="utf-8")); m["id"] = "b" * 64
+            (eng / "engine.json").write_text(json.dumps(m), encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [old])
+
+    def test_engine_strays_leave_player_files_and_edited_copies_in_place(self):
+        """玩家把密钥 / 游戏库 / mod / 存档放进了程序文件夹（LibraryPage.ProgramFolderAround 认这种放法），还改过一个旧版发过的文件。期望手写：
+        Engine 根的 prod.keys、自建游戏库、发了文件的目录下的 mods / 存档全部原地不动、内容不变；removed 表里有、但本地哈希不同的同名文件不动、
+        记 engine_stray_kept；清单外的记一行 engine_extra_kept；表里带 .. 的路径即使哈希对得上也不碰程序文件夹之外；不建任何隔离目录"""
+        listed = ["pack/jobs/core.py", "graphics/tools/direct/dsh/pull/Pull.cs", "README.txt"]
+        player = ["prod.keys", "MyGames/0100AAAA/game.nsp", "pack/jobs/mods/romfs/x.bin", "graphics/tools/save.sav", "pack/jobs/user.json"]
+        with tempfile.TemporaryDirectory() as d:
+            inst = self._engine(d, "a" * 64, listed, player + ["pack/jobs/retired.py"],
+                                {"pack/jobs/retired.py": [self._sum("as shipped")], "../outside.txt": [self._sum("x")]})
+            eng = inst / "Engine"
+            (eng / "prod.keys").write_text("master_key_00 = 00", encoding="utf-8")
+            (eng / "pack/jobs/retired.py").write_text("player edit", encoding="utf-8")
+            (inst / "outside.txt").write_text("x", encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [])
+            self.assertEqual(self._files(eng), sorted(listed + player + ["pack/jobs/retired.py", "engine.json"]))
+            self.assertEqual((eng / "prod.keys").read_text(encoding="utf-8"), "master_key_00 = 00")
+            self.assertEqual((eng / "pack/jobs/retired.py").read_text(encoding="utf-8"), "player edit")
+            self.assertTrue((inst / "outside.txt").is_file())
+            log = (Path(d) / "logs/update.log").read_text(encoding="utf-8")
+            self.assertEqual((log.count("engine_stray_removed"), log.count("engine_stray_kept"), log.count("engine_extra_kept")), (0, 1, 1))
+            self.assertIn("5 个清单外的文件", log)
+            self.assertFalse((Path(d) / "updates/engine-strays").exists())
+
+    def test_engine_strays_without_readable_manifest_touch_nothing_and_log(self):
+        """期望手写：没有 S2Arm.exe（Mac .app / 源码树）一个不动、不记；Windows 安装目录里 engine.json 没有 / 坏了 / 没有文件表 / 文件表空 /
+        没有引擎号 / 不是对象 / removed 不是对象，一个不动、update.log 各记一行 engine_manifest_unreadable、不写「做过了」标记；
+        没有 removed 表的旧清单（0.7.3 及以前）不删任何文件；清单修好后照常按表删（证明上面一个不动是因为清单，不是别的原因）"""
+        with tempfile.TemporaryDirectory() as d:
+            inst = self._engine(d, "a" * 64, ["a.txt"], ["b.txt"])
+            eng = inst / "Engine"; log = Path(d) / "logs/update.log"
+            (inst / "S2Arm.exe").unlink()
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [])
+            self.assertFalse(log.exists())
+            (inst / "S2Arm.exe").write_text("x")
+            (eng / "engine.json").unlink()
+            ok = {"id": "a" * 64, "files": {"a.txt": [1, "0"]}}
+            bad = [None, "{", json.dumps({"id": "a" * 64}), json.dumps(dict(ok, files={})), json.dumps({"files": ok["files"]}), "[]",
+                   json.dumps(dict(ok, removed=["b.txt"]))]
+            for n, text in enumerate(bad, 1):
+                if text is not None:
+                    (eng / "engine.json").write_text(text, encoding="utf-8")
+                self.assertEqual(updater.sweep_engine_strays(d, inst), [])
+                self.assertEqual(self._files(eng), ["a.txt", "b.txt"] + ([] if text is None else ["engine.json"]))
+                self.assertEqual(log.read_text(encoding="utf-8").count("engine_manifest_unreadable"), n)
+            self.assertFalse((Path(d) / "updates/engine-swept.json").exists())
+            (eng / "engine.json").write_text(json.dumps(ok), encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), [])   # 旧清单没有 removed：只记清单外
+            self.assertEqual(self._files(eng), ["a.txt", "b.txt", "engine.json"])
+            (eng / "engine.json").write_text(json.dumps(dict(ok, id="b" * 64, removed={"b.txt": [self._sum("x")]})), encoding="utf-8")
+            self.assertEqual(updater.sweep_engine_strays(d, inst), ["b.txt"])
+            self.assertIsNone(updater.install_dir())
+            self.assertEqual(updater.sweep_engine_strays(d), [])   # 源码树：认不出安装目录
 
     def _leftovers(self, d):
         inst = Path(d) / "Programs/S2Arm"; (inst / "Engine").mkdir(parents=True); (inst / "S2Arm.exe").write_text("x")

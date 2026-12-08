@@ -13,6 +13,7 @@ inbox       启动器打开时要给玩家看什么：查版本 + 取公告（no
 inbox-seen  玩家关掉了：记进数据目录 updates/seen.json（--update 版本 / --after 版本 / --notice 最新看过的公告号 / --feature 新功能期号）。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -771,6 +772,81 @@ def sweep_install_leftovers(private_root, install=None, *, in_use=None):
     return gone
 
 
+def _sha256(path):
+    """文件的 sha256 十六进制（同 core.digest；本文件不 import core，换版进程里只有 updater.py）"""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def sweep_engine_strays(private_root, install=None):
+    """Windows 安装目录 Engine 里「历史版本发过、本版不再发」的文件，每个新版本第一次打开时删掉（D-4688）。
+    便携版 zip 解压覆盖旧目录不删旧版多出来的文件（安装程序 InstallDelete 会整删 Engine，App 内更新也走安装程序，都没有这个问题）：
+    0.7.3 把 dsh/Pull.cs 挪进 dsh/pull/，覆盖解压后旧 Pull.cs 留在原处，按目录算的预编件源码摘要（translator/dsh_batch.py src_digest）
+    多算一个文件，对不上，每款「更新这款」都失败。按目录认文件的地方不止这一处，所以在这里统一清，不在各摘要里各自过滤。
+    要清的只是「我们自己发过、新版不再发的文件」：engine.json 的 removed 表（发版时按 git 历史算，launchers/macos/bundle_engine.py removed_paths）
+    列着路径和当时发出的 sha256；本地文件哈希等于其中一个才删。玩家改过的同名文件、清单外别的一切（玩家放进程序文件夹的游戏库、密钥、mod、存档等）
+    原地不动，只在 update.log 记一行。只在 Windows 安装目录做（Mac 的 Engine 在签了名的 .app 里，动了签名就坏）。
+    同一引擎号做过就不再扫（标记在私有目录 updates/engine-swept.json）；有删不掉的不记标记、下次再清。清单读不到 / 不完整：一个不动，记日志。返回删掉的相对路径"""
+    install = Path(install) if install else install_dir()
+    if install is None or not (install / "S2Arm.exe").is_file():
+        return []
+    engine = install / "Engine"
+    args = types.SimpleNamespace(private_root=str(private_root))
+    try:
+        manifest = json.loads((engine / "engine.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        record_failure(args, "engine_manifest_unreadable", "引擎清单读不到，没有清理引擎目录", f"{engine / 'engine.json'}: {error}")   # 非玩家句：只写 update.log
+        return []
+    files, identity, removed = (manifest.get("files"), manifest.get("id"), manifest.get("removed", {})) if isinstance(manifest, dict) else (None, None, None)
+    if not isinstance(files, dict) or not files or not isinstance(identity, str) or not identity or not isinstance(removed, dict):
+        record_failure(args, "engine_manifest_unreadable", "引擎清单不完整（缺文件表、引擎号或已移除表），没有清理引擎目录", str(engine / "engine.json"))   # 非玩家句：只写 update.log
+        return []
+    mark = Path(private_root) / "updates" / "engine-swept.json"
+    try:
+        if json.loads(mark.read_text(encoding="utf-8")).get("id") == identity:
+            return []
+    except (OSError, ValueError, AttributeError):
+        pass
+    keep = {k.replace("\\", "/") for k in files} | {"engine.json"}   # Windows 发版机写的清单是反斜杠
+    gone, changed, stuck = [], [], 0
+    for rel, sums in sorted(removed.items()):
+        parts = Path(rel.replace("\\", "/")).parts
+        if not parts or Path(rel).is_absolute() or ".." in parts or "/".join(parts) in keep or not isinstance(sums, list):
+            continue
+        path = engine.joinpath(*parts)
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            if _sha256(path) not in sums:
+                changed.append("/".join(parts))
+                continue
+            path.unlink()
+        except OSError:   # 被占用 / 读不了：这次不记标记，下次打开再清
+            stuck += 1
+            continue
+        gone.append("/".join(parts))
+    listed = keep | set(gone) | set(changed)
+    others = sorted(rel for top, _, names in os.walk(engine) for rel in (os.path.relpath(os.path.join(top, n), engine).replace(os.sep, "/") for n in names) if rel not in listed)
+    if gone:
+        record_failure(args, "engine_stray_removed", f"删掉了引擎目录里旧版发过、本版不再发的 {len(gone)} 个文件（覆盖解压留下的）", "\n".join(gone[:200]))   # 非玩家句：只写 update.log
+    if changed:
+        record_failure(args, "engine_stray_kept", f"引擎目录里有 {len(changed)} 个旧版文件被改过，没有删", "\n".join(changed[:200]))   # 非玩家句：只写 update.log
+    if others:
+        record_failure(args, "engine_extra_kept", f"引擎目录里有 {len(others)} 个清单外的文件，没有动", "\n".join(others[:50]))   # 非玩家句：只写 update.log
+    if stuck:
+        return gone
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"id": identity}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return gone
+
+
+
 def record_failure(args, code, message, detail=""):
     """失败原因写进诊断包会收的日志（core.logs_root：默认位置的 logs/，库没建好时私有目录/logs）：界面只有一句话，玩家反馈时靠这里定位"""
     root = getattr(args, "private_root", None)
@@ -812,6 +888,10 @@ def main(argv=None):
                 pass
             try:
                 sweep_install_leftovers(a.private_root)
+            except OSError:
+                pass
+            try:
+                sweep_engine_strays(a.private_root)
             except OSError:
                 pass
             try:

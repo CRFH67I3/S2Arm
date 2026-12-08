@@ -3141,6 +3141,25 @@ class JobsTests(unittest.TestCase):
                 self.assertNotIn(secret, text)
             self.assertIn("0100aabbccdd0000", text)
 
+    def test_diagnostic_job_record_with_crlf_and_windows_paths_stays_json(self):
+        """D-4688：Windows 写的任务记录是 CRLF、路径是转义的反斜杠。原先整段按文本脱敏，\\r 换成 U+FFFD，包里的记录不再是 JSON（一份诊断 86 份读不出）。
+        期望手写：包里这份仍能按 JSON 读回、字段齐全；路径、序列号照旧脱敏；记录里没有 U+FFFD"""
+        task = "win-0123456789abcdef0123456789abcdef"
+        record = {"schema": 1, "id": task, "state": "failed", "logPath": "C:\\Users\\合成甲\\AppData\\Local\\S2Arm\\logs\\x.log",
+                  "detail": 'File "C:\\Users\\合成甲\\S2Arm\\Engine\\pack\\orch\\oneclick_win.py", line 679', "serial": "synth-serial-7q"}
+        (self.c.logs / "jobs" / (task + ".json")).write_bytes(json.dumps(record, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode())
+        destination = self.root / "diag-crlf.zip"; self.c.r["path"] = str(destination)
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "synthetic", "")):
+            library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            text = archive.read("jobs/" + task + ".txt").decode()
+        got = json.loads(text)
+        self.assertEqual((got["schema"], got["id"], got["state"]), (1, task, "failed"))
+        self.assertNotIn("\ufffd", text)
+        self.assertNotIn("合成甲", text)
+        self.assertTrue(got["logPath"].startswith("[PRIVATE_PATH len="), got["logPath"])   # C:\\Users\\… 整段换成占位（tools/redact.py）
+        self.assertNotIn("synth-serial-7q", text)
+
     def test_diagnostic_uuid_task_members_are_unique_and_manifest_matches(self):
         tasks = ("11111111-2222-4333-8444-555555555555",
                  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")

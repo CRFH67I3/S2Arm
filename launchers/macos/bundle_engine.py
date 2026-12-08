@@ -615,6 +615,68 @@ def seal_runtime(resources):
         raise RuntimeError(f"内置 Python 有 {len(stale)} 份 .pyc 不是 checked-hash（装机后会被改写、签名封存坏）：{stale[:5]}")
 
 
+REMOVED_SINCE = (0, 6, 0)   # 「已移除路径」表回溯的最早正式版（D-4688：v0.6.0 起各版）
+
+
+def _tag_inputs(root, tag):
+    """那一版 bundle_engine.INPUTS（读那个 tag 里本文件的源码、只取字面量列表）；读不到 → []"""
+    import ast
+    try:
+        tree = ast.parse(subprocess.check_output(["git", "-C", str(root), "show", f"{tag}:launchers/macos/bundle_engine.py"], stderr=subprocess.DEVNULL))
+    except (subprocess.CalledProcessError, SyntaxError, ValueError):
+        return []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "INPUTS" for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                return []
+            return [v for v in value if isinstance(v, str)]
+    return []
+
+
+def removed_paths(root, files, since=REMOVED_SINCE):
+    """「已移除路径」表 {引擎相对路径: [那时发出的 sha256…]}：since 起各正式版 tag 引擎快照里有、本版 files 里没有的源码文件。
+    玩家用便携 zip 覆盖解压旧目录不删旧文件（D-4688：0.7.3 挪走的 dsh/Pull.cs 留在原处、按目录算的源码摘要对不上），
+    启动器新版第一次打开按这张表删（pack/jobs/updater.py sweep_engine_strays）：本地文件哈希等于表里某个才删——那就是我们发过的那份，玩家改过 / 自己放的同名文件不动。
+    快照文件 = 那一版 INPUTS（与本版的并集）下 git 跟踪的文件、按 include_source 去掉测试树；仓库 .gitattributes 强制 LF，发出去的字节 = git 内容
+    （0.7.3 Windows 包 88 份源码逐份核过）。预编二进制不在 git 里、不进这张表。tag 读不到（浅克隆）→ 少列，只会少删、不会多删。
+    发版 tag 不在 main 祖先链上（发版提交另起），所以取全部 tag、不用 --merged；比本版新的 tag 也收：降级时它们同样是「发过、本版不发」的"""
+    current = {k.replace("\\", "/") for k in files} | {"engine.json"}
+    try:
+        tags = subprocess.check_output(["git", "-C", str(root), "tag", "-l", "v[0-9]*"], text=True).split()
+    except subprocess.CalledProcessError:
+        return {}
+    def version(tag):
+        parts = tag[1:].split(".")
+        return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else None
+    oids = {}
+    for tag in tags:
+        v = version(tag)
+        if v is None or v < since:
+            continue
+        spec = sorted(set(inputs()) | set(_tag_inputs(root, tag)))
+        out = subprocess.check_output(["git", "-C", str(root), "ls-tree", "-r", "-z", tag, "--", *spec])
+        for entry in out.split(b"\0"):
+            if not entry:
+                continue
+            meta, path = entry.split(b"\t", 1)
+            path = os.fsdecode(path)
+            if meta.split()[1] == b"blob" and path not in current and include_source(Path(path)):
+                oids.setdefault(path, set()).add(meta.split()[2].decode())
+    every = sorted({o for s in oids.values() for o in s})
+    sums = {}
+    if every:
+        proc = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=("\n".join(every) + "\n").encode(), capture_output=True, check=True)
+        data, at = proc.stdout, 0
+        for oid in every:
+            header_end = data.index(b"\n", at)
+            size = int(data[at:header_end].split()[2])
+            sums[oid] = hashlib.sha256(data[header_end + 1:header_end + 1 + size]).hexdigest()
+            at = header_end + 1 + size + 1
+    return {p: sorted({sums[o] for o in oids[p]}) for p in sorted(oids)}
+
+
 def write_manifest(destination, fingerprint, snap=None):
     """按引擎目录里文件的最终字节写 prepare.json 与 engine.json（逐文件大小 + sha256，启动时 embedded.artifact 校验）。
     打包时（seal_snapshot）调；发版签名（sign_release.sh）重签了里面的二进制、字节变了，签完整包之前再调一次（不重算会报「准备产物缺失或大小不符」）。
@@ -633,11 +695,14 @@ def write_manifest(destination, fingerprint, snap=None):
     if old.get("listed") and set(files) != set(old.get("files", {})):
         raise RuntimeError("引擎目录在封存快照之后多了 / 少了文件，engine.json 的 listed 已过期：%s" % sorted(set(files) ^ set(old.get("files", {})))[:5])
     identity = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    # 已移除路径（removed_paths）：打包时按 git 历史现算；发版签名后重写（snap 不给）沿用打包时算的那份（文件集合不许变，表也不变）
+    removed = old["removed"] if "removed" in old else removed_paths(ROOT, files)
     # 壳编号（pack/shell/manifest.py current_id）：在开发树按壳输入表算好写进来，快照里的出包直接读（快照按目录挑文件、剔测试目录，重算会对不上发布的壳）
     sys.path.insert(0, str(ROOT)); from pack.shell import manifest as shell_manifest
     # 发版号（三端同号）：在开发树按最近 tag 算好写进来，快照里组装 iPhone 容器直接读（core.release_version）；
     #   显示版本（v0.3.0 / v0.2.6-dev+ba0ef07）同理在开发树算好写进来——快照是全新单提交 Git 库，在快照里现算会得到快照自己的提交号（core.display_version）
     from core import display_version, release_version
     atomic(destination / "engine.json", dict(schema=1, id=identity, source=fingerprint, version=release_version(ROOT), displayVersion=display_version(ROOT),
-                                           memoryRequirementsVersion=2, shellId=shell_manifest.current_id(), shellIdTvos=shell_manifest.current_id("tvos"), **snap, files=files))
+                                           memoryRequirementsVersion=2, shellId=shell_manifest.current_id(), shellIdTvos=shell_manifest.current_id("tvos"), **snap, files=files,
+                                           removed=removed))
     return identity
