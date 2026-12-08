@@ -28,6 +28,9 @@ PY
 printf '\nnamespace spirv_cross { int xk_probe_msl() { static volatile int v = 5; return v; } }\n' >> "$T/d/graphics/third_party/spirv_cross/spirv_msl.cpp"
 sed_edit 's/static volatile int v = 5; return v; }/static volatile int v = 5; return v; } int xk_used = xk_probe_msl();/' "$T/d/graphics/third_party/spirv_cross/spirv_msl.cpp"
 ck "三处改动都打上了（$(basename "$F") 追加、翻译入口加句、SPIRV-Cross 追加）" 'grep -q XkProbe "$F" && grep -rq "xk_probe = 1" "$T/c/graphics/metal" && grep -q xk_used "$T/d/graphics/third_party/spirv_cross/spirv_msl.cpp"'
+# 以下要编出 gal_xc（ObjC 渲染器 + Metal / Foundation 框架、Mach-O 死代码剥离后的二进制，键就是它的哈希）：没有 macOS SDK（Linux 等非 macOS 宿主）物理上编不出，
+#   上面不依赖 SDK 的探针落点检查照跑照判，其余退 75 = 环境未就绪、不当绿（tools/contrib_tools.tsv 按 Xcode 记，Linux 门禁交 Mac 门禁）
+command -v xcrun > /dev/null && xcrun --sdk macosx --show-sdk-path > /dev/null 2>&1 || { [ $bad = 0 ] || exit 1; echo "跳过：本机没有 macOS SDK（xcrun 解析不到），键要编 Metal 渲染器、无 SDK 做不了"; exit 75; }
 ka=$(key a); kb=$(key b); kc=$(key c); kd=$(key d); ke=$(key e); kf=$(key f); k0=$(S2A_XCKEY_TREE=$H bash "$H/graphics/tools/shbake/xc_key.sh")
 ck "原样四份都出了 16 位键（${ka}）" '[ ${#ka} = 16 ] && [ ${#kb} = 16 ] && [ ${#kc} = 16 ] && [ ${#kd} = 16 ]'
 ck "同一份源码换目录 → 键相同（${k0} = ${ka}）" '[ "$k0" = "$ka" ]'
