@@ -132,10 +132,19 @@ class CheatsTests(unittest.TestCase):
         attempted, done = Event(), Event()
         errors = []
 
+        import filelock
+        real_held = filelock.held
+
+        def patient_held(*args, **kwargs):
+            # 写入方等锁的上限放到 60 秒（产品里是 1 秒）：本例判「等面板放锁再合并」，不判 1 秒内拿到；
+            #   12-07 冻结注入复现：测试持锁期间进程树停 1 秒以上，写入方到点放弃、报「没有保存」假红
+            return real_held(*args, **dict(kwargs, wait_s=60))
+
         def launcher_save():
             attempted.set()
             try:
-                cheats.save(self.c, self.game, {key2: True})
+                with mock.patch.object(filelock, "held", patient_held):
+                    cheats.save(self.c, self.game, {key2: True})
             except Exception as exc:
                 errors.append(exc)
             finally:
