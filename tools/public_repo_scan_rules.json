@@ -107,8 +107,9 @@
         "docs/名单_*/*",
         "docs/*.md"
       ],
+      "added_only_outside_paths": true,
       "messages": true,
-      "reason_note": "11-09 维护者批统一规则：公开仓不出现任天堂第一方游戏名（11-10 jhz 定：第一方按「任天堂发行」算，不论哪家工作室开发，如猎天使魔女 2 / 3、异界锁链）；第三方只在说明性场合保留。先管给人看的文档与名单（11-09 晚起含 docs/ 下全部 Markdown，坑记录也算）与提交信息（messages: true），代码注释另议；pack/display_names.tsv 第一列是与 pack/oneclick/titles.tsv 对上的内部键，不在本规则内（显示名已是程序号）"
+      "reason_note": "11-09 维护者批统一规则：公开仓不出现任天堂第一方游戏名（11-10 jhz 定：第一方按「任天堂发行」算，不论哪家工作室开发，如猎天使魔女 2 / 3、异界锁链）；第三方只在说明性场合保留。先管给人看的文档与名单（11-09 晚起含 docs/ 下全部 Markdown，坑记录也算）与提交信息（messages: true），代码注释另议；pack/display_names.tsv 第一列是与 pack/oneclick/titles.tsv 对上的内部键，不在本规则内（显示名已是程序号）；12-07 加 added_only_outside_paths：上面 paths 里照旧全量判，paths 以外（代码 / 单测 / 补丁）只判新增行——外部 PR 在代码与单测里新加的游戏名原先 0 命中；上游带来的存量（如上游游戏 ID 表）不追溯"
     }
   ],
   "metadata_rules": [
@@ -548,6 +549,18 @@
       "regex": "(?i)mario",
       "line_regex": "\\*\\*(?:联合开发者|Co-developers|Ortak geliştiriciler)\\*\\*.*\\[@imariohiro\\]\\(https://github\\.com/imariohiro\\)",
       "reason": "README 联合开发者名单里的 GitHub 账号名 imariohiro 含 mario 字样（贡献者真实账号，不是游戏名）：命中文字须正好是 mario、所在行须是名单行且含这个账号链接才放；名单外照拦。"
+    },
+    {
+      "id": "first_party_titles_internal_keys",
+      "categories": [
+        "compliance_copy"
+      ],
+      "paths": [
+        "tools/public_repo_scan_rules.json",
+        "pack/display_names.tsv",
+        "pack/oneclick/titles.tsv"
+      ],
+      "reason": "规则表自身须写出被拦的游戏名才能匹配；display_names.tsv 第一列与 oneclick/titles.tsv 是对上的内部键（显示名映射源），12-07 游戏名规则扩到 paths 以外的新增行后这三处改动照常放行"
     }
   ],
   "boundaries": {
