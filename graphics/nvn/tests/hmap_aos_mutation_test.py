@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""nvn_hmap 槽位 AoS（key 与 value 同一 stride）的负对照：值读在键上 / 8 字节快路不比键 /
-扩容丢值 / 通用路径不比键 / 删除不清旧槽 / 槽位访问器读错位置，各改一处 t_hmap 必须红。
+"""nvn_hmap 槽位 AoS（key 与 value 同一 stride）+ 控制字节（ctrl）的负对照：值读在键上 / 8 字节快路不比键 /
+扩容丢值 / 通用路径不比键 / 删除不减项数 / 槽位访问器读错位置 / 删除回移不搬 ctrl / 扩容不重建 ctrl /
+val_set 写 NULL 不清 ctrl / put 新槽不写 ctrl / 标签不带占用位，各改一处 t_hmap 必须红。
 源码树不动：变异体复制到临时目录重编。
 用法：python3 graphics/nvn/tests/hmap_aos_mutation_test.py
 """
@@ -18,24 +19,20 @@ TEST = REPO / 'graphics/nvn/tests/t_hmap.c'
 
 MUTANTS = [
     ('8 字节快路的 value 读在键上',
-     '''            void *v; memcpy(&v, s + stride - sizeof v, sizeof v);
-            if (!v) return NULL;
-            uint64_t w; memcpy(&w, s, 8);''',
-     '''            void *v; memcpy(&v, s, sizeof v);
-            if (!v) return NULL;
-            uint64_t w; memcpy(&w, s, 8);'''),
+     'if (w == kw) { void *v; memcpy(&v, s + stride - sizeof v, sizeof v); return v; }',
+     'if (w == kw) { void *v; memcpy(&v, s, sizeof v); return v; }'),
     ('8 字节快路不比键',
-     'if (w == kw) return v;',
-     'if (1) return v;'),
-    ('扩容不搬旧值',
-     'if (v) nvn_hm_put(m, nvn_hm_key_at_c(&o, i), v);',
-     '(void)v;'),
+     'if (w == kw) {',
+     'if (1) {'),
+    ('扩容不搬旧槽',
+     'memcpy(m->slots + (size_t)j * stride, s, stride);',
+     '(void)s;'),
     ('通用路径不比键',
-     'if (!memcmp(s, k, m->klen)) return v;',
-     'if (1) return v;'),
+     'if (!memcmp(s, k, m->klen)) { void *v;',
+     'if (1) { void *v;'),
     ('删除不减项数',
-     'if (!vj) { m->n--; return old; }',
-     'if (!vj) { return old; }'),
+     'if (!m->ctrl[j]) { m->n--; return old; }',
+     'if (!m->ctrl[j]) { return old; }'),
     ('槽位访问器读在键上',
      '''static inline void *nvn_hm_val_at(const nvn_hmap *m, uint32_t i) {
     void *v; memcpy(&v, m->slots + (size_t)i * nvn_hm_stride(m->klen) + nvn_hm_stride(m->klen) - sizeof v, sizeof v); return v;
@@ -43,6 +40,22 @@ MUTANTS = [
      '''static inline void *nvn_hm_val_at(const nvn_hmap *m, uint32_t i) {
     return m->slots + (size_t)i * nvn_hm_stride(m->klen);
 }'''),
+    # 控制字节（ctrl）同步：每个写槽路径漏维护 ctrl，t_hmap 的逐槽校验必须红
+    ('删除回移不搬控制字节',
+     '        m->ctrl[i] = m->ctrl[j];\n',
+     ''),
+    ('扩容不重建控制字节（新槽 ctrl 留 0）',
+     '        m->ctrl[j] = nvn_hm_tag(h);\n',
+     ''),
+    ('val_set 写 NULL 不清控制字节',
+     'm->ctrl[i] = v ? nvn_hm_tag(nvn_hm_hash(s, m->klen)) : 0;',
+     'if (v) m->ctrl[i] = nvn_hm_tag(nvn_hm_hash(s, m->klen));'),
+    ('put 新槽不写控制字节',
+     'm->ctrl[i] = tag; m->n++; return NULL;',
+     'm->n++; return NULL;'),
+    ('标签不带占用位（哈希高位为 0 的键被当空槽）',
+     'return (uint8_t)(0x80u | (uint32_t)(h >> 57));',
+     'return (uint8_t)(uint32_t)(h >> 57);'),
 ]
 
 
