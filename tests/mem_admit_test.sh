@@ -247,13 +247,13 @@ touch "$N/a.go" "$N/b.go" "$N/c.go"; wait
 # ⑩ 夹具随测试退出
 R=$T/reap; mkdir -p "$R"; export S2A_MEM_DIR=$T/reap_mem S2A_MEM_LOCK=$T/reap_mem.flock S2A_MEM_ADMIT=1; mkdir -p "$S2A_MEM_DIR"
 hold "$R" x; hp=$!; waitf "$R/x.in"; fp=$(pgrep -f "^bash -c touch .* $R x$" | head -1)
-rm -rf "$R"; for i in $(seq 1 30); do kill -0 "$hp" 2> /dev/null || { [ -n "$fp" ] && kill -0 "$fp" 2> /dev/null; } || break; sleep 0.1; done
-ck "⑩ 测试目录删掉后夹具（pid ${fp:-没找到}）与 mem_admit（pid ${hp}）3 秒内都退出" '[ -n "$fp" ] && ! kill -0 "$fp" 2> /dev/null && ! kill -0 "$hp" 2> /dev/null'
+rm -rf "$R"; for i in $(seq 1 300); do kill -0 "$hp" 2> /dev/null || { [ -n "$fp" ] && kill -0 "$fp" 2> /dev/null; } || break; sleep 0.1; done
+ck "⑩ 测试目录删掉后夹具（pid ${fp:-没找到}）与 mem_admit（pid ${hp}）都退出（夹具每 0.1 秒自查、没人收就一直在；等 30 秒只防挂死，12-07 墙钟判据清单第 5 项）" '[ -n "$fp" ] && ! kill -0 "$fp" 2> /dev/null && ! kill -0 "$hp" 2> /dev/null'
 # ⑩b 测试进程被 KILL：另起一个 bash 当「测试」，在里面起夹具，再 KILL 它（trap 不跑、目录留着）
 R=$T/reapk; mkdir -p "$R"
 bash -c "H='$H'; $(declare -f hold); hold '$R' y; sleep 60" & sp=$!; waitf "$R/y.in"; fp=$(pgrep -f "^bash -c touch .* $R y$" | head -1)
-kill -KILL $sp; for i in $(seq 1 30); do { [ -n "$fp" ] && kill -0 "$fp" 2> /dev/null; } || break; sleep 0.1; done
-ck "⑩b 测试进程被 KILL、目录还在 → 夹具（pid ${fp:-没找到}）3 秒内退出" '[ -n "$fp" ] && [ -d "$R" ] && ! kill -0 "$fp" 2> /dev/null'
+kill -KILL $sp; for i in $(seq 1 300); do { [ -n "$fp" ] && kill -0 "$fp" 2> /dev/null; } || break; sleep 0.1; done
+ck "⑩b 测试进程被 KILL、目录还在 → 夹具（pid ${fp:-没找到}）退出" '[ -n "$fp" ] && [ -d "$R" ] && ! kill -0 "$fp" 2> /dev/null'
 # ㉔ 账锁一时轮不到不是故障（#2241：十几单同时排队、各自每 2 秒进锁判账，有一单连续 60 秒没抢到账锁就报 125 不起）：
 #   外面占住账锁 3 秒（S2A_MEM_LOCK_S=1 = 每次只等 1 秒），mem_admit 应接着排、锁放了就放行，命令照常起；期望手算：等待 ≥ 2 秒、退出 0、命令跑过
 K=$T/lockbusy; mkdir -p "$K"; export S2A_MEM_DIR=$K/mem S2A_MEM_LOCK=$K/mem.flock
