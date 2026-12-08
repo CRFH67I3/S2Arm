@@ -494,8 +494,6 @@ struct nvn_gpu_cmd_s {
     uint32_t nstaging, scap;
     struct nvn_gpu_buf_s *arena;
     uint64_t arena_used, arena_cap;
-    nvn_gpu_slice deswizzle_scratch;   // GPU 中间输出，拷到贴图后可在本段重用；由 arena 持有到段完成
-    uint64_t deswizzle_scratch_bytes;
     VkCommandPool pool;
     VkDescriptorPool dpool;                  // 当前在分配的描述符池
     VkDescriptorPool *dpools_full;           // 已经分满的池：里面的组还被已录制的命令引用，段完成时一并销毁
