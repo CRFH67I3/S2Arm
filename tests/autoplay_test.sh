@@ -147,7 +147,8 @@ ck "⑩ 回到问过的页带上答过的键：菜单答 B 退回标题、再到
 ck "⑪ 点触第一下只选中、页面没换：自动补第二下进菜单，不多问模型（标题问 $(grep -c '^TITLE' $T/tap2/vision_calls.log 2> /dev/null) 次，要 1）、打 MARK、点触没反应 0 次" 'L tap2 | grep -q "点触（第二下）" && [ "$(grep -c "^TITLE" $T/tap2/vision_calls.log)" = 1 ] && L tap2 | grep -q "S2A 标记 MARK" && L tap2 | grep -q "点触没反应 0 次"'
 ck "⑫ 页面刚出来不收键（菜单 1.5 秒）：A 第一次没反应 → 隔 2 秒再按进局、A 不进试过没用、打 MARK" 'L lag | grep -q "A 第一次没反应，隔 2 秒再按一次" && ! L lag | grep -q "试过没用的键 A" && L lag | grep -q "S2A 标记 MARK"'
 ck "⑫ 出帧很慢（一帧 400 ms、4 倍速下真 100 ms，仿 gate-host 并发负载下出帧线程被挤）+ 不收键 75 帧：隔 2 秒且等够 2 秒的帧（60 帧）再按，A 不进试过没用、打 MARK" 'L lagslow | grep -q "A 第一次没反应，隔 2 秒再按一次" && ! L lagslow | grep -q "试过没用的键 A" && L lagslow | grep -q "S2A 标记 MARK"'
-ck "⑬ MARK 延后读数：日志「MARK 延后 N 秒」、小结 mark_delay_s 在 0–5.5（实为 $(J ok mark_delay_s)）" 'L ok | grep -q "^自动玩家：MARK 延后 [0-9.]* 秒" && python3 -c "import sys; v=float(sys.argv[1]); sys.exit(0 if 0 <= v <= 5.5 else 1)" "$(J ok mark_delay_s)"'
+#   上限只判「没无限等」（≤ 15 秒）：settle 自己 5 秒封顶是真墙钟，进程在封顶那刻被停一下读数就过 5.5，原判 ≤ 5.5 余量 0.5 秒（12-07 墙钟判据清单第 12 项）
+ck "⑬ MARK 延后读数：日志「MARK 延后 N 秒」、小结 mark_delay_s 在 0–15（实为 $(J ok mark_delay_s)）" 'L ok | grep -q "^自动玩家：MARK 延后 [0-9.]* 秒" && python3 -c "import sys; v=float(sys.argv[1]); sys.exit(0 if 0 <= v <= 15 else 1)" "$(J ok mark_delay_s)"'
 ck "⑬ 局内画面一直在动：等稳定撞 5 秒上限照记 MARK，mark_delay_s 在 4.5–5.5（实为 $(J anim mark_delay_s)）" 'L anim | grep -q "S2A 标记 MARK" && python3 -c "import sys; v=float(sys.argv[1]); sys.exit(0 if 4.5 <= v <= 5.5 else 1)" "$(J anim mark_delay_s)"'
 ck "⑭ 同一页问过 1 次再问仍走 Jev、问过 ≥ 2 次且上一问 Jev 没推进才升级、升级后下一问回 Jev（四问升级标记 实为 $(cut -d' ' -f2 $T/esc/vision_env.log 2> /dev/null | tr '\n' ' ')，要 0 0 1 0）" '[ "$(cut -d" " -f2 $T/esc/vision_env.log | tr "\n" " ")" = "0 0 1 0 " ]'
 lf2=$T/learn_f/0100000000ab0003.tsv
