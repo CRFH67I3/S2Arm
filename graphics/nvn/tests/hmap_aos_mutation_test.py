@@ -99,7 +99,11 @@ def main() -> int:
             if r.returncode:
                 print('%s：变异体编译失败（不算红）\n%s' % (why, r.stderr[-300:]))
                 return 1
-            r = subprocess.run([str(work / 't_hmap')], capture_output=True, text=True, cwd=REPO)
+            try:
+                r = subprocess.run([str(work / 't_hmap')], capture_output=True, text=True, cwd=REPO, timeout=60)
+            except subprocess.TimeoutExpired:
+                print('%s：t_hmap 60 秒没跑完（死循环，不算红：t_hmap 应在首个不一致处停下）' % why)
+                return 1
             if r.returncode == 0 or '✗ t_hmap' not in r.stdout:
                 print('%s：期望 ✗ t_hmap，实得 rc=%s 输出 %s' % (why, r.returncode, r.stdout.strip()[-200:]))
                 return 1

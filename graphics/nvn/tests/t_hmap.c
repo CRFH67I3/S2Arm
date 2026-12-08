@@ -36,6 +36,7 @@ static void run(uint32_t klen) {
             int k = (int)(rnd() % NK); uint64_t r = rnd() % 10;
             if (r < 6) { void *v = (void *)(uintptr_t)(rnd() | 1); void *old = nvn_hm_put(&m, keys[k], v); CHECK(old == model[k], "klen %u put 旧值不符（键 %d）", klen, k); model[k] = v; check_ctrl(&m, "put 后", klen); }
             else { void *old = nvn_hm_del(&m, keys[k]); CHECK(old == model[k], "klen %u del 旧值不符（键 %d）", klen, k); model[k] = NULL; check_ctrl(&m, "del 后", klen); }
+            if (fails) { free(m.slots); printf("  klen %u：第 %llu 步起表已不一致，停止本组（坏表继续探测可能死循环）\n", klen, (unsigned long long)steps); return; }
         }
         uint32_t n = 0;
         for (int k = 0; k < NK; k++) { CHECK(nvn_hm_get(&m, keys[k]) == model[k], "klen %u 第 %d 轮 get 不符（键 %d）", klen, round, k); n += model[k] != NULL; }
