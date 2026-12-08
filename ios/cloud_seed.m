@@ -128,6 +128,9 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
     NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
     if (etag) [rq setValue:etag forHTTPHeaderField:@"If-None-Match"];
     NSString *gs = g;
+#ifdef S2A_UNIT_TEST
+    const char *lagv = getenv("S2A_CLOUD_SEED_TEST_LAG_MS"); int lag = lagv ? atoi(lagv) : 0;   // 单测：改名后拖一会儿再收尾，钉「表一可见就不算在取」
+#endif
     [[s downloadTaskWithRequest:rq completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *e) {   // 直接落盘：包不进内存
       @try {
         NSHTTPURLResponse *hr = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
@@ -139,6 +142,7 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
             NSData *none = [[NSString stringWithFormat:@"# Cloud pipeline seed for %@: the download site has none\n", gs] dataUsingEncoding:NSUTF8StringEncoding];
             if (![none writeToFile:tmp atomically:NO]) { LOG("【红】云端管线种子：%s 空表写不进", gs.UTF8String); return; }
             if (had && same_file(tmp.fileSystemRepresentation, path.fileSystemRepresentation)) { unlink(tmp.fileSystemRepresentation); return; }
+            inflight_drop(gs);   // 先移出「在取」再改名：表一可见就不算在取（见下方 200 分支的说明）
             BOOL ok = !rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation);
             LOG("云端管线种子：%s 下载站没有（HTTP %ld）%s", gs.UTF8String, (long)st, ok ? "，记下空表" : "；【红】记录写不进");
             return;
@@ -150,8 +154,14 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
             LOG("【黄】云端管线种子：%s 的包解不开或超过上限（压缩后 %lld MB / 解开后 %lld MB），不收", gs.UTF8String, (long long)(kMaxBytes >> 20), (long long)(kMaxRaw >> 20)); return;
         }
         if (had && same_file(tmp.fileSystemRepresentation, path.fileSystemRepresentation)) { unlink(tmp.fileSystemRepresentation); LOG("云端管线种子：%s 内容同本机，不改写", gs.UTF8String); return; }
+        // 先移出「在取」再改名（12-07 门禁时红时绿：原先改名后还要写日志、调预热回调才在 @finally 移出，
+        //   这段窗口里看到新表就再取的人会被当成「已有一份在取」跳过）。临时文件名每次唯一，改名后再有一份并发取也只是原子地再换一次
+        inflight_drop(gs);
         BOOL ok = !rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation);   // 改名：宿主读到的要么是整张旧表、要么是整张新表
         int er = ok ? 0 : errno; if (!ok) unlink(tmp.fileSystemRepresentation);
+#ifdef S2A_UNIT_TEST
+        if (lag) usleep((useconds_t)lag * 1000);
+#endif
         LOG("云端管线种子：%s 收 %lld 字节 %s %s%s%s%s", gs.UTF8String, n, ok ? "→" : "【红】写不进", path.UTF8String, had ? "（替换本机旧表：下载站有更新）" : "",
             ok ? "" : "：", ok ? "" : strerror(er));
         // 本局已在跑时种子才到（首装：起局后十几秒）：交给直连层另起一批后台预热（graphics/nvn nvn_mtl.m s2a_warm_cloud_arrived；没链直连层 / 本局没起 = 不做，下次起局清单自然带上）

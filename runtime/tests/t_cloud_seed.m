@@ -110,7 +110,22 @@ int main(void) { @autoreleasepool {
     s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1); usleep(800000);   // 上一份取完已移出集合：再取不算跳过
     CHECK(s2a_cloud_seed_skipped() == sk0 + 1);
 
+    // ⑩ 新表一可见就不算在取（12-07 门禁时红时绿：原先改名后还要写日志、调预热回调才移出集合，看到新表马上再取会被当重复跳过）：
+    //   改名后人为拖 1.5 秒再收尾，看到新表立刻改本机表再取（开局比对）→ 必须照取、换回下载站那份，不算跳过
+    NSString *body3 = @"S\tfeed2222face3333_b\t1\n", *want3 = [head stringByAppendingString:body3];
+    CHECK([gz(u8(body3)) writeToFile:site_g atomically:YES]);
+    setenv("S2A_CLOUD_SEED_TEST_LAG_MS", "1500", 1);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1);
+    unsetenv("S2A_CLOUD_SEED_TEST_LAG_MS");
+    CHECK([wait_file(seed, [head stringByAppendingString:body2]) isEqual:want3]);
+    int sk1 = s2a_cloud_seed_skipped();
+    CHECK([@"# local\n" writeToFile:seed atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 0);
+    CHECK(s2a_cloud_seed_skipped() == sk1);
+    CHECK([wait_file(seed, @"# local\n") isEqual:want3]);
+    usleep(1600000);   // 等拖着的那份收尾，免得删目录时它还在写日志
+
     [fm removeItemAtPath:root error:nil];
-    printf("✓ t_cloud_seed：流式解压（etag 行、补行尾、截断 / 非 gzip 不留输出）、写进各款 wire 目录、开局比对 / 导入重取、相同不改写、5 MB 包照收、单款不取、坏包不覆盖（联网 304 / 404 由真下载站实测）\n");
+    printf("✓ t_cloud_seed：流式解压（etag 行、补行尾、截断 / 非 gzip 不留输出）、写进各款 wire 目录、开局比对 / 导入重取、相同不改写、5 MB 包照收、单款不取、坏包不覆盖、新表可见即可再取（联网 304 / 404 由真下载站实测）\n");
     return 0;
 } }
