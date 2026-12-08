@@ -2792,24 +2792,25 @@ int svc_mem(int num, uint64_t *regs, uint64_t orig) {
     g_phys_retry = 0;
     int handled = 0;
     for (;;) {
-    // 停世界/名册协调超时（errno=110 ETIMEDOUT）是负载问题：真机 11-06 23:14 在 frame 4.7 s 的
-    // 编译/上传高峰里，guest 线程还在游戏代码里没响应停车信号，2 s 预算到期 → 这里 die → abort
-    // （会话日志 `FATAL Android memory SVC 0x2d宿主writer协调失败 errno=110` → SIGABRT）。映射表
-    // 还没改，重来是安全的：每次 begin 自带预算，重试前让其它 guest 线程再跑一会儿。
+    // 停世界/名册协调超时（errno=110 ETIMEDOUT）不限次重试，不 die：
+    //   到期时映射一字未改，begin 到期已撤销 epoch、全体恢复运行（android_vm_release），重来是安全的；
+    //   卡住的线程无论在等什么（托管等待、阻塞套接字、等某条客体线程），间隙里世界都在跑，有限时长的阻塞总会过去。
+    //   原先 4 轮 × 2 s 到期 die：映射没改、die 不保护任何东西，只把「再等几秒就过」变成闪退（真机 11-06 编译高峰、
+    //   #2817 联机 SSL 握手卡在宿主回调里）。永久不回来的线程只让本次内存调用的这条客体线程一直等，其余照跑，红字持续点名卡在谁。
+    //   间隙登记宿主安全等待：本线程不碰客体内存，别的线程的内存调用此刻发起全体停稳不必等它（否则两条同时重试的线程互相拖到期）。
     int writer_error = 0;
+    //   只串行准入（等别的事务的串行锁）到期同理：持锁的那笔自己也在不限次重试，等它的线程不能先 die。
     if (backing) {
-        if (fast || num == 0x02) {
-            writer_error = s2a_android_guest_writers_begin_serial();
-        } else {
-            for (int attempt = 0; attempt < 4; ++attempt) {
-                writer_error = s2a_android_guest_writers_begin();
-                if (!writer_error || writer_error != ETIMEDOUT) break;
-                if (attempt < 3) {
-                    struct timespec pause = {0, (long)(50u + 50u * (unsigned)attempt) * 1000000L};
-                    nanosleep(&pause, NULL);
-                    LOG("【黄】writer 协调超时 errno=110，映射未改：重试第 %d/4 次", attempt + 2);
-                }
-            }
+        for (unsigned attempt = 1;; ++attempt) {
+            writer_error = fast || num == 0x02 ? s2a_android_guest_writers_begin_serial() : s2a_android_guest_writers_begin();
+            if (writer_error != ETIMEDOUT) break;
+            if (s2a_svc_stopping()) { writer_error = ECANCELED; break; }
+            if (attempt == 1 || attempt % 10 == 0)
+                LOG("【黄】writer 协调超时 errno=110，映射未改：第 %u 轮到期，放开全体后重试（不限次，卡住的线程见上面的未停稳行）", attempt);
+            struct timespec pause = {0, (long)(attempt < 4 ? 50u * attempt : 200u) * 1000000L};
+            s2a_android_guest_host_wait_begin();
+            nanosleep(&pause, NULL);
+            s2a_android_guest_host_wait_end();
         }
     }
     if (writer_error) {

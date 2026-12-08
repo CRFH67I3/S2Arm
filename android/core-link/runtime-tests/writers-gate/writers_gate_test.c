@@ -259,7 +259,13 @@ static int run_partial16(int with_callback){
     struct job action; memset(&action,0,sizeof action); action.mode=2; action.target=target; action.svc=0x2C; action.size=0x1000;
     pthread_t b; check(!pthread_create(&b,NULL,worker,&action),"create partial16 action");
     until(&action.phase,1); atomic_store(&busy_go,1);
-    for(;;) pause();   // 只串行不得接住部分宿主页；预期 2 s 停世界到期、errno=110。
+    usleep(2500000);   // 只串行不得接住部分宿主页：全体停稳等回调，2 s 到期（errno=110）后放开全体重试，不 die
+    check(atomic_load(&action.phase)!=3,"partial host page waits for the callback (no serial-only shortcut)");
+    atomic_store(&callback.release,1); until(&action.phase,3);
+    check(action.result==0xD401,"partial host page rejected after the callback returns");
+    check(!s2a_mem_mapped((uintptr_t)target,0x1000),"rejected partial page stays unmapped");
+    until(&callback.phase,4); stop(&callback,a); stop(&action,b);
+    printf("PASS callback-map-partial16: full quiesce retried past expiry, partial page rejected\n"); return 0;
 }
 // 分配失败：新增页失败回滚到 PROT_NONE，metadata/epoch 不留下半成品；随后重试成功。
 static int run_fast_map_rollback(void){
@@ -315,13 +321,19 @@ static int run_race_map_unmap(int with_unmap){
     stop(&first,a); stop(&second,b);
     printf("PASS race-%s: concurrent memory SVCs serialized, both correct\n",with_unmap?"map-unmap":"map-map"); return 0;
 }
-// 宿主回调永不释放：0x2D 必须在唯一预算到期时先留下 epoch/线程/回调证据，再以 errno=110 终止。
-static _Noreturn void run_callback_stuck(void){
+// 宿主回调卡住 9 s（超过旧的 4 轮 × 2 s 上限）：0x2D 每轮到期留下 epoch/线程/回调证据、放开全体重试，不 die；回调回来后完成解除。
+static int run_callback_stuck(void){
     struct job callback; pthread_t a=start_callback(&callback);
     struct job action; pthread_t b=start_action(&action);
-    (void)a; (void)b;
     atomic_store(&busy_go,1);
-    for(;;) pause();
+    usleep(9000000);
+    check(!atomic_load(&busy_done)&&atomic_load(&action.phase)!=3,"0x2D cannot complete while the callback is stuck");
+    check(s2a_mem_mapped((uintptr_t)target,0x4000),"target stays mapped while the callback is stuck");
+    atomic_store(&callback.release,1); until(&action.phase,3);
+    check(action.result==0,"0x2D completes after the stuck callback returns");
+    check(!s2a_mem_mapped((uintptr_t)target,0x4000),"unmap applied after the callback returns");
+    until(&callback.phase,4); stop(&callback,a); stop(&action,b);
+    printf("PASS callback-stuck: 0x2D retried past the old 4-round cap, completed after the callback returned\n"); return 0;
 }
 static void *busy_owner(void *unused){
     (void)unused;
@@ -360,11 +372,13 @@ static int run_busy(int published){
         check(plat_now_ns()<limit,"external managed controller completes");usleep(10000);
       }
     }
-    if(timeout_mode){usleep(2100000);glock();check(!consumer.thread->vm_admission_wait,"timed out waiter revoked admission-safe");pthread_mutex_unlock(&G);check(!atomic_load(&busy_done),"timed out waiter cannot return through active epoch");}
+    // 准入等待到期（errno=110）后放开、重试，不 die：owner 一直持着 epoch，等待者只能在 owner 放手后完成（到期证据由 run.py 查「第 1 轮到期」）
+    if(timeout_mode){usleep(2300000);check(!atomic_load(&busy_done),"timed out waiter cannot return through active epoch");}
     // 持 epoch 的换页在推进（排空期间渲染侧一直在干活）：第二条线程的准入等待续期，不按 2 s 判死；推进停了按无干活上限 + 1 s 判
     if(progress_mode){pthread_t pinger;check(!pthread_create(&pinger,NULL,backing_pinger,(void*)(intptr_t)(progress_mode==1?3200:500)),"backing progress publisher");
       usleep(progress_mode==1?3000000:5500000);
-      glock();check(!!consumer.thread->vm_admission_wait==(progress_mode==1),progress_mode==1?"waiter renewed while the backing change progresses":"waiter times out once progress stops for idle + 1 s");pthread_mutex_unlock(&G);check(!atomic_load(&busy_done),"waiter cannot return through active epoch");
+      if(progress_mode==1){glock();check(consumer.thread->vm_admission_wait,"waiter renewed while the backing change progresses");pthread_mutex_unlock(&G);}   // 推进停了按无干活上限 + 1 s 到期：到期后重试（run.py 查「第 1 轮到期」）
+      check(!atomic_load(&busy_done),"waiter cannot return through active epoch");
       check(!pthread_join(pinger,NULL),"publisher ends");}
     if(stop_mode==1)check(!s2a_svc_park_all(0),"actual shutdown gate published");
     atomic_store(&busy_owner_release,1);check(!pthread_join(owner,NULL),"owner ended");
@@ -473,7 +487,7 @@ int main(int argc,char**argv){
  if(active_svc==4){layout->stack_base=(uintptr_t)target;layout->stack_size=0x4000;check(mmap(source,0x4000,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS|MAP_FIXED,-1,0)==source,"real source pages");source[7]=0x32;}
   if(!strcmp(argv[1],"callback-map"))return run_callback(0);
   if(!strcmp(argv[1],"callback-unmap"))return run_callback(1);
-  if(!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode)run_callback_stuck();
+  if(!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode)return run_callback_stuck();
   if(!strcmp(argv[1],"callback-map-adjacent"))return run_callback_adjacent();
   if(!strcmp(argv[1],"callback-map-16k-adjacent"))return run_callback_adjacent16();
   if(!strcmp(argv[1],"callback-map-partial16"))return run_partial16(1);

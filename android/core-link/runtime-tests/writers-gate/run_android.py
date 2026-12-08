@@ -94,12 +94,10 @@ def main():
         (out / (label + ".log")).write_text(log)
         check_case = check_case or case_args[0]
         passed = p.returncode == expected and (contains is None or contains in log)
-        if check_case in ("callback-unmap-stuck", "callback-map-partial16"):
-            passed &= ("writer协调到期" in log and "state=host-callback" in log
-                       and "callback=unknown" in log and "errno=110" in log)
-        if check_case == "callback-ipc-stuck":   # #2817：到期明细点名在途服务调用
-            passed &= ("writer协调到期" in log and "state=host-callback" in log
-                       and "callback=ipc:?#7(h=0x1234)" in log and "errno=110" in log)
+        if check_case in host.RETRY_CASES:   # 到期放开重试、不 die（#2817）：证据口径与宿主 run.py 同一份
+            passed &= host.retry_evidence(check_case, log)
+        if check_case == "progress-published":
+            passed &= "第 1 轮到期" not in log
         if check_case.startswith("diag-") and expected:
             passed &= (log.count("MapMemory首失败：") <= 1)
         result["commands"].append({"argv": ["adb", "shell", command], "exit": p.returncode,
@@ -163,9 +161,7 @@ def main():
 
         cases = args.case or ([c for c in CASES if c != "external-published"] if args.all else W3_CASES)
         for case in cases:
-            expected = 134 if case in ("timeout-published", "nested-fatal", "progress-stall-published",
-                                       "diag-writer-fatal", "diag-mprotect-fatal",
-                                       "callback-unmap-stuck", "callback-ipc-stuck", "callback-map-partial16", "det-poison") else 0
+            expected = 134 if case in ("nested-fatal", "diag-writer-fatal", "diag-mprotect-fatal", "det-poison") else 0
             if case == "det-poison":
                 contains = "确定性共享内存无法恢复地址保留"
             elif expected:
@@ -174,7 +170,9 @@ def main():
                 contains = {"callback-map": "PASS callback-map", "callback-unmap": "PASS callback-unmap",
                             "callback-map-adjacent": "PASS callback-map-adjacent", "callback-map-16k-adjacent": "PASS callback-map-16k-adjacent", "map-partial16": "PASS map-partial16",
                             "fast-map-rollback": "PASS fast-map-rollback", "fast-stop": "PASS fast-stop",
-                            "race-map-map": "PASS race-map-map", "race-map-unmap": "PASS race-map-unmap"}.get(case, "PASS actual-gate")
+                            "race-map-map": "PASS race-map-map", "race-map-unmap": "PASS race-map-unmap",
+                            "callback-unmap-stuck": "PASS callback-stuck", "callback-ipc-stuck": "PASS callback-stuck",
+                            "callback-map-partial16": "PASS callback-map-partial16"}.get(case, "PASS actual-gate")
             if case.startswith("diag-") and expected:
                 contains = None
             run_device(binary, case, CASES[case] or [case], expected, contains)
@@ -184,7 +182,7 @@ def main():
             test_object = objects[0]
             for label, before, after, case, expected, contains in [
                 ("negative-fast-full", "    int fast = num == 0x2C && physical_growth_empty(regs[0], regs[1]);",
-                 "    int fast = 0;", "callback-map", 134, "宿主writer协调失败 errno=110"),
+                 "    int fast = 0;", "callback-map", 1, "timeout phase 1 expected 3"),
                 ("negative-unmap-fast", "    int fast = num == 0x2C && physical_growth_empty(regs[0], regs[1]);",
                  "    int fast = num == 0x2D || (num == 0x2C && physical_growth_empty(regs[0], regs[1]));",
                  "callback-unmap", 1, "FAIL unmap cannot complete while callback is live"),
