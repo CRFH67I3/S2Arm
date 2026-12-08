@@ -467,6 +467,51 @@ int main(void) {
     struct s2a_libpack *lp = NULL;
     CHECK(s2a_libpack_open(&lp, g_dir) == 1 && lp, "open fixture pack → 1");
 
+    // ---- s2a_libpack_open_root：引擎开库与 App 扫库共用的判据（资源根 → 本版 / 旧版 / 没有 / 坏）----
+    {
+        char root[600], d[700], src[700], dst[760], dir[800], stale[256];
+        struct s2a_libpack *rl = (void *)1;
+        snprintf(root, sizeof root, "%s/root", tmpl); mkdir(root, 0700);
+        CHECK(s2a_libpack_open_root(&rl, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_NONE && !rl && !stale[0],
+              "root without shaders/direct → NONE");
+        snprintf(d, sizeof d, "%s/shaders", root); mkdir(d, 0700);
+        snprintf(d, sizeof d, "%s/shaders/direct", root); mkdir(d, 0700);
+        snprintf(d, sizeof d, "%s/shaders/direct/b-%s-x", root, CHAIN); mkdir(d, 0700);   // 不是 -vk 结尾：不算库
+        snprintf(d, sizeof d, "%s/shaders/direct/b-000000000000-vk", root); mkdir(d, 0700);
+        CHECK(s2a_libpack_open_root(NULL, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_NONE,
+              "old-chain dir without lib.idx → NONE (an empty directory is not a library)");
+        for (int i = 0; i < 2; i++) {   // 旧链号目录里放进真容器
+            snprintf(src, sizeof src, "%s/%s", tmpl, i ? "lib.000.pak" : "lib.idx");
+            snprintf(dst, sizeof dst, "%s/%s", d, i ? "lib.000.pak" : "lib.idx");
+            CHECK(link(src, dst) == 0, "link fixture into old-chain dir (%d)", i);
+        }
+        rl = (void *)1;
+        CHECK(s2a_libpack_open_root(&rl, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_STALE && !rl &&
+              !strcmp(stale, "b-000000000000-vk") && strstr(dir, "/shaders/direct/b-" CHAIN "-vk"),
+              "only an old-chain library → STALE naming it (%s), dir is this build's (%s)", stale, dir);
+        snprintf(d, sizeof d, "%s/shaders/direct/b-%s-vk", root, CHAIN); mkdir(d, 0700);
+        for (int i = 0; i < 2; i++) {
+            snprintf(src, sizeof src, "%s/%s", tmpl, i ? "lib.000.pak" : "lib.idx");
+            snprintf(dst, sizeof dst, "%s/%s", d, i ? "lib.000.pak" : "lib.idx");
+            CHECK(link(src, dst) == 0, "link fixture into this build's dir (%d)", i);
+        }
+        CHECK(s2a_libpack_open_root(&rl, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_OPEN && rl && !stale[0],
+              "this build's library present (old one too) → OPEN with a handle");
+        s2a_libpack_close(rl);
+        CHECK(s2a_libpack_open_root(NULL, root, dir, sizeof dir, NULL, 0) == S2A_LIBPACK_ROOT_OPEN, "probe without a handle → OPEN");
+        snprintf(dst, sizeof dst, "%s/lib.idx", d); unlink(dst);
+        { FILE *f = fopen(dst, "wb"); fwrite("NOTALIB!", 1, 8, f); fclose(f); }
+        CHECK(s2a_libpack_open_root(NULL, root, dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_BAD,
+              "this build's container broken → BAD (not hidden behind the old one)");
+        CHECK(s2a_libpack_open_root(NULL, "", dir, sizeof dir, stale, sizeof stale) == S2A_LIBPACK_ROOT_BAD, "empty root → BAD");
+        char tiny[8];
+        CHECK(s2a_libpack_open_root(NULL, root, tiny, sizeof tiny, stale, sizeof stale) == S2A_LIBPACK_ROOT_BAD, "dir buffer too small → BAD");
+        const char *rm[] = { "b-" CHAIN "-vk/lib.idx", "b-" CHAIN "-vk/lib.000.pak", "b-000000000000-vk/lib.idx", "b-000000000000-vk/lib.000.pak" };
+        for (int i = 0; i < 4; i++) { snprintf(dst, sizeof dst, "%s/shaders/direct/%s", root, rm[i]); unlink(dst); }
+        const char *rd[] = { "shaders/direct/b-" CHAIN "-vk", "shaders/direct/b-000000000000-vk", "shaders/direct/b-" CHAIN "-x", "shaders/direct", "shaders", "" };
+        for (int i = 0; i < 6; i++) { snprintf(dst, sizeof dst, "%s/%s", root, rd[i]); rmdir(dst); }
+    }
+
     // ---- s2a_libpack_get：命中 / 缺席 ----
     {
         uint8_t *b = NULL; size_t n = 0; char w[192] = "";

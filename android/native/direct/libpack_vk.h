@@ -47,6 +47,21 @@ struct s2a_libpack;   // 不透明句柄（lp_pack 本体在 .c 里，句柄由 
 int s2a_libpack_open(struct s2a_libpack **out, const char *dir);
 void s2a_libpack_close(struct s2a_libpack *lp);
 
+// 资源根（<revision>）下的出包预编库和本版合不合：引擎开库（nvk_shader.c libpack_for_locked）与 App 扫库
+//   （NativeBridge.libraryState → GameLibrary 标「需更新」）共用这一处判据，不各写一份。
+//   起因（12-08）：库目录名带链号 b-<DMSH_CHAIN>-vk，App 更新换了链号后按新名找不到旧库，整库静默现编，游戏页也不提示。
+//   库件里不存 profileHash / translatorClosure（合成时取本局现值，见 s2a_libpack_program_v1），所以链号是唯一会随 App 变的闸。
+// dir 回填本版要的目录；STALE 时 stale 回填找到的那个旧库目录名（如 b-0123456789ab-vk）。
+// out 非空且返回 OPEN 时交出打开的句柄（调用方 close）；out 为空只判不留。
+enum {
+    S2A_LIBPACK_ROOT_BAD = -1,   // 本版目录里的容器坏（lp_open 已报红）
+    S2A_LIBPACK_ROOT_NONE = 0,   // 包里没有任何预编库（包本来就不带这一层）
+    S2A_LIBPACK_ROOT_OPEN = 1,   // 本版链号的库开着
+    S2A_LIBPACK_ROOT_STALE = 2,  // 本版的不在，但有别的链号的库：包要重新出（不阻断，照样能现编着玩）
+};
+int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
+                          char *stale, size_t stale_size);
+
 // Proof that a binding is a scalar combined image sampler in the reflected module.
 int s2a_libpack_single_combined(const uint8_t *spv, size_t n, uint32_t set, uint32_t binding);
 

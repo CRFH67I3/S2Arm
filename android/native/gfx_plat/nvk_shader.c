@@ -1631,27 +1631,33 @@ const char *nvk_shader_cs_lib_note(const uint8_t key[8]) {
 }
 // 库状态（「程序累计」行的「库」列）：没查过 / 已打开 / 不在 / 坏。目录不在原先静默返回，读数只剩「命中 0 / 没有 0」，
 // 分不出「资源包没带这一层」和「库里没有这个键」（offline-shader-miss 调查：测试包全是前者）。
-enum { LP_ST_UNSEEN, LP_ST_OPEN, LP_ST_MISSING, LP_ST_BAD };
+//   「旧版」：本版链号的库不在、包里是别的链号的库（App 更新换了链号，包要重新出；游戏页同一判据标「需更新」）。
+enum { LP_ST_UNSEEN, LP_ST_OPEN, LP_ST_MISSING, LP_ST_BAD, LP_ST_STALE };
 static _Atomic int g_lp_state;
-static const char *const k_lp_state[] = {"没查过", "已打开", "不在", "坏"};
+static const char *const k_lp_state[] = {"没查过", "已打开", "不在", "坏", "旧版"};
 static void lp_memo_clear_locked(void);
 static struct s2a_libpack *libpack_for_locked(const char *root) {
     static struct s2a_libpack *lp; static char lp_root[1024], said_root[1024]; static int lp_red;
     if (!lp || strcmp(lp_root, root)) {
-        char dir[1200]; snprintf(dir, sizeof dir, "%s/shaders/direct/b-%s-vk", root, DMSH_CHAIN);
+        char dir[1200], stale[256];
         // 新库句柄可复用旧库的堆地址。释放旧代之前，先让同阶段键的合成结果失效。
         if (lp) lp_memo_clear_locked();
         s2a_libpack_close(lp);
         lp = NULL;
-        int orc = s2a_libpack_open(&lp, dir);
-        if (orc == 1) { snprintf(lp_root, sizeof lp_root, "%s", root); atomic_store(&g_lp_state, LP_ST_OPEN);
+        int orc = s2a_libpack_open_root(&lp, root, dir, sizeof dir, stale, sizeof stale);   // 与 App 扫库同一判据（libpack_vk.h）
+        if (orc == S2A_LIBPACK_ROOT_OPEN) { snprintf(lp_root, sizeof lp_root, "%s", root); atomic_store(&g_lp_state, LP_ST_OPEN);
             char b[1300]; snprintf(b, sizeof b, "出包预编库已打开：%s", dir); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }
         else {
-            lp_root[0] = 0; atomic_store(&g_lp_state, orc < 0 ? LP_ST_BAD : LP_ST_MISSING);
-            if (orc < 0) { if (!lp_red++) red1("libpack_container_rejected", dir); }
-            else if (strcmp(said_root, root)) {   // 不在：每个资源根只说一次（之后每次取程序都还会再试开，不重复打）
+            lp_root[0] = 0;
+            atomic_store(&g_lp_state, orc == S2A_LIBPACK_ROOT_BAD ? LP_ST_BAD : orc == S2A_LIBPACK_ROOT_STALE ? LP_ST_STALE : LP_ST_MISSING);
+            if (orc == S2A_LIBPACK_ROOT_BAD) { if (!lp_red++) red1("libpack_container_rejected", dir); }
+            else if (strcmp(said_root, root)) {   // 不在 / 旧版：每个资源根只说一次（之后每次取程序都还会再试开，不重复打）
                 snprintf(said_root, sizeof said_root, "%s", root);
-                char b[1400]; snprintf(b, sizeof b, "【黄】出包预编库不在：%s（资源包没带这一层：本局出包预编一份都取不到，首遇的程序只能靠跨局缓存或现场编）", dir);
+                char b[1600];
+                if (orc == S2A_LIBPACK_ROOT_STALE)
+                    snprintf(b, sizeof b, "【黄】出包预编库是旧版：包里是 %s，本版要 %s（App 更新换了着色器链号，这个包要重新出；本局首遇的程序只能靠跨局缓存或现场编）", stale, dir);
+                else
+                    snprintf(b, sizeof b, "【黄】出包预编库不在：%s（资源包没带这一层：本局出包预编一份都取不到，首遇的程序只能靠跨局缓存或现场编）", dir);
                 nvn_plat_log(NVN_PLAT_LOG_WARN, "shader", b);
             }
         }

@@ -15,6 +15,9 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -117,6 +120,40 @@ void s2a_libpack_close(struct s2a_libpack *lp) {
     }
     if (lp->p.idx) munmap((void *)lp->p.idx, lp->p.idx_len);
     free(lp);
+}
+
+int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
+                          char *stale, size_t stale_size) {
+    if (out) *out = NULL;
+    if (stale && stale_size) stale[0] = 0;
+    if (!root || !*root || !dir || !dir_size) return S2A_LIBPACK_ROOT_BAD;
+    int n = snprintf(dir, dir_size, "%s/shaders/direct/b-%s-vk", root, DMSH_CHAIN);
+    if (n < 0 || (size_t)n >= dir_size) return S2A_LIBPACK_ROOT_BAD;
+    struct s2a_libpack *lp = NULL;
+    int rc = s2a_libpack_open(&lp, dir);
+    if (rc == 1) {
+        if (out) *out = lp;
+        else s2a_libpack_close(lp);
+        return S2A_LIBPACK_ROOT_OPEN;
+    }
+    if (rc < 0) return S2A_LIBPACK_ROOT_BAD;
+    // 本版链号的库不在：同一层里还有别的链号、带 lib.idx 的库，就是给旧版（或别版）App 出的包
+    char parent[1200];
+    if (snprintf(parent, sizeof parent, "%s/shaders/direct", root) >= (int)sizeof parent) return S2A_LIBPACK_ROOT_NONE;
+    DIR *d = opendir(parent);
+    if (!d) return S2A_LIBPACK_ROOT_NONE;
+    int found = 0;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        size_t len = strlen(e->d_name);
+        if (len < 6 || strncmp(e->d_name, "b-", 2) || strcmp(e->d_name + len - 3, "-vk")) continue;
+        char idx[1500]; struct stat st;
+        if (snprintf(idx, sizeof idx, "%s/%s/lib.idx", parent, e->d_name) >= (int)sizeof idx) continue;
+        if (stat(idx, &st) || !S_ISREG(st.st_mode)) continue;
+        if (stale && stale_size) snprintf(stale, stale_size, "%s", e->d_name);
+        found = 1;
+    }
+    closedir(d);
+    return found ? S2A_LIBPACK_ROOT_STALE : S2A_LIBPACK_ROOT_NONE;
 }
 
 static uint64_t lp_key8(const uint8_t key[8]) {

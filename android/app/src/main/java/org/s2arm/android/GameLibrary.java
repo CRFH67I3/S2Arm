@@ -45,6 +45,9 @@ final class GameLibrary {
         /** 装着、但这个包起不来（和当前 App 版本不配 / 包读不了）：照常列进库，界面标黄、点开用 reasonRes 那句说原因和办法。
          *  读不出游戏号 / 名字时 titleId、name 都是游戏目录名（目录名本就是游戏号）；原始原因只进日志。 */
         default void onGameUnusable(String titleId, String name, File art, int reasonRes) { }
+        /** 能玩、但包里的出包预编着色器库是给别的 App 版本出的（App 更新换了链号，本版用不上）：照常能进游戏，
+         *  界面标「需更新」、点开说明并给重新出包的入口。紧跟在这款的 onGameAvailable 之后报。 */
+        default void onGameLibraryStale(String titleId) { }
         /** 两件套导入（「放这里导入」文件夹）每个文件的结论，码见 TwoFileImport.Code；界面按码给提示。 */
         default void onImportResult(TwoFileImport.Result result) { }
         /** 两件套配上一对、开始解开之前（工作线程上）：界面「正在导入 X（大小）…」。名字不同、按游戏号配上的一对也报。 */
@@ -294,6 +297,18 @@ final class GameLibrary {
         RuntimeLibrary runtime = RuntimeLibrary.select(null, false, context.getFilesDir(), context.getCodeCacheDir(),
             android.os.Process.myPid(), NativeBridge.loaded(), () -> GameSession.apkSha256(new File(app.sourceDir)));
         NativeBridge.load(runtime, app.sourceDir, app.splitSourceDirs, app.nativeLibraryDir);
+    }
+
+    /** 这款的出包预编库是不是只有旧链号的（同引擎开库一处判据：NativeBridge.libraryState → libpack_vk.h s2a_libpack_open_root）。
+     *  原生库载不进就不标，日志说一句；那种情况游戏本身也起不来，另有提示。 */
+    private boolean staleShaderLibrary(File revision) {
+        try {
+            loadNative(context);
+        } catch (RuntimeLibrary.Rejected | LinkageError e) {
+            Log.w("S2Arm", "shader library check skipped: " + e.getMessage());
+            return false;
+        }
+        return NativeBridge.libraryState(revision.getAbsolutePath()) == NativeBridge.LIBRARY_STALE;
     }
 
     /** 用 S2Arm 打开的 .s2arm（ACTION_VIEW / ACTION_SEND）：拷进「放这里导入」再扫；缺 .img 时扫描报 missing_img。 */
@@ -549,6 +564,10 @@ final class GameLibrary {
                 state = boot.summary() + "; launch requires session admission";
                 File revision = boot.contentDir(g), banner = new File(revision, "banner.jpg"), icon = new File(revision, "icon.jpg");
                 listener.onGameAvailable(boot.titleId, info.name, banner.isFile() ? banner : icon.isFile() ? icon : null);
+                if (staleShaderLibrary(revision)) {
+                    state += "; shader library is for another app version (export again to use it)";
+                    listener.onGameLibraryStale(boot.titleId);
+                }
             }
             sb.append(String.format(Locale.ROOT, "\n%s %s [%s]: %d files, %.1f MiB; %s", info.name, info.version, info.titleId,
                 boot.packageFiles, boot.packageBytes / 1048576.0, state));
