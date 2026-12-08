@@ -2305,10 +2305,18 @@ static uint64_t dt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC
 int rp_tm_on;                  // 1 = 当前这一帧要逐步计时（上屏所在线程在帧边界翻，其它线程只读）
 static unsigned g_tm_stride;   // 抽样间隔（帧）；0 = 还没读开关
 static unsigned g_tm_n;        // 离上一个采样帧过了几帧（上屏所在线程独占）
+// 按时间保底：离上一个采样帧开始过了 TM_FLOOR_NS 还没轮到，下一帧也计。只按帧数抽样时帧率越低越抽不到——
+//   0.3 帧/秒的停帧一个 5 秒窗口一帧都计不到，最需要拆开的卡顿帧各步读数全是 0（起因：真机停帧局「本窗口计了 0 帧」）。
+//   每次上屏多取一次时钟；常态 30–60 帧/秒时 32 帧本来就在 1 秒上下，保底几乎不触发，开销不变。
+//   调试开关 nvk_tm_floor_ms（缺省 1000，0 = 不保底，夹到 0..60000）：抽样与全量逐字对比的单测关掉它，只比按帧数抽样。
+static uint64_t g_tm_floor_ns; // 保底间隔（纳秒）；0 = 不保底
+static uint64_t g_tm_t0;       // 上一个采样帧开始的时刻（上屏所在线程独占；会话重开时记成当下）
 void rp_tm_reset(void) {       // 会话重开：重读开关。nvk_tm_full=1 压过 nvk_tm_stride
     const int full = nvn_plat_flag("nvk_tm_full", 0) != 0, v = nvn_plat_flag("nvk_tm_stride", 32);
     const unsigned s = full || v < 1 ? 1u : v > 1024 ? 1024u : (unsigned)v;
-    g_tm_stride = s; g_tm_n = 0;
+    const int fl = nvn_plat_flag("nvk_tm_floor_ms", 1000);
+    g_tm_floor_ns = (uint64_t)(fl < 0 ? 0 : fl > 60000 ? 60000 : fl) * 1000000ull;
+    g_tm_stride = s; g_tm_n = 0; g_tm_t0 = dt_now();
     __atomic_store_n(&rp_tm_on, s == 1, __ATOMIC_RELAXED);   // 每帧都计：从头就开着；否则第一个采样帧在第 s 帧
 }
 unsigned rp_tm_stride(void) { if (!g_tm_stride) rp_tm_reset(); return g_tm_stride; }
@@ -2316,7 +2324,9 @@ void rp_tm_frame_end(void) {   // 每次上屏调一次：刚结束的是采样�
     const int was = rp_tm();   // 先取：第一次调用时下面的 rp_tm_stride() 会读开关并改写它
     if (was) rp_perf_add(RP_PERF_TM_FRAMES, 1);
     const unsigned s = rp_tm_stride();
-    g_tm_n = g_tm_n + 1 >= s ? 0 : g_tm_n + 1;
+    const uint64_t now = dt_now();
+    g_tm_n = g_tm_n + 1 >= s || (g_tm_floor_ns && now > g_tm_t0 && now - g_tm_t0 >= g_tm_floor_ns) ? 0 : g_tm_n + 1;
+    if (g_tm_n == 0) g_tm_t0 = now;
     __atomic_store_n(&rp_tm_on, g_tm_n == 0, __ATOMIC_RELAXED);
 }
 // 余量归账（帧回放拆「rp_draw 整段 − 九步」用）：每个计时点记下「最后到达的是哪一步、在什么时刻」，外层在出口把余量记到那一步名下
