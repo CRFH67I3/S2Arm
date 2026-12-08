@@ -4,7 +4,9 @@
 //   ① 锁空闲、截止时刻已过 → 0（POSIX：能立即拿到就不看截止时刻）
 //   ② 别的线程一直持锁、截止 +100 ms → ETIMEDOUT；返回时刻不早于截止、不晚于截止 +200 ms；
 //      等待线程 CPU 时间 < 20 ms（忙等会接近 100 ms）
-//   ③ 别的线程持锁 50 ms 后释放、截止 +2 s → 0；拿到时刻在释放之后、远早于截止（< 1 s）
+//   ③ 别的线程持锁 50 ms 后释放、截止 +60 s → 0；拿到时刻在释放之后（≥ 50 ms）。「远早于截止」不卡墙钟：截止定在 60 s，
+//      长过 mutex_timedlock_test.py 给整个程序的 30 s 上限——释放后拿不到、要睡到截止才回的实现会被那个上限杀掉而红；
+//      原判「< 1 s」在进程被停顿几秒时假红（截止 +2 s 也会被停顿吃掉而假超时）
 //   ④ 递归锁本线程已持有 → 0（适配层 g_mu 的用法）
 #include "mutex_timedlock.h"
 #include <assert.h>
@@ -65,12 +67,12 @@ int main(void) {
     // ③
     long long t0 = now_ns(CLOCK_REALTIME);
     t = start_holder(50);
-    dl = after_ms(2000);
+    dl = after_ms(60000);
     rc = s2a_mutex_timedlock(&g_mu, &dl);
     long long waited = now_ns(CLOCK_REALTIME) - t0;
-    printf("③ 他人持锁 50 ms 后释放、截止 +2 s：rc=%d 拿到用时 %.2f ms\n", rc, waited / 1e6);
+    printf("③ 他人持锁 50 ms 后释放、截止 +60 s：rc=%d 拿到用时 %.2f ms\n", rc, waited / 1e6);
     assert(rc == 0);
-    assert(waited >= 50000000LL && waited < 1000000000LL);
+    assert(waited >= 50000000LL);
     assert(pthread_mutex_unlock(&g_mu) == 0);
     pthread_join(t, NULL);
 

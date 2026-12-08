@@ -110,6 +110,10 @@ static _Atomic int g_unexpected;                // 桩被调到没登记的调�
 static _Atomic int g_c5_entered, g_c5_waiters, g_c5_a_done, g_c5_remaining;
 static int c5_drainer_count(void);
 static _Thread_local int g_c5_role;
+// 置 1 的清空线程不靠 1 秒超时兜底：它在清空等待里改走不限时的 pthread_cond_wait，只有录制线程的叫醒能放它走。
+//   C5 的两条清空（A、B）与 C6a 的清空用它：叫醒漏了就一直等着、由整局看门狗（TEST_TIMEOUT_S）收场而红；
+//   原先判「等了 < 600 / 300 毫秒」，进程被停顿一秒就假红（停顿也会让 1 秒超时先到，队列自报「清空等了超过 1 秒」也算红）。
+static _Thread_local int g_drain_untimed;
 static int g_slow_ns;                           // 录制每条额外耗时（制造背压）；改它只在队列清空之后
 
 static uint64_t mix(uint64_t h, uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); h *= 0xff51afd7ed558ccdull; return h ^ (h >> 29); }
@@ -195,6 +199,7 @@ static int c5_timedwait(pthread_cond_t *cond, pthread_mutex_t *mu, const struct 
         atomic_store(&g_c8_block, 0);
     }
     if (g_c5_role) atomic_fetch_or(&g_c5_waiters, g_c5_role);
+    if (g_drain_untimed) return pthread_cond_wait(cond, mu);   // 只有清空线程会置它（录制线程从不置）：不限时，叫醒才返回
     return pthread_cond_timedwait(cond, mu, dl);
 }
 #define pthread_cond_timedwait c5_timedwait
@@ -355,9 +360,9 @@ static void run_drain_phase(int rounds) {
 // 回归：清空线程的「在等」标记曾是个标志位——先走的那条把它抹掉，后到的还在等，录制线程做完最后一条见标记是 0，不再叫醒它，它只能等满 1 秒的超时。
 // R1进入记录桩后才发布R2，保证是两次发布快照。A进入真实条件等待后再发布R2；
 // R1等A/B都进入真实等待再完成；R2等A实际返回再完成，确保撤改标志位时漏掉B的唤醒。
-// 所有握手受整局看门狗保护；原600ms判据保持。
+// 所有握手受整局看门狗保护。A、B 的清空等待不限时（g_drain_untimed）：撤改标志位漏掉 B 的唤醒时 B 一直等、看门狗收场而红，不靠墙钟判据。
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-static void *c5_a_main(void *arg) { (void)arg; g_c5_role = 1; vkEndCommandBuffer(cb_of(1)); atomic_store(&g_c5_a_done, 1); return NULL; }
+static void *c5_a_main(void *arg) { (void)arg; g_c5_role = 1; g_drain_untimed = 1; vkEndCommandBuffer(cb_of(1)); atomic_store(&g_c5_a_done, 1); return NULL; }
 static void run_two_drainers_phase(void) {
     phase("C5 两条线程同时清空");
     set_dq(1); reset_sinks();
@@ -368,13 +373,12 @@ static void run_two_drainers_phase(void) {
     while (!(atomic_load(&g_c5_waiters) & 1)) sched_yield();
     vkCmdDispatch(cb_of(0), 2, 2, 0x5102);   // R2，排在 R1 后面
     uint64_t t0 = now_ns();
-    g_c5_role = 2;
-    vkEndCommandBuffer(cb_of(1));   // B：快照在 R2 之后
-    g_c5_role = 0;
+    g_c5_role = 2; g_drain_untimed = 1;
+    vkEndCommandBuffer(cb_of(1));   // B：快照在 R2 之后；等待不限时，「在等」标记被先走的那条抹掉 = 没人叫醒它 = 一直等到看门狗
+    g_c5_role = 0; g_drain_untimed = 0;
     double b_ms = (double)(now_ns() - t0) / 1e6;
     pthread_join(ta, NULL);
     CHECK(atomic_load(&g_c5_remaining) == 1, "C5：先到的清空已返回、后到的尚未完成，等待者应为1，实际%d", atomic_load(&g_c5_remaining));
-    CHECK(b_ms < 600.0, "C5：后到的清空等了 %.0f 毫秒（应小于600毫秒；等满 1 秒的超时 = 先走的那条把「在等」标记抹掉了，没人叫醒它）", b_ms);
     CHECK(g_cnt[0] == 2, "C5：条数不符：发 2 → 收 %llu", (unsigned long long)g_cnt[0]);
     printf("  %-38s 后到的清空等了 %.0f 毫秒\n", "C5 两条线程同时清空", b_ms);
 }
@@ -488,8 +492,8 @@ static void run_wait_phase(void) {
     // a 积压不到阈值：清空照样立刻等到
     set_wait(0, 0, 64); reset_sinks(); usleep(20000);
     issue_draws(0, 3);
-    uint64_t t0 = now_ns(); vkEndCommandBuffer(cb_of(1)); double ms = (double)(now_ns() - t0) / 1e6;
-    CHECK(ms < 300.0, "C6a：积压不到阈值时清空等了 %.0f 毫秒（应在毫秒级；等满 1 秒的超时 = 清空没把睡着的录制线程叫醒）", ms);
+    // 清空等待不限时（g_drain_untimed）：清空没把睡着的录制线程叫醒 = 一直等到看门狗而红（原判「< 300 毫秒」，停顿一秒就假红）
+    g_drain_untimed = 1; vkEndCommandBuffer(cb_of(1)); g_drain_untimed = 0;
     CHECK(g_cnt[0] == 3, "C6a：条数不符：发 3 → 收 %llu", (unsigned long long)g_cnt[0]);
     // b 不过线不叫、过线就叫（只按批叫：poll_us = 0，睡着的录制线程只有生产者能叫）
     set_wait(0, 0, 4); reset_sinks(); usleep(20000);

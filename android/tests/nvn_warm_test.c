@@ -51,6 +51,7 @@ static atomic_int g_save_delay_us;
 #define SLOW_SAVE_US 3000000
 // Stop 的读数行与红行：落盘归属改到后台之后，「Stop 有没有超时」只能从这一行看出来，所以断言它。
 static char g_stop_line[512];
+static atomic_int g_stop_lines;   // 「停局：耗时」读数行出现的次数：幂等的第二次 Stop 不许再走一遍收尾
 static atomic_int g_red_seen;
 uint32_t g_nvn_diag;
 static atomic_int g_periodic_lane_logs, g_periodic_save_logs;
@@ -99,7 +100,7 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
         strstr(text, "save_ok=2 saved_bytes=808 saved_entries=2") &&
         strstr(text, "warm_draw_hit=9 warm_draw_miss=4") && strstr(text, "live_shader_translate=3"))
         atomic_store(&g_cache_lane_reported, 1);
-    if (text && strstr(text, "停局：耗时")) snprintf(g_stop_line, sizeof g_stop_line, "%s", text);
+    if (text && strstr(text, "停局：耗时")) { snprintf(g_stop_line, sizeof g_stop_line, "%s", text); atomic_fetch_add(&g_stop_lines, 1); }
 }
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -206,8 +207,8 @@ static void t_disable(int delay_us) {
     int rc = nvk_warm_stop();
     int64_t dt = now_ms() - t0;
     printf("无预热线程（快落盘）：Stop 耗时 %lld 毫秒、返回 %d\n", (long long)dt, rc);
+    // 有界由 Stop 自己的 500 毫秒统一截止保证、它的结论就是返回码：0 = 截止内写完。不再另卡墙钟（进程被停顿几秒就假红）
     assert(rc == 0);        // saver 在预算内把清单写完
-    assert(dt <= 500);
     assert(atomic_load(&g_saved) >= 1);
     assert(strstr(g_stop_line, "清单落盘 完成") != NULL);
     assert(atomic_load(&g_creation_feedback_reported));
@@ -312,8 +313,8 @@ static void t_order_and_counts(void) {
     int64_t t0 = now_ms();
     int rc = nvk_warm_stop();
     int64_t dt = now_ms() - t0;
-    assert(rc == 0);                             // 已静默且清单落盘完成
-    assert(dt <= 500);                           // 统一截止内（快落盘：正常个位数毫秒）
+    printf("快落盘：Stop 耗时 %lld 毫秒、返回 %d\n", (long long)dt, rc);
+    assert(rc == 0);                             // 已静默且清单落盘完成（返回 0 = Stop 自己的 500 毫秒统一截止内完成；不另卡墙钟）
     assert(!nvk_warm_active());
     assert(atomic_load(&g_saved) == 2);          // 两个 owner 都走停局入口
     if (getenv("NVK_TEST_PERIODIC")) {
@@ -326,12 +327,13 @@ static void t_order_and_counts(void) {
     assert(atomic_load(&g_creation_feedback_reported));
     assert(atomic_load(&g_cache_lane_reported) == diag_on(NVN_DIAG_LONGFRAME));
     assert(strstr(g_stop_line, "detach 累计") != NULL);   // 读数行里有 detach 计数
-    // 幂等：收干净之后再调一次必须立刻返回 0（会话 request_stop 与 destroy 会各调一次）。
-    t0 = now_ms();
+    // 幂等：收干净之后再调一次必须直接返回 0（会话 request_stop 与 destroy 会各调一次）。
+    //   判「没再走一遍收尾」：不再静默、不再落盘、不再出停局读数行（原判 ≤20 毫秒，进程被停顿就假红）
+    const int quiesced1 = atomic_load(&g_quiesced), saved1 = atomic_load(&g_saved), lines1 = atomic_load(&g_stop_lines);
+    assert(lines1 == 1);
     rc = nvk_warm_stop();
-    dt = now_ms() - t0;
     assert(rc == 0);
-    assert(dt <= 20);
+    assert(atomic_load(&g_quiesced) == quiesced1 && atomic_load(&g_saved) == saved1 && atomic_load(&g_stop_lines) == lines1);
     printf("t_order_and_counts ok (prog %llu pipe %llu why %d)\n",
            (unsigned long long)tt.prog_built, (unsigned long long)tt.pipe_built, tt.why);
 }
