@@ -9,7 +9,9 @@ import subprocess
 from pathlib import Path
 
 
-SYSTEM_LIBRARIES = ("libc.so", "libm.so", "libdl.so", "liblog.so", "libvulkan.so")
+# Every NDK library s2arm_android links directly (android/CMakeLists.txt target_link_libraries).
+SYSTEM_LIBRARIES = ("libc.so", "libm.so", "libdl.so", "liblog.so", "libvulkan.so",
+                    "libandroid.so", "libaaudio.so", "libmediandk.so")
 
 
 def read_exports(nm, library):
