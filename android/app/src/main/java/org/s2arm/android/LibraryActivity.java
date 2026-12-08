@@ -52,7 +52,7 @@ public final class LibraryActivity extends Activity {
     private final Set<String> listed = new HashSet<>();
     private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
     private final java.util.Map<String, Integer> unusable = new java.util.HashMap<>();   // 装着、但包起不来的款 → 原因那句（R.string）：照常列着，点开说原因和办法
-    private final Set<String> libraryStale = new HashSet<>();   // 能玩、但出包预编库是给别的 App 版本出的款：状态点黄，点开说要重新出包，可照样开始
+    private final Set<String> libraryStale = new HashSet<>();   // 能玩、但出包预编库是给别的 App 版本出的款：状态点黄，开始时提示一句（不拦）
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
@@ -341,7 +341,7 @@ public final class LibraryActivity extends Activity {
             @Override public void onGameLibraryStale(String titleId) { runOnUiThread(() -> {
                 if (isDestroyed() || imageMissing.contains(titleId) || unusable.containsKey(titleId)) return;
                 libraryStale.add(titleId);
-                shelf.setReady(titleId, false);   // 照常能玩，只是状态点变黄：点开说要重新出包
+                shelf.setReady(titleId, false);   // 照常能玩，只是状态点变黄：开始时提示一句、不拦
             }); }
             @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 真开始解开这一对时才说「正在导入 X」；结论到了（importResult）就收掉
@@ -822,20 +822,12 @@ public final class LibraryActivity extends Activity {
                 .show();
             return;
         }
-        if (libraryStale.contains(titleId) && GameActivity.runningPid(this) == 0) {   // 预编库是旧版的：说清楚，可重新出包，也可照样开始（不阻断）
-            new android.app.AlertDialog.Builder(this)
-                .setTitle(R.string.library_stale_title)
-                .setMessage(getString(R.string.library_stale_text, names.getOrDefault(titleId, titleId)))
-                .setPositiveButton(R.string.library_stale_play, (d, w) -> start(titleId, waited))
-                .setNeutralButton(R.string.library_stale_repack, (d, w) -> openPack())
-                .setNegativeButton(R.string.import_dismiss, null)
-                .show();
-            return;
-        }
+        if (libraryStale.contains(titleId) && GameActivity.runningPid(this) == 0)   // 预编库是旧版的：只说事实，不拦（12-08 拍板：退回现编照样能玩，只是新场景首次会卡）
+            android.widget.Toast.makeText(this, getString(R.string.library_stale_text, names.getOrDefault(titleId, titleId)), android.widget.Toast.LENGTH_LONG).show();
         start(titleId, waited);
     }
 
-    // 起局本体（launch 过了缺数据 / 起不来 / 预编库旧版三道说明以后）
+    // 起局本体（launch 过了缺数据 / 起不来两道说明以后；预编库旧版只提示不拦）
     private void start(String titleId, int waited) {
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
