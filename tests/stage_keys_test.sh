@@ -130,9 +130,9 @@ for tool in shasum sha256sum none; do
   ' _ "$T/locale" "$output" > "$T/hash.out" 2> "$T/hash.err"
   rc=$?; actual=; [ ! -f "$output" ] || actual=$(<"$output")
   if [ "$tool" = none ]; then
-    ck "⑥ 无 SHA-256 工具：失败且不写键（rc=$rc，键长度=${#actual}）" '[ "$rc" -ne 0 ] && [ ! -e "$output" ] && [ ! -s "$T/hash.out" ] && grep -q SHA-256 "$T/hash.err"'
+    ck "⑥ 无 SHA-256 工具：失败且不写键（rc=${rc}，键长度=${#actual}）" '[ "$rc" -ne 0 ] && [ ! -e "$output" ] && [ ! -s "$T/hash.out" ] && grep -q SHA-256 "$T/hash.err"'
   else
-    ck "⑥ 仅有 $tool：键保持为 $expected（rc=$rc，实际=$actual）" '[ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]'
+    ck "⑥ 仅有 ${tool}：键保持为 ${expected}（rc=${rc}，实际=${actual}）" '[ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]'
   fi
 done
 [ $bad = 0 ] && echo "stage_keys 单测全过" || { echo "stage_keys 单测有不通"; exit 1; }
