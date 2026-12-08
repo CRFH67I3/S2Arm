@@ -733,7 +733,7 @@ static int ubo_need_learn(const char *summary, const uint8_t (*keys)[8], int nst
 }
 // 现编前照出包预编库种坐标（libpack_vk.h s2a_libpack_ubo_texture_coords）：出包时翻译器已解出这份着色器读哪些常量缓冲句柄字
 //   （_b.json 的 tex_ubo / tbuf_ubo），照它补事实，第一次编就带齐。原先只靠编译器报缺再学，学到的又只记在本局、按着色器键记，
-//   同一个材质常量缓冲坐标被几十份着色器共用、每份每局都要先失败一次（12-08 安卓线：一局 39 个坐标被报缺 733 次、失败 762）。
+//   同一个材质常量缓冲坐标被几十份着色器共用、每份每局都要先失败一次（12-08 安卓实机：一局 39 个坐标被报缺 733 次、失败 762）。
 //   每个 (阶段, 键) 只查一次库（g_ubo_seed_seen，含没坐标的）；库里没有这把键、或没有这类句柄的，照旧按编译器报缺学（ubo_need_learn）。
 static pthread_mutex_t g_lp_mu;   // 出包预编库句柄锁（定义在下面「出包预编库」一节）
 static struct s2a_libpack *libpack_for_locked(const char *root);
