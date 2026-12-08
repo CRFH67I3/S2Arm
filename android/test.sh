@@ -438,6 +438,10 @@ s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/drv0_binst_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/bind_part_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/hot_cheap_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/view_reuse_mutation_test.py"
+# 脏页日志事件序号（nvn_dirty_log_serial）：恒返 0 / 总是 settled / pub 在 ser 前加 / pub 在槽发布前加 / 不发布 pub，5 个变异各撤一处必红
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/dirty_log_serial_mutation_test.py"
+# 同一符号的生产链接：直连核心清单（安卓 / 鸿蒙）同含调用方与 nvn_dirty.c、生产口径目标文件为强定义、静态库链接后弱引用取到它；删定义的负对照必红
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/dirty_log_serial_link_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/tex_bl_dirty_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/ts_true_mutation_test.py"
 # ReadTexels 读 GPU 内容（rp_read_texels.inc / 旁路段 / rp_entry 分支）：等之前的活、提交锁、行距片距、READBACK 与块对齐、栅栏推进、提交内拒绝、修前，各撤一处必红（纯宿主 C）
