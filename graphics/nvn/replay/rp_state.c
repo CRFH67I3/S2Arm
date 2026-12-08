@@ -184,8 +184,8 @@ static int state_apply(struct rp_state *S, struct rp_target *R, int live, uint8_
             if (__builtin_expect(!(b1->slot & BIND_TEX1_AT), 1)) {   // 常见形态：非 defer、无 AT、单槽
                 const int stage = b1->stage, slot = b1->slot;
                 if (stage < 0 || stage >= 6 || slot < 0 || slot >= RP_NTEX) return 1;
-                const uint64_t hh = b1->h, tid = hh & 0xfffff, sid = (uint32_t)hh >> 20;
-                const uint64_t h = (tid + (uint64_t)b1->tbase) | ((uint64_t)(sid ? sid + (uint32_t)b1->sbase : 0) << 20);
+                p_bind_handles t1;   // 句柄换算只认 nvn_obj.h bind_rec 一处（不带 AT 时只是几次整数运算），不另抄公式
+                const uint64_t h = bind_rec(op, a, &t1)->h[0];
                 if (S->tex[stage][slot] != h) {
                     S->tex[stage][slot] = h; ARGS(stage); VERL(tex[stage]);
                     if (slot >= 128) LIVE(rp_tex_sep_gen[stage]++);
