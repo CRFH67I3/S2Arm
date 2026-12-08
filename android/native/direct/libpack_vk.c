@@ -15,6 +15,9 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -117,6 +120,69 @@ void s2a_libpack_close(struct s2a_libpack *lp) {
     }
     if (lp->p.idx) munmap((void *)lp->p.idx, lp->p.idx_len);
     free(lp);
+}
+
+int s2a_libpack_root_state(const char *root) {
+    char dir[1200], stale[256];
+    return s2a_libpack_open_root(NULL, root, dir, sizeof dir, stale, sizeof stale);
+}
+int s2a_libpack_open_root(struct s2a_libpack **out, const char *root, char *dir, size_t dir_size,
+                          char *stale, size_t stale_size) {
+    if (out) *out = NULL;
+    if (stale && stale_size) stale[0] = 0;
+    if (!root || !*root || !dir || !dir_size) return S2A_LIBPACK_ROOT_BAD;
+    int n = snprintf(dir, dir_size, "%s/shaders/direct/b-%s-vk", root, DMSH_CHAIN);
+    if (n < 0 || (size_t)n >= dir_size) return S2A_LIBPACK_ROOT_BAD;
+    struct s2a_libpack *lp = NULL;
+    int rc = s2a_libpack_open(&lp, dir);
+    if (rc == 1) {
+        if (out) *out = lp;
+        else s2a_libpack_close(lp);
+        return S2A_LIBPACK_ROOT_OPEN;
+    }
+    if (rc < 0) return S2A_LIBPACK_ROOT_BAD;
+    // 本版链号的库不在：同一层里还有别的链号、带 lib.idx 的库，就是给旧版（或别版）App 出的包
+    char parent[1200];
+    if (snprintf(parent, sizeof parent, "%s/shaders/direct", root) >= (int)sizeof parent) return S2A_LIBPACK_ROOT_NONE;
+    DIR *d = opendir(parent);
+    if (!d) return S2A_LIBPACK_ROOT_NONE;
+    int found = 0;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        size_t len = strlen(e->d_name);
+        if (len < 6 || strncmp(e->d_name, "b-", 2) || strcmp(e->d_name + len - 3, "-vk")) continue;
+        char idx[1500]; struct stat st;
+        if (snprintf(idx, sizeof idx, "%s/%s/lib.idx", parent, e->d_name) >= (int)sizeof idx) continue;
+        if (stat(idx, &st) || !S_ISREG(st.st_mode)) continue;
+        if (stale && stale_size) snprintf(stale, stale_size, "%s", e->d_name);
+        found = 1;
+    }
+    closedir(d);
+    return found ? S2A_LIBPACK_ROOT_STALE : S2A_LIBPACK_ROOT_NONE;
+}
+
+static int jf_u32(struct s2a_jv o, const char *name, uint32_t *v);
+static int jf_str(struct s2a_jv o, const char *name, char *out, size_t cap);
+int s2a_libpack_ubo_texture_coords(const struct s2a_libpack *lp, const uint8_t key[8], uint8_t *cbuf, uint16_t *word, int cap) {
+    if (!lp || !key || cap < 0 || (cap && (!cbuf || !word))) return -1;
+    uint8_t *json = NULL; size_t n = 0; char why[160];
+    if (s2a_libpack_get(lp, key, 1, &json, &n, why, sizeof why)) { free(json); return -1; }
+    struct s2a_jv top = {(const char *)json, n}, arr;
+    int got = 0;
+    if (!s2a_jv_obj_find(top, "bindings", &arr) && s2a_jv_is_array(arr)) {
+        int nb = s2a_jv_arr_count(arr);
+        for (int i = 0; i < nb && got < cap; i++) {
+            struct s2a_jv b; char kind[24] = "", ty[96] = ""; uint32_t reg = 0, off = 0;
+            if (s2a_jv_arr_item(arr, i, &b) || jf_str(b, "kind", kind, sizeof kind)) continue;
+            if (strcmp(kind, "tex_ubo") && strcmp(kind, "tbuf_ubo")) continue;
+            if (!jf_str(b, "msl_type", ty, sizeof ty) && !strncmp(ty, "array<", 6)) continue;   // 句柄数组按 8k 逐项取，编译器另有坐标口径：不种
+            if (jf_u32(b, "reg", &reg) || jf_u32(b, "off", &off) || reg >= 16 || (off & 3) || off / 4 >= 0x4000) continue;
+            uint8_t c = (uint8_t)(reg + 3); uint16_t w = (uint16_t)(off / 4); int dup = 0;
+            for (int k = 0; k < got; k++) if (cbuf[k] == c && word[k] == w) dup = 1;
+            if (!dup) { cbuf[got] = c; word[got] = w; got++; }
+        }
+    }
+    free(json);
+    return got;
 }
 
 static uint64_t lp_key8(const uint8_t key[8]) {
@@ -1020,6 +1086,10 @@ static int lp_stage_ssbo_window(struct s2a_jv top, const struct s2a_libpack_gfx 
 
 #include "libpack_fout.h"
 #include "libpack_c0_reads.h"
+#include "spirv_vs_depth.h"
+
+static _Atomic uint64_t g_vs_depth_patches;
+uint64_t s2a_libpack_vs_depth_patches(void) { return atomic_load(&g_vs_depth_patches); }
 
 static void lp_adapt_fragment(const struct s2a_libpack_color_outputs *color, uint8_t **spv, size_t *size) {
     struct s2a_frag_outputs base;
@@ -1079,6 +1149,27 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
             { lp_fail(why, why_size, "%s %s gs_input_topology is not %d", khex, jname, gs_topology); goto done; }
         if (sn < 20 || (sn & 3) || *(const uint32_t *)spv != 0x07230203u)
             { lp_fail_reflect(why, why_size, "%s %s is not a SPIR-V module", khex, sname); goto done; }
+        if (!compute && nvn == 0 && gfx && gfx->zremap) {
+            struct s2a_jv caps;
+            uint32_t reduced;
+            if (!gfx->profile_json ||
+                s2a_jv_obj_find((struct s2a_jv){gfx->profile_json, gfx->profile_bytes}, "capabilities", &caps) ||
+                jf_bool(caps, "reduceShaderPrecision", &reduced)) {
+                lp_fail(why, why_size, "%s %s: vsdepth_precision_profile", khex, sname);
+                goto done;
+            }
+            uint32_t *patched;
+            size_t patched_bytes;
+            const char *reason = s2a_spirv_vs_depth((const uint32_t *)spv, sn, reduced, &patched, &patched_bytes);
+            if (reason) {
+                lp_fail(why, why_size, "%s %s: %s", khex, sname, reason);
+                goto done;
+            }
+            free(spv);
+            spv = (uint8_t *)patched;
+            sn = patched_bytes;
+            atomic_fetch_add_explicit(&g_vs_depth_patches, 1, memory_order_relaxed);
+        }
         if (nvn == 1 && gfx) lp_adapt_fragment(gfx->color_outputs, &spv, &sn);
         const int stage_no = lp_stage_no(st);
         {
@@ -1285,6 +1376,10 @@ int s2a_libpack_program_v1(const struct s2a_libpack *lp_c, const uint8_t keys[6]
         if (why && why_size) snprintf(why, why_size, "stages=0x%x is not a vs, vs+fs or vs+gs+fs program", stages);
         atomic_fetch_add(&g_misses, 1);
         return S2A_LIBPACK_MISS;
+    }
+    if (gfx && gfx->zremap && ((stages != 0x1 && stages != 0x3) || gfx->require_ssbo_window)) {
+        atomic_fetch_add(&g_rejects, 1);
+        return lp_fail(why, why_size, "vsdepth_program_shape");
     }
     // 几何程序：设备没开 geometryShader 照旧 miss（现编同判据：profile 的 supportsGeometryShader）；
     //   输入图元挑同号那份 _vg<t>，邻接 / 没有来源 miss（现编也还没接邻接）

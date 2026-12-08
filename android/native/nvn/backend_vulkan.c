@@ -494,6 +494,8 @@ struct nvn_gpu_cmd_s {
     uint32_t nstaging, scap;
     struct nvn_gpu_buf_s *arena;
     uint64_t arena_used, arena_cap;
+    nvn_gpu_slice deswizzle_scratch;   // GPU 中间输出，拷到贴图后可在本段重用；由 arena 持有到段完成
+    uint64_t deswizzle_scratch_bytes;
     VkCommandPool pool;
     VkDescriptorPool dpool;                  // 当前在分配的描述符池
     VkDescriptorPool *dpools_full;           // 已经分满的池：里面的组还被已录制的命令引用，段完成时一并销毁
@@ -858,7 +860,7 @@ static uint64_t g_life_ns[8], g_life_n[8];
 #define LIFE_ADD(i) do { if (g_draw_tm) { uint64_t ln_ = now_ns(); __atomic_fetch_add(&g_life_ns[i], ln_ - lt_, __ATOMIC_RELAXED); __atomic_fetch_add(&g_life_n[i], 1, __ATOMIC_RELAXED); lt_ = ln_; } } while (0)
 static uint64_t now_ns(void);
 static int g_draw_tm; static uint64_t g_draw_ns[3];   // 绘制入口分段计时：描述符 / 状态 / 顶点索引与绘制调用
-static uint64_t g_feedback_stats[4]; // nvk_diag 的 GPUTIME 位：只读采样 draw / 快照 vkCmdCopyImage / 反馈重开次数 / 整池数组与写着的附件重叠而免拷的 draw 数，只增不清零
+static uint64_t g_feedback_stats[5]; // nvk_diag 的 GPUTIME 位：只读采样 draw / 快照 vkCmdCopyImage / 反馈重开次数 / 整池数组与写着的附件重叠而免拷的 draw 数 / 深度模板留在只读通道而免拆的 draw 数，只增不清零
 static uint64_t g_feedback_snap[2];  // nvk_diag 的 GPUTIME 位：反馈快照图 新建 / 同段同源复用 次数，只增不清零
 // 反馈快照池（跨段复用快照图，见 backend_vulkan_feedback.inc）：放在 g_mu 下。数组按放回先后排，[0] 最久没用。
 //   上限按字节（开关 nvk_feedback_pool_mb，缺省 256，0 = 关、回到每段新建），会话打开时读一次。

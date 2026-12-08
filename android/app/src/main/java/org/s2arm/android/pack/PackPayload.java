@@ -90,7 +90,7 @@ public final class PackPayload {
      * 读 APK 带的期望戳记（payload-stamp 的内容）。不是 64 位十六进制就如实报：这版 APK 没带对戳记，不能拿它去核环境包。
      */
     public static String readStamp(InputStream in) throws IOException {
-        String s = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT);
+        String s = new String(org.s2arm.android.Streams.readAllBytes(in), StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT);
         if (!s.matches("[0-9a-f]{64}")) throw new IOException("APK 带的环境包戳记不是 sha256（" + STAMP_ASSET + "）：「" + s + "」");
         return s;
     }

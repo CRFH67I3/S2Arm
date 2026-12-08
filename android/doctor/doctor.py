@@ -100,7 +100,7 @@ def requirements(repo):
         'agp': one(settings, r"id 'com.android.application' version '([\d.]+)'"),
         'dotnet': sdk, 'cs_sdk': assignment(cs, 'sdk_version'),
         'openssl': assignment(ssl, 'version'),
-        'api': one(app, r'^\s*minSdk (\d+)\s*$'),
+        'api': one(app, r'^\s*arguments "-DANDROID_PLATFORM=android-(\d+)"'),   # 原生编译目标（钉死，不跟 minSdk 走）
         'image': one(build, r'^image=\$\{S2ARM_ANDROID_IMAGE:-([^}]+)\}$'),
         'target': one(cs, r'publish "\$cs_dir/probe/[^\"]+" -c Release -r ([\w-]+)'),
         'base_image': one(docker, r'^FROM (\S+)$'),

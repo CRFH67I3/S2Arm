@@ -8,9 +8,7 @@ pack/ensure_profile.sh	存量（11-01 建表）
 pack/ipa.sh	存量（11-01 建表）
 compat/import_upstream.sh	存量（11-01 建表）
 services/nxaot.sh	存量（11-01 建表）
-tests/dev_run_test.sh	存量（11-01 建表）
 tests/rc_lint_test.sh	存量（11-01 建表）
-tests/test_cache_test.sh	存量（11-01 建表）
 tests/visual/diff_rec.sh	存量（11-01 建表）
 tests/visual/diff_store.sh	存量（11-01 建表）
 tests/widen_auto_infra_test.sh	存量（11-01 建表）

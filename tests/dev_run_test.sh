@@ -16,11 +16,11 @@ export S2A_DEVICECTL="python3 $H/tests/fake_devicectl.py" S2A_POLL_S=0.2 S2A_POL
 DV=$T/dev/00000000-0000-0000-0000-000000000001; mkdir -p $T/lock $T/dev $T/bin; for c in ideviceinfo idevicediagnostics; do printf '#!/bin/sh\nexit 1\n' > $T/bin/$c; chmod +x $T/bin/$c; done; export PATH=$T/bin:$PATH
 mkipa() {   # $1 输出 ipa，$2 包名
   local w=$T/ipa_$$_$RANDOM; mkdir -p $w/Payload/X.app
-  plutil -create xml1 $w/Payload/X.app/Info.plist; plutil -insert CFBundleIdentifier -string "$2" $w/Payload/X.app/Info.plist
+  python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleIdentifier": sys.argv[2]}, open(sys.argv[1], "wb"))' $w/Payload/X.app/Info.plist "$2"   # 不用 plutil：Linux 门禁台也能跑
   (cd $w && zip -qr "$1" Payload); rm -rf $w
 }
 mkpack() {   # $1 包目录：重算 index.tsv 与 manifest
-  (cd $1 && find . -type f ! -name index.tsv ! -name manifest.json | sed 's#^\./##' | LC_ALL=C sort | while read -r f; do printf '%s\t%s\t%s\n' "$f" "$(stat -f %z "$f")" "$(shasum -a 256 "$f" | cut -d' ' -f1)"; done > index.tsv
+  (cd $1 && find . -type f ! -name index.tsv ! -name manifest.json | sed 's#^\./##' | LC_ALL=C sort | while read -r f; do printf '%s\t%s\t%s\n' "$f" "$(wc -c < "$f" | tr -d " ")" "$(shasum -a 256 "$f" | cut -d' ' -f1)"; done > index.tsv
    printf '{"version": 2, "index_sha256": "%s"}\n' "$(shasum -a 256 index.tsv | cut -d' ' -f1)" > manifest.json)
 }
 J=$T/job; mkdir -p $J/pack/romfs $J/save/device; for i in 1 2 3; do echo "file $i" > $J/pack/romfs/f$i.bin; done; echo s > $J/save/device/s.dat; echo 1600000000 > $J/system_time; echo Japanese > $J/language; mkpack $J/pack
@@ -249,7 +249,7 @@ S2A_CONSOLE=1 ENVJSON='"S2A_LOG_CONSOLE":"0"' run; ck "局环境显式 S2A_LOG_C
 rm -f $DV/launched; FAKE_HANG_AFTER_LAUNCH=1 S2A_CONSOLE=1 S2A_END_PULL_T=2 run; ck "起局后文件服务挂死 → 照样 MARK、出帧、done；host.log 由控制台流顶上；第一次超时后余下跳过、记待拉" '[[ $RES == RESULT=done* ]] && grep -q "窗口起点" $OUT/run.log && grep -q "用控制台流顶上" $OUT/run.log && grep -q "Documents/host.log" $OUT/pending_pull.txt && grep -q "Documents/frames.tsv" $OUT/pending_pull.txt && [ "$(grep -c "超 2 秒（文件服务挂住）" $OUT/run.log)" = 1 ]'
 ck "局中一次文件都不拉：起局后只有收局那 1 次拉（挂住后余下跳过）" '[ "$(sed -n "/device process launch/=" $DV/calls.log | tail -1 | xargs -I{} sed -n "{},\$p" $DV/calls.log | grep -c "device copy from")" = 1 ]'
 rm -f $DV/launched; S2A_CONSOLE=1 FAKE_SCENE=crash MARK_AT=100 run; ck "控制台流局 App 崩溃退出 → 红「App 提前退出」带退出码 1" '[[ $RES == RESULT=red*App\ 提前退出*退出码\ 1* ]]'
-w=$T/ipa_con; mkdir -p $w/Payload/X.app; plutil -create xml1 $w/Payload/X.app/Info.plist; plutil -insert CFBundleIdentifier -string com.s2arm.test $w/Payload/X.app/Info.plist; printf 'xx S2A_LOG_CONSOLE yy' > $w/Payload/X.app/S2Arm
+w=$T/ipa_con; mkdir -p $w/Payload/X.app; python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleIdentifier": "com.s2arm.test"}, open(sys.argv[1], "wb"))' $w/Payload/X.app/Info.plist; printf 'xx S2A_LOG_CONSOLE yy' > $w/Payload/X.app/S2Arm
 rm -f $J/app.ipa; (cd $w && zip -qr $J/app.ipa Payload); run; ck "缺省 auto：App 二进制带 S2A_LOG_CONSOLE → 自动走控制台流" '[[ $RES == RESULT=done* ]] && [ -s $OUT/live/con.raw ] && grep -q "控制台流" $OUT/run.log'; }
 g_screen() { grp screen   # 整屏截图：正常局 MARK 时与收局前各一张 2868×1320；截屏失败不影响结论；开局挂死也截一张、结论写明
 pngwh() { python3 -c "import struct,sys;b=open(sys.argv[1],'rb').read(24);print('%dx%d' % struct.unpack('>II', b[16:24]))" "$1" 2>/dev/null; }
@@ -389,7 +389,7 @@ run; ck "Vulkan 包测试局：程序号取 npdm，vk_spv 2 支并进 pso_seed/0
 #   假 s2a-devpush 把清单打成 pax tar 写进假容器同名位置。① 有工具 + UDID → 汇总行「流式 s2a-devpush N 批 / devicectl 0 批」、本机不留 push.tar、App 照常解开、done
 #   ② 工具这批写失败 → 这批退回 devicectl（「流式推 … 没成」+「devicectl 1 批」）、done
 g_stream() { grp stream
-  printf '#!/bin/bash\n[ "$3" = put-tar ] || exit 2\n[ -n "${FAKE_DEVPUSH_FAIL:-}" ] && { echo "AFC 连不上" >&2; exit 1; }\nr="$FAKE_DEVPUSH_DIR/apps/$2/$6"; mkdir -p "$(dirname "$r")"\nCOPYFILE_DISABLE=1 tar --format pax -cf "$r" -C "$5" -T "$4" && echo "put-tar $(wc -l < "$4" | tr -d " ") 个文件 $(stat -f %%z "$r") 字节 → $6"\n' > $G/s2a-devpush; chmod +x $G/s2a-devpush
+  printf '#!/bin/bash\n[ "$3" = put-tar ] || exit 2\n[ -n "${FAKE_DEVPUSH_FAIL:-}" ] && { echo "AFC 连不上" >&2; exit 1; }\nr="$FAKE_DEVPUSH_DIR/apps/$2/$6"; mkdir -p "$(dirname "$r")"\nCOPYFILE_DISABLE=1 tar --format pax -cf "$r" -C "$5" -T "$4" && echo "put-tar $(wc -l < "$4" | tr -d " ") 个文件 $(wc -c < "$r" | tr -d " ") 字节 → $6"\n' > $G/s2a-devpush; chmod +x $G/s2a-devpush
   S2A_DEVPUSH=$G/s2a-devpush FAKE_DEVPUSH_DIR=$DV run
   ck "流式推包：有 s2a-devpush + UDID → 各批流式写、devicectl 0 批、本机不留 push.tar、done" '[[ $RES == RESULT=done* ]] && grep -q "流式 s2a-devpush 1 批 / devicectl 0 批" $OUT/run.log && [ ! -e $OUT/push.tar ] && [ "$(cat $DV/apps/com.s2arm.test/Documents/资源包/romfs/f1.bin)" = "file 1" ]'
   echo changed2 > $J/pack/romfs/f3.bin; mkpack $J/pack

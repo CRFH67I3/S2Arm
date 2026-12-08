@@ -31,7 +31,16 @@ int main(int argc, char **argv) {
     return 0;
 }
 C
-clang -O1 -I"$H/graphics/metal" -o "$T/p" "$T/p.c" || { echo "不通 编译"; exit 1; }
+# 非 macOS 宿主（Linux）也跑：名额逻辑全是 POSIX（flock / O_CLOEXEC / fork / exec / kill -9 由内核放锁），被测头文件原样编；
+#   只在测试侧补两样 Apple 头：TargetConditionals.h 给 TARGET_OS_OSX=1（走与 Mac 同一分支），sys/sysctl.h 给返回失败的 sysctlbyname
+#   （头文件按失败取缺省 8 个名额；各项都显式给 S2A_MTL_SLOTS，只有 ⑤ 不给，⑤ 不看名额数）。Mac 上不加，照旧用系统头
+SHIM=()
+if [ "$(uname -s)" != Darwin ]; then
+  mkdir -p "$T/shim/sys"; printf '#define TARGET_OS_OSX 1\n' > "$T/shim/TargetConditionals.h"
+  printf '#include <stddef.h>\nstatic inline int sysctlbyname(const char *n, void *o, size_t *l, void *nv, size_t nl) { (void)n; (void)o; (void)l; (void)nv; (void)nl; return -1; }\n' > "$T/shim/sys/sysctl.h"
+  SHIM=(-I"$T/shim")
+fi
+clang -O1 "${SHIM[@]}" -I"$H/graphics/metal" -o "$T/p" "$T/p.c" || { echo "不通 编译"; exit 1; }
 now() { python3 -c 'import time; print(time.time())'; }
 D=$T/slots
 # ①（11-02 改按事件判：原先三个进程同时起、按相对时刻判；gate-host 负载高时第一个拿到名额、持有 1 秒退出后第三个才起来，不阻塞也拿到，读数「1 0.31 0.00 1…」误红）

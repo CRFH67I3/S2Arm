@@ -2,6 +2,7 @@ package org.s2arm.android;
 
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
+import android.os.Build;
 import android.os.Handler;
 import android.util.Log;
 import java.net.Inet4Address;
@@ -133,6 +134,7 @@ final class LanDiscoveryBrowser {
             Pending pending = queue.remove();
             inFlight = pending;
             try {
+                if (Build.VERSION.SDK_INT < 34) { resolveLegacy(pending); return; }
                 manager.resolveService(pending.service, handler::post, new NsdManager.ResolveListener() {
                     public void onResolveFailed(NsdServiceInfo service, int error) {
                         finish(pending, null, 0);
@@ -147,6 +149,19 @@ final class LanDiscoveryBrowser {
                 fail("resolve", e.toString());
                 finish(pending, null, 0);
             }
+        }
+        @SuppressWarnings("deprecation") // API 30–33: the executor overload is API 34; callbacks arrive off the handler.
+        void resolveLegacy(Pending pending) {
+            manager.resolveService(pending.service, new NsdManager.ResolveListener() {
+                public void onResolveFailed(NsdServiceInfo service, int error) {
+                    handler.post(() -> finish(pending, null, 0));
+                }
+                public void onServiceResolved(NsdServiceInfo service) {
+                    String address = service.getHost() instanceof Inet4Address
+                        ? service.getHost().getHostAddress() : null;
+                    handler.post(() -> finish(pending, address, service.getPort()));
+                }
+            });
         }
         void finish(Pending pending, String address, int port) {
             if (inFlight != pending) return;

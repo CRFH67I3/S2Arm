@@ -5,5 +5,10 @@ public class GameManager {
     public static final int GAME_MODE_PERFORMANCE = 2;
     public static final int GAME_MODE_BATTERY = 3;
     public int mode = GAME_MODE_STANDARD;
-    public int getGameMode() { return mode; }
+    public int queries;
+    public int getGameMode() {
+        if (android.os.Build.VERSION.SDK_INT < 31) throw new NoClassDefFoundError("android/app/GameManager before API 31");
+        queries++;
+        return mode;
+    }
 }

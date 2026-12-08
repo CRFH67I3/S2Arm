@@ -202,6 +202,8 @@ s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/GlibcProcess.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/Tar.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/pack/PackPayload.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/pack/PackEnvTest.java" \
     "$android_dir/tests/pack/GlibcProcessTest.java" \
     "$android_dir/tests/pack/PackPayloadTest.java"
@@ -419,6 +421,8 @@ s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/present_cpatch_mutation_test.p
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/gs_replay_mutation_test.py"
 # 变异测试共用的进程内目标文件复用（tools/cc_cache.py）：命中 / 只改头文件必须重编 / 改源文件 / 关缓存 / 编译错误照报
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/cc_cache_test.py"
+# nvn_hmap 槽位 AoS（key 与 value 同一 stride）：值读在键上 / 8 字节快路不比键 / 扩容丢值 / 通用路径不比键 / 删除不清旧槽 / 槽位访问器读错位置，6 处撤改各必红（纯宿主 C）
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/hmap_aos_mutation_test.py"
 # 写跟踪取范围（find_span）的有序索引（#1133）与池查找的线程内备忘（#974）：索引的排序 / 子树最大值 / 复查代际 / 写者纪律 / 上限与停用 / 备忘的键各处的撤改必红（纯宿主 C 编译）。
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/dirty_span_memo_mutation_test.py"
 # 存储缓冲槽长度语义：地址有效、长度 0 按硬件语义绑真实内存（池剩余长度，回写按它登记），没有可绑内存才绑空缓冲照画；5 个点变异各撤一处必红（纯宿主 C）
@@ -436,6 +440,10 @@ s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/drv0_binst_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/bind_part_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/hot_cheap_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/view_reuse_mutation_test.py"
+# 脏页日志事件序号（nvn_dirty_log_serial）：恒返 0 / 总是 settled / pub 在 ser 前加 / pub 在槽发布前加 / 不发布 pub，5 个变异各撤一处必红
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/dirty_log_serial_mutation_test.py"
+# 同一符号的生产链接：直连核心清单（安卓 / 鸿蒙）同含调用方与 nvn_dirty.c、生产口径目标文件为强定义、静态库链接后弱引用取到它；删定义的负对照必红
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/dirty_log_serial_link_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/tex_bl_dirty_mutation_test.py"
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/ts_true_mutation_test.py"
 # ReadTexels 读 GPU 内容（rp_read_texels.inc / 旁路段 / rp_entry 分支）：等之前的活、提交锁、行距片距、READBACK 与块对齐、栅栏推进、提交内拒绝、修前，各撤一处必红（纯宿主 C）
@@ -613,8 +621,16 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.ImportReceiverTest
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/SaveExport.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GameStorage.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/SaveExportTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.SaveExportTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
+# InputStream 的 API 33 方法（Streams，minSdk 30）：33+ 照调原方法、30–32 自己读，两边结果逐字节同 JDK 原方法；低版本一次不碰新方法
+s2a_gate_step javac -encoding UTF-8 -Xlint:all -Werror -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
+    "$android_dir/tests/StreamsTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.StreamsTest
 # 游戏库「社区补丁…」（CommunityPatches，#528 第 13 项）：iOS 同一组真表夹具读表分组、中文名、三态写回；页面开着的与运行时（cpatch.c 手抄口径）逐行一致；文案对 iOS
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/CommunityPatches.java" \
@@ -644,6 +660,8 @@ s2a_gate_step "$PY" "$android_dir/tests/game_volume_settings_test.py"
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/Json.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/Cheats.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Streams.java" \
+    "$android_dir/tests/stubs/android/os/Build.java" \
     "$android_dir/tests/CheatsTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CheatsTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 s2a_gate_step "$PY" "$android_dir/tests/cheats_reference_test.py"

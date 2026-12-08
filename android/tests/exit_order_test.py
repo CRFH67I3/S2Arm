@@ -293,18 +293,24 @@ class ServiceFixture {
     static final int STOP_FOREGROUND_REMOVE=1, START_NOT_STICKY=2;
     static final int NOTIFICATION=1;
     static class ServiceInfo { static final int FOREGROUND_SERVICE_TYPE_SPECIAL_USE=0x40000000; }
+    static class Build { static class VERSION { static int SDK_INT=34; } }
     static class Log { static void w(String tag, String message, Throwable e) {} }
     static class Intent { Intent(Context c, Class<?> service) {} }
     static class Context {
         int requests;
         void startForegroundService(Intent ignored) { requests++; }
     }
-    int promotions, removals, stops;
+    int promotions, legacyPromotions, removals, stops;
     boolean denied;
     Object notification() { return new Object(); }
     void startForeground(int id, Object notice, int type) {
         if (denied) throw new SecurityException();
+        if (Build.VERSION.SDK_INT < 34) throw new NoSuchFieldError("FOREGROUND_SERVICE_TYPE_SPECIAL_USE before API 34");
         promotions++;
+    }
+    void startForeground(int id, Object notice) {   // API 30–33: type from the manifest
+        if (denied) throw new SecurityException();
+        legacyPromotions++;
     }
     void stopForeground(int mode) { removals++; }
     void stopSelf() { stops++; }
@@ -338,7 +344,21 @@ class GameSessionService extends ServiceFixture {
         check(denied.stops == 1 && denied.promotions == 0, "stop rejected service");
         begin(context);
         check(context.requests == 4, "next game may retry after a rejected promotion");
-        System.out.println("PASS: service lifetime, duplicate start/stop, late delivery and rejected promotion");
+        end();
+        // API 30–33: two-argument promotion; API 34+ keeps the specialUse call
+        Build.VERSION.SDK_INT = 33;
+        begin(context);
+        GameSessionService old = new GameSessionService();
+        old.onStartCommand(null, 0, 4);
+        check(old.legacyPromotions == 1 && old.promotions == 0 && old.stops == 0, "API 33 promotes with the two-argument call");
+        end();
+        Build.VERSION.SDK_INT = 34;
+        begin(context);
+        GameSessionService current = new GameSessionService();
+        current.onStartCommand(null, 0, 5);
+        check(current.promotions == 1 && current.legacyPromotions == 0, "API 34 promotes with the specialUse type");
+        end();
+        System.out.println("PASS: service lifetime, duplicate start/stop, late delivery, rejected promotion, API 33 / 34 promotion");
     }
 }
 '''

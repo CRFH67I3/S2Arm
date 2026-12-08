@@ -100,7 +100,7 @@ ck "⑨c 远端同步黄字：门禁日志有原行、末行点「同步缺 1 �
 mkdir -p hk; printf '#!/bin/bash\n# 门禁路由：a/\necho 钩子\n' > hk/gate.sh
 printf '#!/bin/bash\npython3 tools/gate_route.py tests a/x > /dev/null\necho run\n' > tests/decl_test.sh; cm 10a
 k1=$(python3 tools/test_cache.py key . tests/decl_test.sh tests/foo_test.sh | tr '\n' ' ')
-sed -i '' 's|# 门禁路由：a/|# 门禁路由：b/|' hk/gate.sh; cm 10b
+sed -i.s2a-bak 's|# 门禁路由：a/|# 门禁路由：b/|' hk/gate.sh && rm -f hk/gate.sh.s2a-bak; cm 10b
 k2=$(python3 tools/test_cache.py key . tests/decl_test.sh tests/foo_test.sh | tr '\n' ' ')
 ck "⑩ 路由声明改了：decl_test 键变、foo_test 键不变" '[ "${k1%% *}" != "${k2%% *}" ] && [ "$(cut -d" " -f2 <<< "$k1")" = "$(cut -d" " -f2 <<< "$k2")" ]'
 # ⑪ 「门禁只看」只截路由、不截缓存输入：only_test 只看 tools/a.sh，a.sh 调 tools/b.py；改 b.py → 缓存键变（重跑），路由仍不选它

@@ -98,6 +98,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Type: filesandordirs; Name: "{app}\Engine"
 Type: filesandordirs; Name: "{app}\Runtime"
 Type: filesandordirs; Name: "{app}\Shell"
+Type: filesandordirs; Name: "{app}\Shell-tvOS"
 Type: filesandordirs; Name: "{app}\Fonts"
 Type: filesandordirs; Name: "{app}\ThirdParty"
 Type: filesandordirs; Name: "{app}\skill"

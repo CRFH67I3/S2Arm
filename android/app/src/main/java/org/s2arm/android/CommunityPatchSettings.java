@@ -80,7 +80,7 @@ final class CommunityPatchSettings {
         String dir = image.substring(0, image.lastIndexOf('/') + 1);
         if (game.hasApkModules()) {
             try (InputStream in = context.getAssets().open(game.apk.assetRoot + "/" + dir + TABLE)) {
-                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                return new String(Streams.readAllBytes(in), StandardCharsets.UTF_8);
             } catch (FileNotFoundException missing) {
                 return null;
             }

@@ -73,41 +73,54 @@ ck('① 面板键的 en 值与面板代码里的英文兜底逐字一致（带�
 no_fb = sorted(k for k in PANEL_KEYS if k not in fallbacks)
 ck(f'① 面板代码里给这三个键都写了英文兜底', not no_fb, ' '.join(no_fb))
 
-# ② 宿主包带上六张表
+# 两半分开跑（① 是两半共用的输入核对）：--pack = ②③ 打包契约，纯 Python、任何宿主（tests/macos_host_l10n_pack_test.sh）；
+#   --runtime = ④ 运行时取表，要 macOS + Xcode 编探针（tests/macos_host_l10n_test.sh）；不给 = 全跑
+MODE = sys.argv[1] if len(sys.argv) > 1 else ""
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="s2arm mac l10n "))
-engine = tmp / "engine"
-for lang in LANGS:
-    source = engine / "ios/l10n" / f"{lang}.lproj" / TABLE
-    source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text((H / f"ios/l10n/{lang}.lproj/{TABLE}").read_text(encoding='utf-8'), encoding='utf-8')
-app = tmp / "S2ArmGame.app"
 
 
-class _Ctx:
-    engine = engine
+def done():
+    shutil.rmtree(tmp, ignore_errors=True)
+    fails = results.count(False)
+    print(f'{"✓" if not fails else "✗"} macos_host_l10n{MODE and " " + MODE}：{len(results)} 项断言，{fails} 项不通')
+    sys.exit(1 if fails else 0)
 
-    def emit(self, *args, **kwargs):
-        pass
 
+if MODE != "--runtime":
+    # ② 宿主包带上六张表
+    engine = tmp / "engine"
+    for lang in LANGS:
+        source = engine / "ios/l10n" / f"{lang}.lproj" / TABLE
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text((H / f"ios/l10n/{lang}.lproj/{TABLE}").read_text(encoding='utf-8'), encoding='utf-8')
+    app = tmp / "S2ArmGame.app"
 
-staged = jobs_build.stage_host_lproj(_Ctx(), app)
-ck('② 宿主包带上六张表', sorted(staged) == sorted(LANGS), ' '.join(staged))
-bad = sorted(lang for lang in LANGS if not (app / "Contents/Resources" / f"{lang}.lproj" / TABLE).is_file())
-ck('② 六张表都在宿主包 Contents/Resources/<语言>.lproj/ 里', not bad, ' '.join(bad))
-same = sorted(lang for lang in LANGS
-              if (app / "Contents/Resources" / f"{lang}.lproj" / TABLE).read_bytes()
-              != (engine / "ios/l10n" / f"{lang}.lproj" / TABLE).read_bytes())
-ck('② 宿主包里的表与源表逐字相同', not same, ' '.join(same))
-digest = jobs_build.host_lproj_digest(app)
-ck('② 摘要随表变（表改了就对不上）', digest != jobs_build.host_lproj_digest(app.parent / "other.app"))
+    class _Ctx:
+        engine = engine
 
-# ③ 引擎快照收 ios/（表随包发出去）
-sys.path.insert(0, str(H / "launchers/macos"))
-try:
-    import bundle_engine
-    ck('③ 引擎快照收 ios/（表随包发出去）', "ios" in bundle_engine.INPUTS, ' '.join(bundle_engine.INPUTS[:8]))
-except Exception as error:   # noqa: BLE001 - 导入失败也要报出来
-    ck('③ 引擎快照收 ios/（表随包发出去）', False, str(error))
+        def emit(self, *args, **kwargs):
+            pass
+
+    staged = jobs_build.stage_host_lproj(_Ctx(), app)
+    ck('② 宿主包带上六张表', sorted(staged) == sorted(LANGS), ' '.join(staged))
+    bad = sorted(lang for lang in LANGS if not (app / "Contents/Resources" / f"{lang}.lproj" / TABLE).is_file())
+    ck('② 六张表都在宿主包 Contents/Resources/<语言>.lproj/ 里', not bad, ' '.join(bad))
+    same = sorted(lang for lang in LANGS
+                  if (app / "Contents/Resources" / f"{lang}.lproj" / TABLE).read_bytes()
+                  != (engine / "ios/l10n" / f"{lang}.lproj" / TABLE).read_bytes())
+    ck('② 宿主包里的表与源表逐字相同', not same, ' '.join(same))
+    digest = jobs_build.host_lproj_digest(app)
+    ck('② 摘要随表变（表改了就对不上）', digest != jobs_build.host_lproj_digest(app.parent / "other.app"))
+
+    # ③ 引擎快照收 ios/（表随包发出去）
+    sys.path.insert(0, str(H / "launchers/macos"))
+    try:
+        import bundle_engine
+        ck('③ 引擎快照收 ios/（表随包发出去）', "ios" in bundle_engine.INPUTS, ' '.join(bundle_engine.INPUTS[:8]))
+    except Exception as error:   # noqa: BLE001 - 导入失败也要报出来
+        ck('③ 引擎快照收 ios/（表随包发出去）', False, str(error))
+if MODE == "--pack":
+    done()
 
 # ④ 运行时取表的路走通：用生产的取法（macos/cheat_panel.m 的 s2a_mac_cheat_text，不复制一份同样的函数），
 #    编一个普通可执行文件（不是 .app：不注册到系统、不会弹意外退出），六张表放在它旁边当资源目录，
@@ -146,7 +159,4 @@ if compiled.returncode == 0:
     out = subprocess.run([str(bare / "probe")], capture_output=True, env=dict(os.environ, S2A_UI_LANGUAGE="zh-Hans"))
     got = out.stdout.decode("utf-8", errors="replace").strip()
     ck('④ 没有宿主包时退回英文兜底（CLI 直跑）', got == fallbacks.get("cheats.mac.empty"), repr(got))
-shutil.rmtree(tmp, ignore_errors=True)
-fails = results.count(False)
-print(f'{"✓" if not fails else "✗"} macos_host_l10n：{len(results)} 项断言，{fails} 项不通')
-sys.exit(1 if fails else 0)
+done()

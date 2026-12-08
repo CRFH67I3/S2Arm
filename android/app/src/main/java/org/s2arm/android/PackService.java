@@ -146,9 +146,10 @@ public final class PackService extends Service {
                     step = s; percent = p;
                     publish(new State(true, s, p, state.line, null, null));
                     long now = System.currentTimeMillis();
-                    // 进度更新要通知权限（安卓 13+ 运行时授权）；没给就只在出包页显示，服务照跑
-                    if (now - lastNote[0] > 1000 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    // 进度更新要通知权限（安卓 13+ 运行时授权，更早不用）；没给就只在出包页显示，服务照跑
+                    if (now - lastNote[0] > 1000 && (android.os.Build.VERSION.SDK_INT < 33
+                            || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
                         lastNote[0] = now;
                         notes.notify(NOTE_ID, note(stepText(s), p));
                     }

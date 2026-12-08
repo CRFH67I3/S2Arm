@@ -220,6 +220,7 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
 void rp_perf_add(int i, uint64_t v);
 // 分时读数抽样（#1103）：一笔绘制取 10 次时钟 + 9 次原子加、一次贴图解析取 3 次、一个通道取 5 次，世界稳态每帧合计约 2.2 万次取时钟，占回放线程约 3%。
 // 改成每 rp_tm_stride() 帧只完整计 1 帧（缺省 32）：采样帧里逐步计时照旧，其余帧一次时钟都不取；纯计数的项不动、每帧都记。
+// 另按时间保底：离上一个采样帧开始满 1 秒，下一帧也计（低帧率 / 停帧时每帧都计，见 rp_draw.c g_tm_floor_ns；调试开关 nvk_tm_floor_ms，0 = 不保底）。
 // 「分时」里这几项按采样帧数（RP_PERF_TM_FRAMES）求每帧值，读数行的格式和含义不变。
 // 调试开关（仅调试包读；release 恒为缺省）：nvk_tm_stride = 抽样间隔（帧，夹到 1..1024）；nvk_tm_full=1 = 每帧都计（等于原行为，同包 A/B 用）。
 // 开关在会话重开（rp_draw_reset）时读；rp_tm_frame_end 在每次上屏时调一次（帧边界），由它定下一帧要不要计时。

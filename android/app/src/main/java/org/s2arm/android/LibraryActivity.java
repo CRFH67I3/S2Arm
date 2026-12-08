@@ -40,7 +40,9 @@ public final class LibraryActivity extends Activity {
     private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
     // 面板开着时系统返回键先收面板（#2535：原先返回键直接关掉游戏库）；面板收着不登记，返回照系统缺省。
     //   清单里本页声明 enableOnBackInvokedCallback="true"：不声明时 vivo Android 16（API 36）真机上回调不被询问、返回直接关页（12-05 实测）
-    private final android.window.OnBackInvokedCallback panelBack = this::closePanel;
+    //   activity 级的这个声明 API 34 起才生效（API 33 只认 application 级，回调登记了也不被调用）；安卓 11–12 更是没有这个接口：
+    //   只在 34+ 建对象、登记，34 以下由 onBackPressed 收面板
+    private final android.window.OnBackInvokedCallback panelBack = android.os.Build.VERSION.SDK_INT >= 34 ? this::closePanel : null;
     // 面板开着时盖在面板左边的半透明遮罩：点一下收起面板（12-05 维护者：设置抽屉打开后回不去；同时面板顶上有「✕ 关闭」）
     private android.view.View scrim;
     private boolean panelBackRegistered;
@@ -50,6 +52,7 @@ public final class LibraryActivity extends Activity {
     private final Set<String> listed = new HashSet<>();
     private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
     private final java.util.Map<String, Integer> unusable = new java.util.HashMap<>();   // 装着、但包起不来的款 → 原因那句（R.string）：照常列着，点开说原因和办法
+    private final Set<String> libraryStale = new HashSet<>();   // 能玩、但出包预编库是给别的 App 版本出的款：状态点黄，开始时提示一句（不拦）
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
@@ -313,6 +316,7 @@ public final class LibraryActivity extends Activity {
                 if (isDestroyed()) return;
                 if (imageMissing.remove(titleId)) { shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 放回 / 重导以后恢复成能玩
                 if (unusable.remove(titleId) != null) { names.put(titleId, name); shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 重新出包推过来以后恢复成能玩
+                if (libraryStale.remove(titleId)) shelf.setReady(titleId, true);   // 重新出包以后库对上了：恢复绿点（还旧会紧跟着再报 onGameLibraryStale）
                 if (!listed.add(titleId)) return;
                 names.put(titleId, name);
                 shelf.addGame(titleId, name, art);
@@ -334,6 +338,11 @@ public final class LibraryActivity extends Activity {
                 imageMissing.remove(titleId);
                 shelf.setReady(titleId, false);
             }); }
+            @Override public void onGameLibraryStale(String titleId) { runOnUiThread(() -> {
+                if (isDestroyed() || imageMissing.contains(titleId) || unusable.containsKey(titleId)) return;
+                libraryStale.add(titleId);
+                shelf.setReady(titleId, false);   // 照常能玩，只是状态点变黄：开始时提示一句、不拦
+            }); }
             @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 真开始解开这一对时才说「正在导入 X」；结论到了（importResult）就收掉
                 importing = getString(R.string.import_running, ImportFolder.gameName(s2armName), GameMods.size(bytes));
@@ -347,6 +356,12 @@ public final class LibraryActivity extends Activity {
 
     /** 收起面板（返回键 / 返回手势、面板顶上的「✕ 关闭」、点面板外的遮罩，三处同一个入口）；面板收着时什么都不做 */
     private void closePanel() { if (panelShown >= 0) togglePanel(panelShown); }
+    // API 30–33 走 onBackPressed；API 34+ 由上面登记的 panelBack 接（本页声明的 enableOnBackInvokedCallback 34 起生效）
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (android.os.Build.VERSION.SDK_INT < 34 && panelShown >= 0) closePanel();
+        else super.onBackPressed();
+    }
 
     /** 圆钮开面板的一节：再点同一个收起，点另一个换到那一节（面板不收）。游戏设置每次打开都对准正中那款重读。 */
     private void togglePanel(int section) {
@@ -360,7 +375,7 @@ public final class LibraryActivity extends Activity {
         noticeParams.setMarginEnd(open ? panelWidth : 0);
         notice.setLayoutParams(noticeParams);
         if (open && section == PANEL_GAME) openMods(shelf.selectedId());
-        if (open != panelBackRegistered) {
+        if (android.os.Build.VERSION.SDK_INT >= 34 && open != panelBackRegistered) {
             if (open) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
             else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(panelBack);
@@ -771,7 +786,7 @@ public final class LibraryActivity extends Activity {
         library.uninstall(titleId, (bytes, error) -> runOnUiThread(() -> {
             if (isDestroyed()) return;
             if (error == null) {
-                listed.remove(titleId); names.remove(titleId); imageMissing.remove(titleId); unusable.remove(titleId);
+                listed.remove(titleId); names.remove(titleId); imageMissing.remove(titleId); unusable.remove(titleId); libraryStale.remove(titleId);
                 shelf.removeGame(titleId);
                 show(getString(R.string.library_deleted, name, GameMods.size(bytes)));
             } else if (error instanceof GameStorage.Busy busy) {
@@ -807,6 +822,8 @@ public final class LibraryActivity extends Activity {
                 .show();
             return;
         }
+        if (libraryStale.contains(titleId) && GameActivity.runningPid(this) == 0)   // 预编库是旧版的：只说事实，不拦（12-08 拍板：退回现编照样能玩，只是新场景首次会卡）
+            android.widget.Toast.makeText(this, getString(R.string.library_stale_text, names.getOrDefault(titleId, titleId)), android.widget.Toast.LENGTH_LONG).show();
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
         options.removeExtra(GameActivity.SWITCH_EXTRA);
@@ -839,6 +856,7 @@ public final class LibraryActivity extends Activity {
 
     // 系统权限框留在库页。获准、拒绝或取消都继续玩家选的那一局。
     private boolean requestGameNotifications(String titleId) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false;   // 安卓 13 起通知才要运行时授权
         String permission = android.Manifest.permission.POST_NOTIFICATIONS;
         if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
         android.content.SharedPreferences prefs = getSharedPreferences("game_session", MODE_PRIVATE);
@@ -932,7 +950,8 @@ public final class LibraryActivity extends Activity {
             Intent in = getIntent();
             if (in != openedHandled && (Intent.ACTION_VIEW.equals(in.getAction()) || Intent.ACTION_SEND.equals(in.getAction()))) {
                 openedHandled = in;
-                android.net.Uri opened = in.getData() != null ? in.getData() : in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class);
+                android.net.Uri opened = in.getData() != null ? in.getData()
+                    : android.os.Build.VERSION.SDK_INT >= 33 ? in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class) : legacyStream(in);
                 if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }
             }
             showImports();   // 导入文件夹里有同名一对：状态行先说「正在导入 X（大小）…」
@@ -1301,6 +1320,12 @@ public final class LibraryActivity extends Activity {
         }
     }
 
+    /** API 30–32：没有带类型的 getParcelableExtra；取到的不是 Uri 就当没有。 */
+    @SuppressWarnings("deprecation")
+    private static android.net.Uri legacyStream(Intent in) {
+        android.os.Parcelable stream = in.getParcelableExtra(Intent.EXTRA_STREAM);
+        return stream instanceof android.net.Uri ? (android.net.Uri) stream : null;
+    }
     @Override protected void onDestroy() {
         if (guide != null) guide.dismiss();   // 只收窗口，不算看过
         if (library != null) library.close();

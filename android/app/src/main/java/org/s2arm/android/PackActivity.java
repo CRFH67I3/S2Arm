@@ -32,14 +32,17 @@ public final class PackActivity extends Activity {
     /** 通知权限只问一次、等回答再开始、重建后接上（判定在 NotifyAsk，宿主单测 android/tests/notify_ask_test.py）。 */
     private final NotifyAsk ask = new NotifyAsk(new NotifyAsk.Host() {
         @Override public boolean granted() {
+            if (android.os.Build.VERSION.SDK_INT < 33) return true;   // 安卓 13 起通知才要运行时授权
             return checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED;
         }
         @Override public boolean deniedBefore() {
+            if (android.os.Build.VERSION.SDK_INT < 33) return false;
             return shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS);
         }
         @Override public boolean asked() { return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(ASKED, false); }
         @Override public void markAsked() { getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(ASKED, true).apply(); }
         @Override public void request() {
+            if (android.os.Build.VERSION.SDK_INT < 33) return;   // granted() 在 33 以下恒真，走不到这里
             requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
         }
         @Override public void startPack() { PackService.start(PackActivity.this); }

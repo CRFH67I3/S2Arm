@@ -8,6 +8,7 @@ public class Surface {
     public int calls, compatibility;
     public float value;
     public void setFrameRate(float fps, int mode, int strategy) {
+        if (android.os.Build.VERSION.SDK_INT < 31) throw new NoSuchMethodError("Surface.setFrameRate(float, int, int) before API 31");
         setFrameRate(fps, mode);
         this.strategy = strategy;
     }

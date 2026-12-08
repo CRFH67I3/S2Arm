@@ -88,6 +88,27 @@ static struct nvk_prog_rec mkrec(int n, uint32_t mask) {
     }
     return r;
 }
+// near=-w（深度模式 = 1）的记录：规范输入换成深度模式置位的编码，身份随之重算；input 由调用方 free。
+static struct nvk_prog_rec mkrec_neg1(int n) {
+    struct nvk_prog_rec r = mkrec(n, 3);
+    struct s2a_input_identity_decoded *dec = calloc(1, sizeof *dec);
+    uint8_t *input = malloc(S2A_INPUT_IDENTITY_MAX);
+    size_t len = 0;
+    if (dec && input && !s2a_input_identity_decode(r.input, r.input_len, dec, NULL, 0)) {
+        dec->gfx.has_depth_mode = dec->gfx.depth_mode = 1;
+        if (s2a_input_identity_encode(&dec->id, input, S2A_INPUT_IDENTITY_MAX, &len)) len = 0;
+    }
+    free(dec);
+    free((void *)r.input);
+    r.input = len ? input : NULL;
+    r.input_len = (uint32_t)len;
+    if (!len) { free(input); return r; }
+    s2a_sha256 h;
+    s2a_sha256_init(&h);
+    s2a_sha256_update(&h, input, len);
+    s2a_sha256_final(&h, r.identity);
+    return r;
+}
 static int rec_is(const struct nvk_prog_rec *r, int n) {
     struct nvk_prog_rec x = mkrec(n, r->stage_mask);
     return !memcmp(r->identity, x.identity, 32);
@@ -212,10 +233,11 @@ int main(void) {
     CHECK(dir != NULL, "temp dir");
     if (!dir) return 1;
     snprintf(g_dir, sizeof g_dir, "%s", dir);
-    char file[600], legacy[600], legacy_c[600];
-    snprintf(file, sizeof file, "%s/programs-v5.bin", dir);   // 一款一份、固定名
+    char file[600], legacy[600], legacy_c[600], legacy_v5[600];
+    snprintf(file, sizeof file, "%s/programs-v6.bin", dir);   // 一款一份、固定名
     snprintf(legacy, sizeof legacy, "%s/programs-v1.bin", dir);
     snprintf(legacy_c, sizeof legacy_c, "%s/programs-v1-0123456789abcdef.bin", dir);
+    snprintf(legacy_v5, sizeof legacy_v5, "%s/programs-v5.bin", dir);
     const size_t E3 = ent3(), H = 92;
 
     // 1) 首次没有文件：readiness 事实齐 → 0 条（不是失败），pending 0。
@@ -352,8 +374,8 @@ int main(void) {
     }
 
 
-    // 版本 5 的头长 92 字节、记录头长 112 字节（其后两段 c1、再接存盘形式的规范输入）。独立核对 LP_OK 后一个字节，
-    // 再用正确校验和模拟旧 v3 清单和窗口字节非法的清单。
+    // 版本 6 的头长 92 字节、记录头长 112 字节（其后两段 c1、再接存盘形式的规范输入）。独立核对 LP_OK 后一个字节，
+    // 再用正确校验和模拟对齐记录与窗口字节非法的清单。
     {
         enum { HEADER = 92, ENTRY = 112, LP = HEADER + 77, WINDOW = HEADER + 78 };
         dir_reset();
@@ -365,25 +387,117 @@ int main(void) {
         uint8_t *wire = NULL;
         size_t size = 0;
         const int readable = read_file(file, &wire, &size) == 0 && size == HEADER + E3 + 8 && E3 > ENTRY + 2 * 256 + 4;
-        CHECK(readable, "v3 record header and both c1 blocks keep their size");
+        CHECK(readable, "v6 record header and both c1 blocks keep their size");
         if (readable) {
-            CHECK(wire[4] == 5 && wire[8] == ENTRY && wire[LP] == 2 && wire[WINDOW] == 1 &&
-                  wire[WINDOW + 1] == 0, "v3 window immediately follows LP_OK and keeps the remaining pad byte");
+            CHECK(wire[4] == 6 && wire[8] == ENTRY && wire[LP] == 2 && wire[WINDOW] == 1 &&
+                  wire[WINDOW + 1] == 0, "v6 window immediately follows LP_OK and zremap remains clear");
             for (unsigned bad = 0; bad <= 1; bad++) {
                 wire[WINDOW] = bad ? 2 : 0;
                 uint64_t sum = 1469598103934665603ull;
                 for (size_t k = 0; k < size - 8; k++) { sum ^= wire[k]; sum *= 1099511628211ull; }
                 for (unsigned k = 0; k < 8; k++) wire[size - 8 + k] = (uint8_t)(sum >> (8 * k));
-                CHECK(write_file(file, wire, size) == 0, "v3 compatibility fixture written");
+                CHECK(write_file(file, wire, size) == 0, "v6 compatibility fixture written");
                 nvk_prog_warm_reset();
                 struct nvk_prog_rec got = {0};
-                if (bad) CHECK(load_now() == 0 && nvk_prog_warm_take(&got) == 0, "invalid v3 window value is filtered");
+                if (bad) CHECK(load_now() == 0 && nvk_prog_warm_take(&got) == 0, "invalid v6 window value is filtered");
                 else CHECK(load_now() == 1 && nvk_prog_warm_take(&got) == 1 && rec_is(&got, 19) &&
                            got.lp_ok == 2 && !got.lp_ssbo_window && got.c1_ok == 3 &&
-                           got.c1[1][255] == 58, "older v3 zero pad loads aligned and preserves c1");
+                           got.c1[1][255] == 58, "zero flags load as aligned and preserve c1");
             }
         }
         free(wire);
+    }
+
+    // 保留末级 VS 的深度重映射事实以及原始输入身份。
+    {
+        dir_reset();
+        struct nvk_prog_rec r = mkrec(20, 3), got = {0};
+        struct s2a_input_identity_decoded *dec = calloc(1, sizeof *dec);
+        uint8_t input[S2A_INPUT_IDENTITY_MAX];
+        size_t len = 0;
+        if (dec && !s2a_input_identity_decode(r.input, r.input_len, dec, NULL, 0)) {
+            dec->gfx.has_depth_mode = dec->gfx.depth_mode = 1;
+            CHECK(!s2a_input_identity_encode(&dec->id, input, sizeof input, &len), "encode near=-w input");
+        }
+        free(dec);
+        free((void *)r.input);
+        if (len) {
+            r.input = input;
+            r.input_len = (uint32_t)len;
+            s2a_sha256 hash;
+            s2a_sha256_init(&hash);
+            s2a_sha256_update(&hash, input, len);
+            s2a_sha256_final(&hash, r.identity);
+            r.lp_ok = 2;
+            r.lp_zremap = 1;
+            nvk_prog_warm_note(&r);
+            nvk_prog_warm_save();
+            nvk_prog_warm_reset();
+            CHECK(load_now() == 1 && nvk_prog_warm_take(&got) == 1 &&
+                  got.depth_neg1 && got.lp_zremap == 1 && got.lp_ok == 2 && !got.lp_ssbo_window &&
+                  !memcmp(got.identity, r.identity, 32), "v6 remap preserves flags and depth program identity");
+        } else CHECK(0, "near=-w fixture has canonical input");
+    }
+
+    // 2z) 条目头标志字节分位（v6）：位 0 = 变体（alias），位 1 = VS 深度重映射（lp_zremap）。两者四种组合同时落盘读回都不丢，
+    //     盘上字节按格式手算（HEADER 92 + 标志位于条目第 79 字节）：只有变体 = 1、只有重映射 = 2、都有 = 3、都没有 = 0。
+    //     记录：A(31) 代表、B(32) 变体、C(33) 重映射、D(34) 变体 + 重映射；重映射的两条用 near=-w 输入、lp_ok = 2。
+    {
+        enum { HEADER = 92, FLAGS = HEADER + 79 };
+        struct nvk_prog_rec v[4] = {mkrec(31, 3), mkrec(32, 3), mkrec_neg1(33), mkrec_neg1(34)};
+        const uint8_t want_alias[4] = {0, 1, 0, 1}, want_zremap[4] = {0, 0, 1, 1}, want_byte[4] = {0, 1, 2, 3};
+        CHECK(v[2].input && v[3].input, "near=-w fixtures for the flag matrix");
+        for (int k = 0; k < 4; k++) { v[k].alias = want_alias[k]; v[k].lp_zremap = want_zremap[k]; if (want_zremap[k]) v[k].lp_ok = 2; }
+        // 单条落盘：标志字节逐个手算核对
+        for (int k = 0; k < 4; k++) {
+            dir_reset();
+            nvk_prog_warm_note(&v[k]);
+            nvk_prog_warm_save();
+            uint8_t *wire = NULL; size_t size = 0;
+            CHECK(read_file(file, &wire, &size) == 0 && size > FLAGS && wire[FLAGS] == want_byte[k],
+                  "flag byte of record %d is %u (got %u)", k, want_byte[k], wire && size > FLAGS ? wire[FLAGS] : 0xffu);
+            free(wire);
+        }
+        // 四条同存同读：take 给两条代表、take_alias 给两条变体，逐条按身份对回标志
+        dir_reset();
+        for (int k = 0; k < 4; k++) for (int u = 0; u <= k; u++) nvk_prog_warm_note(&v[k]);   // uses 1..4，次序可手算
+        nvk_prog_warm_save();
+        nvk_prog_warm_reset();
+        CHECK(load_now() == 4, "flag matrix loads all 4 records (got %d)", nvk_prog_warm_pending() + nvk_prog_warm_alias_pending());
+        int seen[4] = {0}, bad = 0, from_take = 0, from_alias = 0;
+        struct nvk_prog_rec got;
+        while (nvk_prog_warm_take(&got)) {
+            from_take++;
+            int k = -1; for (int j = 0; j < 4; j++) if (!memcmp(got.identity, v[j].identity, 32)) k = j;
+            if (k < 0 || got.alias || got.lp_zremap != want_zremap[k] || got.depth_neg1 != want_zremap[k]) bad++; else seen[k]++;
+        }
+        while (nvk_prog_warm_take_alias(&got)) {
+            from_alias++;
+            int k = -1; for (int j = 0; j < 4; j++) if (!memcmp(got.identity, v[j].identity, 32)) k = j;
+            if (k < 0 || !got.alias || got.lp_zremap != want_zremap[k] || got.depth_neg1 != want_zremap[k]) bad++; else seen[k]++;
+        }
+        CHECK(!bad && from_take == 2 && from_alias == 2 && seen[0] == 1 && seen[1] == 1 && seen[2] == 1 && seen[3] == 1,
+              "alias and zremap flags round-trip independently (bad=%d take=%d alias=%d seen=%d%d%d%d)",
+              bad, from_take, from_alias, seen[0], seen[1], seen[2], seen[3]);
+        // 未知标志位（位 2 起）：该条过滤；同一字节清零的对照照常载入。期望：位 2 → 0 条，0 → 1 条。
+        dir_reset();
+        nvk_prog_warm_note(&v[0]);
+        nvk_prog_warm_save();
+        uint8_t *wire = NULL; size_t size = 0;
+        if (read_file(file, &wire, &size) == 0 && size > FLAGS) {
+            for (unsigned pass = 0; pass < 2; pass++) {
+                wire[FLAGS] = pass ? 0 : 4;
+                uint64_t sum = 1469598103934665603ull;
+                for (size_t k = 0; k < size - 8; k++) { sum ^= wire[k]; sum *= 1099511628211ull; }
+                for (unsigned k = 0; k < 8; k++) wire[size - 8 + k] = (uint8_t)(sum >> (8 * k));
+                CHECK(write_file(file, wire, size) == 0, "unknown flag fixture written");
+                nvk_prog_warm_reset();
+                if (!pass) CHECK(load_now() == 0, "unknown flag bit is filtered");
+                else CHECK(load_now() == 1, "cleared flag byte loads the same record");
+            }
+        } else CHECK(0, "unknown flag fixture readable");
+        free(wire);
+        for (int k = 0; k < 4; k++) free((void *)v[k].input);
     }
 
     // 2b) 无 c1 的 note：真实 draw 命中「已发布」的程序时没有源快照（只有身份与阶段键），这种 note
@@ -577,25 +691,25 @@ int main(void) {
             free(longer);
             free(bad);
         }
-        // 旧版本（版本 4：没有规范输入原文，换翻译器只能整份作废的那一版）：整份按「旧版清单」拒收（打黄、不打红），不按版本 5 误读；
-        //   本局照常记，落盘写成版本 5，下一局按版本 5 读回。期望值手算：好文件只改版本字段为 4、FNV 按同一公式重算。
+        // 旧版本（版本 5：没有 VS 深度重映射位）：整份按「旧版清单」拒收（打黄、不打红），不按版本 6 误读；
+        //   本局照常记，落盘写成版本 6，下一局按版本 6 读回。期望值手算：好文件只改版本字段为 5、FNV 按同一公式重算。
         {
             uint8_t *old = (uint8_t *)malloc(glen); memcpy(old, good, glen);
-            old[4] = 4;
+            old[4] = 5;
             uint64_t h = 1469598103934665603ull; for (size_t k = 0; k < glen - 8; k++) { h ^= old[k]; h *= 1099511628211ull; }
             for (int k = 0; k < 8; k++) old[glen - 8 + (size_t)k] = (uint8_t)(h >> (8 * k));
-            CHECK(write_file(file, old, glen) == 0, "version-4 manifest written");
+            CHECK(write_file(file, old, glen) == 0, "version-5 manifest written");
             free(old);
             nvk_prog_warm_reset(); g_last_red[0] = g_last_warn[0] = 0;
-            CHECK(load_now() == 0, "version-4 manifest is rejected as a whole (not misread as version 5)");
+            CHECK(load_now() == 0, "version-5 manifest is rejected as a whole (not misread as version 6)");
             struct nvk_prog_warm_stats s; stats_now(&s);
-            CHECK(s.loaded == 0 && !g_last_red[0] && strstr(g_last_warn, "旧版清单"), "version-4 manifest is dropped with a yellow line: loaded=%llu red=%s warn=%s", (unsigned long long)s.loaded, g_last_red, g_last_warn);
+            CHECK(s.loaded == 0 && !g_last_red[0] && strstr(g_last_warn, "旧版清单"), "version-5 manifest is dropped with a yellow line: loaded=%llu red=%s warn=%s", (unsigned long long)s.loaded, g_last_red, g_last_warn);
             struct nvk_prog_rec r = mkrec(9, 3); nvk_prog_warm_note(&r); nvk_prog_warm_save();
             uint8_t *nb = NULL; size_t nl = 0;
-            CHECK(read_file(file, &nb, &nl) == 0 && nl == H + E3 + 8 && nb[4] == 5 && nb[8] == 112, "after a version-4 file, save rewrites it as version 5 (len=%zu ver=%u)", nl, nb ? nb[4] : 0);
+            CHECK(read_file(file, &nb, &nl) == 0 && nl == H + E3 + 8 && nb[4] == 6 && nb[8] == 112, "after a version-5 file, save rewrites it as version 6 (len=%zu ver=%u)", nl, nb ? nb[4] : 0);
             free(nb);
             nvk_prog_warm_reset();
-            CHECK(load_now() == 1, "the rewritten version-5 manifest loads back");
+            CHECK(load_now() == 1, "the rewritten version-6 manifest loads back");
         }
         // c1 整段往返（八方旅人调色 LUT 的片元 c1 是 2304 字节）：期望 片元段长 2304、首尾字节原样，文件 = 60 + (112 + 0x100 + 2304) + 8。
         {
@@ -737,14 +851,16 @@ int main(void) {
         int all = 1; for (int n = 1; n <= 5; n++) { struct nvk_prog_rec r = mkrec(n, 3); if (!nvk_prog_warm_contains(r.identity)) all = 0; }
         CHECK(all, "back on arm A: every entry carries arm A's identity");
     }
-    // 11) 旧版文件（一款一份的 programs-v1.bin、按闭包分的 programs-v1-<闭包>.bin）：不读，落盘成功后删掉。
+    // 11) 旧版文件（一款一份的 programs-v1.bin、按闭包分的 programs-v1-<闭包>.bin、上一版的 programs-v5.bin）：不读，落盘成功后删掉，本版文件留着。
     {
-        CHECK(write_file(legacy, (const uint8_t *)"x", 1) == 0 && write_file(legacy_c, (const uint8_t *)"y", 1) == 0, "stray old-format files");
+        CHECK(write_file(legacy, (const uint8_t *)"x", 1) == 0 && write_file(legacy_c, (const uint8_t *)"y", 1) == 0 &&
+              write_file(legacy_v5, (const uint8_t *)"z", 1) == 0, "stray old-format files");
         nvk_prog_warm_reset();
         CHECK(load_now() == 5, "old-format files are not read");
         { struct nvk_prog_rec r = mkrec(6, 3); nvk_prog_warm_note(&r); }
         nvk_prog_warm_save();
-        CHECK(exists(file) && !exists(legacy) && !exists(legacy_c), "save drops the old-format files (legacy=%d per-closure=%d)", exists(legacy), exists(legacy_c));
+        CHECK(exists(file) && !exists(legacy) && !exists(legacy_c) && !exists(legacy_v5), "save drops the old-format files (current=%d legacy=%d per-closure=%d v5=%d)",
+              exists(file), exists(legacy), exists(legacy_c), exists(legacy_v5));
     }
     // 12) note 的规范输入：没带 / 与身份对不上（SHA-256 不符）的不进表，计 input_bad、打一行红；带对的照收。
     {

@@ -30,14 +30,18 @@ repo = src.parents[3]
 text = src.read_text()
 OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
 cases = [
-    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'version-4 manifest is dropped with a yellow line'),
+    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'version-5 manifest is dropped with a yellow line'),
     ('device-reject', [(OD, OD + '\n    if (other_device) { bad = "设备不同"; mismatch = 1; }')], 'manifest from another device is accepted whole'),   # 恢复按设备键 / ABI 整份拒
     ('keep-old-files', [('    if (!rc) warm_drop_old(dir);', '    (void)warm_drop_old;')], 'save drops the old-format files'),
     ('note-no-sha-check', [('    if (memcmp(sha, r->identity, 32)) { *why = "规范输入原文的 SHA-256 与身份不符"; return -1; }\n', '')], 'notes without / with a mismatching input'),
-    ('alias-not-saved', [('put_u8(&p, s->rec.alias);', 'put_u8(&p, 0);')], 'pending counts 2 representatives and 2 variants'),   # 变体标记不落盘
+    ('alias-not-saved', [('(r->alias ? REC_FLAG_ALIAS : 0u)', '0u')], 'pending counts 2 representatives and 2 variants'),   # 变体标记不落盘
     ('alias-not-tail', [('    int have = g.plan_i < g.plan_a0;', '    int have = g.plan_i < g.plan_n;')], 'take never hands out a variant'),   # take 不止步于变体尾档
     ('alias-before-reps', [('    int have = g.plan_i >= g.plan_a0 && g.plan_ai < g.plan_n;', '    int have = g.plan_ai < g.plan_n;')], 'variants wait until every representative is taken'),
     ('evict-alias-not-first', [('                if (pass == 0 && !g.v[i].rec.alias) continue;\n', '')], 'full list evicts the variant before any representative'),
+    ('alias-zremap-share-bit', [('REC_FLAG_LP_ZREMAP = 1u << 1', 'REC_FLAG_LP_ZREMAP = 1u << 0')], 'alias and zremap flags round-trip independently'),   # 变体与重映射共用一位
+    ('flags-unknown-accepted', [('if ((flags & ~REC_FLAGS_KNOWN) || !rec_well_formed', 'if (!rec_well_formed')], 'unknown flag bit is filtered'),
+    ('keep-v5-file', [('#define NVK_PROG_WARM_OLD_PREFIX "programs-v"', '#define NVK_PROG_WARM_OLD_PREFIX "programs-v1"')], 'save drops the old-format files'),
+    ('drop-current-file', [(' ||\n            !strcmp(e->d_name, NVK_PROG_WARM_NAME)) continue;', ') continue;')], 'v6 record header and both c1 blocks keep their size'),   # 连本版文件一起删：落盘即丢
     ('compute-warm-default-off', [('    int cs = nvn_plat_flag("nvk_compute_warm", 1);', '    int cs = nvn_plat_flag("nvk_compute_warm", 0);')], 'compute warm default includes and prioritizes compute program'),
 ]
 for name, edits, expect in cases:
@@ -385,7 +389,7 @@ prog, pipe = repo/'android/native/nvn/nvn_vk_prog_warm.c', repo/'android/native/
 cases = [
     ('seed-even-with-local', prog, [('    if (!capture && rf && e == ENOENT && !seed_dir_of(seed_dir', '    if (!capture && !seed_dir_of(seed_dir')], '有本机程序清单：用本机的 1 条'),   # 不判本机清单是否为空
     ('desc-field-swap', pipe, [('    d->dfmt = pw_get32(b, &at);\n    d->sfmt = pw_get32(b, &at);', '    d->sfmt = pw_get32(b, &at);\n    d->dfmt = pw_get32(b, &at);')], 'dfmt 0x3e / sfmt 0 / samples 4'),   # 配方映射错一个字段
-    ('bad-row-kept', prog, [('        if (!rec_well_formed(&s.rec)) { filtered++; continue; }', '')], '坏条目跳过：3 条收 2 条'),   # 坏行不跳过
+    ('bad-row-kept', prog, [('        if ((flags & ~REC_FLAGS_KNOWN) || !rec_well_formed(&s.rec)) { filtered++; continue; }', '')], '坏条目跳过：3 条收 2 条'),   # 坏行不跳过
     ('pipe-row-unchecked', pipe, [('        if (from_seed && !(nvk_prog_warm_contains && nvk_prog_warm_contains(ident))) { dropped++; continue; }', '')], '管线清单从种子收下 2 条'),   # 种子里程序不在的管线条目不跳过
     ('pipe-no-wait', pipe, [('    if (nvk_prog_warm_remap) { uint8_t probe[32] = {0}, tmp[32]; if (nvk_prog_warm_remap(probe, tmp) < 0) return -1; }', '')], '程序清单还没载入：管线 load 返回 -1 稍后重试'),   # 程序没定就当没有种子
 ]

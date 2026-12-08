@@ -119,7 +119,7 @@ final class SaveExport {
     /** 把导出的这份拷进玩家在系统文件选择器里建的文件。 */
     static void copyTo(Path archive, OutputStream out) throws IOException {
         try (InputStream in = Files.newInputStream(archive, LinkOption.NOFOLLOW_LINKS)) {
-            in.transferTo(out);
+            Streams.transferTo(in, out);
         }
         out.flush();
     }

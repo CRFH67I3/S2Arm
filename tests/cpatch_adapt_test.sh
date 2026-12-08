@@ -381,6 +381,22 @@ p24 = sorted({c[4] for c in (l.split('\t# ')[0].split('\t') for l in open(r24 + 
 lg24 = open(r24 + '/cpatch_plan.log', encoding='utf-8').read()
 ck(f'㉔ 模板取写死最少的、同侧别家不进包（实得 表 {t24}、p 120 {p24}、选模板 2:1 plain {"选模板" in lg24 and "2:1 plain" in lg24.split("选模板")[1][:200]}、同侧不进包 {lg24.count("同侧有")}）',
    t24 == ['wsauto', 'wsauto'] and p24 == ['bd5fc201'] and lg24.count('同侧有') == 1)
+# ㉕ 一份金手指里几段主代码改同一处（#2601：玩家合并库 5 段空桩 + 1 段真主代码，按字节拼成 52803020 进游戏崩）：合成 main 0x200 起全 0（代码洞）。
+#    文件按顺序：{master code} 写 0x200 = F9403000、0x204 = 9001E728（真主代码）；两段相同的 {master code} 写 0x200 = 52800020、0x204 = D65F03C0（空桩）；
+#    {extra} 写 0x300 = D503201F（不重叠）；[x2] 写 0x100 = 52800049。期望（手算）：
+#    w 行只有 200 = f9403000、204 = 9001e728、300 = d503201f（空桩整段不收，旧代码这里是字节拼出的 52803020 / 9001e728 混合）；
+#    x2 照常 p 100 52800009 → 52800049；计划日志恰 1 行「不收 cheat:…:m … 主代码「master code」与前面的主代码在 0x200 等 8 字节写的值不同」（两段相同空桩只算一次）
+r25 = T + '/root25'; shutil.copytree(root, r25, ignore=shutil.ignore_patterns('cpatch*', 'cheat-src*')); cd25 = T + '/cheats25'; os.makedirs(cd25)
+open(cd25 + '/AABBCCDD00112233.txt', 'w').write('{master code}\n04000000 00000200 F9403000\n04000000 00000204 9001E728\n\n'
+    + '{master code}\n04000000 00000200 52800020\n04000000 00000204 D65F03C0\n\n' * 2
+    + '{extra}\n04000000 00000300 D503201F\n\n[x2]\n04000000 00000100 52800049\n')
+os.environ['S2A_CHEATS_DIRS'] = cd25; cpatch.plan(r25, '', []); del os.environ['S2A_CHEATS_DIRS']
+rows25 = sorted(tuple(l.split('\t# ')[0].split('\t')) for l in open(r25 + '/cpatch_rows.tsv').read().splitlines())
+lg25 = [l for l in open(r25 + '/cpatch_plan.log', encoding='utf-8').read().splitlines() if l.startswith('不收\tcheat:')]
+ck(f'㉕ 几段主代码改同一处：留排前一段、冲突段整段不收并记日志、不按字节拼（实得 行 {rows25}；日志 {lg25}）',
+   rows25 == [('p', 'main', '100', '52800009', '52800049', '0'), ('w', 'main', '200', '00000000', 'f9403000'),
+              ('w', 'main', '204', '00000000', '9001e728'), ('w', 'main', '300', '00000000', 'd503201f')]
+   and len(lg25) == 1 and '主代码「master code」与前面的主代码在 0x200 等 8 字节写的值不同' in lg25[0])
 sys.exit(bad)
 EOF
 rc=$?; [ $rc = 0 ] && echo "✅ cpatch_adapt_test 全过" || { echo "🔴 cpatch_adapt_test 有不通项"; exit 1; }

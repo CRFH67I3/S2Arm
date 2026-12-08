@@ -429,8 +429,10 @@ void main() {{
             ('no-vs-only', '(!ckey && stages != 0x1u && stages != 0x3u && stages != 0x7u)', '(!ckey && stages != 0x3u && stages != 0x7u)',
              'libpack VS-only: hit from the library, compiler not called'),
             # 库件结果备忘（11-26）：关掉备忘 = 同一组阶段键每次重读库件、重合成，必须红在「没重读库」那条
-            # 变换反馈开着还取出包预编库：库里程序不声明 Xfb（真机崩），必须红在「bypasses the library」那条
-            ('tf-uses-lib', 'if (!bytes && !s->tf_on && libpack_fetch(', 'if (!bytes && libpack_fetch(',
+            # 变换反馈开着还取出包预编库：库里程序不声明 Xfb（真机崩），必须红在「bypasses the library」那条。
+            #   两道闸（取库处 !s->tf_on、状态闸 tf_on → 其他状态）各自都挡得住，单撤一道不红，所以两道一起撤
+            ('tf-uses-lib', (('if (!bytes && !s->tf_on && libpack_fetch(', 'if (!bytes && libpack_fetch('),
+                             ('    if (tf_on) return LIBPACK_OTHER_STATE;\n', '')), None,
              'transform feedback on bypasses the library'),
             ('memo-off', 'const int memo_ok = stages != 0x7u;', 'const int memo_ok = 0;',
              'libpack memo: the same stage keys are served from the memo'),
@@ -438,9 +440,12 @@ void main() {{
             ('memo-not-counted', 'atomic_fetch_add_explicit(&g_n_lp_memo_hit, 1, memory_order_relaxed);', '(void)0;',
              'libpack memo: tally counts exactly one more memo hit'),
         ):
-            assert code.count(old) == 1, (name, 'mutation anchor')
+            mutant = code
+            for o, n in (old if isinstance(old, tuple) else ((old, new),)):
+                assert mutant.count(o) == 1, (name, 'mutation anchor', o)
+                mutant = mutant.replace(o, n)
             path = out / ('gs-libpack-mutant-' + name + '.c')
-            path.write_text(code.replace(old, new))
+            path.write_text(mutant)
             result = run('gs-libpack-' + name, path, args=('--gs-libpack',))
             assert result.returncode != 0 and expected in result.stderr, (name, result.stdout, result.stderr)
             print(f'{name}: expected assertion failure: {expected}', flush=True)
@@ -759,8 +764,9 @@ void main() {{
             ('libpack-missing-silent', "                nvn_plat_log(NVN_PLAT_LOG_WARN, \"shader\", b);\n            }\n        }\n    }\n    return lp;",
              "                (void)b;\n            }\n        }\n    }\n    return lp;", 1, 'missing libpack directory is one yellow line', ('--gs-libpack',)),
             ('libpack-missing-every-call', 'else if (strcmp(said_root, root)) {', 'else if (1) {', 1, 'missing libpack directory is one yellow line', ('--gs-libpack',)),
-            ('libpack-state-not-set', 'atomic_store(&g_lp_state, orc < 0 ? LP_ST_BAD : LP_ST_MISSING);', '(void)0;', 1, 'libpack tally says the library is missing', ('--gs-libpack',)),
-            ('libpack-bad-as-missing', 'atomic_store(&g_lp_state, orc < 0 ? LP_ST_BAD : LP_ST_MISSING);', 'atomic_store(&g_lp_state, LP_ST_MISSING);', 1, 'broken container: tally says bad', ('--gs-libpack',)),
+            ('libpack-state-not-set', 'atomic_store(&g_lp_state, orc == S2A_LIBPACK_ROOT_BAD ? LP_ST_BAD : orc == S2A_LIBPACK_ROOT_STALE ? LP_ST_STALE : LP_ST_MISSING);', '(void)0;', 1, 'libpack tally says the library is missing', ('--gs-libpack',)),
+            ('libpack-bad-as-missing', 'atomic_store(&g_lp_state, orc == S2A_LIBPACK_ROOT_BAD ? LP_ST_BAD : orc == S2A_LIBPACK_ROOT_STALE ? LP_ST_STALE : LP_ST_MISSING);', 'atomic_store(&g_lp_state, orc == S2A_LIBPACK_ROOT_STALE ? LP_ST_STALE : LP_ST_MISSING);', 1, 'broken container: tally says bad', ('--gs-libpack',)),
+            ('libpack-stale-as-missing', 'orc == S2A_LIBPACK_ROOT_STALE ? LP_ST_STALE : LP_ST_MISSING', 'LP_ST_MISSING', 1, 'stale libpack: tally says old', ('--gs-libpack',)),
             ('gs-source-epoch', 'MIX(s2a_source_epoch());\n    MIX(stages);', '(void)s2a_source_epoch();\n    MIX(stages);', 1, 'poisoned GS source cannot hit fast cache'),
             ('cs-query-proof-omitted', 'e->prog.sampler_unused[0][e->prog.nent[0]] = (uint8_t)s2a_spirv_sampler_unused(',
              'e->prog.sampler_unused[0][e->prog.nent[0]] = 0 && (uint8_t)s2a_spirv_sampler_unused(', 1,
@@ -954,8 +960,8 @@ void main() {{
             # 计数与读数
             ('fact-counter-not-counted', 'source', 'atomic_fetch_add_explicit(&g_n_fact, 1, memory_order_relaxed);', '(void)0;',
              wide + 'tally counts the 4 new identities served by reuse'),
-            ('fact-tally-not-printed', 'source', 'if (used + 1 < bn) snprintf(b + used, bn - used, "、事实复用 命中 %llu"',
-             'if (0) snprintf(b + used, bn - used, "、事实复用 命中 %llu"', wide + 'tally counts the 4 new identities served by reuse'),
+            ('fact-tally-not-printed', 'source', 'if (used + 1 < bn) snprintf(b + used, bn - used, "、事实复用 命中 %llu、',
+             'if (0) snprintf(b + used, bn - used, "、事实复用 命中 %llu、', wide + 'tally counts the 4 new identities served by reuse'),
             # 开关：读了不用（开关关闭态另起进程跑），以及头文件里每处放宽各自不看开关
             ('flag-ignored', 'source', 'if (v < 0) v = nvn_plat_flag("nvk_fact_wide", NVK_FACT_WIDE_DEFAULT) ? 1 : 0; return v;',
              'if (v < 0) { (void)nvn_plat_flag("nvk_fact_wide", NVK_FACT_WIDE_DEFAULT); v = 1; } return v;', 'fact wide off: the request-flag source still blocks reuse', ('--fact-wide-off',)),

@@ -11508,6 +11508,67 @@ static void gpu_deswizzle_compute_state(const char *dir) {
 }
 // Raw guest bytes are independent input; the CPU reference computes linear bytes
 // for each mip/layer, while the actual Vulkan image is copied back after dispatch.
+// 每层的 CPU 输入独立，GPU 输出在复制到贴图之后可在本段复用。
+static void gpu_deswizzle_staging_reuse(void) {
+    enum { WIDTH = 256, HEIGHT = 128, LAYERS = 24, BYTES = WIDTH * HEIGHT * 4 };
+    nvn_gpu_tex_desc desc = {0};
+    desc.d.target = NVN_TEXTURE_TARGET_2D_ARRAY;
+    desc.d.format = NVN_FORMAT_RGBA8;
+    desc.d.width = WIDTH;
+    desc.d.height = HEIGHT;
+    desc.d.depth = LAYERS;
+    desc.d.levels = 1;
+    desc.usage = NVN_GPU_TEX_SAMPLED;
+    nvn_texlayout layout;
+    nvn_tex_layout(&desc.d, &layout);
+    CHECK(layout.layers == LAYERS && layout.layer_size == BYTES, "deswizzle test layout");
+    uint8_t *source = malloc((size_t)layout.size);
+    CHECK(source != NULL, "deswizzle test source");
+    if (!source) return;
+    for (unsigned layer = 0; layer < LAYERS; layer++)
+        memset(source + layer * layout.layer_size, layer + 1, layout.layer_size);
+
+    nvn_gpu_tex tex = NULL;
+    nvn_gpu_err err = {0};
+    nvn_gpu_rc result = nvn_gpu_tex_create(&desc, &tex, &err);
+    CHECK(OK(result) && tex, "deswizzle test image: %s", err.why);
+    if (!tex) { free(source); return; }
+    nvn_gpu_buf readback = make_buf(LAYERS * BYTES, NVN_GPU_MEM_SHARED, NULL);
+    nvn_gpu_cmd cmd = begin_cmd();
+    const uint64_t before = stg_wr_read().nbytes;
+    for (unsigned layer = 0; layer < LAYERS; layer++) {
+        result = nvn_gpu_tex_upload_blocklinear(cmd, tex, 0, layer, &layout, source, layout.size);
+        CHECK(OK(result), "deswizzle upload layer %u: %d", layer, result.code);
+    }
+    const uint64_t staged = stg_wr_read().nbytes - before;
+    // 两个 128 KiB 输入装进一个 256 KiB 块；所有层共享一份同样大的输出。
+    const uint64_t budget = (LAYERS / 2 + 1u) * 256u * 1024u;
+    CHECK(staged <= budget, "GPU deswizzle burst staging: %llu bytes > %llu budget",
+          (unsigned long long)staged, (unsigned long long)budget);
+    for (unsigned layer = 0; layer < LAYERS; layer++)
+        nvn_gpu_copy_tex_buf(cmd, tex, 0, layer, NULL, readback, layer * BYTES, WIDTH * 4, BYTES);
+
+    result = nvn_gpu_cmd_commit(cmd, 12000, on_done, NULL, &err);
+    CHECK(OK(result), "deswizzle burst commit: %s", err.why);
+    if (OK(result)) {
+        result = nvn_gpu_fence_wait(12000, S2A_TEST_FENCE_NS, &err);
+        CHECK(OK(result), "deswizzle burst fence: %s", err.why);
+        if (OK(result)) {
+            const uint8_t *bytes = buf_cpu(readback);
+            for (unsigned layer = 0; layer < LAYERS; layer++) {
+                size_t i = 0;
+                while (i < BYTES && bytes[layer * BYTES + i] == layer + 1) i++;
+                CHECK(i == BYTES, "GPU deswizzle burst layer %u byte mismatch at %zu", layer, i);
+            }
+        }
+    }
+    printf("GPU_DESWIZZLE burst layers=%u staging-bytes=%llu budget=%llu\n",
+           LAYERS, (unsigned long long)staged, (unsigned long long)budget);
+    nvn_gpu_buf_release(readback, NULL, NULL);
+    nvn_gpu_tex_release(tex);
+    free(source);
+}
+
 static void gpu_deswizzle_matrix(void) {
     const struct { int format, target; unsigned w, h, depth, levels; int packaged; } cases[] = {
         {NVN_FORMAT_R8, NVN_TEXTURE_TARGET_2D, 13, 11, 1, 3, 0},
@@ -11917,6 +11978,7 @@ int main(int argc, char **argv) {
             gpu_deswizzle_depth_fallback();
             gpu_deswizzle_matrix();
             gpu_deswizzle_compute_state(argv[1]);
+            gpu_deswizzle_staging_reuse();
 #endif
         }
         { extern uint64_t nvn_vk_dbg_dq_recs(void); uint64_t n = nvn_vk_dbg_dq_recs();

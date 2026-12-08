@@ -7,7 +7,7 @@
 
 **把你自己的 Switch 游戏，原生带到 iPhone、iPad、Mac 和安卓（Beta）。** 游戏代码改写成原生 ARM64，直接在设备的处理器上执行；图形在苹果设备上直连 Metal，在安卓上走 Vulkan。0.6.0 起，手机上只装一个 S2Arm App，所有游戏都在它的游戏库里；在 Mac 或 Windows 的启动器里把游戏一款一款「推到 iPhone」就能玩。
 
-平台：iPhone / iPad（iOS / iPadOS 18 起）· Mac（Apple 芯片，macOS 15 起）· 安卓（Beta：骁龙 8+ Gen 1 / 天玑 9000 及以上，Android 14 起）· Mac 或 Windows 启动器 · 许可：Apache-2.0 · **游戏原件自备**
+平台：iPhone / iPad（iOS / iPadOS 18 起）· Mac（Apple 芯片，macOS 15 起）· 安卓（Beta：骁龙 8+ Gen 1 / 天玑 9000 及以上，最低 Android 11，保证 Android 14+）· Mac 或 Windows 启动器 · 许可：Apache-2.0 · **游戏原件自备**
 
 [下载启动器](https://s2arm.com) · [全部版本](https://github.com/jhaizhou-ops/S2Arm/releases) · [证据页](docs/validation/证据.md)
 
@@ -19,7 +19,7 @@
 
 安卓版首次开放，标 Beta，欢迎开发者一起测试、一起完善。形态和 iPhone 一样：手机上只装一次通用 S2Arm 安卓 App（发布页附件 `S2Arm-Android.apk`）；每款游戏在 Mac 或 Windows 启动器里导出时选「安卓」，得到同一次出包的 `.s2arm` 和 `.img` 两个文件，放进 App 的导入文件夹就能玩；手机用数据线连着时，启动器会直接推过去。
 
-支持范围：骁龙 8+ Gen 1 及以上、天玑 9000 及以上，Android 14 及以上。装法细节和已实测能进游戏的款，见 [0.7.0 发版说明](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0)。
+支持范围：骁龙 8+ Gen 1 及以上、天玑 9000 及以上；最低支持 Android 11，保证支持 Android 14+。装法细节和已实测能进游戏的款，见 [0.7.0 发版说明](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0)。
 
 ### 0.7.0 的其他改进
 
@@ -152,7 +152,7 @@ Mac 和 Windows 启动器都开放了控制接口 `s2armctl`：AI 助手可以�
 | iPhone / iPad | iOS / iPadOS 18 起；一个 S2Arm App 里装所有游戏 |
 | Mac | Apple 芯片，macOS 15 起；启动器装 App、推游戏，也能直接在 Mac 上玩；也能出安卓包 |
 | Windows | 图形启动器：装 App、推游戏、导出 .s2arm；也能出安卓包 |
-| 安卓（Beta） | Android 14 起，骁龙 8+ Gen 1 / 天玑 9000 及以上；一个通用 S2Arm App，每款游戏两个文件 |
+| 安卓（Beta） | 最低 Android 11、保证 Android 14+，骁龙 8+ Gen 1 / 天玑 9000 及以上；一个通用 S2Arm App，每款游戏两个文件 |
 
 [证据](docs/validation/证据.md#平台与系统)
 

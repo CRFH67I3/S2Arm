@@ -112,8 +112,9 @@ final class LibraryShelf extends FrameLayout {
         backdrop.setAlpha(0.75f);
         ColorMatrix saturate = new ColorMatrix(); saturate.setSaturation(1.25f);
         backdrop.setColorFilter(new ColorMatrixColorFilter(saturate));
-        // CoverFlowBackdrop 的 blur(radius: 60)：用系统模糊（API 31+，minSdk 34 满足）
-        backdrop.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(60 * dp, 60 * dp, Shader.TileMode.CLAMP));
+        // CoverFlowBackdrop 的 blur(radius: 60)：安卓 12 起用系统模糊；更早的系统靠 48 像素小图放大（Artwork.thumbnail 同一个办法）
+        if (android.os.Build.VERSION.SDK_INT >= 31)
+            backdrop.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(60 * dp, 60 * dp, Shader.TileMode.CLAMP));
         addView(backdrop, new LayoutParams(-1, -1));
         addView(new Shade(context), new LayoutParams(-1, -1));
 
@@ -422,10 +423,11 @@ final class LibraryShelf extends FrameLayout {
             ColorMatrix tone = new ColorMatrix(); tone.setSaturation(1.15f);               // .saturation(1.15)
             tone.postConcat(new ColorMatrix(new float[] {0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 1, 0}));   // 盖 30% 黑
             under.setColorFilter(new ColorMatrixColorFilter(tone));
-            under.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {           // blur(radius: max(8, 高 × 0.14))，按卡片实际高度
-                float radius = Math.max(8 * dp, (b - t) * 0.14f);
-                v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
-            });
+            if (android.os.Build.VERSION.SDK_INT >= 31)   // 安卓 11 没有系统模糊：底图只压暗不模糊
+                under.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {           // blur(radius: max(8, 高 × 0.14))，按卡片实际高度
+                    float radius = Math.max(8 * dp, (b - t) * 0.14f);
+                    v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+                });
             card.addView(under, new LayoutParams(-1, -1));
             card.addView(new IconCard(c, art), new LayoutParams(-1, -1));
         }

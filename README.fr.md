@@ -7,7 +7,7 @@
 
 **Vos propres jeux Switch, en natif sur iPhone, iPad, Mac et Android (bêta).** Le code du jeu est réécrit en ARM64 natif et s'exécute directement sur le processeur de l'appareil ; les graphismes passent directement par Metal sur les appareils Apple et par Vulkan sur Android. Depuis la 0.6.0, il n'y a qu'une seule App S2Arm sur le téléphone et tous les jeux sont dans sa bibliothèque : dans le lanceur Mac ou Windows, envoyez les jeux un par un avec « Envoyer sur l'iPhone » et jouez.
 
-Plateformes : iPhone / iPad (iOS / iPadOS 18 et plus) · Mac (puce Apple, macOS 15 et plus) · Android (bêta : Snapdragon 8+ Gen 1 / Dimensity 9000 et plus, Android 14 et plus) · Lanceur Mac ou Windows · Licence : Apache-2.0 · **Jeux à fournir vous-même**
+Plateformes : iPhone / iPad (iOS / iPadOS 18 et plus) · Mac (puce Apple, macOS 15 et plus) · Android (bêta : Snapdragon 8+ Gen 1 / Dimensity 9000 et plus, Android 11 et plus, garanti sur Android 14+) · Lanceur Mac ou Windows · Licence : Apache-2.0 · **Jeux à fournir vous-même**
 
 [Télécharger le lanceur](https://s2arm.com) · [Toutes les versions](https://github.com/jhaizhou-ops/S2Arm/releases) · [Preuves](docs/validation/EVIDENCE.md)
 
@@ -19,7 +19,7 @@ Plateformes : iPhone / iPad (iOS / iPadOS 18 et plus) · Mac (puce Apple, macOS 
 
 Android ouvre pour la première fois, en bêta ; les développeurs sont invités à le tester et à l'améliorer avec nous. Même principe que sur iPhone : installez une seule fois l'App S2Arm universelle pour Android (`S2Arm-Android.apk`, sur la page de la version) ; pour chaque jeu, choisissez Android à l'export dans le lanceur Mac ou Windows et vous obtenez un `.s2arm` et un `.img` issus du même export. Placez-les dans le dossier d'import de l'App et jouez ; avec le téléphone branché par câble, le lanceur les envoie pour vous.
 
-Appareils pris en charge : Snapdragon 8+ Gen 1 et plus, Dimensity 9000 et plus, Android 14 et plus. Les détails d'installation et les jeux testés jusqu'ici sont dans les [notes de la 0.7.0](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0).
+Appareils pris en charge : Snapdragon 8+ Gen 1 et plus, Dimensity 9000 et plus ; Android 11 au minimum, garanti sur Android 14+. Les détails d'installation et les jeux testés jusqu'ici sont dans les [notes de la 0.7.0](https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.7.0).
 
 ### Aussi dans la 0.7.0
 
@@ -152,7 +152,7 @@ Un jeu Switch 2 mesuré sur un vrai iPhone 17 Pro Max : **60 fps constants** tan
 | iPhone / iPad | iOS / iPadOS 18 et plus ; tous les jeux dans une seule App S2Arm |
 | Mac | Puce Apple, macOS 15 et plus ; le lanceur installe l'App et envoie les jeux, et vous pouvez aussi jouer directement sur le Mac ; exporte aussi les jeux pour Android |
 | Windows | Lanceur graphique : installer l'App, envoyer des jeux, exporter en .s2arm ; exporte aussi les jeux pour Android |
-| Android (bêta) | Android 14 et plus, Snapdragon 8+ Gen 1 / Dimensity 9000 et plus ; une App S2Arm universelle, deux fichiers par jeu |
+| Android (bêta) | Android 11 au minimum (garanti sur Android 14+), Snapdragon 8+ Gen 1 / Dimensity 9000 et plus ; une App S2Arm universelle, deux fichiers par jeu |
 
 [Preuves](docs/validation/EVIDENCE.md#platforms)
 

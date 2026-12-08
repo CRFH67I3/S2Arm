@@ -30,7 +30,9 @@ S=$T/data/romfs; mkdir -p $S/sub; echo a > $S/a.bin; echo b > $S/sub/b.bin; echo
 mkdir -p $T/font; echo f > $T/font/f.ttf
 PK="python3 $H/pack/pack.py $T/pack romfs=$S sysfont=$T/font"; VF=vf
 # 维护者 11-17：核对对不上不再拒绝出包，改黄字照常继续（退 0）。vf：绿 → 0；黄（退 0 且留下 pack.verify_warn.txt）→ 3；红 → 原退出码
-vf() { python3 "$H/pack/verify.py" "$T/pack" romfs="$S" sysfont="$T/font"; local r=$?; [ $r = 0 ] && [ -e "$T/pack.verify_warn.txt" ] && return 3; return $r; }
+#   核对经 as_owner 跑：下面「源设成不可读（chmod 000）」的两条要它真读不到，root 无视权限位、不降权就读得到（tests/lib/as_owner.sh）
+source "$H/tests/lib/as_owner.sh"; as_owner_ready || bad=1
+vf() { as_owner python3 "$H/pack/verify.py" "$T/pack" romfs="$S" sysfont="$T/font"; local r=$?; [ $r = 0 ] && [ -e "$T/pack.verify_warn.txt" ] && return 3; return $r; }
 o=$($PK); ck "首次打包 4 个文件（含 .build.config，不含 .DS_Store / ._*）" 'grep -q "^4 个文件" <<< "$o" && grep -q "romfs/.build.config" $T/pack/index.tsv && ! grep -q "DS_Store\|/\._" $T/pack/index.tsv'
 ck "核对绿" '$VF > /dev/null'
 

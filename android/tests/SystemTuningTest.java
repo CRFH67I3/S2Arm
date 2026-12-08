@@ -19,7 +19,7 @@ public final class SystemTuningTest {
             stop = type.getDeclaredMethod("stop"), detach = type.getDeclaredMethod("detach");
         attach.setAccessible(true); start.setAccessible(true); stop.setAccessible(true); detach.setAccessible(true);
 
-        Build.VERSION.SDK_INT = 34;   // minSdk 34 起 GameManager 恒可用，无低 API 门
+        Build.VERSION.SDK_INT = 34;   // API 31+：GameManager 可用（现行路径）；API 30 见文末
         long[] now = {1_000_000_000L}; final long HOLD = 5_000_000_000L;
         java.lang.reflect.Field clock = Class.forName("org.s2arm.android.FrameRateVote").getDeclaredField("clock");
         clock.setAccessible(true); clock.set(null, (java.util.function.LongSupplier) () -> now[0]);
@@ -92,6 +92,23 @@ public final class SystemTuningTest {
 
         detach.invoke(tuning);
         check(surface.value == 0f, "detach clears the vote");
-        System.out.println("system tuning poll / vote / cap / switches / stop-resume passed");
+
+        // API 30（安卓 11）：没有 GameManager，一次不查；省电档也不 cap；投票走两参 setFrameRate
+        stop.invoke(tuning);
+        Build.VERSION.SDK_INT = 30;
+        android.content.Context eleven = new android.content.Context();
+        eleven.gameManager.mode = android.app.GameManager.GAME_MODE_BATTERY;
+        Handler h30 = new Handler();
+        Object t30 = ctor.newInstance(eleven, h30);
+        Surface s30 = new Surface();
+        attach.invoke(t30, s30);
+        NativeBridge.periodNs = 16666666;
+        start.invoke(t30);
+        h30.runPending();
+        check(eleven.gameManager.queries == 0, "API 30 never queries GameManager");
+        check(!NativeBridge.cap, "API 30 battery mode does not cap");
+        check(s30.calls == 1 && Math.abs(s30.value - 60f) < 0.01f && s30.strategy == -1, "API 30 still votes 60 (two-argument call)");
+        detach.invoke(t30);
+        System.out.println("system tuning poll / vote / cap / switches / stop-resume / API 30 passed");
     }
 }

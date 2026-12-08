@@ -176,7 +176,7 @@ static int read_tasks(struct s2a_adpf_task *out, int max) {
     closedir(d);
     return n;
 }
-// APerformanceHint_* needs API 33+ (always present at minSdk 34): resolve the
+// APerformanceHint_* needs API 33+ (absent on API 30-32: dlsym misses, hint off): resolve the
 // symbols lazily so the API 35/36 additions stay optional instead of requiring
 // a newer platform or failing to load.
 // APK 门禁以较高 API 真头核对动态函数类型。生产对象仍可按 API 34 编译，
