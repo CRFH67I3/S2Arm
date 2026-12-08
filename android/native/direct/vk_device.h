@@ -92,7 +92,7 @@ struct s2a_vk_device {
     // #975：VK_EXT_4444_formats 已启用（formatA4B4G4R4）；16 位打包格式走退回格式的位（nvn_vk_format.h k_p16 序）。
     int formats_4444_enabled;
     // VK_EXT_depth_clip_control 已启用（depthClipControl）：管线可把裁剪深度设成 [-1, 1]（nvn_backend.h NVN_GPU_CAP_DEPTH_CLIP_CTL）
-    int depth_clip_control_enabled;
+    int depth_clip_control_enabled;   // 缺省开；debug.s2a.nvk_dcc=0 关（有 DCC 的设备照无 DCC 设备走：现编改写深度、出包预编走 VS 深度重映射）
     int transform_feedback_enabled;   // VK_EXT_transform_feedback + transformFeedback 特性真启用了（缺省开；debug.s2a.nvk_xfb=0 关）
     int transform_feedback_draw;      // 上面开着且设备有 transformFeedbackDraw（vkCmdDrawIndirectByteCountEXT）
     uint32_t transform_feedback_max_stride;   // maxTransformFeedbackBufferDataStride（按捕获量画的顶点步长上限）

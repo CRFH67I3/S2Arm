@@ -498,7 +498,7 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         out->timeline_semaphore_enabled = has_timeline && timeline.timelineSemaphore == VK_TRUE;
         out->shader_draw_parameters_enabled = draw_parameters.shaderDrawParameters == VK_TRUE;
         out->formats_4444_enabled = has_4444 && f4444.formatA4B4G4R4 == VK_TRUE;
-        out->depth_clip_control_enabled = has_dcc && dcc.depthClipControl == VK_TRUE;
+        out->depth_clip_control_enabled = has_dcc && dcc.depthClipControl == VK_TRUE && prop_int("debug.s2a.nvk_dcc", 1) != 0;
         out->placed_map = out->placed_ext && placed.memoryMapPlaced == VK_TRUE;
         out->placed_range = out->placed_ext && placed.memoryMapRangePlaced == VK_TRUE;
         out->placed_unmap_reserve = out->placed_ext && placed.memoryUnmapReserve == VK_TRUE;
