@@ -104,6 +104,15 @@ public final class OnDevicePackTest {
         write(events, "{\"ev\":\"say\",\"t\":1,\"msg\":\"x\"}\nnot json\n{\"ev\":\"result\",\"t\":2,\"ok\":false}\n{\"ev\":\"result\",\"t\":3,\"ok\":true,\"program\":\"/a\",\"pack\":\"/b\"}\n");
         Map<String, Object> r = OnDevicePack.result(events);
         eq(r.get("program"), "/a", "取最后一条 result");
+        // 事件流里混进不合规 UTF-8（截断的多字节字符 0xE7 0xAE、孤立续字节 0x80）：照样取到最后一条 result，不抛异常
+        java.io.ByteArrayOutputStream bad = new java.io.ByteArrayOutputStream();
+        bad.write("{\"ev\":\"say\",\"t\":1,\"msg\":\"".getBytes(StandardCharsets.UTF_8));
+        bad.write(new byte[]{(byte) 0xE7, (byte) 0xAE, 'x', (byte) 0x80, 'y'});
+        bad.write("\"}\n{\"ev\":\"result\",\"t\":2,\"ok\":true,\"program\":\"/p2\",\"pack\":\"/q2\"}\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(events.toPath(), bad.toByteArray());
+        Map<String, Object> rb = null;
+        try { rb = OnDevicePack.result(events); } catch (IOException e) { eq(e.toString(), "不抛", "坏 UTF-8 不得抛异常"); }
+        eq(rb == null ? null : rb.get("program"), "/p2", "事件流含坏 UTF-8 → 仍取到最后一条 result");
         byte[] nacp = new byte[0x4000];
         byte[] zh = "简中名".getBytes(StandardCharsets.UTF_8);
         System.arraycopy(zh, 0, nacp, 14 * 0x300, zh.length);
