@@ -122,6 +122,8 @@ static void *worker(void *arg){job=arg;thr_t*t=calloc(1,sizeof*t);job->thread=t;
     thread_bind_host(t); // real entry barrier, TSD + guest TLS initialization
     sw_xstack_thread_init(((uintptr_t)__builtin_frame_address(0)-0x400)&~15ull,0);if(s2a_android_fault_probe())_exit(111);atomic_store(&job->phase,1);
     if(job->mode==1){atomic_store(&t->off_guest,1);while(!atomic_load(&job->release))usleep(100);s2a_core_enter();}
+    // mode 15 = 卡在一次服务调用里的宿主回调（#2817：gate.c 进 C# 前 s2a_thread_ipc_now 记下会话句柄 + 命令号）：停世界超时报红要点名这次调用
+    else if(job->mode==15){s2a_thread_ipc_now(0x1234,7);atomic_store(&t->off_guest,1);while(!atomic_load(&job->release))usleep(100);s2a_thread_ipc_now(0,0);s2a_core_enter();}
     else if(job->mode==2){glock();while(!atomic_load(&job->release))thread_condition_wait(t,&t->cv,NULL);pthread_mutex_unlock(&G);atomic_store(&job->phase,3);}
     // 宿主回调里阻塞在托管等待上。等待期间屏蔽停车信号：bionic 的条件等待被 SIGURG 打断会假醒、经包装收尾停驻确认（第二道），
     //   有的 C 库（如 musl）信号后自动续等不返回；屏蔽后只剩「登记安全等待」这一道，用例专测它
@@ -304,6 +306,7 @@ static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(
     check(!pthread_key_create(&g_key18,NULL)&&!pthread_key_create(&g_keytls,NULL)&&!pthread_key_create(&g_keytlr,NULL)&&!pthread_key_create(&g_keygate,NULL),"fixture guest TLS keys");
     check(!s2a_android_guest_writers_ready(),"not ready before install");check(!s2a_android_guest_writers_init(),"real install");check(s2a_android_guest_writers_ready(),"installed ready");s2a_crash_install();
     if(argc>1&&!strcmp(argv[1],"diag"))return diag_mode();
+    if(argc>1&&!strcmp(argv[1],"ipc-stuck")){struct job j;pthread_t p=start(&j,15);check(s2a_android_guest_writers_begin()==ETIMEDOUT,"callback stuck in a service call times out the epoch");atomic_store(&j.release,1);until(&j.phase,3);stop(&j,p);return 0;}
     if(argc>1&&!strcmp(argv[1],"pause-waits")) {s2a_thread_main_init();return pause_wait_suite();}
     if(argc>1&&!strcmp(argv[1],"deadline-scope")) {s2a_thread_main_init();return pw_scope_suite();}
     if(argc>1&&!strcmp(argv[1],"pause-vm-orders")) {s2a_thread_main_init();return pw_vm_orders_suite();}
