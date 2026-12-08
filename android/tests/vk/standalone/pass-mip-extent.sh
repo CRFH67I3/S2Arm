@@ -20,9 +20,14 @@ for f in android/native/nvn/backend_vulkan.c android/native/nvn/nvn_pipe_flight.
          android/native/nvn/nvn_vk_driver_cache.c runtime/src/s2a_sha256.c graphics/nvn/replay/nvn_unimpl.c; do
     src+=("$repo/$f")
 done
-cc -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter \
-    -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" \
-    -Wl,--gc-sections -Wl,--wrap=clock_gettime -lvulkan -lpthread -lm -o "$out/test"
+build() {   # build <输出> <backend_vulkan.c 路径>
+    local bin=$1 backend=$2 s=() f
+    for f in "${src[@]}"; do [ "$f" = "$repo/android/native/nvn/backend_vulkan.c" ] && s+=("$backend") || s+=("$f"); done
+    cc -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter \
+        -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${s[@]}" \
+        -Wl,--gc-sections -Wl,--wrap=clock_gettime -lvulkan -lpthread -lm -o "$bin"
+}
+build "$out/test" "$repo/android/native/nvn/backend_vulkan.c"
 export VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR"
 export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 for dq in 0 1; do
@@ -35,3 +40,26 @@ for dq in 0 1; do
         grep -Fx 'pass-mip-extent cases=12 failures=0' "$log"
     done
 done
+# 负对照：开通道计时只在第一阶段取钟 / 不累计成统计行，关→开→关用例必须红在各自的断言上。
+# 变异副本放在 build 下，相对包含经 -I android/native/nvn 解析，源码树不动。
+mutant() {   # mutant <名> <原文> <替换> <期望红行>
+    local name=$1 old=$2 new=$3 want=$4 mdir="$out/mut-$1"
+    mkdir -p "$mdir"
+    local text rest
+    text=$(<"$repo/android/native/nvn/backend_vulkan.c")
+    rest=${text//"$old"/}
+    [ $(( (${#text} - ${#rest}) / ${#old} )) = 1 ] || { echo "【红】变异锚点不唯一或缺失：$old"; exit 1; }
+    printf '%s\n' "${text/"$old"/"$new"}" >"$mdir/backend_vulkan.c"
+    build "$mdir/test" "$mdir/backend_vulkan.c"
+    unset S2A_TEST_NVK_DQ
+    if S2A_TEST_PASS_PROF=0 timeout 120 "$mdir/test" >"$mdir/run.log" 2>&1; then
+        echo "【红】负对照 $name 没红"; cat "$mdir/run.log"; exit 1
+    fi
+    grep -F "$want" "$mdir/run.log" || { echo "【红】负对照 $name 没红在：$want"; cat "$mdir/run.log"; exit 1; }
+}
+echo '【负对照开始】'
+mutant step-first-only '#define PBP_STEP(i) do { if (pbp_on) {' '#define PBP_STEP(i) do { if (pbp_on && (i) == 0) {' \
+    'pass profile toggle segment=2 prof=1 expected clocks=3072 got=1024'
+mutant no-finish '    if (pbp_on) pass_prof_finish();' '    if (pbp_on && 0) pass_prof_finish();' \
+    'pass profile toggle segment=2 expected stat lines=1 got=0'
+echo '【负对照结束】'
