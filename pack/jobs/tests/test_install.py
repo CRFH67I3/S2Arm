@@ -2363,3 +2363,61 @@ class NoDeviceSwap(unittest.TestCase):
                 install.win_udid(types.SimpleNamespace(r={"device": "AB-CD12EE"}), W)
             self.assertEqual(e.exception.code, "device_not_connected", "真是另一台：照旧报没连着")
 
+
+
+class GameFileNameTest(unittest.TestCase):
+    """#2837：游戏名做 .s2arm / .img 文件名。期望值手写：乱码名退回游戏号，长名按 UTF-8 字节截到 install.NAME_MAX_BYTES，正常名原样"""
+    GID = "0100000000ABCDEF"
+
+    def test_garbled_name_falls_back_to_game_id(self):
+        # 玩家报的乱码里有 DEL（\x7f）和替换符（U+FFFD）：说明名字是读错的字节，整个不用
+        for bad in ("'� �u�E�B��&", "abc\x7fdef", "abc​def"):
+            self.assertEqual(install.file_stem(bad, self.GID), self.GID, repr(bad))
+            self.assertEqual(install._img_name(bad, self.GID, set()), self.GID + ".img", repr(bad))
+
+    def test_long_name_cut_to_byte_cap(self):
+        name = "超" * 100   # 每字 3 字节，共 300 字节
+        stem = install.file_stem(name, self.GID)
+        self.assertEqual(stem, "超" * 40)   # 120 字节整除 3 = 40 字，不切半个字
+        self.assertLessEqual(len((stem + ".s2arm").encode()), 255)
+
+    def test_normal_name_kept(self):
+        self.assertEqual(install.file_stem("合成游戏 简中名", self.GID), "合成游戏 简中名")
+        self.assertEqual(install.file_stem('A: B/C?', self.GID), "A B C")
+        self.assertEqual(install.file_stem("", self.GID), self.GID)
+
+
+class NacpTitleCompressedTest(unittest.TestCase):
+    """#2837：固件 19 起的 control.nacp 标题表是「头 2 字节长度 + raw DEFLATE 压缩的 32 项 × 0x300」。
+    夹具是自造的（玩家诊断包里没有 control.nacp 原件，库里也没有这款 1.2.1 更新）：按固件 19 格式把标题写进未压缩的 32 项表、
+    zlib 原始 DEFLATE 压缩、头 2 字节写压缩长度；期望值就是写进去的名字。旧格式照常读"""
+
+    @staticmethod
+    def dump():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ns2_dump_t", Path(__file__).resolve().parents[2] / "ns2_dump.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_compressed_table(self):
+        import zlib
+        table = bytearray(0x6000)
+        zh, en = "合成游戏 简中名".encode(), b"Synthetic Game"
+        table[14 * 0x300:14 * 0x300 + len(zh)] = zh
+        table[0:len(en)] = en
+        co = zlib.compressobj(9, zlib.DEFLATED, -15)
+        z = co.compress(bytes(table)) + co.flush()
+        nacp = bytearray(0x4000)
+        nacp[0:2] = len(z).to_bytes(2, "little")
+        nacp[2:2 + len(z)] = z
+        d = self.dump()
+        self.assertEqual(d.nacp_title(bytes(nacp), 14), "合成游戏 简中名")
+        self.assertEqual(d.nacp_title(bytes(nacp), 0), "Synthetic Game")
+        self.assertIsNone(d.nacp_title(bytes(nacp), 13))
+
+    def test_old_table(self):
+        nacp = bytearray(0x4000)
+        nacp[0:7] = b"English"
+        self.assertEqual(self.dump().nacp_title(bytes(nacp), 0), "English")
+        self.assertIsNone(self.dump().nacp_title(bytes(nacp), 14))

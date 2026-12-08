@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 from core import Failure, atomic, contained, read, make_dirs, replace_retrying
@@ -1396,6 +1397,20 @@ def layout_set(c):
 # 0.5.x「导出，自己签名安装」留在游戏库根的旧文件夹名（0.6.0 起不再产生）：只用于空间页把老玩家盘上还在的旧导出算进公共件（sizes）
 EXPORT_DIRS = {"zh": "S2Arm 自签导出", "en": "S2Arm Self-Sign Export"}  # 非玩家句
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+NAME_MAX_BYTES = 120   # 游戏名做文件名的上限（UTF-8 字节）：系统单个文件名 255 字节，还要留给「 [号尾]」「.s2arm」和临时名「.<名>.<进程号>.partial」
+
+
+def file_stem(name, gid):
+    """游戏名 → 能做文件名的主干（.s2arm / .img 同一口径）。名字里有不可打印字符（控制符、替换符 U+FFFD、未分配码位等）
+    说明它不是读对的游戏名（#2837：压缩标题表被当名字读成乱码），整个不用、退回游戏号；正常名字去掉文件名不许的字符、按字节截到上限"""
+    name = name or ""
+    if any(c == "\ufffd" or unicodedata.category(c)[0] == "C" for c in name):
+        return gid
+    base = " ".join(_BAD_NAME.sub(" ", name).split()).strip(".")
+    raw = base.encode("utf-8")
+    if len(raw) > NAME_MAX_BYTES:
+        base = raw[:NAME_MAX_BYTES].decode("utf-8", "ignore").rstrip(" .")
+    return base or gid
 
 
 def ui_lang(c):
@@ -1454,8 +1469,8 @@ def s2arm_name(c, gid):
     """<游戏名>.s2arm（同 _img_name 的取名）；游戏库里有别款同名时带上 [游戏号尾 4 位]，免得两款互相覆盖"""
     games = c.catalog()["games"]
     name = next((g.get("name") for g in games if g["id"].upper() == gid.upper()), "") or ""
-    base = _BAD_NAME.sub(" ", name).strip().strip(".") or gid
-    clash = sum(1 for g in games if (_BAD_NAME.sub(" ", g.get("name") or "").strip().strip(".") or g["id"]).lower() == base.lower()) > 1
+    base = file_stem(name, gid)
+    clash = sum(1 for g in games if file_stem(g.get("name"), g["id"]).lower() == base.lower()) > 1
     return (f"{base} [{gid[-4:]}]" if clash else base) + S2ARM_SUFFIX
 
 
@@ -1603,7 +1618,7 @@ def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
 def _img_name(name, gid, used):
     """game.img 在导出文件夹里的名字：<游戏名>.img（玩家在「文件」App 里认得出）；名字不能做文件名 / 重名时带上游戏号。
     手机上按文件头认游戏（pack_apply.c s2a_img_scan 认 S2AIMG01 魔数与头里的游戏号），文件叫什么都行"""
-    base = _BAD_NAME.sub(" ", name or "").strip().strip(".") or gid
+    base = file_stem(name, gid)
     out = base + ".img"
     if out.lower() in used:
         out = f"{base} {gid}.img"

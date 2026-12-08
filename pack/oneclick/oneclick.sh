@@ -345,7 +345,7 @@ if [ "$TGT" = android ]; then
   IMG=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["img"])' <<< "$delivery") || die "Android 出包没有 game.img 路径"
   [ -f "$PROG/main.patched.bin" ] && [ -f "$IMG" ] && [ -f "$RES/manifest.json" ] || die "Android 交付不完整"
   lap; t "🟢 完成：程序 ${PROG} + 资源包 ${RES}（game.img：${IMG}）$(root_aoc_note "$(root_cur "$G")")${AW:+；$AW}"
-  ev result ",\"ok\":true,\"program\":\"$(jesc "$PROG")\",\"pack\":\"$(jesc "$RES")\",\"img\":\"$(jesc "$IMG")\",$(aocj)${AW:+\"warnings\":[\"$(jesc "$AW")\"],}\"elapsed\":$((SECONDS - T0))"; EVDONE=1
+  ev result ",\"ok\":true,\"program\":\"$(jesc "$PROG")\",\"pack\":\"$(jesc "$RES")\",\"img\":\"$(jesc "$IMG")\",\"name\":\"$(jesc "$GNAME")\",$(aocj)${AW:+\"warnings\":[\"$(jesc "$AW")\"],}\"elapsed\":$((SECONDS - T0))"; EVDONE=1
   exit 0
 fi
 if [ "$MAC" = 1 ]; then   # --target mac：到此为止，不出 iOS 包 / 资源包
