@@ -120,7 +120,7 @@ class ExportPlanTests(JobCase):
             self.assertEqual(self.run_inline(path), 0)
         seen = self.seen(f"{task}-1")["_s2a"]
         self.assertEqual({k: seen.get(k) for k in darling}, darling)
-        # 负对照：无关的 S2A_* 不传
+        # 只传这三项：无关的 S2A_* 不传
         self.assertNotIn("S2A_UNRELATED", seen)
 
     def test_android_step_unsupported_when_switch_off(self):
