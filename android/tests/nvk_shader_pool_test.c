@@ -46,9 +46,11 @@ int nvk_shader_open(void);
 void nvk_shader_stop(void);
 unsigned nvk_shader_inflight(void);
 uint64_t nvk_shader_cs_fast_hits(void);
+uint64_t nvk_shader_gfx_fast_hits(void);
 int nvk_shader_last_allocated(void);
 void nvk_shader_last_test_put(uint64_t key, const struct rp_prog *prog);
 const struct rp_prog *nvk_shader_last_test_find(uint64_t key);
+void nvk_shader_last_test_drop(void);
 
 static int checks, failures, compiler_calls, diag_enabled, diag_lines, diag_queries;
 static int trace_on, trace_begin_count, trace_end_count;
@@ -727,6 +729,39 @@ static void compute_fast_path_test(void) {
     }
     fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1;
     bind_separate(5, 100, 1, 0); memset(rp_S.img[5], 0, sizeof rp_S.img[5]); memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]); memset(rp_S.ssbo[5], 0, sizeof rp_S.ssbo[5]); memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
+    rp_shader_reset();
+}
+// 失败项也走快路（12-08）：真机进 3D 后一批程序被拒编，之后每笔都走一遍慢路（事实收集 + 身份编码 + SHA-256 + 查表）才发现是失败项。
+//   期望：同摘要第二次起直接取不到、不进慢路（快路命中 +1、编译器不再被调）；摘要里的输入一变就重走慢路；恢复输入再命中失败标记；
+//   会话清空后快表一并清掉，同样输入重新走请求。
+static void failed_fast_path_test(void) {
+    static const char rej[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"TRANSLATION_DIAGNOSTIC\",\"message\":\"Global memory operation \\\"Load\\\" traced to no storage buffer: it goes through the memory pool table. (stage fs)\"}";
+    const struct rp_prog *p = NULL; struct rp_shader_req q = {0}; q.prim = 4;
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset(); source();
+    fake_cs_success = 0; fake_compile_error = rej; bind_pools(100); compiler_calls = 0;
+    CHECK(rp_shader_resolve(&q, &p) == -1 && !p && compiler_calls == 1, "graphics: rejected program reaches the compiler once (calls=%d)", compiler_calls);
+    uint64_t h = nvk_shader_gfx_fast_hits();
+    CHECK(rp_shader_resolve(&q, &p) == -1 && !p && compiler_calls == 1 && nvk_shader_gfx_fast_hits() == h + 1,
+          "graphics: the next draw of a published failure takes the fast path (calls=%d hits=%llu/%llu)", compiler_calls, (unsigned long long)nvk_shader_gfx_fast_hits(), (unsigned long long)h);
+    bind_pools(101);
+    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 2 && nvk_shader_gfx_fast_hits() == h + 1, "graphics: changed request input misses the failure mark and goes to the compiler (calls=%d)", compiler_calls);
+    bind_pools(100);
+    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 2 && nvk_shader_gfx_fast_hits() == h + 2, "graphics: restored input hits the failure mark again");
+    rp_shader_reset();
+    CHECK(nvk_shader_gfx_fast_hits() == 0 && rp_shader_resolve(&q, &p) == -1 && compiler_calls == 3 && nvk_shader_gfx_fast_hits() == 0,
+          "graphics: session reset drops the failure mark (calls=%d)", compiler_calls);
+    // 计算：同一套
+    rp_shader_reset(); compiler_calls = 0; p = NULL;
+    rp_S.ubo[5][0].addr = 0x1000; rp_S.ubo[5][0].size = 64;
+    CHECK(rp_shader_resolve_compute(&p) == -1 && !p && compiler_calls == 1, "compute: rejected program reaches the compiler once (calls=%d)", compiler_calls);
+    h = nvk_shader_cs_fast_hits();
+    CHECK(rp_shader_resolve_compute(&p) == -1 && !p && compiler_calls == 1 && nvk_shader_cs_fast_hits() == h + 1,
+          "compute: the next dispatch of a published failure takes the fast path (calls=%d hits=%llu/%llu)", compiler_calls, (unsigned long long)nvk_shader_cs_fast_hits(), (unsigned long long)h);
+    rp_S.ubo[5][1].addr = 0x6000; rp_S.ubo[5][1].size = 32;
+    CHECK(rp_shader_resolve_compute(&p) == -1 && compiler_calls == 2 && nvk_shader_cs_fast_hits() == h + 1, "compute: changed constant-buffer use misses the failure mark (calls=%d)", compiler_calls);
+    rp_S.ubo[5][1].addr = 0; rp_S.ubo[5][1].size = 0;
+    CHECK(rp_shader_resolve_compute(&p) == -1 && compiler_calls == 2 && nvk_shader_cs_fast_hits() == h + 2, "compute: restored input hits the failure mark again");
+    fake_compile_error = NULL; memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]);
     rp_shader_reset();
 }
 // 计算阶段组合槽里没登记的号 → 默认事实（#1594 片 4 把三处各写一遍的默认事实收成 texture_facts.c 的一个函数，这里钉住计算这一处）：
@@ -1749,6 +1784,7 @@ static void graphics_active_ubo_test(void) {
         rp_shader_resolve(&q, &p); CHECK(compiler_calls == 1, "initial graphics compiler attempt");
         for (unsigned st = nst; st < 6; st++) {
             rp_S.ubo[st][15].size = 16;
+            nvk_shader_last_test_drop();   // 量的是身份（慢路）：快表会把同摘要的失败项直接挡回，不丢掉就量不到身份计算
             rp_shader_resolve(&q, &p);
             CHECK(compiler_calls == 1, "inactive stage UBO keeps graphics identity: stages=%u changed=%u calls=%d", nst, st, compiler_calls);
         }
@@ -3406,6 +3442,7 @@ int main(int argc, char **argv) {
     }
     fake_array_count = 0; fake_compile_error = NULL;
     compute_fast_path_test();
+    failed_fast_path_test();
     compute_default_fact_test();
     compute_ubo_handle_fact_test();
     compute_ubo_many_coords_test();
