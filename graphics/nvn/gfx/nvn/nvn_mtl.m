@@ -1768,7 +1768,7 @@ static int rc_value(uint64_t a, uint64_t *v) {   // 0 = unknown at encode time
 // resetting (11-05 Tears of the Kingdom, about 33k frames) grew the table to 8 MiB and every report copied it whole until std::bad_alloc; and the ring buffer a slot points into
 // is reused by a later submission once its fence completes, so an unfolded old slot was read after being overwritten.
 typedef struct { void *buf; uint32_t slot; uint64_t fence; } vis_slot;
-typedef struct { int n; uint64_t base; vis_slot s[]; } vis_list;
+typedef struct { int n; uint64_t base, floor; vis_slot s[]; } vis_list;   // floor: g_vis_floor at the report
 #define VIS_SLOTS 8192
 typedef struct { __strong id<MTLBuffer> buf; uint64_t fence; } vis_buf;
 // One visibility buffer per counting submission in flight. It was one per allocator, taken at every submission's start: with 4, Age of Calamity (about twelve submissions a frame) waited in nvn_be_sub_begin for the previous frame's GPU work; its first battle went from 18.0 to 16.9 ms a frame on the Mac
@@ -1782,8 +1782,16 @@ static int vis_in_ring(id<MTLBuffer> b) { for (int i = 0; i < g_vis_ring_n; i++)
 static int g_vis_on, g_vis_counting, g_vis_cur = -1; static uint64_t g_vis_cur_pass;
 static vis_slot *g_vs; static int g_nvs, g_vscap;      // Slots since the last reset whose submission has not completed yet
 static uint64_t g_vis_base;                            // Samples of the slots since the last reset already folded (their submission completed)
+// A draw skipped while counting (its pipeline still compiling: skip_safe / first_skip_ok / mtk_sync_why) adds no samples. The count it leaves out is reported as visible:
+//   from the skip to the next reset every report is at least the skipped draw's whole target (pixels x samples), as if it covered the target. A game that waits on the count
+//   to go on (0100F2C0115B6000 at boot with every shader compiled on the device: behind the title it never reached while skipped draws read 0) sees it as visible; the cost is
+//   at most one frame of drawing what was hidden (the depth test still hides it). It used to wait for the pipeline instead: 12-09 on the test phone one Switch 2 title's first
+//   uses waited 32+ times for 14.8 s under occlusion queries (task / mesh) and built 437 of 512 non-skippable first uses on the submit thread for that reason alone
+static uint64_t g_vis_floor;
 static uint64_t g_cnt_report[32], g_cnt_reset[32];       // Report / reset counts per counter type (diagnostics)
-static void vis_clear(void) { for (int i = 0; i < g_nvs; i++) CFRelease(g_vs[i].buf); g_nvs = 0; g_vis_base = 0; g_vis_cur = -1; }
+static void vis_clear(void) { for (int i = 0; i < g_nvs; i++) CFRelease(g_vs[i].buf); g_nvs = 0; g_vis_base = 0; g_vis_floor = 0; g_vis_cur = -1; }
+static void vis_skip_floor(void);   // a draw is skipped: see g_vis_floor (defined after g_pass)
+static uint64_t vis_report_value(uint64_t sum, const vis_list *l) { return sum > l->floor ? sum : l->floor; }
 // Samples-passed counting starts (or restarts from 0): at a ResetCounter, and at the first ReportCounter when the game never reset the counter.
 // On the console the counter accumulates from boot whether or not it was reset, and a game may only ever report it and use the difference between two
 //   reports (RAGE engine titles: 01007820196A6000 #2486). Counting only after a reset left every report 0 there (2.99 million reports, all 0, in a Mac run):
@@ -1818,7 +1826,7 @@ static void vis_fold(void) {
 }
 static vis_list *vis_snapshot(void) {
     vis_fold();
-    vis_list *l = malloc(sizeof *l + g_nvs * sizeof(vis_slot)); l->n = g_nvs; l->base = g_vis_base;
+    vis_list *l = malloc(sizeof *l + g_nvs * sizeof(vis_slot)); l->n = g_nvs; l->base = g_vis_base; l->floor = g_vis_floor;
     for (int i = 0; i < g_nvs; i++) { l->s[i] = g_vs[i]; CFRetain(g_vs[i].buf); }
     return l;
 }
@@ -3520,7 +3528,7 @@ uint64_t nvn_be_sub_commit(void) {
             else if (ops[i].kind == 3) {   // Samples passed: the sum of all slots since the reset (the folded part + the slots not yet completed at the report)
                 vis_list *l = ops[i].vis; uint64_t sum = l->base;
                 for (int k = 0; k < l->n; k++) { sum += ((const uint64_t *)((__bridge id<MTLBuffer>)l->s[k].buf).contents)[l->s[k].slot]; CFRelease(l->s[k].buf); }
-                free(l); uint64_t rec[2] = {sum, gpu_ticks()}; memcpy((void *)ops[i].addr, rec, sizeof rec);
+                sum = vis_report_value(sum, l); free(l); uint64_t rec[2] = {sum, gpu_ticks()}; memcpy((void *)ops[i].addr, rec, sizeof rec);
             }
             else { uint64_t t = rep_ticks(&ops[i], sc, seg_last, c0, c1), rec[2] = {(ops[i].type == 0 || ops[i].type == 0x10) && !DM_GAME_RENDER_COND ? t : 0, t}; memcpy((void *)ops[i].addr, rec, sizeof rec); }   // render_cond: a timestamp report's counter field is 0, as on the GPU (see rc_value)
         }
@@ -8127,6 +8135,11 @@ static id<MTL4RenderCommandEncoder> g_enc;
 static int enc_open(void) { return g_enc != nil; }
 // Target info of the current render pass: determined once from the attachments at rp_begin and shared by all draws in the pass (pipeline key, depth-stencil, viewport / scissor all depend only on it)
 static struct { uint32_t cfmt[8], dfmt, sfmt, samples; int hd, hs; NSUInteger tw, th; uint64_t serial, reg_gen, ser_gen, range_dirty; int range_external, range_depth_nonro, layered; __unsafe_unretained id<MTLTexture> range_color, range_depth; double rs; NSUInteger cw, ch; } g_pass;   // rs: canvas → storage scale of this pass's attachments, cw / ch: tw / th in canvas units (internal resolution, nvn_rscale.inc; 1 / tw / th when not scaled)
+static void vis_skip_floor(void) {   // the skipped draw's whole target, pixels x samples (g_vis_floor)
+    if (!g_vis_counting) return;
+    uint64_t px = (uint64_t)g_pass.tw * g_pass.th * (g_pass.samples > 1 ? g_pass.samples : 1);
+    if (px > g_vis_floor) g_vis_floor = px;
+}
 static int32_t g_size_target[4];   // ABI2: actual attached mip's logical / physical width and height
 static void size_abi_target(MTLRenderPassColorAttachmentDescriptorArray *colors,
                             MTLRenderPassDepthAttachmentDescriptor *depth,
@@ -13316,25 +13329,22 @@ static int pso_fout_variant(NvProg *pr, NvShader *fs, const pso_key *k, int merg
 static int g_first_skipped;   // pso_get_ returned nil to skip this draw (the draw counts it instead of logging a failure)
 static uint64_t g_fsk_draws, g_fsk_frames, g_fsk_run, g_fsk_run_max, g_fsk_last_f, g_fsk_occl;   // g_fsk_occl: skipped while an occlusion query counted (its sample count reads low that frame)
 static int shader_writes(NvShader *s) { if (!s) return 0; for (int i = 0; i < s->rf.nb; i++) if (s->rf.b[i].rw) return 1; return 0; }
-static uint64_t g_fsk_no[5], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full [4] an occlusion query counts it
-static const char *const g_fsk_no_s[5] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full", "an occlusion query counts it"};
+static uint64_t g_fsk_no[4], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full
+static const char *const g_fsk_no_s[4] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full"};
 static int fsk_no(int i) {
     g_fsk_no[i]++; uint64_t n = ++g_fsk_no_n;
-    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
+    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
                              (unsigned long long)n, g_fsk_no_s[0], (unsigned long long)g_fsk_no[0], g_fsk_no_s[1], (unsigned long long)g_fsk_no[1], g_fsk_no_s[2], (unsigned long long)g_fsk_no[2],
-                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], g_fsk_no_s[4], (unsigned long long)g_fsk_no[4], (unsigned long long)g_fsk_draws);
+                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], (unsigned long long)g_fsk_draws);
     return 0;
 }
 #define FSKN(i) fsk_no(i)
 // Whether losing this draw costs at most a frame: no shader writes storage, every target is started fresh this frame and was drawn in the last two frames (first_skip_ok's rules).
 //   Every skip goes through it: the first-use skip, a compile past its limit and a frame past its wait budget (pso_pend_take)
-// A draw an occlusion query counts, with a report before the query's next reset, is not skipped either: its samples go into a result the game reads back, and a game that waits on
-//   that result to go on (0100F2C0115B6000 at boot with every shader compiled on the device: the frame stayed black for minutes, behind the title it never reached) reads the count
-//   short. The draw is drawn with its pair's pulling pipeline when there is one (the hybrid stand-in, before any skip), else it waits for its own (zskip_vis_dead, below)
+// A draw an occlusion query counts is skipped like any other: the count it leaves out is reported as visible (g_vis_floor, vis_skip_floor at the skip)
 static int zskip_vis_dead(void);
 static int skip_safe(NvShader *vs, NvShader *fs) {
     if (shader_writes(vs) || shader_writes(fs)) return 0;
-    if (!zskip_vis_dead()) return 0;
     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && (!rt_fresh_now(R.rt.color[i]) || !rt_seen_steady(R.rt.color[i]))) return 0;
     if (R.rt.depth && (!rt_fresh_now(R.rt.depth) || !rt_seen_steady(R.rt.depth))) return 0;
     return 1;
@@ -13342,7 +13352,6 @@ static int skip_safe(NvShader *vs, NvShader *fs) {
 static int first_skip_ok(const pso_key *k, NvShader *vs, NvShader *fs) {
     if (!first_skip_on()) return 0;
     if (shader_writes(vs) || shader_writes(fs)) return FSKN(0);
-    if (!zskip_vis_dead()) return FSKN(4);   // an occlusion query counts it (see skip_safe)
     // Drawn every frame is not enough: a temporal history, accumulated decals or a partly updated shadow atlas are attached every frame and drawn on top of the last frame's content
     //   (direct line 10-26): a draw skipped there leaves its hole for good. Only a target started fresh this frame (cleared / covered) gets it back next frame
     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && !rt_fresh_now(R.rt.color[i])) return FSKN(1);
@@ -21225,12 +21234,12 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     int fc = g_pso_lmap || g_pso_fsfn ? 0 : se_want(pr->gp, pr->sh[1], 1);
     if (g_mtk.on) {   // a task / mesh draw (mesh_tasks_draw): its own pipeline kind; the next draw fetches its own again (cur_pr nil)
         g_pso_fc = fc; cur_ps = mtk_pso(pr); cur_ps_round = g_pso_color_round; cur_ps_pb = g_pso_pb; memcpy(cur_ps_pbst, g_pso_pbst, sizeof cur_ps_pbst); g_pso_fc = 0; cur_pr = nil;
-        if (!cur_ps) { g_mtk.miss = 1; if (g_pso_lmap) { g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_dirty = 1; } return; } }
+        if (!cur_ps) { g_mtk.miss = 1; vis_skip_floor(); if (g_pso_lmap) { g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_dirty = 1; } return; } }
     else if (g_pso_dirty || pr != cur_pr || cur_ps_pass != g_pass.serial || fc != cur_ps_fc) { g_pso_fc = fc; cur_ps = pso_get(pr, nil); cur_ps_round = g_pso_color_round; cur_ps_pb = g_pso_pb; memcpy(cur_ps_pbst, g_pso_pbst, sizeof cur_ps_pbst); g_pso_fc = 0; cur_pr = pr; cur_ps_pass = g_pass.serial; cur_ps_fc = fc; cur_pull = g_pso_pull; g_pso_dirty = !cur_ps || cur_pull; }   // 拉取管线只顶一笔：下一笔再取，精确的编好就换上
     g_udc_lmap = g_pso_lmap; g_udc_fsfn = g_pso_fsfn != nil;   // udc_note_draw (below) judges this draw's writes by the map its pipeline used
     if (g_pso_lmap) { g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); g_pso_dirty = 1; }   // The next draw fetches again according to its own situation
     __unsafe_unretained id<MTLRenderPipelineState> ps = cur_ps;
-    if (!ps && g_first_skipped) { g_first_skipped = 0; first_skip_note(); fsl_skipped(pr->sh[0], pr->sh[1]); PD("Z %llu draw skipped: its pipeline compiles in the background (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return; }
+    if (!ps && g_first_skipped) { g_first_skipped = 0; vis_skip_floor(); first_skip_note(); fsl_skipped(pr->sh[0], pr->sh[1]); PD("Z %llu draw skipped: its pipeline compiles in the background (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return; }
     if (!ps) { BAD_ERR(); PD("Z %llu draw skipped: no render pipeline (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return; }
     fsl_drawn(pr->sh[0], pr->sh[1]);
     draw_widen(pr, dw, di);   // S2Arm widen: this draw's mode and rewritten uniforms (see draw_widen)
