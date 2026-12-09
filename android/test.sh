@@ -28,6 +28,12 @@ fi
 export PY S2A_PY="$PY"
 # 环境下限（bash 5 / Python = PYTHON_MINIMUM，tools/env_floor.sh）：错环境跑出的红是假红，不够就不跑
 source "$repo_dir/tools/env_floor.sh"; s2a_env_floor "$repo_dir" "$PY" || exit 2
+# JDK 17：与宿主构建同一个解析器（tools/jdk17.sh：S2A_JAVAC → JAVA_HOME → macOS java_home -v 17 → Homebrew → 发行版 → PATH，只认真报 17 的）。
+#   原先下面裸调 PATH 上的 javac / java：macOS 上 PATH 里常是系统占位 /usr/bin/java，没有 JAVA_HOME 时报「Unable to locate a Java Runtime」整套红，
+#   而 Homebrew 的 JDK 17 明明装着。解析到就前置进 PATH；解析不到不在这里拦，照旧由后面各步按原样报错
+if s2a_javac=$(bash "$android_dir/tools/jdk17.sh" 2> /dev/null) && [ -n "$s2a_javac" ]; then
+    JAVA_HOME=$(cd "$(dirname "$s2a_javac")/.." && pwd -P); export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+fi
 # The platform gate installs this helper; direct test.sh keeps original streams.
 source "$android_dir/tools/gate_step.sh"
 # 子项键（GATE_ONLY=<键…> 只跑这些键的步；门禁里每步都要在表里登记，见 android/tools/gate_keys.tsv）
