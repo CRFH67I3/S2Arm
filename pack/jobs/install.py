@@ -3148,6 +3148,8 @@ def await_import(c, ph, gid, want):
 UPDATE_SHADER_NO_TOOLS = "这款的着色器库这次没能重编：这台电脑没装 Metal 开发工具。在「准备这台电脑」装好后再点「更新这款」；「建议更新」会继续显示。"
 UPDATE_NEEDS_REPACK_SOURCE = "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，点「重新出包」可以从原件重新出整个包（时间较长）。"
 UPDATE_NEEDS_SOURCE = "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。点「重新添加原件…」选这款的原件，找回后再点「重新出包」从原件重新出整个包。"
+UPDATE_ALREADY_RUNNING = "这款已在更新中：等它做完就好，不用再点。"
+UPDATE_QUEUE_WAIT_S = 6 * 3600   # 同一游戏库的「更新这款」一单一单做：后点的排队等前一单（重编着色器库一单可能半小时以上），最多等这么久
 UPDATE_MAC_BUSY = "这款在这台 Mac 上正在运行，Mac 版的着色器库这次没更新：退出游戏后再点一次「更新这款」。"
 UPDATE_NEEDS_REPACK = "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，点「重新出包」可以从原件重新出整个包（时间较长）。"
 UPDATE_NEEDS_REPACK_NO_SOURCE = "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。点「重新添加原件…」选这款的原件，找回后再点「重新出包」从原件重新出整个包。"
@@ -3804,14 +3806,23 @@ def update_game(c):
     """作业 updateGame（11-21 维护者定：游戏页只有「更新」「导出」两件事）：「更新这款」只在电脑上做——重编这款的 iPhone 与 Mac 着色器库、
     按本版改写器刷新程序，不找设备、不推、不签名、不二次确认。做完再判一次 → {gameId, reasons}：还剩的「建议更新」原因，空 = 已是最新。
     做不齐（缺原料 / 约定号变了 / Mac 上正在运行）照实给黄字 update_incomplete，作业照常算成功。没做过 iPhone 版 → ios_pack 照实报"""
-    import ipa as packer, host_update
+    import ipa as packer, host_update, filelock
+    from errors import library_lock_failure
     gid = (c.r.get("gameId") or "").upper()
     ios_pack(c, gid)
-    c.begin("更新这款的 iPhone 程序与着色器库", 1, 2)
-    with packer.program_locks(c, [gid]):
-        refresh_local(c, gid, game_page=True)
-    c.begin("更新这款的 Mac 着色器库", 2, 2)
-    update_mac_lib(c, gid)
+    # 12-09 #2875：Windows 3 分钟点 15 次（9 款）起了 10 个 worker、45 个 python 抢同一个库，metal 排队超过 180 秒整款失败。
+    #   这款已有一单在更新（在跑或在排队）→ 当场说「已在更新中」，不再起第二单；不同款按游戏库「update」锁一单一单做，后点的排队（进度写在等谁）
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(filelock.held(c.library / (".update-" + gid + ".lock"), holder=c.lock_holder()))
+        except filelock.Busy as busy:
+            raise library_lock_failure(busy.holder, UPDATE_ALREADY_RUNNING, f"{gid} 已有一单「更新这款」在跑或在排队") from None  # 非玩家句
+        stack.enter_context(c.lock("update", wait=UPDATE_QUEUE_WAIT_S))
+        c.begin("更新这款的 iPhone 程序与着色器库", 1, 2)
+        with packer.program_locks(c, [gid]):
+            refresh_local(c, gid, game_page=True)
+        c.begin("更新这款的 Mac 着色器库", 2, 2)
+        update_mac_lib(c, gid)
     return dict(gameId=gid, reasons=host_update.game_reasons(c, gid))
 
 
