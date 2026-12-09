@@ -422,8 +422,11 @@ Java_org_s2arm_android_NativeBridge_configurePadFeedback(JNIEnv *env, jclass bri
     int was_motor = atomic_exchange(&g_pad_motor, motor);
     int was_frame = atomic_exchange(&g_pad_frame, frame);
     if (changed != JNI_FALSE || was_rumble != can_rumble || was_motor != motor) {
-        if (was_rumble || s2a_pad_rumble_session() != before) rumble_stop();   // 换路（含手机 ↔ 不震）先把上一路停掉
+        const uint64_t after = s2a_pad_rumble_session();
+        if (was_rumble || after != before) rumble_stop();   // 换路（含手机 ↔ 不震）先把上一路停掉
         atomic_fetch_add(&g_pad_session, 1);
+        // 路由变了也换手机会话号（同 configure 里「能不能震变了就换会话号」）：回到手机路时不认离开前那一代的迟到提交
+        if (after != before) atomic_fetch_add(&g_session, 1);
     }
     if (changed != JNI_FALSE || was_frame != frame) pad_motion_clear();
     if (changed != JNI_FALSE || was_rumble != can_rumble || was_motor != motor || was_frame != frame)
