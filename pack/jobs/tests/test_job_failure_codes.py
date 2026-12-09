@@ -618,10 +618,10 @@ class LogCauses(JobCase):
             self.assertNotIn(internal, d["summary"])
 
     def test_direct_stage_without_readable_cause_asks_for_summary(self):
-        # 子日志读不到（已清 / 路径截断）：说不清是 direct 的哪一步，不猜——package_failed，下一步请玩家复制错误摘要
+        # 子日志读不到（已清 / 路径截断）：说不清是 direct 的哪一步，不猜——package_failed，下一步请玩家点「故障报修」
         error, d = self.mac_refresh(self.direct_refresh_lines(self.root / "gone/work.stage.1/build.log"))
         self.assertEqual(error.code, "package_failed")
-        self.assertIn("复制错误摘要", d["suggestion"])
+        self.assertIn("「故障报修」", d["suggestion"])
 
     def test_unclassified_failure_carries_subcommand_text_into_summary(self):
         # #1725 / #1730 / #1744（Mac 0.5.8 玩家）：判不出原因落 package_failed，错误摘要只剩「出包未完成。」。直连库子命令以 1 退出、stderr 带特征串：
@@ -832,7 +832,7 @@ class LogCauses(JobCase):
         error, d = self.mac_refresh(["【红】fixture 刷新停在 sysdata 阶段（rc=1），现行 = fixture@ex-1"])
         self.assertEqual(d["code"], "package_failed")
         self.assertEqual(d["summary"], "出包未完成。")
-        self.assertIn("「复制错误摘要」", d["suggestion"])
+        self.assertIn("「故障报修」", d["suggestion"])
         self.assertIn("刷新停在 sysdata 阶段", d["detail"])
 
 
