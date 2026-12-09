@@ -1469,8 +1469,9 @@ static class Metal
             .Select(l => System.Text.RegularExpressions.Regex.Replace(l, @"^\S*/", "")).ToList();
         return ls.Count > 0 ? string.Join("; ", ls) : null;
     }
-    // 单次编译限时（#1560：玩家 Windows 出包最后一批两个 metal 进程跑了三个半小时不结束，出包停在 4028 / 4029）：180 秒起、源码每 MB 加 20 秒。
-    //   编批每批至多约 0.5 MB（DMSH_UNITY_BATCH_MB），正常一批零点几秒到几秒，这个限时留了两个数量级的余量；超时整组杀掉、抛 CompileTimeout。
+    // 单次编译的无进展限时（#1560：玩家 Windows 出包最后一批两个 metal 进程跑了三个半小时不结束，出包停在 4028 / 4029）：180 秒起、源码每 MB 加 20 秒。
+    //   12-09 #2875 起按「真无进展」判（Stall）：编译器整组进程的 CPU 时间、写出的输出连续这么久都没涨才整组杀掉、抛 CompileTimeout；
+    //   在编（CPU 在涨）就一直等，到兜底上限 Stall.HardS 为止。原先按墙钟，空载机上最重的一支 metallib 本身就过 180 秒、多款同时出时排队慢的也被判超时。
     //   S2A_METAL_TIMEOUT_S 直接给秒数（单测用）
     internal static int Limit(long bytes) =>
         int.TryParse(Environment.GetEnvironmentVariable("S2A_METAL_TIMEOUT_S"), out var s) && s > 0 ? s : 180 + (int)Math.Min(20L * (bytes >> 20), 3600);
@@ -1480,7 +1481,7 @@ static class Metal
         // 只接 stderr、同步读：metal / metallib 成功时 stdout 无输出；原先 stdout 同步读 + stderr 异步读，异步完成要池线程，编译线程又都占着池线程 → 饥饿
         //   macOS 走 posix_spawn（Spawn）：Process.Start 在本进程里 fork，fork 期间 macOS 分配器（xzone）锁住全进程的 malloc，翻译线程全停在 _xzm_fork_lock_wait（11-02 sample 实证；
         //   本进程常驻约 5 GB，马车8 一局 1.4 万次 fork，Spare-host 翻译段 CPU 只用到 3.1 / 8 核）
-        if (OperatingSystem.IsMacOS()) return Spawn.Run(a, limitS) is var (rc0, err0, late) && late ? throw TimedOut(a, limitS) : (rc0, err0);
+        if (OperatingSystem.IsMacOS()) return Spawn.Run(a, limitS) is var (rc0, err0, late) && late != null ? throw TimedOut(a, limitS, late) : (rc0, err0);
         var psi = new ProcessStartInfo(a[0]) { RedirectStandardError = true, UseShellExecute = false };
         string[] args = a[1..];
         if (WinBin != null && args.Any(WinUnsafe)) { args = WinRelative(args, Work); psi.WorkingDirectory = Work; }
@@ -1492,25 +1493,28 @@ static class Metal
         //   Windows 上起完就把它放进一个作业对象（WinJob），到限时终止整个作业——之后它起的子孙都在作业里，本体退没退都停得掉。
         //   本体已正常退出、只是管道被子孙拿着到限时：照本体的退出码交回（编成就是编成），打一行黄字（计数），不当这一支超时
         var job = WinJob.Adopt(p);
-        int expired = 0; bool alive = false; string err;
+        int expired = 0; bool alive = false; string err; var outN = new long[1];
+        var sw = Stopwatch.StartNew(); var watch = new Stall.Watch(0, limitS, Stall.HardS(limitS));
+        long Cpu() { if (job != IntPtr.Zero) return Stall.WinJobCpu(job); try { return p.TotalProcessorTime.Ticks; } catch { return -1; } }
         using (var tm = new Timer(_ =>
         {
+            if (Volatile.Read(ref expired) != 0 || !watch.Dead(sw.Elapsed.TotalSeconds, Cpu(), Interlocked.Read(ref outN[0]))) return;   // 整组 CPU / 输出在涨 = 在编，不停
             if (Interlocked.Exchange(ref expired, 1) != 0) return;
             try { alive = !p.HasExited; } catch { }
             if (job != IntPtr.Zero) WinJob.Kill(job);
             else if (alive) try { p.Kill(entireProcessTree: true); } catch { }
-        }, null, limitS * 1000L, Timeout.Infinite))
+        }, null, Stall.PollS * 1000L, Stall.PollS * 1000L))
         {
-            err = p.StandardError.ReadToEnd(); p.StandardError.Dispose(); p.WaitForExit();   // 显式关管道：Process.Dispose 不关重定向的流，每次漏一个描述符等 GC（实测 1000 次 25→1059），mk8d 编到上限 Too many open files
+            err = Stall.ReadCounting(p.StandardError, outN); p.StandardError.Dispose(); p.WaitForExit();   // 显式关管道：Process.Dispose 不关重定向的流，每次漏一个描述符等 GC（实测 1000 次 25→1059），mk8d 编到上限 Too many open files
             using var done = new ManualResetEvent(false); tm.Dispose(done); done.WaitOne();   // 等可能正在跑的回调跑完，再关作业句柄
         }
         WinJob.Close(job);
-        if (expired == 1 && alive) throw TimedOut(a, limitS);
+        if (expired == 1 && alive) throw TimedOut(a, limitS, watch.Why);
         if (expired == 1 && St.AddOrUpdate("metal pipe held", 1, (_, v) => v + 1) == 1)
             Note($"🟡 {Path.GetFileName(a[0])} 已退出，它起的子进程拿着输出管道到 {limitS} 秒限时，已连同整组停掉，按退出码 {p.ExitCode} 交回（之后同类只计数，见汇总 metal pipe held）");
         return (p.ExitCode, err);
     }
-    static CompileTimeout TimedOut(string[] a, int limitS) => new($"metal timeout: {Path.GetFileName(a[0])} 超过 {limitS} 秒没结束，已终止（{Path.GetFileName(a.FirstOrDefault(x => x.EndsWith(".metal", StringComparison.Ordinal) || x.EndsWith(".air", StringComparison.Ordinal)) ?? "")}）");
+    static CompileTimeout TimedOut(string[] a, int limitS, string why) => new($"metal timeout: {Path.GetFileName(a[0])} {(why == "hard" ? $"在编了 {Stall.HardS(limitS)} 秒仍没结束（兜底上限）" : $"连续 {limitS} 秒没有任何进展（整组进程 CPU 时间、输出都没涨）")}，已终止（{Path.GetFileName(a.FirstOrDefault(x => x.EndsWith(".metal", StringComparison.Ordinal) || x.EndsWith(".air", StringComparison.Ordinal)) ?? "")}）");
     // 苹果官方 Windows 版 metal.exe / metallib.exe 会把参数里的空格再拆开，引号挡不住（#257：用户名带空格「C:\Users\<带空格的用户名>」时工作区在
     //   AppData 下，每支都报 no such file 'C:\Users\<用户名前半>'，一个键都没出；11-09 Windows 出包机实测按参数整体传、源文件 / 输出 / 模块缓存 / metallib 输出
     //   四种带空格全失败，工作目录设成带空格的目录、参数只写相对路径则全过）。所以带空格的路径参数（含 -xxx=<路径>）改成相对工作区 Work 的写法、
@@ -1610,9 +1614,9 @@ static unsafe class Spawn
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables()) l.Add(Marshal.StringToCoTaskMemUTF8($"{e.Key}={e.Value}"));
         l.Add(IntPtr.Zero); return l.ToArray();
     });
-    // limitS 秒没结束 → 杀子进程所在的整个进程组（子进程自成一组：xcrun → metal → 编译器各段的孙进程一起停；仍在本会话里，出包作业按会话收尾照样收得到），
-    //   回 (…, 超时 = true)
-    public static (int, string, bool) Run(string[] a, int limitS)
+    // 整组连续 limitS 秒没有进展（Stall：组内 CPU 时间、输出都没涨）或到兜底上限 → 杀子进程所在的整个进程组（子进程自成一组：xcrun → metal → 编译器各段的孙进程一起停；
+    //   仍在本会话里，出包作业按会话收尾照样收得到），回 (…, 停掉的原因 idle / hard；没停 = null)
+    public static (int, string, string) Run(string[] a, int limitS)
     {
         var argv = new IntPtr[a.Length + 1];
         for (int i = 0; i < a.Length; i++) argv[i] = Marshal.StringToCoTaskMemUTF8(a[i]);
@@ -1630,16 +1634,21 @@ static unsafe class Spawn
         }
         finally { posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&attr); close(fds[1]); foreach (var x in argv) Marshal.FreeCoTaskMem(x); }
         if (rc != 0) { close(fds[0]); throw new System.ComponentModel.Win32Exception(rc, $"posix_spawnp {a[0]} 失败（errno {rc}）"); }
-        string err; int late = 0, g = pid;
+        string err; int late = 0, g = pid; var outN = new long[1];
+        var sw = Stopwatch.StartNew(); var watch = new Stall.Watch(0, limitS, Stall.HardS(limitS));
         // 读完 stderr（管道关 = 组里进程都退出了或被杀）之后、waitpid 收尸之前停掉计时器：子进程没收尸，进程号不会被复用，kill(-pid) 不会打到别人
-        using (var tm = new Timer(_ => { if (Interlocked.Exchange(ref late, 1) == 0) kill(-g, SIGKILL); }, null, limitS * 1000L, Timeout.Infinite))
+        using (var tm = new Timer(_ =>
         {
-            using (var r = new StreamReader(new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fds[0], true), FileAccess.Read, 1), Encoding.UTF8)) err = r.ReadToEnd();
+            if (Volatile.Read(ref late) != 0 || !watch.Dead(sw.Elapsed.TotalSeconds, Stall.MacGroupCpu(g), Interlocked.Read(ref outN[0]))) return;   // 组内 CPU / 输出在涨 = 在编
+            if (Interlocked.Exchange(ref late, 1) == 0) kill(-g, SIGKILL);
+        }, null, Stall.PollS * 1000L, Stall.PollS * 1000L))
+        {
+            using (var r = new StreamReader(new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fds[0], true), FileAccess.Read, 1), Encoding.UTF8)) err = Stall.ReadCounting(r, outN);
             using var done = new ManualResetEvent(false); tm.Dispose(done); done.WaitOne();   // 等可能正在跑的回调跑完
         }
         int st;
         while (waitpid(pid, &st, 0) < 0) if (Marshal.GetLastPInvokeError() != EINTR) throw new IOException($"waitpid {pid} 失败（errno {Marshal.GetLastPInvokeError()}）");
-        return ((st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f), err, late == 1);
+        return ((st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f), err, late == 1 ? watch.Why : null);
     }
 }
 
