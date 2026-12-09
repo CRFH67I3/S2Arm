@@ -527,13 +527,18 @@ red_view() {   # red_view <日志>：红步摘要的取材（11-23 维护者：�
        /【负对照开始】/ { n = 1; next } /【负对照结束】/ { n = 0; next } !n { all = all $0 "\n" } END { printf "%s", got ? out : all }' "$1" 2> /dev/null
 }
 RED_CASE='^(不通|✗|FAIL[: ]|ERROR: )|AssertionError|: (RED|FAIL)$'
+RED_HEAD='^([[:space:]]|┊|│|‖|[|])*【红】'   # 行首【红】：允许前导空白与钩子证据段的装饰前缀
+RED_ECHO='echo +["'"'"']?【红】'                  # 配方 / 脚本回显里的 echo "【红】…"：是命令文本，不是结论
 red_pick() {   # red_pick <红取材>：红步一句话结论。判据行优先：用例级失败行 > 行首【红】（测试脚本自己的结论）> 夹在日志里的【红】
   #   （产品日志「[标签] 【红】…」多是告警。12-06 android_vk_test：「[gpu] 【红】GPU 解排不可用」排在最前，结论和明细前 5 条全是它，真红用例看不到）
+  #   行首允许钩子证据段的装饰前缀「┊ / │ / ‖ / |」（graphics/gate.sh 红项证据每行带「  ┊   」）；make 回显的配方里「echo "【红】…"」不是结论，不取
+  #   （12-08：present_residency 19 次红的结论行都截成了建库配方回显里的「【红】…libspvc.a：建出的库成员数少于目标文件数」，
+  #   真因「【红】链接清单…」「【红】_s2a_android_guest_host_wait_begin 链接后成了运行期查找」带「┊」前缀没被第二档认出，被误当库检查误判追了一轮）
   local re l
-  for re in "$RED_CASE" '^[[:space:]]*【红】' '【红】'; do
-    l=$(grep -a -m1 -E "$re" "$1" 2> /dev/null | cut -c1-200); [ -n "$l" ] && { printf '%s\n' "$l"; return 0; }; done; return 0; }
+  for re in "$RED_CASE" "$RED_HEAD" '【红】'; do
+    l=$(grep -a -E "$re" "$1" 2> /dev/null | grep -av -E "$RED_ECHO" | head -1 | cut -c1-200); [ -n "$l" ] && { printf '%s\n' "$l"; return 0; }; done; return 0; }
 red_lines() {   # red_lines <红取材>：明细里的判红行，判据行与行首【红】在前、日志里夹带的【红】在后，同一行只列一次
-  { grep -a -E "$RED_CASE"'|^  File "[^"]+", line [0-9]+|^[[:space:]]*【红】' "$1"; grep -a '【红】' "$1" | grep -av '^[[:space:]]*【红】'; } 2> /dev/null | awk '!s[$0]++'; }
+  { grep -a -E "$RED_CASE"'|^  File "[^"]+", line [0-9]+|'"$RED_HEAD" "$1"; grep -a '【红】' "$1" | grep -av -E "$RED_HEAD"; } 2> /dev/null | grep -av -E "$RED_ECHO" | awk '!s[$0]++'; }
 red_full() {   # red_full <步日志>：门禁守护（gate2）设 GATE_RED_FULL=1 → 红步整份日志原样跟在摘要后（每行「    ‖ 」开头），结果库整份留存，
   #   退回时从全文抽失败用例（12-06：原先只留摘要十几行，红在长输出中段就只能整套重跑定位）。人手跑不打。超 GATE_RED_FULL_MAX 字节只留开头、判红行上下文与末尾
   [ "${GATE_RED_FULL:-}" = 1 ] && [ -f "$1" ] || return 0
