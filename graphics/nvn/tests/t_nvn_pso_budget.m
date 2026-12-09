@@ -138,11 +138,12 @@ int main(void) { @autoreleasepool {
     atomic_store(&g_pb_live_pub, 12); (void)pb_budget(); pb_va_sample(); atomic_store(&g_cur_frame, 6000);
     @autoreleasepool { pb_tick(); }
     CHECK(pb_budget() == 12 && g_pso.n == 12 && g_pb_evicted == 0, "⑩ 空洞 1 GB − 5 条、常驻 12：额度 %u（应停在峰值 12）、表里 %u（应 12）、淘汰 %llu（应 0）", pb_budget(), g_pso.n, (unsigned long long)g_pb_evicted);
-    // ⑪ 预热线按地址额度
+    // ⑪ 预热线按地址额度：额度来自地址时到额度本身才停（#502 D-56W4：原先 70% = 11.2 条就停，未领 12 即停）
     reset_va((1024ull << 20) + 10 * (256ull << 10), 1);
     (void)pb_budget(); atomic_store(&g_pb_unclaimed, 6); pb_va_sample();
-    int g6 = pb_warm_full(6), g12 = pb_warm_full(12);
-    CHECK(pb_budget() == 16 && !g6 && g12, "⑪ 空洞 1 GB + 10 条、未领 6：额度 %u（应 16）；未领 6 → %s（应不停）、未领 12 → %s（应停）", pb_budget(), g6 ? "停" : "不停", g12 ? "停" : "不停");
+    int g6 = pb_warm_full(6), g12 = pb_warm_full(12), g15 = pb_warm_full(15), g16 = pb_warm_full(16);
+    CHECK(pb_budget() == 16 && !g6 && !g12 && !g15 && g16, "⑪ 空洞 1 GB + 10 条、未领 6：额度 %u（应 16）；未领 6 / 12 / 15 → %s / %s / %s（应都不停）、未领 16 → %s（应停）",
+          pb_budget(), g6 ? "停" : "不停", g12 ? "停" : "不停", g15 ? "停" : "不停", g16 ? "停" : "不停");
     // ⑫ 显式 0：地址额度也不看
     reset_va((1024ull << 20) - 5 * (256ull << 10), 1); setenv("DM_PSO_BUDGET", "0", 1);
     for (int i = 0; i < 12; i++) put_r(i, (uint64_t)i, NULL);
