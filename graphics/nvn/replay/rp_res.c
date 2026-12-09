@@ -1111,6 +1111,15 @@ const uint8_t *rp_tex_src(const tex_t *t, uint8_t **part) {
 //   初始上传与持续跟踪两种口径都收，只收行距说得清、存储就是池里这一段的颜色格式；被当目标写过之后归 GPU（rp_tex_mark_gpu_written）。=0 回到「内容归 GPU、不传」。
 static int linear_rt_upload_on(void) { return nvn_plat_flag("nvk_linear_upload", 1) != 0; }
 static int linear_rt_only(const tex_t *t) { return (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR); }
+// NVDEC 的 NV12 输出面：只有 LINEAR_RENDER_TARGET（Y 面 R8、UV 面 RG8），单级 2D，常驻 CPU 不可访问的显存池。
+//   解码器由宿主写这段存储，内容一直在游戏内存里；不按「线性渲染目标默认归 GPU」拒收（01004B10157F2000：
+//   过场每帧两张面全被拒收，显卡采到全零 NV12，YUV 全零即整屏绿）。
+static int linear_video_plane(const tex_t *t) {
+    return (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) &&
+           (t->d.format == NVN_FORMAT_R8 || t->d.format == NVN_FORMAT_RG8) &&
+           t->d.target == NVN_TEXTURE_TARGET_2D && t->d.levels <= 1 &&
+           t->L.layers <= 1 && t->d.samples <= 1;
+}
 static int linear_class(const tex_t *t, const char **why, int initial) {
     *why = NULL;
     if (!(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))) return 0;
@@ -1141,7 +1150,8 @@ static int linear_class(const tex_t *t, const char **why, int initial) {
     { int bw = 1, bh = 1; if (!nvn_fmt_bpb(t->d.format, &bw, &bh) || bw != 1 || bh != 1) { *why = "linear_compressed_format_unsupported"; return -1; } }
     // 客体 CPU 不可访问的池：线性贴图的内容由前端拷入 / 驱动写进同一段存储，宿主侧仍按线性族收；
     //   虚拟池是映射出来的保留页，宿主也读不到，照旧拒。
-    if ((t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR)) { *why = "linear_pool_not_cpu_accessible"; return -1; }
+    if ((t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) &&
+        !linear_video_plane(t)) { *why = "linear_pool_not_cpu_accessible"; return -1; }
     if (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) { *why = "linear_pool_not_cpu_accessible"; return -1; }
     if (!t->d.width || !t->d.height) { *why = "linear_empty_shape"; return -1; }
     { uint64_t lo, hi; if (!tex_window(t, &lo, &hi)) { *why = "linear_range_outside_pool"; return -1; } }
