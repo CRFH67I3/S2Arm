@@ -729,27 +729,37 @@ static void pix_snap(void) {
 }
 static int pix_moved(void) {
     if (!g_pre_w || g_cur_lw != g_pre_w || g_cur_lh != g_pre_h) return 0;
-    int cnt[NG] = {0}, tot = 0;
+    int cnt[NG] = {0}, up[NG] = {0}, tot = 0;
     for (int y = 0; y < g_pre_h; y++) { int gy = y * GH / g_pre_h;
         for (int x = 0; x < g_pre_w; x++) { int c = gy * GW + x * GW / g_pre_w; if (g_mm[c] || g_me[c]) continue;
-            int d = (int)g_cur_lum[(size_t)y * g_pre_w + x] - g_pre_lum[(size_t)y * g_pre_w + x]; if (d >= 24 || d <= -24) { cnt[c]++; tot++; } } }
-    int cells = 0; for (int i = 0; i < NG; i++) cells += cnt[i] >= 8;
-    return tot >= 60 && cells >= 3;
+            int d = (int)g_cur_lum[(size_t)y * g_pre_w + x] - g_pre_lum[(size_t)y * g_pre_w + x]; if (d >= 24 || d <= -24) { cnt[c]++; up[c] += d > 0; tot++; } } }
+    // 只落在 2 格（12-09 一款横版清版游戏的标题菜单：14×18 的箭头光标从 STORY 挪到 2P DUEL，150 点全在上下相邻两格，原先要 ≥ 3 格判「没变」，
+    //   方向键实际挪了光标被拉黑）：一格变暗（光标离开）、另一格变亮（光标到达）才算挪动；同向（原地闪烁 / 一块亮起）照旧不算
+    int cells = 0, brighter = 0, darker = 0;
+    for (int i = 0; i < NG; i++) if (cnt[i] >= 8) { cells++; brighter += up[i] * 4 >= cnt[i] * 3; darker += up[i] * 4 <= cnt[i]; }
+    return tot >= 60 && (cells >= 3 || (cells == 2 && brighter && darker));
 }
 // 单测入口（t_autoplay pixmove）：1280×720 浅灰底上一个亮度差 30、2 像素宽的焦点框从 y 302 挪到 403（仿泡姆泡姆条款页）、同帧再给一次、底上只闪一个 3×3 小点；
-//   打印「逐像素 / 细节摘要」两种判据各自的结论（期望：挪框 逐像素 1、细节摘要 0；同帧 0 / 0；小点 0 / 0）
+//   黑底上 14×18 的亮箭头光标从 y 377 挪到 417（仿横版清版游戏标题菜单，落在上下相邻两格）、黑底上同样一块在 y 393 跨两格亮起（同向，不是挪动）；
+//   打印「逐像素 / 细节摘要」两种判据各自的结论（期望：挪框 逐像素 1、细节摘要 0；同帧 0 / 0；小点 0 / 0；光标 逐像素 1；亮起 逐像素 0）
 static void selftest_frame(uint8_t *f, int w, int h, int fy, int dot) {
     for (int i = 0; i < w * h; i++) { f[4 * i] = f[4 * i + 1] = f[4 * i + 2] = 200; f[4 * i + 3] = 255; }
     for (int y = fy; y < fy + 120; y++) for (int x = 420; x < 832; x++) if (y < fy + 2 || y >= fy + 118 || x < 422 || x >= 830) { uint8_t *p = f + ((size_t)y * w + x) * 4; p[0] = p[1] = p[2] = 230; }
     if (dot) for (int y = 600; y < 603; y++) for (int x = 100; x < 103; x++) { uint8_t *p = f + ((size_t)y * w + x) * 4; p[0] = p[1] = p[2] = 120; }
 }
+static void selftest_cursor(uint8_t *f, int w, int h, int cy) {   // cy < 0 = 不画光标
+    for (int i = 0; i < w * h; i++) { f[4 * i] = f[4 * i + 1] = f[4 * i + 2] = 0; f[4 * i + 3] = 255; }
+    if (cy >= 0) for (int y = cy; y < cy + 18; y++) for (int x = 487; x < 501; x++) { uint8_t *p = f + ((size_t)y * w + x) * 4; p[0] = p[1] = p[2] = 230; }
+}
 void s2a_ap_pix_selftest(void);
 void s2a_ap_pix_selftest(void) {
     const int w = 1280, h = 720; uint8_t *a = malloc((size_t)w * h * 4), *b = malloc((size_t)w * h * 4); if (!a || !b) return;
     float ea[NG], eb[NG];
-    const char *nm[] = {"挪框", "同帧", "小点"}; int fy2[] = {403, 302, 302}, dot2[] = {0, 0, 1};
-    for (int t = 0; t < 3; t++) {
-        selftest_frame(a, w, h, 302, 0); selftest_frame(b, w, h, fy2[t], dot2[t]); memset(g_mm, 0, sizeof g_mm); memset(g_me, 0, sizeof g_me);
+    const char *nm[] = {"挪框", "同帧", "小点", "光标", "亮起"}; int fy2[] = {403, 302, 302}, dot2[] = {0, 0, 1}, ca[] = {377, -1}, cb[] = {417, 393};
+    for (int t = 0; t < 5; t++) {
+        if (t < 3) { selftest_frame(a, w, h, 302, 0); selftest_frame(b, w, h, fy2[t], dot2[t]); }
+        else { selftest_cursor(a, w, h, ca[t - 3]); selftest_cursor(b, w, h, cb[t - 3]); }
+        memset(g_mm, 0, sizeof g_mm); memset(g_me, 0, sizeof g_me);
         lum_buf(a, w, h); lum_publish(); lum_take(); pix_snap(); edge_buf(a, w, h, ea);
         lum_buf(b, w, h); lum_publish(); lum_take(); edge_buf(b, w, h, eb);
         printf("%s 逐像素 %d 细节摘要 %d\n", nm[t], pix_moved(), edge_moved(eb, ea)); }
