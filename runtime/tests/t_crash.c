@@ -98,6 +98,21 @@ int main(void) {
       eq("⑦ bl 进普通代码：目标照算", (long long)plain, (long long)t); eq("⑦ bl 进普通代码：没有槽", 0, (long long)got);
       eq("⑦ 不是 bl → 0", 0, (long long)s2a_call_target(site + 8, &got));
       g_nmod = 0; munmap(img, 0x8000); }
+    // ⑫ 虚调用的被调函数（诊断#cfe5e1：空指针是 blr 虚调用的返回值，要带回被调函数的原文）：手写「ldr x8, [x22] / ldr x8, [x8, #0x30] / blr x8」，
+    //   x22 指向对象、对象首字指向虚表、虚表 +0x30 放一个函数地址。期望按构造：目标 = 那个地址、基址寄存器 22、槽偏移 0x30；
+    //   基址是 x9（调用后不保值）→ 0；blr 前最后一次写 x8 不是取槽（mov x8, x0）→ 0；site 不是 blr → 0
+    { uint64_t s2a_vcall_target(uint64_t, const uint64_t *, int *, uint64_t *);
+      static uint32_t vc[8] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f, 0xf94002c8, 0xf9401908, 0xd63f0100};
+      static uint64_t vtab[8], obj[2]; vtab[6] = 0x123456789aull; obj[0] = (uint64_t)vtab;
+      uint64_t x[31] = {0}; x[22] = (uint64_t)obj; x[9] = (uint64_t)obj; int b = -1; uint64_t o = 0;
+      eq("⑫ 虚调用目标 = 虚表 +0x30 那一格", 0x123456789all, (long long)s2a_vcall_target((uint64_t)&vc[7], x, &b, &o));
+      eq("⑫ 基址寄存器 x22", 22, b); eq("⑫ 槽偏移 0x30", 0x30, (long long)o);
+      vc[5] = 0xf9400128;   // ldr x8, [x9]
+      eq("⑫ 基址 x9 不保值 → 0", 0, (long long)s2a_vcall_target((uint64_t)&vc[7], x, NULL, NULL));
+      vc[5] = 0xf94002c8; vc[6] = 0xaa0003e8;   // mov x8, x0
+      eq("⑫ 最后写 x8 的不是取槽 → 0", 0, (long long)s2a_vcall_target((uint64_t)&vc[7], x, NULL, NULL));
+      vc[6] = 0xf9401908;
+      eq("⑫ site 不是 blr → 0", 0, (long long)s2a_vcall_target((uint64_t)&vc[6], x, NULL, NULL)); }
     // ④ 两段式：子进程装崩溃处理后读空指针。期望第一段（只用 write）原始现场行（信号 0xb）、寄存器行、帧链行都在，
     //   且排在第二段完整报告（「CRASH 信号」行）之前
     { char path[] = "/tmp/t_crash_raw_XXXXXX"; int fd = mkstemp(path);
