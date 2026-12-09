@@ -45,7 +45,7 @@ static void one(int register_builder, int *before, int *during, int *waiter) {
     *waiter = curpri();   // 等待者（本线程）自己的基础优先级：能借出去的上限
     g_want = *waiter < 31 ? *waiter : 31;
     os_unfair_lock_lock(&g_shader_lock); dispatch_semaphore_signal(go);
-    (void)flight_wait_locked(f);   // 生产函数：持锁进入、内部解锁
+    int done_; (void)flight_wait_locked(f, -1, &done_);   // 生产函数（-1 = 等到建完）：持锁进入、内部解锁
     *before = b0; *during = b1;
 }
 int main(void) { @autoreleasepool {
