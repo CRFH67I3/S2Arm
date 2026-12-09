@@ -810,11 +810,17 @@ def space(dev, nbytes, work, env=None, say=print):
 PROGRESS_PREFIX = "S2A_PUSH_PROGRESS"   # --progress-lines 打的机器读行：S2A_PUSH_PROGRESS <已传字节> <本次待传总字节> <已完成批次> <总批次>
 
 
+_IMG = []
+
+
 def _img():
-    """pack/img.py（open_img / emit：真 game.img 或只有虚拟描述 game.img.v 的，同一套读法）"""
-    sys.path.insert(0, str(R / "pack"))
-    import img
-    return img
+    """pack/img.py（open_img / emit：真 game.img 或只有虚拟描述 game.img.v 的，同一套读法）。按文件路径加载（同 pack/jobs/sgrade_bf.py _img）：
+    不把 pack/ 插进模块路径——作业进程（tvos 核对）里插了，pack/pack.py 会顶掉包名 pack，之后 import pack.shell 报「pack 不是包」"""
+    if not _IMG:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("s2a_push_img", R / "pack/img.py")
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _IMG.append(m)
+    return _IMG[0]
 
 
 def is_virtual(src):

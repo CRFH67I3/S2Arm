@@ -1788,3 +1788,14 @@ class VirtualImgPush(unittest.TestCase):
         push.run(self.dev, self.pk, self.w, full=True, say=self.log.append, env={"S2A_PUSH_ZSTD": "0"})
         self.assertEqual(self.dev.files[f"{RP}/game.img"], self.want)
         self.assertEqual([p.name for p in self.pk.rglob("*.part")], [])
+
+
+class ImgLoadKeepsPackageName(unittest.TestCase):
+    """推送读虚拟 / 真 game.img 要加载 pack/img.py（push._img）。作业进程推完还会进程内 from pack.orch import …（pack/jobs/library.py）：
+    加载时把 pack/ 插进模块路径，pack/pack.py 就顶掉包名 pack。期望：子进程里先 push._img() 再 import pack.orch.roots 照样成功"""
+    def test_pack_package_still_importable(self):
+        import subprocess
+        code = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import push_pack as P; P._img(); "
+                "import pack.orch.roots; print('ok', P._img() is P._img())")
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(push.R / "tools"), str(push.R)], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "ok True", r.stderr[-400:])
