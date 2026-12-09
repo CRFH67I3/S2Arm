@@ -826,6 +826,103 @@ class ImagePush(Base):
         self.assertEqual(got, [(f"{RP}/romfs.img", b"IMAGE")])
         self.assertFalse((self.pk / "romfs.img").exists())
 
+    def lib_pack(self, parts):   # 库内形态：只存 romfs.files/ + 索引 + 偏移表，不存 romfs.img（#329）；镜像 = parts 依次拼接
+        sys.path.insert(0, str(push.R / "pack")); import romfs_image
+        (self.pk / "romfs.img").unlink(missing_ok=True); (self.pk / "romfs.files").mkdir()
+        names = [chr(ord("a") + i) for i in range(len(parts))]
+        for n, b in zip(names, parts): (self.pk / "romfs.files" / n).write_bytes(b)
+        img = b"".join(parts); offs, at = [], 0
+        for b in parts: offs.append(at); at += len(b)
+        idx = b"S2ARFS01" + struct.pack("<qi", len(img), len(parts))
+        for i, (o, b) in enumerate(zip(offs, parts)): idx += struct.pack("<qqii", o, len(b), i, 1)
+        idx += struct.pack("<i", len(parts)) + "".join(names).encode() + struct.pack("<i", 0)
+        (self.pk / "romfs.s2aidx").write_bytes(idx)
+        (self.pk / "romfs.imgmap").write_bytes(romfs_image.MAGIC + struct.pack("<qi", len(img), len(parts)) + struct.pack(f"<{len(parts)}q", *offs))
+        self.data["romfs.img"] = img
+        (self.pk / "index.tsv").write_text("".join(self.row(k) for k in self.data))
+        return img
+
+    def test_library_pack_streams_without_big_temp_file(self):
+        # 12-09：库内形态的镜像边拼边推（put_stream），推的过程中电脑上（资源包目录 + 工作目录）不出现大于 LIMIT 的普通文件；
+        #   期望（手写）：机上收到的字节 = 三段原样拼接，包里不留 romfs.img，日志说边拼边推。原先现拼整份 romfs.img 落在包里、推完才删
+        LIMIT = 256 << 10
+        img = self.lib_pack([os.urandom(1 << 20) for _ in range(3)])
+        before = {p for p in list(self.pk.rglob("*")) + list(self.w.rglob("*")) if p.is_file()}
+        big = []
+        def scan():
+            for p in list(self.pk.rglob("*")) + list(self.w.rglob("*")):
+                if p.is_file() and p not in before and p.stat().st_size > LIMIT: big.append((p.name, p.stat().st_size))
+        class Sink:
+            def __init__(s): s.buf = bytearray()
+            def write(s, b): s.buf += b; scan(); return len(b)
+        self.dev = Fake({}); got = []
+        def put_stream(feed, rel, off=0):
+            out = Sink(); feed(out); got.append((rel, bytes(out.buf)))
+        self.dev.put_stream = put_stream
+        def put_big(src, rel): scan(); got.append((rel, Path(src).read_bytes()))   # 退回现拼时也扫：落盘的整份镜像在这一刻
+        self.dev.put_big = put_big
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append)
+        self.assertEqual(big, [])
+        self.assertEqual(got, [(f"{RP}/romfs.img", img)])
+        self.assertFalse((self.pk / "romfs.img").exists())
+        self.assertTrue(any("边拼边推" in l for l in self.log), self.log)
+
+    def test_no_stream_falls_back_to_materialize_and_deletes(self):
+        # 推不了流（Mac 没有 s2a-devpush / 工具太旧不认「-」）：就地现拼一份推，推完删；机上收到的字节照样对
+        img = self.lib_pack([b"IMA", b"GE"])
+        self.dev = Fake({}); got = []
+        def put_stream(feed, rel, off=0): raise push.NoStream("没有流式工具")
+        self.dev.put_stream = put_stream
+        self.dev.put_big = lambda src, rel: got.append((rel, Path(src).read_bytes()))
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append)
+        self.assertEqual(got, [(f"{RP}/romfs.img", img)])
+        self.assertFalse((self.pk / "romfs.img").exists())
+
+    def test_stream_short_on_phone_is_not_recorded(self):
+        # 工具读到 EOF 就收：机上实长不等于索引长度（流断在半路）→ 报失败、不记进 .pushed
+        self.lib_pack([b"IMA", b"GE"])
+        self.dev = Fake({})
+        def put_stream(feed, rel, off=0):
+            class S:
+                buf = b""
+                def write(s, b): S.buf += b; return len(b)
+            feed(S()); self.dev.files[rel] = S.buf[:2]
+        self.dev.put_stream = put_stream
+        self.dev.head = lambda rel, n: (len(self.dev.files[rel]), self.dev.files[rel][:n]) if rel in self.dev.files else (-1, b"")
+        with self.assertRaises(push.Fail): push.run(self.dev, self.pk, self.w, full=True, say=self.log.append)
+        self.assertNotIn("romfs.img", self.dev.files.get(f"{RP}/.pushed", b"").decode() if isinstance(self.dev.files.get(f"{RP}/.pushed", b""), bytes) else self.dev.files.get(f"{RP}/.pushed", ""))
+
+    def stream_dev(self, files):   # 假设备：put_stream 按 off 写进机上同一文件（同 s2a-devpush put / put-at -），head 报机上实长
+        self.dev = Fake(files); self.fed = []
+        def put_stream(feed, rel, off=0):
+            class S:
+                buf = bytearray()
+                def write(s, b): S.buf += b; return len(b)
+            feed(S()); self.fed.append((off, len(S.buf)))
+            self.dev.files[rel] = (self.dev.files.get(rel, b"")[:off] if off else b"") + bytes(S.buf)
+        self.dev.put_stream = put_stream
+        self.dev.head = lambda rel, n: (len(self.dev.files[rel]), self.dev.files[rel][:n]) if rel in self.dev.files else (-1, b"")
+
+    def test_interrupted_stream_resumes_from_phone_length(self):
+        # 12-09 真机部署被取消后整份重推。期望（手写）：机上有同一份（.src 记号对上）的前 1 MiB + 300 字节 → 只推 1 MiB 往后的 2 MiB，
+        #   机上最终字节 = 整份镜像；日志说续传
+        img = self.lib_pack([os.urandom(1 << 20) for _ in range(3)])
+        mark = f"{sha(img)}\t{len(img)}\n"
+        self.stream_dev({f"{RP}/romfs.img": img[:(1 << 20) + 300], f"{RP}/romfs.img.src": mark})
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append)
+        self.assertEqual(self.fed, [(1 << 20, 2 << 20)])
+        self.assertEqual(self.dev.files[f"{RP}/romfs.img"], img)
+        self.assertTrue(any("续传 romfs.img" in l for l in self.log), self.log)
+
+    def test_stream_without_matching_mark_starts_over(self):
+        # 机上的半份不是这一份（.src 记的是别的包的 sha，或没有记号）：从头推，并先写本包的记号
+        img = self.lib_pack([os.urandom(1 << 20) for _ in range(3)])
+        self.stream_dev({f"{RP}/romfs.img": img[:(1 << 20) + 300], f"{RP}/romfs.img.src": f"{'0' * 64}\t{len(img)}\n"})
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append)
+        self.assertEqual(self.fed, [(0, 3 << 20)])
+        self.assertEqual(self.dev.files[f"{RP}/romfs.img"], img)
+        self.assertEqual(self.dev.files[f"{RP}/romfs.img.src"], f"{sha(img)}\t{len(img)}\n".encode())
+
     def test_library_pack_image_already_on_phone_is_not_built(self):
         (self.pk / "romfs.img").unlink(); self.dev = Fake(self.phone("abc"))   # 机上已应用同一镜像：不拼、不推
         push.run(self.dev, self.pk, self.w, say=self.log.append)
@@ -1592,3 +1689,34 @@ class AppDirs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DevpushStream(unittest.TestCase):
+    """Devpush.put_stream 与工具的契约（put - <rel>：从标准输入读）：用一个按同样参数收发的假工具（真子进程）核"""
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp()); self.out = self.t / "phone"; self.out.mkdir()
+        self.exe = self.t / "fake_devpush"
+        self.exe.write_text(f"""#!{sys.executable}
+import sys, os
+a = sys.argv[1:]
+if a[2] == "put" and a[3] == "-":
+    if os.environ.get("OLD") == "1": print("读不了 -：No such file or directory"); sys.exit(1)
+    d = sys.stdin.buffer.read(); open(os.path.join({str(self.out)!r}, a[4].replace("/", "_")), "wb").write(d); print(f"put {{len(d)}} 字节"); sys.exit(0)
+sys.exit(2)
+""")
+        self.exe.chmod(0o755)
+
+    def dp(self, env=None): return push.Devpush(str(self.exe), "U", "b", self.t, env=env)
+
+    def test_bytes_reach_tool_stdin(self):
+        data = os.urandom(3 << 20)
+        self.dp().put_stream(lambda o: [o.write(data[i:i + 65536]) for i in range(0, len(data), 65536)], "Documents/资源包/romfs.img")
+        self.assertEqual((self.out / "Documents_资源包_romfs.img").read_bytes(), data)
+
+    def test_feed_error_is_a_failure_even_if_tool_exits_0(self):   # 拼到一半出错：工具读到 EOF 照样退 0，推送端必须报失败
+        def feed(o): o.write(b"half"); raise push.Fail("拼不出要推的镜像：读不满")
+        with self.assertRaises(push.Fail) as e: self.dp().put_stream(feed, "r")
+        self.assertIn("拼不出", str(e.exception))
+
+    def test_old_tool_without_stdin_is_no_stream(self):
+        with self.assertRaises(push.NoStream): self.dp(env=dict(os.environ, OLD="1")).put_stream(lambda o: o.write(b"x"), "r")
