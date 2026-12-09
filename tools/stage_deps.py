@@ -136,6 +136,9 @@ def _ignored(repo, rel):
     return _git(['-C', repo, 'check-ignore', '-q', '--', rel], capture_output=True).returncode == 0
 
 
+HOOKED = ('h', 'hook', 'on')   # 清单里「钩子记到了读入」的标记行（见 collect 末尾）
+
+
 def collect(raw, repo, excl):
     repo = os.path.realpath(repo)
     # 路径列表按 os.pathsep 拆（Windows 是 ;，D:\ 自带冒号）；前缀比较按 os.sep，仓库内名字一律记成 / 分隔（git ls-files 与各平台清单同一写法）
@@ -169,7 +172,13 @@ def collect(raw, repo, excl):
         elif any((rp + os.sep).startswith(e) for e in ext):
             out.add((k, rp))
     kids = _children(files, dirs) if files is not None else None
-    return [(k, n, _eq(repo, k, n, _digest(k, _real(repo, n), _keep(kids, n)))) for k, n in sorted(out)]   # 算键基础设施照记（pack/orch/stages.py 要求清单里有这几行才认）
+    res = [(k, n, _eq(repo, k, n, _digest(k, _real(repo, n), _keep(kids, n)))) for k, n in sorted(out)]   # 算键基础设施照记（pack/orch/stages.py 要求清单里有这几行才认）
+    # 钩子确实记到了读入（除调用方自己写的 scripts.tsv 外还有记录文件）才写 HOOKED 行；判跳过两边（stages.py Dependencies.key / stage_keyfiles.sh stage_deps_key）
+    #   没有这一行一律不跳过。#2883：0.7.3 起 Windows 随包 Python 的 ._pth 不读 PYTHONPATH，钩子没装上，清单只剩脚本自身，
+    #   生成器 / 数据表 / 社区补丁改了键却不变，增量出包沿用旧产物。没记到读入 = 只会多重跑，不会用错旧产物；这一行之前的清单一律作废重跑一次
+    if any(fn != 'scripts.tsv' and not fn.startswith('.') and fn.endswith('.tsv') for fn in os.listdir(raw)):
+        res.append(HOOKED)
+    return res
 
 
 def rehash(manifest, repo):
@@ -178,7 +187,7 @@ def rehash(manifest, repo):
         for ln in f:
             c = ln.rstrip('\n').split('\t')
             if len(c) != 3: continue
-            if c[1] in INFRA: res.append((c[0], c[1], c[2])); continue   # 老清单里记了基础设施：原样沿用，不让它改键
+            if c[1] in INFRA or tuple(c) == HOOKED: res.append((c[0], c[1], c[2])); continue   # 老清单里记了基础设施 / 钩子标记：原样沿用，不让它改键
             if c[0] == 'd' and kids is False:   # 有目录项才列一次仓库（git ls-files）
                 files, dirs = _listed(repo); kids = _children(files, dirs) if files is not None else None
             res.append((c[0], c[1], _eq(repo, c[0], c[1], _digest(c[0], _real(repo, c[1]), _keep(kids, c[1]) if c[0] == 'd' else None))))

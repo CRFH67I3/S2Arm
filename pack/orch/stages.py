@@ -174,7 +174,7 @@ class Dependencies:
             return base + '~d'
         stored = manifest.read_bytes()
         required = [ENTRY[self.stage], *MECHANISM, *ROOT_HELPERS, *ORCH]
-        if any(('f\tR:' + p + '\t').encode() not in stored for p in required):
+        if any(('f\tR:' + p + '\t').encode() not in stored for p in required) or b'\nh\thook\ton\n' not in b'\n' + stored:   # 没有钩子标记 = 读入没记全（tools/stage_deps.py HOOKED）
             return base + '~d'
         clean = dict(self.env)
         clean.pop('S2A_DEPS_OUT', None)

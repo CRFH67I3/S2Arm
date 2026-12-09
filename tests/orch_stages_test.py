@@ -122,6 +122,25 @@ class StageTest(unittest.TestCase):
             bare = b''.join(line for line in full.splitlines(keepends=True) if b'R:pack/orch/' not in line)
             (tx.path / '.stage_romfsidx.deps').write_bytes(bare)
             self.assertEqual(deps.key('known'), 'known~d')
+            # #2883：钩子标记行（tools/stage_deps.py HOOKED）去掉 = 读入没记全，不能命中
+            self.assertTrue(full.endswith(b'h\thook\ton\n'), full[-80:])
+            (tx.path / '.stage_romfsidx.deps').write_bytes(full.replace(b'h\thook\ton\n', b''))
+            self.assertEqual(deps.key('known'), 'known~d')
+            tx.abort()
+        finally:
+            deps.close()
+
+    def test_dependencies_without_hook_records_never_hit(self):   # #2883：随包 Python 没装上钩子时只有 scripts.tsv，清单不带标记、判跳过永不命中
+        current = refresh.seed(self.store, '原创', self.source)
+        deps = stages.Dependencies('romfsidx', current)
+        try:
+            tx = self.store.begin('原创', 'nohook')
+            deps.save(tx.path, 'known')   # 阶段里没起任何经钩子的 Python 进程：记录目录只有 save 自己写的 scripts.tsv
+            m = (tx.path / '.stage_romfsidx.deps').read_bytes()
+            self.assertIn(b'f\tR:pack/orch/stages.py\t', m)
+            self.assertNotIn(b'h\thook\ton', m)
+            deps.root = tx.path
+            self.assertEqual(deps.key('known'), 'known~d')
             tx.abort()
         finally:
             deps.close()
