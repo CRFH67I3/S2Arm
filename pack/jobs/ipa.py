@@ -586,7 +586,7 @@ def adopt_mac_product(c):
     gid = str(c.r.get("gameId") or "").upper()
     root = Path(c.r.get("productRoot") or "")
     if not gid:
-        raise Failure("没给游戏号。", code="bad_request")  # 非玩家句
+        raise Failure("没给游戏号。", code="package_failed")  # 非玩家句
     if not (root / "main.npdm").is_file():
         raise Failure(f"产物根里没有程序描述（{root}）。", code="package_failed")  # 非玩家句
     if not (root / "shaders/direct/keys.tsv").is_file():   # 直连库没有 / 出成 0 键：收进来也是首遇现编，不如当场说清
