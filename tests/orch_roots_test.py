@@ -271,7 +271,7 @@ class RootsTest(unittest.TestCase):
         def run(dst, **kw):
             err = io.StringIO()
             with patch.object(roots.sys, 'platform', 'win32'), patch.object(roots, 'refs_same_volume', return_value=False), \
-                 contextlib.redirect_stderr(err):
+                 patch.object(roots, 'long_path', lambda p: p), contextlib.redirect_stderr(err):   # 本机路径是 POSIX 写法：不套 \\?\ 前缀（#2883 起短路径也加）
                 roots.copy_file(src, dst, **kw)
             return err.getvalue()
         out = run(self.home / 'linked', link_ok=True)
@@ -401,7 +401,8 @@ class RootsTest(unittest.TestCase):
             (src / rel).write_bytes(data)
         nt = _Os('nt')
         posix_link = patch.object(roots, 'is_link', lambda p: Path(p).is_symlink())   # 只把硬链接这一步看成 Windows；判链接照本机
-        with patch.object(roots, 'os', nt), posix_link, patch.object(roots, 'copy_file', side_effect=AssertionError('copied')):
+        with patch.object(roots, 'os', nt), posix_link, patch.object(roots, 'copy_file', side_effect=AssertionError('copied')), \
+                patch.object(roots, 'long_path', lambda p: p):   # 本机路径是 POSIX 写法：不套 \\?\ 前缀（#2883 起短路径也加）
             self.store._copy_tree(src, self.home / 'linked', hardlink=True)
         for rel in files:
             self.assertTrue(os.path.samefile(src / rel, self.home / 'linked' / rel), rel)
