@@ -672,7 +672,7 @@ raise SystemExit(main.main())
              self.assertRaises(Failure) as raised:
             library.inspect(self.c, self.root / "synthetic-input", self.root / "icons")
         self.assert_t75_recovery(self.c.describe_failure(raised.exception), "content_invalid",
-                                 "文件是否完整", "重新导入", "保留对应日志")
+                                 "文件是否完整", "重新导入", "故障报修")
 
     def test_t75_intel_mac_can_package_iphone(self):
         row = self.t75_preflight(machine="x86_64")["Apple Silicon"]
