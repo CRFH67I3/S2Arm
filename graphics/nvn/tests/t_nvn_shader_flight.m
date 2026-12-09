@@ -163,8 +163,8 @@ static void retirement_prefetch(void) {
     fixture(layer_key,vertex_source,@"plain"); fixture(depth_key,vertex_source,@"plain");
     // Real loader objects, but neither is the ordinary GL vertex identity
     // consumed by the next session's prefetch.
-    NvShader *layer=shader_load_depth(layer_key,0,1,0,NULL,NULL);
-    NvShader *depth=shader_load_depth(depth_key,0,0,1,NULL,NULL);
+    NvShader *layer=shader_load_depth(layer_key,0,1,0,NULL,NULL,-1,NULL);
+    NvShader *depth=shader_load_depth(depth_key,0,0,1,NULL,NULL,-1,NULL);
     REQUIRE(layer && depth && [layer->ventry isEqual:@"layered"] && [depth->ventry isEqual:@"zero"]);
     nvn_be_set_depth_zero(0);
     REQUIRE(!nvn_be_request_stop());

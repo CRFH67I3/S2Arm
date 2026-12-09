@@ -9337,6 +9337,7 @@ static void shmap_load_once(void) {
 @interface NvProg : NSObject { @public NvShader *sh[6]; char gs_miss[17]; NvProg *geo_raster; const prog_t *gp;
     NvShader *geo_gs[5], *geo_rd[2], *geo_base;   // S2Arm 11-06: geometry-emulation variants found for geo_base (nvn_geometry.inc geo_variants): _bg<topology>, _bgv by depth mode
     NvShader *geo_ps[5], *geo_rc[2];   // the passthrough fast path's (geo_pt_variants): _bgs<topology>, _bgc by depth mode
+    uint8_t pend; uint64_t pend_frame;   // pend: a shader of it was still loading in the background past the submit thread's wait bound (shader_load_submit) at frame pend_frame: its draws / dispatches are skipped, it is resolved again the next frame (prog_get_ptr)
     uint8_t smask, unres;   // the stages the program's own shaders are for (bit = NVN stage bit, by each key's stage in the map, before prog_fold_gs); unres: a key had no stage (bind_stages)
     // S2Arm tessellation
     uint8_t tess_dom, tess_part, tess_cw, tess_point;   // 从domain shader的tess_mode解出（prog_get时）：域（0等值线1三角2四边形，同 dmsh_build.py TESS_DOM / 寄存器 TessMode 位 0–1）、分区（0整数1奇分数2偶分数）、顺逆、点模式
@@ -10143,42 +10144,21 @@ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero
 //   the game's render thread waited over 10 s at its 4th frame on a prefetch build stuck in page faults reading the library container, and the game's hang watchdog crashed it
 //   on purpose. The override (CPU and I/O tier) is taken while g_shader_lock is held and the flight still registered: its builder removes it under that lock before it leaves,
 //   so the builder is alive when the override starts. Caller holds g_shader_lock; it is released here
-static uint64_t flight_wait_locked(ShaderFlight *flight) {
+static uint64_t flight_wait_locked(ShaderFlight *flight, int64_t bound_ms, int *done) {   // bound_ms < 0: until it is done; *done: it is (else the bound ran out first)
     pthread_override_t ov = flight->builder && !pthread_equal(flight->builder, pthread_self()) ? pthread_override_qos_class_start_np(flight->builder, QOS_CLASS_USER_INTERACTIVE, 0) : NULL;
     os_unfair_lock_unlock(&g_shader_lock);
     uint64_t start = bp_now();
-    dispatch_group_wait(flight->done, DISPATCH_TIME_FOREVER);
+    *done = !dispatch_group_wait(flight->done, bound_ms < 0 ? DISPATCH_TIME_FOREVER : dispatch_time(DISPATCH_TIME_NOW, bound_ms * (int64_t)NSEC_PER_MSEC));
     uint64_t elapsed = bp_now() - start;
     if (ov) pthread_override_qos_class_end_np(ov);
     return elapsed;
 }
-static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth_zero, int *built, uint64_t *wait_ns) {
-    if (built) *built = 0;
-    if (wait_ns) *wait_ns = 0;
-    NSString *identity = shader_identity(pc, stage, layer, depth_zero);
-    atomic_fetch_add_explicit(&g_shader_requests, 1, memory_order_relaxed);
-    os_unfair_lock_lock(&g_shader_lock);
-    NvShader *cached = g_shcache[identity];
-    if (cached) {
-        atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
-        os_unfair_lock_unlock(&g_shader_lock); return cached;
-    }
-    ShaderFlight *flight = g_shader_flights[identity];
-    if (flight) {
-        atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
-        uint64_t elapsed = flight_wait_locked(flight);
-        atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
-        if (wait_ns) *wait_ns = elapsed;
-        return flight->shader;
-    }
-    flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self();
-    if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
-    g_shader_flights[identity] = flight;
-    os_unfair_lock_unlock(&g_shader_lock);
-    if (built) *built = 1;
+static NvShader *(*g_shader_build_fn)(NSString *, int, int, int) = shader_build;   // t_nvn_shader_bound puts a build that hangs here
+// Builds the flight's shader and publishes it (cache, waiters). On the thread that made the flight, or on a background queue for a bounded load (shader_load_depth)
+static NvShader *flight_build(ShaderFlight *flight, NSString *identity, NSString *pc, int stage, int layer, int depth_zero) {
     atomic_fetch_add_explicit(&g_shader_builds, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_shader_build_live, 1, memory_order_relaxed);
-    NvShader *shader = shader_build(pc, stage, layer, depth_zero);
+    NvShader *shader = g_shader_build_fn(pc, stage, layer, depth_zero);
     atomic_fetch_sub_explicit(&g_shader_build_live, 1, memory_order_relaxed);
     if (!shader) atomic_fetch_add_explicit(&g_shader_failures, 1, memory_order_relaxed);
     os_unfair_lock_lock(&g_shader_lock);
@@ -10191,17 +10171,63 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
     os_unfair_lock_unlock(&g_shader_lock);
     return shader;
 }
-static NvShader *shader_load(NSString *pc, int stage, int layer) {
-    return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL);
+// bound_ms < 0: build here / wait for another thread's build, however long it takes. bound_ms >= 0 (the submit thread resolving a program, shader_load_submit): the build runs on a
+//   background queue and this waits at most bound_ms for it, or for another thread's; past it *pend = 1 and nil, the build goes on and a later request takes it from the cache.
+//   S2Arm 12-08 iPhone 实机冷缓存空库局：真绘制首遇的着色器在提交线程上现编 MSL（shader_build 的 newLibraryWithSource），系统编译服务慢时第 303 帧一笔等了约 30 s，看门狗报停
+static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth_zero, int *built, uint64_t *wait_ns, int64_t bound_ms, int *pend) {
+    if (built) *built = 0;
+    if (wait_ns) *wait_ns = 0;
+    if (pend) *pend = 0;
+    NSString *identity = shader_identity(pc, stage, layer, depth_zero);
+    atomic_fetch_add_explicit(&g_shader_requests, 1, memory_order_relaxed);
+    os_unfair_lock_lock(&g_shader_lock);
+    NvShader *cached = g_shcache[identity];
+    if (cached) {
+        atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
+        os_unfair_lock_unlock(&g_shader_lock); return cached;
+    }
+    ShaderFlight *flight = g_shader_flights[identity];
+    if (!flight) {
+        flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done);
+        if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+        g_shader_flights[identity] = flight;
+        if (built) *built = 1;
+        if (bound_ms < 0) {
+            flight->builder = pthread_self();
+            os_unfair_lock_unlock(&g_shader_lock);
+            return flight_build(flight, identity, pc, stage, layer, depth_zero);
+        }
+        int ro = t_refl_only;   // prog_get's reflection-only load (a tensor-core network) goes with it
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            os_unfair_lock_lock(&g_shader_lock); flight->builder = pthread_self(); os_unfair_lock_unlock(&g_shader_lock);
+            t_refl_only = ro; flight_build(flight, identity, pc, stage, layer, depth_zero); t_refl_only = 0;
+        });
+    } else atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+    int done = 0;
+    uint64_t elapsed = flight_wait_locked(flight, bound_ms, &done);
+    atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
+    if (wait_ns) *wait_ns = elapsed;
+    if (!done) { if (pend) *pend = 1; return nil; }
+    return flight->shader;
 }
+static NvShader *shader_load(NSString *pc, int stage, int layer) {
+    return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL, -1, NULL);
+}
+// Set by prog_get_ptr while it resolves a program: its shader loads wait at most the frame's remaining wait budget (pso_budget_left_ms, shared with the pipeline waits), capped at
+//   pso_wait_ms; a load still going past it counts in g_sh_pend_n and leaves the program pending (NvProg pend). Submit thread only
+static int g_sh_bound; static uint64_t g_sh_pend_n, g_sh_pend_skips;
+static int pso_wait_ms(void); static int pso_frame_ms(void); static int64_t pso_budget_left_ms(void); static void pso_budget_charge(uint64_t ns);
 static NvShader *shader_load_submit(NSString *pc, int stage, int layer, int depth_zero) {
-    uint64_t start = bp_now(), wait_ns = 0; int built = 0;
-    NvShader *shader = shader_load_depth(pc, stage, layer, depth_zero, &built, &wait_ns);
+    uint64_t start = bp_now(), wait_ns = 0; int built = 0, pend = 0; int64_t bound = -1;
+    if (g_sh_bound && pso_wait_ms()) { bound = pso_wait_ms(); int64_t left = pso_budget_left_ms(); if (left < bound) bound = left; }
+    NvShader *shader = shader_load_depth(pc, stage, layer, depth_zero, &built, &wait_ns, bound, &pend);
+    if (bound >= 0) pso_budget_charge(wait_ns);
+    if (pend) g_sh_pend_n++;
     // A shared load can block this frame even when another thread constructs
     // it, and a failed attempt still consumed time. Never count a waiter as a
     // construction; expose its time both in the frame ledger and separately.
-    if (built) { if (shader) g_bp_lib_n++; g_bp_lib_ns += bp_now() - start; }
-    else g_bp_lib_ns += wait_ns;
+    if (built && shader) g_bp_lib_n++;
+    g_bp_lib_ns += built && bound < 0 ? bp_now() - start : wait_ns;
     g_bp_lib_wait_ns += wait_ns;
     return shader;
 }
@@ -10415,6 +10441,12 @@ static int tess_init(void) {
 }
 static const prog_t *g_prog_last_ptr; static uint64_t g_prog_last_serial, g_prog_last_gen; static NvProg *g_prog_last;
 // S2Arm 11-15: a program whose vertex / mesh shader (the stages that follow the depth mode, stage_depth_moded) was loaded under the other depth mode than the game's now
+static int prog_pend_skip(NvProg *o, const char *what) {   // a draw / dispatch with a pending program (NvProg pend) is skipped; counted, the first few logged
+    if (!o || !o->pend) return 0;
+    uint64_t n = ++g_sh_pend_skips; if (n <= 8 || !(n & (n - 1))) MLOG("%s skipped: a shader of its program is still loading in the background (%llu skipped so far)", what, (unsigned long long)n);
+    return 1;
+}
+static int prog_pend_stale(NvProg *o) { return o->pend && o->pend_frame != atomic_load_explicit(&g_cur_frame, memory_order_relaxed); }   // pending since an earlier frame: resolve it again
 static int prog_depth_stale(NvProg *o, int dz) { for (int st = 0; st <= 4; st += 4) if (o->sh[st] && o->sh[st]->load_depth_zero != dz) return 1; return 0; }
 static NvProg *bind_rebuild(const prog_t *p, NvProg *old);   // a combined program (per-stage binding, bind_stages) put together again; nil when p is not one
 // The program is borrowed (upstream (MIT) e82aedb8d): what it returns is held by the serial table (serial_put; one it replaces or drops goes through defer_obj_release / defer_obj_unref, so it lives
@@ -10426,16 +10458,17 @@ static void *prog_get_ptr(const prog_t *cp);
 static void *prog_get_ptr(const prog_t *cp) {   // Called only on the submit thread
     prog_t *p = (prog_t *)cp;
     uint64_t gen = g_ser_gen; int dz = atomic_load(&g_depth_zero);
-    if (p == g_prog_last_ptr && p->serial == g_prog_last_serial && gen == g_prog_last_gen && g_prog_last && !prog_depth_stale(g_prog_last, dz)) return (__bridge void *)g_prog_last;
+    if (p == g_prog_last_ptr && p->serial == g_prog_last_serial && gen == g_prog_last_gen && g_prog_last && !prog_depth_stale(g_prog_last, dz) && !prog_pend_stale(g_prog_last)) return (__bridge void *)g_prog_last;
     // S2Arm 11-15 (#790 D-6XQT, 22 of 728 diagnoses in 7 titles): a game that sets the depth mode after drawing kept the programs resolved before it, whose vertex shaders
     //   rewrite z for the other convention, so whole scenes (characters, terrain) fell outside the depth range. A program resolved under the other mode is resolved again
     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
-    if (have && !prog_depth_stale(have, dz)) { g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = gen; g_prog_last = have; return (__bridge void *)have; }
+    if (have && !prog_depth_stale(have, dz) && !prog_pend_stale(have)) { g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = gen; g_prog_last = have; return (__bridge void *)have; }
     // A combined program has no shaders of its own (nstage 0): its stages' programs again. Also, in a process restored from an instant save, when none is registered under its serial yet: the restore
     //   brings the bind cache back but not the host objects (an instant-save restore: every draw lost to "no vertex stage", the picture black for the whole minute after restore)
     if (have || g_snap_restored) { NvProg *re = bind_rebuild(p, have); if (re) { serial_put(p->serial, re); return (__bridge void *)re; } }   // normal runs: a combined program is registered when made, have is never nil, same as before
     shmap_load();
     NvProg *o = [NvProg new];
+    uint64_t pend0 = g_sh_pend_n; g_sh_bound = 1;   // its shader loads wait a bounded time (shader_load_submit)
     for (unsigned i = 0; i < p->nstage; i++) {
         // Key = sha256(first 0x880 bytes of the control section + code area): many of Mario's shaders share a control section but differ in code (dm/gfx/tools/shader_split.py). It was computed at SetShaders (hle_nvn.c): by now the game may have freed the control section
         uint8_t md[8]; prog_key(p, i, md);   // two volatile control spans are zeroed in the key (nvn_key.h); an old package may get its old key (hle_nvn.c keys_hash)
@@ -10473,9 +10506,10 @@ static void *prog_get_ptr(const prog_t *cp) {   // Called only on the submit thr
             if (nh) { nsq = nvn2_hsq_count((const void *)(uintptr_t)p->sd[i].data, ncode); nsrgb = nvn2_srgb_count((const void *)(uintptr_t)p->sd[i].data, ncode); }   // the network's output domain (nvn_tensor.inc)
         }
         t_refl_only = nh > 0;
+        uint64_t pn = g_sh_pend_n;
         NvShader *sh = st >= 0 ? shader_get([k stringByAppendingString:@"_b"], st) : nil;
         t_refl_only = 0;
-        if (sh) o->sh[st] = sh; else MLOG("【红】 shader %s (%s) failed to load: build the shaders with dm/gfx/tools/dmsh_build.py first", k.UTF8String, stage.UTF8String);
+        if (sh) o->sh[st] = sh; else if (g_sh_pend_n == pn) MLOG("【红】 shader %s (%s) failed to load: build the shaders with dm/gfx/tools/dmsh_build.py first", k.UTF8String, stage.UTF8String);
         if (sh && st == 5 && nh) { sh->tensor_sq = (uint16_t)MIN(nsq, 0xffffu); sh->tensor_srgb = (uint16_t)MIN(nsrgb, 0xffffu); }
         if (sh && st == 5 && sh->tensor != 1 && sh->tensor != 3) {
             if (nh) MLOG("compute shader %s: %u tensor-core matrix multiplies (HMMA): the game's own upscaling network, stood in (nvn_tensor.inc)", sh->key, nh);
@@ -10489,6 +10523,12 @@ static void *prog_get_ptr(const prog_t *cp) {   // Called only on the submit thr
         uint32_t dm = o->sh[4]->tess_mode;
         o->tess_dom = dm & 3; o->tess_part = (dm >> 4) & 3;
         o->tess_cw = (dm >> 8) & 1; o->tess_point = (dm >> 9) & 1;
+    }
+    g_sh_bound = 0;
+    if (g_sh_pend_n != pend0) {   // a shader still loading in the background past the bound: its draws skip this frame, the next frame resolves it again (prog_pend_stale)
+        o->pend = 1; o->pend_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+        static unsigned n; if (n++ < 16) MLOG("program %p (serial %llu): %llu of its shaders still loading in the background past the submit thread's wait bound (frame budget %d ms, limit %d ms): its draws skip this frame",
+                                             (const void *)p, (unsigned long long)p->serial, (unsigned long long)(g_sh_pend_n - pend0), pso_frame_ms(), pso_wait_ms());
     }
     o->gp = p;
     if (p->serial) serial_put(p->serial, o);
@@ -11998,7 +12038,8 @@ static NvProg *bind_combine(int i, NvProg *old) {
     NvProg *o = [NvProg new];
     for (int st = 0; st < 5; st++) { const prog_t *sp = g_bind_cache.ck[i][st]; if (!sp) continue;
         if (old && sp->serial != g_bind_cache.cs[i][st]) { o->sh[st] = old->sh[st]; continue; }
-        __unsafe_unretained NvProg *src = prog_get(sp); o->sh[st] = src ? src->sh[st] : nil; }
+        __unsafe_unretained NvProg *src = prog_get(sp); o->sh[st] = src ? src->sh[st] : nil;
+        if (src && src->pend) { o->pend = 1; o->pend_frame = src->pend_frame; } }   // a stage still loading: the combination is pending too (resolved again with it)
     prog_fold_gs(o);   // the geometry stage came from another program (see prog_fold_gs)
     o->gp = g_bind_cache.ck[i][1];   // S2Arm: the guest program the fragment stage came from (pso_fout_variant finds the fragment shader's code / control there); bound for this draw, checked by pointer and serial above
     return o;
@@ -13184,6 +13225,7 @@ static int64_t pso_budget_left_ms(void) {   // what this frame may still wait; I
     int64_t left = (int64_t)pso_frame_ms() - (int64_t)(g_pp_bud_ns / 1000000ull);
     return left > 0 ? left : 0;
 }
+static void pso_budget_charge(uint64_t ns) { (void)pso_budget_left_ms(); g_pp_bud_ns += ns; }   // a wait of this frame's outside pso_pend_take (shader_load_submit)
 static void pso_budget_skip_note(void) {
     uint64_t n = ++g_pp_bud_skips;
     if (!(n & (n - 1))) MLOG("pipeline wait budget: %llu first uses skipped their draw after their frame had waited %d ms for compiles (still compiling in the background)", (unsigned long long)n, pso_frame_ms());
@@ -13696,7 +13738,7 @@ static NvShader *warm_shader(NSString *key, int stage) {
     if (!shader_loadable(key) && key.length >= 16 && fb_retranslatable([key substringToIndex:16])) dm_shader_refresh([key substringToIndex:16].UTF8String);
     if (!shader_loadable(key)) { atomic_fetch_add_explicit(&g_cold_skips, 1, memory_order_relaxed); return nil; }
     int built = 0;
-    NvShader *o = shader_load_depth(key, stage, 0, stage_depth_moded(stage) && atomic_load(&g_depth_zero), &built, NULL);
+    NvShader *o = shader_load_depth(key, stage, 0, stage_depth_moded(stage) && atomic_load(&g_depth_zero), &built, NULL, -1, NULL);
     if (!o) return nil;
     // D-92BW：预热亲手建、库来自库容器的，预热结束时可放（sh_release_unused）；已是骨架的（上一轮预热放过，多程序换程序后再预热）先补回
     pthread_mutex_lock(&g_hyd_mu);
@@ -17508,7 +17550,7 @@ static void *prog_peek_ptr(const prog_t *p) {
     if (!p) return NULL;
     int dz = atomic_load(&g_depth_zero);
     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
-    if (have && !prog_depth_stale(have, dz)) return (__bridge void *)have;   // resolved under the other depth mode: as not resolved (prog_get resolves it again)
+    if (have && !prog_depth_stale(have, dz) && !have->pend) return (__bridge void *)have;   // resolved under the other depth mode: as not resolved (prog_get resolves it again)
     int ok = p->nstage > 0, nm = 0; NSString *mk[6]; int ms[6];
     os_unfair_lock_lock(&g_shader_lock);
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {
@@ -17520,7 +17562,8 @@ static void *prog_peek_ptr(const prog_t *p) {
     }
     os_unfair_lock_unlock(&g_shader_lock);
     for (int i = 0; i < nm; i++) shader_urgent(mk[i], ms[i]);   // not loaded: loaded beside the submit thread for when its draw comes (this lookahead skips the draw)
-    return ok ? prog_get_ptr(p) : NULL;
+    __unsafe_unretained NvProg *r = ok ? prog_get(p) : nil;
+    return r && !r->pend ? (__bridge void *)r : NULL;   // pending (a shader still loading in the background): as not loaded
 }
 // Prediction for parallel precompilation (see the note before pso_get): scan from after the current operation to the end of this submit, replaying only state; at a draw, compute the pipeline key from "the state at that time + that render pass's attachment formats" and dispatch those not yet built to the background.
 // Only draws whose shaders are loaded (prog_peek), only the key with the pass's attachments as recorded, and at most PSO_AHEAD compiles in the background at once: the same run's
@@ -21009,6 +21052,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
           return; } }
     // internal resolution: textures this draw's program holds in image slots go back to 1 before the draw (nvn_rscale_ops.inc rs_pre_draw; may end the open pass). Not on the
     //   re-entered calls (geometry / mesh inner draws, deferred replays, the on-chip double render): the outer call or the capture already did it, and their pass must stay open
+    if (S.prog && !g_geo_program && prog_pend_skip(prog_get(S.prog), "draw")) return;   // a shader of it still loading in the background (shader_load_submit): skipped this frame
     if (rs_on() && S.prog && !g_geo_program && !g_mtk.on && !g_defer_replaying && !g_fbc.forcing) rs_pre_draw(prog_get(S.prog));
     if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc)
     g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
@@ -21584,7 +21628,9 @@ static void dispatch(const p_dispatch *dp) {
     void *ib = NULL; uint64_t io = 0, ig = 0;
     if (dp->ind && !mtl_gpu_addr(dp->ind, 12, &ib, &io, &ig)) { RED_ONCE(94, "indirect dispatch skipped: argument address %#llx is in no memory pool", (unsigned long long)dp->ind); return; }
     if (dp->ind) { static int once; if (!once++) MLOG("indirect dispatch: first time (the GPU reads the threadgroup counts from %#llx)", (unsigned long long)dp->ind); }
-    NvShader *cs = prog_get(S.cprog)->sh[5];
+    __unsafe_unretained NvProg *cpr = prog_get(S.cprog);
+    if (prog_pend_skip(cpr, "dispatch")) return;   // its compute shader still loading in the background (shader_load_submit): skipped this frame
+    NvShader *cs = cpr->sh[5];
     if (cs) qf_note_cs(cs);   // GPU error attribution (qf_put)
     dsnap_stale_dispatch(cs);
     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
