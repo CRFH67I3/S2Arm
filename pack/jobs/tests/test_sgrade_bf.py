@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import shutil
+import struct
 import os
 import tempfile
 import types
@@ -720,7 +721,8 @@ class WinDirectTemp(unittest.TestCase):
                  "def fake(run, root, plat, j, tid):\n"
                  "    Path(sys.argv[2], 'env.json').write_text(json.dumps({k: os.environ.get(k) for k in ('TMP', 'TEMP', 'TMPDIR')}))\n"
                  "    return None\n"
-                 "ow.direct = fake\n") + script
+                 "ow.direct = fake\n"
+                 "ow.host_decoder_gate = ow.glslc_gate = lambda run, x: None\n") + script   # 两道解包后判定不归本例管（WinDirectDecoder 测）
         env = dict(os.environ, TMP=tmp0, TEMP=tmp0, TMPDIR=tmp0)
         env.pop('S2A_KEEP_SYSTEM_TEMP', None)
         subprocess.run([sys.executable, '-c', probe, str(work / 'root'), str(work), '0100F2C0115B6000'], cwd=repo, env=env, check=True)
@@ -739,3 +741,44 @@ class WinDirectTemp(unittest.TestCase):
             (work / 'env.json').unlink()
             self.assertEqual(self.run_script(old, work, tmp0), {'TMP': tmp0, 'TEMP': tmp0, 'TMPDIR': tmp0}, '负对照：不设就沿用调用方的系统 Temp')
             print('【负对照结束】')
+
+
+class WinDirectDecoder(unittest.TestCase):
+    """#502 D-5TDG：Windows「更新这款」重编直连库（WIN_DIRECT）要过一键出包解包后同样的两道判定（oneclick_win.host_decoder_gate / glslc_gate），
+    原先没有：Oodle 压缩的 Unreal 款抽取读不了 pak、1 秒退 3 出空库、沿用旧库，「建议更新」点完还在。
+    真跑 WIN_DIRECT：产物根 romfs 里放一个旧版尾部的 Unreal pak（host_decoder 判「要游戏解码器」，同 tests/host_decoder_test.py ⑧ 的 pak_v4），
+    gamedec 换成返回固定路径的桩、glslc_gate 换成记下参数的桩、direct 换成记下当时环境的桩。期望手写：
+    direct 起来时 DM_OODLE_HOST = 桩给的 gamedec 路径、DM_OODLE_MODULES = 产物根，glslc_gate 收到的也是产物根；
+    负对照（改前的脚本，没有两道判定那行）：DM_OODLE_HOST / DM_OODLE_MODULES 都没设，glslc_gate 没被调"""
+    PAK_V4 = b"\0" * 64 + b"\0" + struct.pack("<IIQQ", 0x5A6F12E1, 4, 0, 0) + b"\0" * 20   # Unreal pak 旧版尾部：加密 u8、魔数、版本 4、索引偏移 / 长、SHA-1
+
+    def run_script(self, script, work, root, exe):
+        import subprocess, sys
+        repo = Path(__file__).resolve().parents[3]
+        probe = ("import os, json, sys\nfrom pathlib import Path\nfrom pack.orch import oneclick_win as ow\n"
+                 f"ow.gamedec = lambda run: Path({str(exe)!r})\n"
+                 "seen = []\n"
+                 "ow.glslc_gate = lambda run, x: seen.append(str(x))\n"
+                 "def fake(run, root, plat, j, tid):\n"
+                 "    Path(sys.argv[2], 'env.json').write_text(json.dumps(dict({k: os.environ.get(k) for k in ('DM_OODLE_HOST', 'DM_OODLE_MODULES')}, glslc=seen)))\n"
+                 "    return None\n"
+                 "ow.direct = fake\n") + script
+        env = {k: v for k, v in os.environ.items() if k not in ("DM_OODLE_HOST", "DM_OODLE_MODULES", "DM_GLSLC_HOST")}
+        subprocess.run([sys.executable, "-c", probe, str(root), str(work), "0100606026F12000"], cwd=repo, env=env, check=True)
+        return json.loads((work / "env.json").read_text())
+
+    def test_decoder_gate_before_direct(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve(); work, root, exe = t / "w", t / "root", t / "bin" / "gamedec.exe"
+            work.mkdir(); (root / "romfs/J/Paks").mkdir(parents=True); (root / "romfs/J/Paks/p.pak").write_bytes(self.PAK_V4)
+            got = self.run_script(sgrade_bf.WIN_DIRECT, work, root, exe)
+            self.assertEqual(got, {"DM_OODLE_HOST": str(exe), "DM_OODLE_MODULES": str(root), "glslc": [str(root)]},
+                             "重编直连库前要按产物根判出游戏解码器并设好，GLSLC 那道也要过")
+            print("【负对照开始】")
+            old = sgrade_bf.WIN_DIRECT.replace("run = ow.Run(work)\now.host_decoder_gate(run, root); ow.glslc_gate(run, root)\nout = ow.direct(run,",
+                                               "out = ow.direct(ow.Run(work),")   # 改前的脚本
+            self.assertNotEqual(old, sgrade_bf.WIN_DIRECT)
+            (work / "env.json").unlink()
+            self.assertEqual(self.run_script(old, work, root, exe), {"DM_OODLE_HOST": None, "DM_OODLE_MODULES": None, "glslc": []},
+                             "负对照：改前的脚本不判游戏解码器，抽取读不了 Oodle pak")
+            print("【负对照结束】")

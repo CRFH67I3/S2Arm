@@ -120,12 +120,16 @@ def _win_profile(c, root):
 
 
 # WIN_DIRECT 先调 ow.work_temp(work)：编库临时文件（dsh_batch 的 spill / side，大款几十 GB）跟工作目录走、不落系统盘 %TEMP%（#2590：只有一键出包的 main 设过，「更新这款」这条入口漏了）
+# 再过一键出包解包后同样的两道（oneclick_win main：host_decoder_gate / glslc_gate）：要游戏自带解码器（Oodle / LZ5）的款设 DM_OODLE_HOST / DM_OODLE_MODULES，
+#   运行时 GLSLC 款设 DM_GLSLC_HOST。#502 D-5TDG：「更新这款」这条入口原先没有这两道，Oodle 压缩的 Unreal 款抽取 1 秒退 3、出空库、沿用旧库，「建议更新」点完还在
 WIN_DIRECT = """import os, sys
 from pathlib import Path
 from pack.orch import oneclick_win as ow
 root, work, tid = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 ow.work_temp(work)
-out = ow.direct(ow.Run(work), root, "ios", os.cpu_count() or 4, tid)
+run = ow.Run(work)
+ow.host_decoder_gate(run, root); ow.glslc_gate(run, root)
+out = ow.direct(run, root, "ios", os.cpu_count() or 4, tid)
 (work / "direct_result.txt").write_text(str(out) if out else "", encoding="utf-8")
 """
 
