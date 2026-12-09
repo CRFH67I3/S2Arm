@@ -1,7 +1,7 @@
 # 拆线程新套件中不进默认门禁的项（PR #498）。格式：路径<TAB>原因<TAB>单跑命令；<...> 需替换。
 # 默认门禁已接线：counter-tests、audio-lifetime-tests、metrics-tests、Runtime.Tests（跨平台）；run_lifecycle（Linux）。
 # C 测试 host_android_test / wsi_lease_test 已在 android/CMakeLists.txt 的 CTest 注册，test.sh 的 Linux 原生段会跑。
-graphics/vulkan/runtime/control-tests/run.py	需预构建 GAL/Vulkan 依赖；验收是十连（每次约 90 s，十连约 15 min），超出默认分钟级	python3 graphics/vulkan/runtime/control-tests/run.py --dotnet "$(command -v dotnet)" --dependencies <已构建依赖目录> --gpu-source compat/tree/src/Ryujinx.Graphics.Gpu --output <仓库外新目录>
+graphics/vulkan/runtime/control-tests/run.py	门禁单跑一次（tests/vulkan_harness_test.sh，依赖离线现编）；验收是十连（每次约 90 s，十连约 15 min），超出默认分钟级，十连仍单跑	python3 graphics/vulkan/runtime/control-tests/run.py --dotnet "$(command -v dotnet)" --dependencies <已构建依赖目录> --gpu-source compat/tree/src/Ryujinx.Graphics.Gpu --output <仓库外新目录>
 android/core-link/runtime-tests/writers-gate/run.py	需 Linux ARM64 + Android/Bionic 头（fault.c 用 TPIDR2_MAGIC/tpidr2_context；glibc 头编不过）	python3 android/core-link/runtime-tests/writers-gate/run.py --out <仓库外新目录>
 # run_lifecycle.py 在 Linux 门禁直接跑；macOS 自动跳过，macOS 单跑需 Linux/容器：
 # python3 android/native/runtime/platform/tests/run_lifecycle.py --out <仓库外新目录>
