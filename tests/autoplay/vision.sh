@@ -64,7 +64,7 @@ RULES=$(cat "$(dirname "$0")/nav_rules.txt")
 Q="你是游戏测试员，看这张 Switch 游戏画面（截图 ${IW}x${IH} 像素），先判断玩家现在是否已在游戏世界里直接操纵角色或载具，再给出下一步按键。导航规则（英文）：
 ${RULES}
 点触时答 \"TOUCH:x,y\"（x、y 是要点的位置在这张截图上的像素坐标，左上为 0,0）。${S2A_VISION_TRIED:+这一页已经按过没用的：${S2A_VISION_TRIED}（其中 TOUCH = 点触没反应，这页别再答点触）。}
-${S2A_VISION_ESCALATE:+这一页之前已经问过、照答案按了还是回到这页：别再重复同样的键；改按图例上还没按过的键，或用方向键挪光标后按 A。}${TOUCH_HINT:+另一个模型判断这页要点触（按键在这页上没用）：这次 keys 只答一个 \"TOUCH:x,y\"，点你要选的那一项（开始游戏 / 第一个存档 / 确定这类）。}${S2A_VISION_TRIED:+这一页已经按过 ${S2A_VISION_TRIED}、页面没变，不要再答这些键（试过的是 A 就说明当前高亮项确认不了，先把选择移到别的项上）。}
+${S2A_VISION_ESCALATE:+这一页之前已经问过、照答案按了还是回到这页：别再重复同样的键；改按图例上还没按过的键，或用方向键挪光标后按 A。}${TOUCH_HINT:+另一个模型判断这页要点触（按键在这页上没用）：这次 keys 只答一个 \"TOUCH:x,y\"，点你要选的那一项（开始游戏 / 第一个存档 / 确定这类）。}${S2A_VISION_TRIED:+这一页已经按过 ${S2A_VISION_TRIED}、页面没变，不要再答这些键（试过的是 A：要么当前高亮项确认不了，要么这款的确认键不是 A——有的游戏确认是 B、返回是 A。画面图例没写 B 是返回 / 取消时先试 B；图例写了就先把选择移到别的项上）。}
 只输出一行 JSON，不要别的文字：{\"keys\":[…],\"playable\":true 或 false,\"why\":\"一句中文说明画面是什么、为什么这样按（why 里不要用引号）\"}。已可操控时 keys 给一个推左摇杆的键即可。
 keys 每项只能是：A B X Y L R ZL ZR PLUS MINUS SL SR UP DOWN LEFT RIGHT LS_UP LS_DOWN LS_LEFT LS_RIGHT RS_UP RS_DOWN RS_LEFT RS_RIGHT TOUCH:x,y，或前加 2: 的按键（只按二号手柄，不能点触）；要长按写成 \"A:2\"（秒，≤3）；画面要两键同按（如「按下 L+R」「press ZL + ZR」）写成一项 \"L|R\" / \"ZL|ZR\"，别拆成两项。最多 8 个。"
 ask() {   # 问一次后端：R = 原始回答、rc、J = 解析后的 JSON（滤掉试过的键；滤空 = 空）；后端不可用直接 unavail（退出 3）
