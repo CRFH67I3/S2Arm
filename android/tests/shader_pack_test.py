@@ -263,23 +263,27 @@ class ShaderPackStageTest(unittest.TestCase):
                                str(resources), str(shader_pack)], capture_output=True, text=True)
 
     def test_attach_leaves_package_untouched_for_bad_shader_files(self):
-        for fault in ('missing', 'corrupt'):
+        for fault in ('missing', 'corrupt', 'unlisted'):   # unlisted：包里多出清单没列的文件（复审补）
             with self.subTest(fault=fault):
                 _, _, resources = self.run_recipe(tag=f'-{fault}')
                 payload = b'program-record-v1'
                 shader_pack = self.bake_pack(self.base / f'bake-{fault}', payload)
                 cache = next(shader_pack.rglob('*.vkpb'))
+                extra = cache.with_name('extra.vkpb')
                 if fault == 'missing':
                     cache.unlink()
-                else:
+                elif fault == 'corrupt':
                     cache.write_bytes(b'X' + payload[1:])
+                else:
+                    extra.write_bytes(payload)
                 before = self.snapshot(resources)
 
                 completed = self.attach(resources, shader_pack)
 
                 self.assertEqual(self.snapshot(resources), before)
                 self.assertNotEqual(completed.returncode, 0)
-                self.assertIn(cache.name, completed.stderr)
+                self.assertIn((extra if fault == 'unlisted' else cache).name, completed.stderr)
+                extra.unlink(missing_ok=True)
                 cache.write_bytes(payload)
                 completed = self.attach(resources, shader_pack)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
