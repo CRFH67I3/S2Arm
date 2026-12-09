@@ -58,6 +58,20 @@ class SmokeTest(unittest.TestCase):
     def test_zstd_zero_exit_accepts_valid_version(self):
         self.smoke(0)
 
+    def test_any_probe_nonzero_exit_rejects(self):
+        # 维护者补：不只 zstd——任一探针（这里是 bash 管道）输出带预期标记、但非零退出，冒烟同样判红并报出退出码
+        run = subprocess.run
+
+        def run_probe(cmd, **kwargs):
+            if cmd[0] == str(self.zstd):
+                return run(cmd, **kwargs)
+            rc = 3 if cmd[0].endswith("bash.exe") else 0
+            return subprocess.CompletedProcess(cmd, rc, "python ok\nbash a\nvcrt ok\npathok\n", "")
+
+        with patch.dict(os.environ, S2A_TEST_ZSTD_EXIT="0"), patch.object(bundle.subprocess, "run", side_effect=run_probe):
+            with self.assertRaisesRegex(SystemExit, r"bash\.exe.*退出码 3"):
+                bundle.smoke(self.runtime)
+
 
 if __name__ == "__main__":
     unittest.main()
