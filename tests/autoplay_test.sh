@@ -96,6 +96,11 @@ SCN=ok      run padrec  FAKE_MAP=$MAP_OK S2A_AP_PADREC=$T/pad.tsv@100 &
 mkdir -p $T/padrel/padrec; cp $T/pad.tsv $T/padrel/padrec/pad.tsv
 SCN=ok      run padrel  FAKE_MAP=$MAP_OK S2A_AP_PADREC=padrec/pad.tsv@100 &
 SCN=ok      run padbad  FAKE_MAP=$MAP_OK S2A_AP_PADREC=/nonexistent/pad.tsv@100 &
+# ㊿c 局时按录像长度定（12-09：录像比局时长，放到一半记成「导航卡住」）：录像自第 100 帧起、最后一次变化在第 400 帧（300 帧长），末行 99999 不改状态不算长度；
+#   假宿主标称 30 帧 → 放完要 300 ÷ 30 × 1.15 + 10 = 21.5 ≈ 22 秒 > 局时 20 秒：有顺延上限就顺延、放完；没有就当场报红、给出要设的局秒数
+printf '90\t0x2\t0\t0\t0\t0\t0\n100\t0x1\t0\t0\t0\t0\t0\n250\t0\t0\t0\t0\t0\t0\n400\t0x2\t0\t0\t0\t0\t0\n99999\t0x2\t0\t0\t0\t0\t0\n' > $T/padlong.tsv
+SCN=ok      run padext   FAKE_MAP=$MAP_OK S2A_AP_PADREC=$T/padlong.tsv@100 S2A_RUN_S=20 S2A_RUN_EXTEND_MAX=300 S2A_AP_END_LEFT_S=2 S2A_AP_VIS_LEFT_S=2 &
+SCN=ok      run padshort FAKE_MAP=$MAP_OK S2A_AP_PADREC=$T/padlong.tsv@100 S2A_RUN_S=20 S2A_AP_END_LEFT_S=2 S2A_AP_VIS_LEFT_S=2 &
 # ㉗ 远程信箱（iOS 真机局：Mac 侧 tools/vision_bridge.sh 经 devicectl 答）：本机没有脚本也没有密钥；假桥只答本会话的请求、写 done；
 #   开局前放一份上一局残留（v01.done 旧会话 + v01.json 答 B），自动玩家要清掉、不认
 mkdir -p $T/remote/vision; echo old-1 > $T/remote/vision/v01.done; echo '{"keys": ["B"], "playable": false, "why": "残留"}' > $T/remote/vision/v01.json
@@ -314,6 +319,8 @@ pa=$(L padrec | sed -n 's/^\[游戏\] 局内 \([0-9]*\) 帧，A 最长连按 \([
 ck "㉟ 局内段回放 padrec：自第 100 帧起 5 行（录像 52 帧长）、放完，A 连按 ≥ 35 帧（局内帧 / A 最长连按 = ${pa:-无}；不回放时 ${oa:-无}）" \
   'L padrec | grep -q "回放手柄 .*自第 100 帧起 5 行（录像 52 帧长）" && L padrec | grep -q "手柄回放放完" && [ "${pa#* }" -ge 35 ] && [ "$(J padrec marked)" = True ]'
 pr=$(L padrel | sed -n 's/^\[游戏\] 局内 \([0-9]*\) 帧，A 最长连按 \([0-9]*\) 帧$/\1 \2/p'); pb=$(L padbad | sed -n 's/^\[游戏\] 局内 \([0-9]*\) 帧，A 最长连按 \([0-9]*\) 帧$/\1 \2/p')
+ck "㊿c 局时按录像长度定：末行不改状态不算长度（300 帧长、3 行）；要 22 秒 > 局时 20 秒，有顺延上限就顺延并放完，没有就当场报红给要设的局秒数" \
+  'L padext | grep -q "自第 100 帧起 3 行（录像 300 帧长）" && L padext | grep -q "手柄录像放完要 22 秒，局时只剩 .* 秒：局时顺延" && L padext | grep -q "手柄回放放完" && L padshort | grep -q "【红】自动玩家：手柄录像放完要 22 秒.*起局把局时设到 ≥"'
 ck "㊱ 相对路径 padrec/pad.tsv 按输出目录解析：放完、A 连按 ≥ 35 帧（实为 ${pr:-无}）" \
   'L padrel | grep -q "回放手柄 $T/padrel/padrec/pad.tsv 自第 100 帧起 5 行" && L padrel | grep -q "手柄回放放完" && [ "${pr#* }" -ge 35 ]'
 # ㊲ 局内有键帧数判 ≤ 5：菜单里进局那一下 A 的尾巴会落进局内头几帧；随机动作局几乎每帧都按着键（几十到上百帧）

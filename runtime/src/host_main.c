@@ -80,7 +80,7 @@ static unsigned timer_wait(void *arg) {
     return timer.generation;
 }
 static void timer_shutdown(void) { s2a_host_shutdown("到时（S2A_RUN_S）"); }
-// 局时顺延（11-01 维护者：模型等待不算局时，局时只算游戏实际运行）：S2A_RUN_EXTEND_MAX=<秒> > 0 时，S2A_RUN_S 到点后按自动玩家累计等模型秒数
+// 局时顺延（11-01 维护者：模型等待不算局时，局时只算游戏实际运行）：S2A_RUN_EXTEND_MAX=<秒> > 0 时，S2A_RUN_S 到点后按自动玩家要顺延的秒数（累计等模型 + 手柄录像比局时长要补的）
 //   （封顶 S2A_RUN_EXTEND_MAX）顺延收局，顺延期间新增的等待接着补。缺省 0 = 不顺延（各执行器的外层墙钟按 S2A_RUN_S 定，开这个要同步放宽外层）
 static void *run_timer(void *a) {
     unsigned gen = timer_wait(a);
@@ -88,7 +88,7 @@ static void *run_timer(void *a) {
     while (gen && cap > 0 && s2a_autoplay_wait_s) {
         double w = s2a_autoplay_wait_s(); if (w > cap) w = cap;
         if (w <= done + 0.5) break;
-        LOG("局时顺延 %.0f 秒（自动玩家累计等模型 %.0f 秒，上限 %.0f）", w - done, w, cap);
+        LOG("局时顺延 %.0f 秒（自动玩家要顺延 %.0f 秒：等模型 + 录像补时，上限 %.0f）", w - done, w, cap);
         for (double t = 0; t < w - done; t += 1) { sleep(1); if (gen != s2a_session_generation() || s2a_session_stop_requested()) { gen = 0; break; } }
         done = w;
     }

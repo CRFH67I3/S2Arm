@@ -61,11 +61,11 @@ static void ap_sleep_us(double us) { usleep((useconds_t)(us / tscale())); }
 static uint64_t g_t0;   // 自动玩家起点（判据时钟）
 // 局时预算：S2A_RUN_S（run_mac.sh 设的局秒数，宿主到点收局）给了时，离收局不足 S2A_AP_VIS_LEFT_S（缺省 45）秒不再问模型（一问 5–90 秒），
 //   不足 S2A_AP_END_LEFT_S（缺省 20）秒还没进局就主动收尾写结论
-static double g_vis_s;
-static double run_left_s(void) {   // 宿主开了局时顺延（S2A_RUN_EXTEND_MAX）就把等模型的秒数（封顶）加回来，与 host_main.c run_timer 同口径
+static double g_vis_s, g_rec_s;   // 局时顺延的两份来源：等视觉模型的真秒；手柄录像按长度要补的秒数（padrec_play 开放时算）
+static double run_left_s(void) {   // 宿主开了局时顺延（S2A_RUN_EXTEND_MAX）就把要顺延的秒数（封顶）加回来，与 host_main.c run_timer 同口径
     static double rs = -1, ext = -1; if (rs < 0) { rs = envd("S2A_RUN_S", 0); ext = envd("S2A_RUN_EXTEND_MAX", 0); }
     if (getenv("S2A_SNAP_RESTORE")) return 1e9;   // 即时存档恢复局：局时从恢复完成起由宿主计（host_main.c），自动玩家不按进程起点算剩余
-    return rs > 0 ? rs + (g_vis_s < ext ? g_vis_s : ext) - (double)(now_ns() - g_t0) / 1e9 / tscale() : 1e9; }
+    double w = g_vis_s + g_rec_s; return rs > 0 ? rs + (w < ext ? w : ext) - (double)(now_ns() - g_t0) / 1e9 / tscale() : 1e9; }
 // ---- MARK 后段登记（autoplay_host.h s2a_ap_seg_open；11-04 普查提前收局）：段表只增不删，销号记结束时刻；收局判据只看「还有没有没销号的段」----
 enum { SEG_MAX = 16 };
 static struct { char name[48]; int open, perturb; } g_seg[SEG_MAX]; static int g_seg_n; static uint64_t g_seg_perturb_end;   // 最后一个改出帧状态的段销号时刻（判据时钟）
@@ -862,8 +862,9 @@ static void lrn_save(const float *mark_pg) {   // mark_pg = NULL：没到 MARK�
 // ---- 视觉驾驶员：截图 → vision.sh → keys / playable / why ----
 static double g_last_p_play;   // 最近一问「可操控」的概率（Jev 给；升级后端答是 = 1）
 static int g_vis_n;   // 问了几次、累计等模型真秒
-// 宿主局时顺延（runtime/src/host_main.c run_timer，S2A_RUN_EXTEND_MAX > 0 时）：到点后按这个数顺延收局，模型等待不占游戏局时
-__attribute__((visibility("default"), used)) double s2a_autoplay_wait_s(void) { return g_vis_s; }
+// 宿主局时顺延（runtime/src/host_main.c run_timer，S2A_RUN_EXTEND_MAX > 0 时）：到点后按这个数顺延收局，模型等待不占游戏局时；
+//   手柄录像比剩余局时长时补的秒数也算进来（局时按录像长度定，12-09 一款录像 31000 帧、局时 1000 秒只放到 925 / 1202 行）
+__attribute__((visibility("default"), used)) double s2a_autoplay_wait_s(void) { return g_vis_s + g_rec_s; }
 // 两种问法，同一份截图 / 题面 / 答案格式（vision.sh 写的 JSON：keys / playable / p_play / why）：
 //   本机：起 bash vision.sh <png> <json>（Mac 局）。
 //   远程信箱（S2A_VISION_REMOTE=1，iOS 真机局由 tools/dev_run.sh 起、Mac 侧 tools/vision_bridge.sh 接）：真机上没有脚本也没有密钥，
@@ -1120,8 +1121,19 @@ static int padrec_play(const char *spec, uint64_t t_end) {
     }
     fclose(f);
     if (!nr) { LOG("【红】自动玩家：S2A_AP_PADREC %s 第 %ld 帧之后没有手柄行", path, s0); return 0; }
+    // 录像长度 = 最后一次按键状态变化的帧：末尾不改状态的行（录像收尾常写一行远处的全松开，如 99999）不算长度、不等它
+    while (nr > 1 && row[nr - 1].m == row[nr - 2].m) nr--;
     uint64_t b = s2a_ap_frames(); atomic_store(&g_mask, m0);
     LOG("自动玩家：局内段回放手柄 %s 自第 %ld 帧起 %d 行（录像 %ld 帧长），起点上屏帧 %llu", path, s0, nr, row[nr - 1].f, (unsigned long long)b);
+    // 局时按录像长度定：录像按上屏帧对齐，放完要 帧数 ÷ 标称帧率 秒，留 15% + 10 秒余量；本段截止或局时不够就顺延，
+    //   局时顺延上限（S2A_RUN_EXTEND_MAX，外层墙钟按它放宽）补不够时当场报红、给出要设的局秒数，不再放到一半记成「导航卡住」
+    { int nf = s2a_ap_nominal_fps(); double need = row[nr - 1].f / (double)(nf > 0 ? nf : 30) * 1.15 + 10, left = run_left_s(), now = (double)now_ns() / 1e9;
+      if (now + need > (double)t_end / 1e9) t_end = now_ns() + (uint64_t)(need * 1e9);
+      if (need > left && left < 1e8) {
+          double ext = envd("S2A_RUN_EXTEND_MAX", 0); g_rec_s += need - left;
+          if (g_vis_s + g_rec_s > ext) LOG("【红】自动玩家：手柄录像放完要 %.0f 秒，局时只剩 %.0f 秒、局时顺延上限 S2A_RUN_EXTEND_MAX=%.0f 秒补不够：起局把局时设到 ≥ %.0f 秒或放宽顺延上限",
+                                         need, left, ext, envd("S2A_RUN_S", 0) + g_vis_s + g_rec_s);
+          else LOG("自动玩家：手柄录像放完要 %.0f 秒，局时只剩 %.0f 秒：局时顺延 %.0f 秒", need, left, need - left); } }
     for (int i = 0; i < nr; i++) {
         while (s2a_ap_frames() - b < (uint64_t)row[i].f) {
             if (now_ns() >= t_end || (real_ns() - g_last_new_f_t) / 1e9 > 60) { atomic_store(&g_mask, 0); LOG("【红】自动玩家：手柄回放第 %d / %d 行没放完就到点或出图停了", i, nr); return 1; }
