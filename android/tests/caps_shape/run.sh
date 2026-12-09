@@ -46,7 +46,7 @@ build() {   # $1 输出名 [$2 假驱动头所在目录] [$3 用例源]：用 $o
     -I "$repo/android/native" -I "$repo/android/native/capprobe" \
     "${3:-$here/vk_device_shape_test.c}" "$here/fake_vk.c" "$out/src/vk_device.c" "$out/src/gs_path.c" "$out/src/dev_facts.c" \
     "$out/src/dev_policy.c" \
-    "$out/src/device_caps.c" "$repo/runtime/src/s2a_sha256.c" "$repo/android/native/nvn/nvn_vk_format.c" -o "$out/$1"
+    "$out/src/device_caps.c" "$repo/runtime/src/s2a_sha256.c" "$repo/android/native/nvn/nvn_vk_format.c" -lm -o "$out/$1"
 }
 build test
 # Inject only the deviceFault feature bit into a profile that advertises the extension.
