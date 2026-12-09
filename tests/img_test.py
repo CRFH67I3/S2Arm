@@ -439,4 +439,50 @@ try:
 finally:
     shutil.rmtree(T16, ignore_errors=True)
 
+# ⑰ 虚拟 IMG（12-09：收资源包不再把 romfs.std 整份重写成 game.img）：同一份资源包复制两份，一份 convert 写真 IMG、一份 convert(virtual=True) 只写描述。
+#   期望手写：虚拟那份资源包里没有 game.img 真文件、只有 game.img.v（几 KB）；open_img 现拼出的整份字节 = 真 game.img；index.tsv / manifest.json /
+#   game.imgmap 两份逐字节相同（资源包号同、手机认得是同一份）；header / find / std_files 经虚拟读出同样结果；任意偏移 seek 读回相同；
+#   源文件长度被改过 → open_img 报红，不悄悄拼出错字节
+T17 = Path(tempfile.mkdtemp(prefix='img test 17 '))
+try:
+    root = T17 / 'kit'; root.mkdir(); (root / 'unpack.tsv').write_text('title_id\t0100F43008C44000\n', encoding='utf-8')
+    payload = os.urandom(70000); blob = tiny_std('data.bin', payload)
+    src = T17 / 'src'; (src / 'exefs').mkdir(parents=True); (src / 'exefs' / 'main').write_bytes(os.urandom(300))
+    (src / 'ctl').mkdir(); (src / 'ctl' / 'control.nacp').write_bytes(b'NACP' * 10)
+    (src / 'shaders').mkdir(); (src / 'shaders' / 'lib.bin').write_bytes(b'SH')
+    (src / 'romfs.std').write_bytes(blob)
+    nm = b'data.bin'
+    s2aidx = b'S2ARFS01' + struct.pack('<qi', len(payload), 1) + struct.pack('<qqii', 0, len(payload), 0, len(nm)) + struct.pack('<i', len(nm)) + nm + struct.pack('<i', 0)
+    (src / 'romfs.s2aidx').write_bytes(s2aidx)
+    (src / 'index.tsv').write_text(f'exefs/main\t300\th1\nctl/control.nacp\t40\th2\nshaders/lib.bin\t2\th3\nromfs.s2aidx\t{len(s2aidx)}\th4\n', encoding='utf-8')
+    real, virt = T17 / 'real', T17 / 'virt'; shutil.copytree(src, real); shutil.copytree(src, virt)
+    with contextlib.redirect_stdout(io.StringIO()):
+        g_real = img.convert(str(root), str(real), gid='0100F43008C44000')
+        g_virt = img.convert(str(root), str(virt), gid='0100F43008C44000', virtual=True)
+    want = Path(g_real).read_bytes()
+    ck(not (virt / 'game.img').exists() and (virt / 'game.img.v').is_file() and (virt / 'game.img.v').stat().st_size < 64 << 10,
+       f"⑰ 虚拟那份只有描述 game.img.v、没有真 game.img（描述 {(virt / 'game.img.v').stat().st_size if (virt / 'game.img.v').exists() else '无'} 字节）")
+    with img.open_img(g_virt) as f: got = f.read()
+    ck(got == want, f'⑰ 现拼字节 = 真 game.img（{len(got)} / {len(want)} 字节）')
+    for name in ('index.tsv', 'manifest.json', 'game.imgmap'):
+        ck((virt / name).read_bytes() == (real / name).read_bytes(), f'⑰ {name} 两份逐字节相同')
+    ck(img.header(g_virt) == img.header(g_real) and img.find(g_virt, 'ctl/control.nacp') == img.find(g_real, 'ctl/control.nacp')
+       and img.std_files(g_virt, img.header(g_virt)['romfs'][0]) == img.std_files(g_real, img.header(g_real)['romfs'][0])
+       and img.img_size(g_virt) == len(want), '⑰ 头 / 目录表 / RomFS 文件表 / 长度经虚拟读出与真 IMG 相同')
+    import random
+    rnd = random.Random(17); bad_at = []
+    with img.open_img(g_virt) as f:
+        for _ in range(200):
+            a = rnd.randrange(len(want)); n = rnd.randrange(1, 40000); f.seek(a)
+            if f.read(n) != want[a:a + n]: bad_at.append(a)
+    ck(not bad_at, f'⑰ 200 处随机 seek 读回与真 IMG 相同（不同的起点 {bad_at[:3]}）')
+    buf = io.BytesIO(); img.emit(g_virt, buf, skip=12345)
+    ck(buf.getvalue() == want[12345:], '⑰ emit 从 12345 起的字节 = 真 IMG 同一段（续推）')
+    with open(virt / img.VSRC / 'ctl' / 'control.nacp', 'ab') as f: f.write(b'x')
+    try:
+        with img.open_img(g_virt) as f: f.read(); ck(False, '⑰ 源文件长度变了应报红')
+    except img.Red as e: ck('长度不对' in str(e), f'⑰ 源文件长度变了 → 报红（{e}）')
+finally:
+    shutil.rmtree(T17, ignore_errors=True)
+
 print(f'img 单测：{"全通" if not bad else f"{bad} 项不通"}'); sys.exit(1 if bad else 0)

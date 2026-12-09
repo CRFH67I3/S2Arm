@@ -218,6 +218,37 @@ class IosInputsImage(unittest.TestCase):
             self.assertTrue(sgrade_bf._has_romfs(root))
 
 
+    def test_virtual_img_gives_source_image(self):
+        # 12-09：收资源包只写虚拟描述 game.img.v（pack/img.py VIRTUAL）。原料照取：romfs.std = 源镜像逐字节（同卷克隆，不经现拼拷 26 GB）、aoc 条目照放回；
+        #   原先只认真 game.img，虚拟那份会被当成没原料
+        import contextlib, io, os, struct
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t); engine = Path(sgrade_bf.__file__).resolve().parents[2]
+            c = types.SimpleNamespace(engine=engine); img = sgrade_bf._img(c)
+            payload, nm = os.urandom(70000), b"data.bin"   # 标准 RomFS：根目录 + 一个文件（按公开格式手写，同 tests/img_test.py tiny_std）
+            nmp = nm + b"\0" * (-len(nm) % 4)
+            dmeta = struct.pack("<6I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
+            fmeta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(payload), 0xFFFFFFFF, len(nm)) + nmp
+            dmo = 0x54; fho = dmo + len(dmeta); fmo = fho + 4
+            b = struct.pack("<10Q", 0x50, 0x50, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), 0x200) + struct.pack("<I", 0) + dmeta + struct.pack("<I", 0) + fmeta
+            std = b + b"\0" * (0x200 - len(b)) + payload
+            pack, kit, exefs, root0 = t / "pack", t / "kit", t / "exefs", t / "r0"
+            for d in (kit, exefs, root0): d.mkdir()
+            (root0 / "unpack.tsv").write_text("title_id\t0100AAAA00000000\n", encoding="utf-8")
+            (pack / "aoc/1").mkdir(parents=True); (pack / "aoc/1/data").write_bytes(b"dlc payload"); (pack / "romfs.std").write_bytes(std)
+            (pack / "index.tsv").write_text("aoc/1/data\t11\th\n", encoding="utf-8")
+            (exefs / "main").write_bytes(b"main")
+            with contextlib.redirect_stdout(io.StringIO()): img.convert(str(root0), str(pack), gid="0100AAAA00000000", virtual=True)
+            self.assertFalse((pack / "game.img").exists()); self.assertTrue((pack / "game.img.v").is_file())
+            fake_sgrade = types.SimpleNamespace(saved_program=lambda c, g: exefs)
+            with patch.object(sgrade_bf.layout, "ios_pack", return_value=pack), patch.object(sgrade_bf.layout, "ios_kit", return_value=kit), \
+                 patch.object(sgrade_bf.layout, "image_mac", return_value=t / "no-mac"), patch.dict("sys.modules", {"sgrade": fake_sgrade}):
+                root, how = sgrade_bf.ios_inputs(c, "0100AAAA00000000", t / "work")
+            self.assertEqual(how, "game.img")
+            self.assertEqual((root / "romfs.std").read_bytes(), std, "镜像 = 源 romfs.std，逐字节相同")
+            self.assertEqual((root / "aoc/1/data").read_bytes(), b"dlc payload")
+
+
 class IosInputsLoose(unittest.TestCase):
     """#1961：旧版出包留下的散文件形态（.pack/romfs/ + index.tsv，没有 game.img）也是原料——原先回 (None, 'none')，「更新这款」误报「游戏文件不在了」"""
 

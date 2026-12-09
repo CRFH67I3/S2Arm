@@ -810,6 +810,38 @@ def space(dev, nbytes, work, env=None, say=print):
 PROGRESS_PREFIX = "S2A_PUSH_PROGRESS"   # --progress-lines 打的机器读行：S2A_PUSH_PROGRESS <已传字节> <本次待传总字节> <已完成批次> <总批次>
 
 
+def _img():
+    """pack/img.py（open_img / emit：真 game.img 或只有虚拟描述 game.img.v 的，同一套读法）"""
+    sys.path.insert(0, str(R / "pack"))
+    import img
+    return img
+
+
+def is_virtual(src):
+    """本地 game.img 是虚拟的（只有描述 game.img.v，pack/img.py VIRTUAL：收资源包时不落整份）"""
+    return not Path(src).is_file() and Path(str(src) + ".v").is_file()
+
+
+def push_virtual(dev, src, rel, off, transfer, say):
+    """虚拟 game.img 从 off 起边拼边推（put_stream；off > 0 = 续推，写进机上同一文件的 off 处）。这条路推不了流（Mac 没有 s2a-devpush / 工具太旧）：
+    现拼一份到 src 旁的 .part 推完删（只在这条退路上落一次盘）"""
+    img = _img()
+    def feed(out):
+        try: img.emit(str(src), out, skip=off)
+        except (img.Red, OSError) as e: raise Fail(f"拼不出要推的 {Path(src).name}：{e}") from None
+    try:
+        return transfer(dev.put_stream, feed, rel, off)
+    except NoStream as e:
+        say(f"  {Path(src).name} 推不了流（{e}），现拼一份推完删")
+        part = Path(str(src) + ".part")
+        try:
+            with open(part, "wb") as o: img.emit(str(src), o)
+            if off: return transfer(dev.put_at, part, rel, off)
+            return transfer(dev.put_big, part, rel)
+        finally:
+            part.unlink(missing_ok=True)
+
+
 def resume_offset(dev, src, rel, size):
     """单一 IMG（game.img）断点续传的起点：机上已有这份的前一部分 → 按页向下取整的字节数；从头写 → 0。
     同一份的判据：机上开头一整页（IMG 头：游戏号、资源包号、各段偏移、整个文件长）与本地逐字节相同，且头里的资源包号不空；
@@ -817,7 +849,7 @@ def resume_offset(dev, src, rel, size):
     if Path(src).name != "game.img" or not hasattr(dev, "head"): return 0
     got = dev.head(rel, IMG_PAGE)
     if not got or got[0] < 2 * IMG_PAGE or got[0] > size: return 0
-    with open(src, "rb") as f: mine = f.read(IMG_PAGE)
+    with _img().open_img(str(src)) as f: mine = f.read(IMG_PAGE)   # 虚拟 game.img 同样有头页（现拼）
     if got[1] != mine or not mine[IMG_PACK_ID].strip(b"\0"): return 0
     return min(got[0] // IMG_PAGE * IMG_PAGE, size)
 
@@ -889,7 +921,7 @@ def zstd_compressor():
             return feed, finish
 
     def z(path, k, out=None, tick=None):   # tick(这块已读进的原始字节)：每读一段报一次（测压缩率按字节报进度，#1942）
-        with open(path, "rb") as f:
+        with _img().open_img(str(path)) as f:   # 虚拟 game.img 现拼着读，不落盘
             f.seek(0, 2); raw = max(0, min(ZCHUNK, f.tell() - k * ZCHUNK)); f.seek(k * ZCHUNK)
             feed, finish = stream(raw); n, left = 0, raw
             while left:
@@ -1070,10 +1102,17 @@ def _send(dev, pack, work, say=print, progress=None, zp=None, stream=()):
                 say(f"  续传 {w[0]}：机上已有同一份的前 {off / 1e9:.2f} GB，从这里接着写")
                 done += off
                 try:
-                    transfer(dev.put_at, pack / w[0], rel, off, size=size - off)
+                    if is_virtual(pack / w[0]): push_virtual(dev, pack / w[0], rel, off, lambda m, *a: transfer(m, *a, size=size - off), say)
+                    else: transfer(dev.put_at, pack / w[0], rel, off, size=size - off)
+                except (DirUnwritable, NoStream):
+                    raise
                 except Fail as e:
                     say(f"  续传 {w[0]} 没成（{str(e)[-160:]}），改为整份重写"); done -= off; off = 0
-                    transfer(dev.put_big, pack / w[0], rel, size=size)
+                    if is_virtual(pack / w[0]): push_virtual(dev, pack / w[0], rel, 0, lambda m, *a: transfer(m, *a, size=size), say)
+                    else: transfer(dev.put_big, pack / w[0], rel, size=size)
+            elif is_virtual(pack / w[0]):
+                push_virtual(dev, pack / w[0], rel, 0, lambda m, *a: transfer(m, *a, size=size), say)
+                say(f"  边拼边推 {w[0]}：{size / 1e9:.2f} GB（电脑上只有虚拟描述，不落整份）")
             elif w[0] in stream:
                 def advance(n):
                     nonlocal done
@@ -1405,7 +1444,7 @@ def materialize_images(pack, work, say=print, stage=None, skip=()):
     返回现拼的路径（run 推完删）。skip：能边拼边推的（stream_images），不落盘。本机盘放不下就报红不推：拼一份要镜像那么大的空间，推完即还"""
     dl = Path(work) / "direct_img.tsv"
     rows = [l.split("\t") for l in dl.read_text(encoding="utf-8").splitlines() if l] if dl.is_file() else []
-    todo = [w for w in rows if not (Path(pack) / w[0]).is_file() and w[0] not in skip]
+    todo = [w for w in rows if not (Path(pack) / w[0]).is_file() and w[0] not in skip and not is_virtual(Path(pack) / w[0])]   # 虚拟 game.img 推时现拼
     if not todo: return []
     sys.path.insert(0, str(R / "pack"))
     import romfs_image

@@ -1498,8 +1498,9 @@ def link_resource(src, dst):
 
 def pack_files(pack):
     """.s2arm 的 pack/ 条目：资源包目录里除 game.img 以外的派生件（资源本体 game.img 另作 .img 交）→ [(条目名, 文件)]，iOS / 安卓同一取法"""
+    # 虚拟 game.img（pack/img.py VIRTUAL：收资源包只写描述 game.img.v，源文件在 .imgsrc/）同样是资源本体：描述与源文件都不进 .s2arm（源镜像几十 GB）
     return [("pack/" + p.relative_to(pack).as_posix(), p) for p in sorted(Path(pack).rglob("*"))
-            if p.is_file() and p.relative_to(pack).as_posix() != "game.img"]
+            if p.is_file() and p.relative_to(pack).as_posix() not in ("game.img", "game.img.v") and not p.relative_to(pack).as_posix().startswith(".imgsrc/")]
 
 
 def s2arm_bytes(gid, cat, files, *, source_sha, pack_id, signer):
@@ -1609,10 +1610,27 @@ def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
     if own:
         write_s2arm_readme(folder, ui_lang(c))   # 这份文件夹的说明（玩家删了下次导出照样写回）
     game_img = Path(pack) / "game.img"
+    if not game_img.is_file() and (Path(pack) / "game.img.v").is_file():
+        # 虚拟 game.img（收资源包时只写了描述）：没有可硬链的文件，玩家要拷的 .img 在这里现拼一份（唯一一次落盘，就是交给玩家的那份）
+        game_img = _emit_img(c, game_img, out.with_suffix(".img"))
     linked = link_resource(game_img, out.with_suffix(".img")) if game_img.is_file() else None
     return dict(gameId=gid, s2armPath=str(out), s2armBytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
                 resourcePath=str(linked or game_img) if game_img.is_file() else "", resourceLinked=bool(linked), exported=True,
                 signedWith=signed_with or dict(mode="none", name="", team=None))   # 完成页：「已用 Apple ID {name} 签好」/「未签名，导入后由手机签」
+
+
+def _emit_img(c, src, dst):
+    """虚拟 game.img（pack/img.py open_img / emit）现拼成真文件 dst：先写同目录临时名，写完改名。→ dst"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("s2a_pack_img", Path(c.engine) / "pack/img.py")
+    img = importlib.util.module_from_spec(spec); spec.loader.exec_module(img)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.part")
+    try:
+        with open(tmp, "wb") as f: img.emit(str(src), f)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dst
 
 
 def _img_name(name, gid, used):

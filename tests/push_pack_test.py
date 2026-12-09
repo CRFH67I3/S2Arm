@@ -1720,3 +1720,71 @@ sys.exit(2)
 
     def test_old_tool_without_stdin_is_no_stream(self):
         with self.assertRaises(push.NoStream): self.dp(env=dict(os.environ, OLD="1")).put_stream(lambda o: o.write(b"x"), "r")
+
+
+class VirtualImgPush(unittest.TestCase):
+    """收资源包只写虚拟描述 game.img.v（pack/img.py VIRTUAL，12-09）：推送边拼边推，电脑上不落整份 game.img。
+    期望：机上收到的字节 = 同一份资源包 img.convert 写出的真 game.img（另一条代码路径 build，逐字节比）；推送过程中资源包 + 工作目录不出现大于 LIMIT 的新文件；
+    机上已有同一份的前 N 页 → 只从 N 页起推（续推）"""
+    LIMIT = 256 << 10
+
+    def setUp(self):
+        sys.path.insert(0, str(push.R / "pack")); import img
+        self.img = img
+        self.t = Path(tempfile.mkdtemp()); root = self.t / "kit"; root.mkdir()
+        (root / "unpack.tsv").write_text("title_id\t0100F43008C44000\n", encoding="utf-8")
+        payload = os.urandom(3 << 20); nm = b"data.bin"   # 标准 RomFS：根目录 + 一个文件（同 tests/img_test.py tiny_std，按公开格式手写）
+        nmp = nm + b"\0" * (-len(nm) % 4)
+        dmeta = struct.pack("<6I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
+        fmeta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(payload), 0xFFFFFFFF, len(nm)) + nmp
+        dmo = 0x54; fho = dmo + len(dmeta); fmo = fho + 4
+        b = struct.pack("<10Q", 0x50, 0x50, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), 0x200) + struct.pack("<I", 0) + dmeta + struct.pack("<I", 0) + fmeta
+        std = b + b"\0" * (0x200 - len(b)) + payload
+        src = self.t / "src"; (src / "exefs").mkdir(parents=True); (src / "exefs/main").write_bytes(os.urandom(5000)); (src / "romfs.std").write_bytes(std)
+        (src / "index.tsv").write_text("exefs/main\t5000\th\n", encoding="utf-8")
+        import shutil, contextlib, io
+        real = self.t / "real"; shutil.copytree(src, real); self.pk = self.t / "pack"; shutil.copytree(src, self.pk)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.want = Path(img.convert(str(root), str(real), gid="0100F43008C44000")).read_bytes()
+            img.convert(str(root), str(self.pk), gid="0100F43008C44000", virtual=True)
+        self.w = self.t / "work"; self.w.mkdir(); self.log = []
+        self.dev = Fake({}); self.fed = []
+        def put_stream(feed, rel, off=0):
+            class S:
+                buf = bytearray()
+                def write(s, b): S.buf += b; self.scan(); return len(b)
+            S.buf = bytearray(); feed(S()); self.fed.append((off, len(S.buf)))
+            self.dev.files[rel] = (self.dev.files.get(rel, b"")[:off] if off else b"") + bytes(S.buf)
+        self.dev.put_stream = put_stream
+        self.dev.put_big = lambda src, rel: (self.scan(), self.dev.files.__setitem__(rel, Path(src).read_bytes()))
+        self.dev.head = lambda rel, n: (len(self.dev.files[rel]), self.dev.files[rel][:n]) if rel in self.dev.files else (-1, b"")
+        self.before = {p for p in list(self.pk.rglob("*")) + list(self.w.rglob("*")) if p.is_file()}; self.big = []
+
+    def tearDown(self):
+        import shutil; shutil.rmtree(self.t, ignore_errors=True)
+
+    def scan(self):
+        for p in list(self.pk.rglob("*")) + list(self.w.rglob("*")):
+            if p.is_file() and p not in self.before and p.stat().st_size > self.LIMIT: self.big.append((p.name, p.stat().st_size))
+
+    def test_virtual_game_img_streams_identical_bytes_without_big_file(self):
+        self.assertFalse((self.pk / "game.img").exists())
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append, env={"S2A_PUSH_ZSTD": "0"})
+        self.assertEqual(self.big, [])
+        self.assertEqual(self.fed, [(0, len(self.want))])
+        self.assertEqual(self.dev.files[f"{RP}/game.img"], self.want)
+
+    def test_virtual_game_img_resumes_from_phone_pages(self):
+        n = 2 * push.IMG_PAGE + 777
+        self.dev.files[f"{RP}/game.img"] = self.want[:n]
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append, env={"S2A_PUSH_ZSTD": "0"})
+        self.assertEqual(self.fed, [(2 * push.IMG_PAGE, len(self.want) - 2 * push.IMG_PAGE)])
+        self.assertEqual(self.dev.files[f"{RP}/game.img"], self.want)
+        self.assertEqual(self.big, [])
+
+    def test_no_stream_falls_back_to_temp_file_then_deletes(self):
+        def put_stream(feed, rel, off=0): raise push.NoStream("没有流式工具")
+        self.dev.put_stream = put_stream; self.LIMIT = 1 << 62   # 退路本来就落一次盘：这条只核字节对、推完删
+        push.run(self.dev, self.pk, self.w, full=True, say=self.log.append, env={"S2A_PUSH_ZSTD": "0"})
+        self.assertEqual(self.dev.files[f"{RP}/game.img"], self.want)
+        self.assertEqual([p.name for p in self.pk.rglob("*.part")], [])

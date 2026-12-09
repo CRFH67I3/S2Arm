@@ -83,6 +83,31 @@ class S2armExport(unittest.TestCase):
         self.assertTrue(os.path.samefile(link, self.pack / "game.img"), "同一个文件（不占新空间）")
         self.assertEqual(os.stat(self.pack / "game.img").st_nlink, 2)
 
+    def test_virtual_game_img_exports_real_img_and_keeps_sources_out(self):
+        # 12-09：资源包只有虚拟描述 game.img.v（pack/img.py VIRTUAL，源文件在 .imgsrc/）。期望：.s2arm 不带描述和源文件；
+        #   游戏包文件夹里的 .img = 现拼出的整份（与同一资源包写真 IMG 的字节逐字节相同，按 pack/img.py convert 另一条路径写出对比）
+        import contextlib, shutil, struct, sys as _sys
+        _sys.path.insert(0, str(Path(install.__file__).resolve().parents[1])); import img
+        self.fixture(); (self.pack / "game.img").unlink()
+        payload, nm = os.urandom(40000), b"d.bin"
+        nmp = nm + b"\0" * (-len(nm) % 4)
+        dmeta = struct.pack("<6I", 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
+        fmeta = struct.pack("<IIQQII", 0, 0xFFFFFFFF, 0, len(payload), 0xFFFFFFFF, len(nm)) + nmp
+        dmo = 0x54; fho = dmo + len(dmeta); fmo = fho + 4
+        b = struct.pack("<10Q", 0x50, 0x50, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), 0x200) + struct.pack("<I", 0) + dmeta + struct.pack("<I", 0) + fmeta
+        root = Path(self.root) / "kit"; root.mkdir(); (root / "unpack.tsv").write_text(f"title_id\t{self.A}\n", encoding="utf-8")
+        src = Path(self.root) / "src"; (src / "exefs").mkdir(parents=True); (src / "exefs/main").write_bytes(b"M" * 300)
+        (src / "romfs.std").write_bytes(b + b"\0" * (0x200 - len(b)) + payload); (src / "index.tsv").write_text("exefs/main\t300\th\n", encoding="utf-8")
+        real = Path(self.root) / "real"; shutil.copytree(src, real); shutil.rmtree(self.pack); shutil.copytree(src, self.pack)
+        with contextlib.redirect_stdout(io.StringIO()):
+            want = Path(img.convert(str(root), str(real), gid=self.A)).read_bytes()
+            img.convert(str(root), str(self.pack), gid=self.A, virtual=True)
+        r = self.export()
+        names, _, _ = self.members(r["s2armPath"])
+        self.assertEqual([n for n in names if "imgsrc" in n or n.endswith("game.img.v") or n.endswith("romfs.std")], [], "描述与源文件不进 .s2arm")
+        self.assertEqual(Path(r["resourcePath"]).read_bytes(), want, "游戏包文件夹里的 .img = 真 IMG 逐字节")
+        self.assertEqual(r["resourcePath"], str(Path(r["s2armPath"]).with_suffix(".img")))
+
     def test_steps_stay_steps(self):
         # #2177：「写进『S2Arm 游戏包』文件夹」一步的总步数原先被 .s2arm 字节数盖掉（局部变量与参数 total 同名），界面算出「后面还有 12 亿步」。
         #   期望（手写）：三步依次是 1/3、2/3、3/3；调用方给的位置（step=2, total=5）照样传到每一步
