@@ -122,6 +122,43 @@ class StageTest(unittest.TestCase):
             bare = b''.join(line for line in full.splitlines(keepends=True) if b'R:pack/orch/' not in line)
             (tx.path / '.stage_romfsidx.deps').write_bytes(bare)
             self.assertEqual(deps.key('known'), 'known~d')
+            # #2883：钩子标记行（tools/stage_deps.py HOOKED）去掉 = 读入没记全，不能命中
+            self.assertTrue(full.endswith(b'h\thook\ton\n'), full[-80:])
+            (tx.path / '.stage_romfsidx.deps').write_bytes(full.replace(b'h\thook\ton\n', b''))
+            self.assertEqual(deps.key('known'), 'known~d')
+            tx.abort()
+        finally:
+            deps.close()
+
+    def test_dependencies_without_python_child_still_hit(self):   # 阶段不起任何 Python 进程（追加内容阶段只跑 C# 解包工具）：解释器装得上钩子 → 带标记、照常命中
+        current = refresh.seed(self.store, '原创', self.source)
+        deps = stages.Dependencies('romfsidx', current)
+        try:
+            tx = self.store.begin('原创', 'nochild')
+            deps.save(tx.path, 'known')   # 记录目录只有 save 自己写的 scripts.tsv
+            m = (tx.path / '.stage_romfsidx.deps').read_bytes()
+            self.assertIn(b'f\tR:pack/orch/stages.py\t', m)
+            self.assertTrue(m.endswith(b'h\thook\ton\n'), m[-80:])
+            deps.root = tx.path
+            self.assertEqual(deps.key('known'), 'known')
+            tx.abort()
+        finally:
+            deps.close()
+
+    @unittest.skipIf(os.name == 'nt', '用 sh 包一层 -E 解释器模拟随包 Python 不读 PYTHONPATH')
+    def test_dependencies_with_interpreter_ignoring_pythonpath_never_hit(self):   # #2883：随包 Python 的 ._pth 不读 PYTHONPATH，钩子装不上 → 清单不带标记、永不命中
+        current = refresh.seed(self.store, '原创', self.source)
+        noenv = self.home / 'py-noenv'; noenv.write_text(f'#!/bin/sh\nexec "{sys.executable}" -E "$@"\n'); noenv.chmod(0o755)
+        with patch.dict(os.environ, {'S2A_PYTHON': str(noenv)}):
+            deps = stages.Dependencies('romfsidx', current)
+        try:
+            tx = self.store.begin('原创', 'nohook')
+            deps.save(tx.path, 'known')
+            m = (tx.path / '.stage_romfsidx.deps').read_bytes()
+            self.assertIn(b'f\tR:pack/orch/stages.py\t', m)
+            self.assertNotIn(b'h\thook\ton', m)
+            deps.root = tx.path
+            self.assertEqual(deps.key('known'), 'known~d')
             tx.abort()
         finally:
             deps.close()
@@ -661,7 +698,7 @@ class StageTest(unittest.TestCase):
             'R:graphics/nvn/tools/romfs_list.py', 'R:pack/resource_input_key.py',
             'R:pack/stage_keyfiles.sh', 'R:pack/stages/romfsidx.sh',
             'R:tools/clonedir.py', 'R:tools/direct_shards.py', 'R:tools/pool_workers.py', 'R:tools/progress.py', 'R:tools/stage_deps.py',
-            'R:tools/stage_deps_hook/sitecustomize.py'])
+            'R:tools/stage_deps_hook/sitecustomize.py', 'hook'])   # 末行钩子标记（tools/stage_deps.py HOOKED，#2883）
 
     @unittest.skipUnless(os.environ.get('S2A_ORCH_TEST_DOTNET') or shutil.which('dotnet'), 'existing .NET tool required; never downloaded')
     def test_unrestored_index_build_is75_without_running_old_dll(self):
