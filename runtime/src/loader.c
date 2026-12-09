@@ -496,6 +496,8 @@ static uint64_t resolve_global(const char *name) {   // 按装载顺序找已装
     for (int i = 0; i < g_nmod; i++) { void *p = module_sym(&g_mod[i], name); if (p) return (uint64_t)p; }
     return 0;
 }
+// 同 resolve_global，给按名接管导入、包装里还要调游戏原定义的宿主层用（android/native/nvn/nvgr_import_guard.c）；全部模块装完才重定位，届时可查
+uint64_t s2a_guest_resolve(const char *name) { return name ? resolve_global(name) : 0; }
 // Horizon 装载序校验（tools/module_order.py / BootContract.java 同一份规则）：main → subsdk0..N（数字序）→ sdk；
 // 名单外的名排在 subsdk* 与 sdk 之间、按名定序（宿主自己扮演 rtld，guest rtld 从不装载）。
 // 顺序错 = 上面 resolve_global 把 subsdk 与 sdk 重名的定义绑反，报红拒绝起局，不放行（11-06 安卓字母序包事故）。
