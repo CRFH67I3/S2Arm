@@ -235,6 +235,7 @@ PFN_vkVoidFunction __wrap_vkGetDeviceProcAddr(VkDevice dev,const char *name){
  if(!strcmp(name,"vkCmdDraw")){real_direct_draw=(PFN_vkCmdDraw)f;return (PFN_vkVoidFunction)count_direct_draw;}
  if(!strcmp(name,"vkCmdDrawIndexed")){real_direct_indexed_draw=(PFN_vkCmdDrawIndexed)f;return (PFN_vkVoidFunction)count_direct_indexed_draw;}
  if(!strcmp(name,"vkCmdBeginRenderPass")){real_begin=(PFN_vkCmdBeginRenderPass)f;return (PFN_vkVoidFunction)count_begin;}
+ if(!strcmp(name,"vkUpdateDescriptorSets"))return (PFN_vkVoidFunction)__wrap_vkUpdateDescriptorSets;   // DQ 按名取（#2718），不转发就绕过 TRACE ssbo
  return f;
 }
 int main(int argc,char **argv){
