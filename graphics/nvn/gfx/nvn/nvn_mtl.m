@@ -12007,6 +12007,11 @@ static NvProg *bind_rebuild(const prog_t *p, NvProg *old) {
     if (p < g_bind_cache.cp || p >= g_bind_cache.cp + NCMP) return nil;
     return bind_combine((int)(p - g_bind_cache.cp), old);
 }
+// 前瞻（pso_predict_rest_）重放后面的绑程序时置 1：bind_stages 只用已加载的程序（prog_peek），不加载、不翻译、不编、不新建合成槽（S2Arm 12-08 iPhone 实机冷缓存空库局：
+//   前瞻经 bind_stages → prog_get 把同一提交后面 7226 笔绘制的着色器在提交线程上同步现编，第 294 帧一次前瞻 39479 ms，看门狗报停后游戏自中止；
+//   玩家诊断 12-01 起 45 份首遇单次 ≥ 10 s，25 款 22 种机型）。没加载的阶段排后台加载（prog_peek 的 shader_urgent），前瞻跳过那几笔，到它们自己画时再等
+static int g_la_bind;
+static void *prog_peek_ptr(const prog_t *p);
 static const prog_t *bind_stages(const prog_t *p, int stages) {
     // A program binds only the stages it has shaders for: Taiko no Tatsujin (0100383012646000, 10-30) makes one program per stage and binds each with
     //   all graphics bits (0x1f), vertex then fragment, before every draw; taking every bit replaced the vertex stage with the fragment-only program and all
@@ -12016,7 +12021,7 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
     //   tessellation bits still unbind those stages when the program has no shader for them: Xenoblade 3 binds its UI / composite programs (vertex + fragment) with 0x1f
     //   after a sprite program with the geometry shader 95bfab6122539993; narrowing that bit away kept 95bfab on every later draw, which turned each triangle into a quad
     //   sized by the motion tile map (all 0 on a still screen), and the whole picture came out black (10-31)
-    if (p) { __unsafe_unretained NvProg *pr = prog_get(p); if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3; }
+    if (p) { __unsafe_unretained NvProg *pr = g_la_bind ? (__bridge NvProg *)prog_peek_ptr(p) : prog_get(p); if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3; }
     for (int st = 0; st < 5; st++) if (stages >> st & 1) { S.bst[st] = p; S.bser[st] = p ? p->serial : 0; }
     // A stage this bind leaves alone still names the program of an earlier bind, maybe from an earlier submission: the game may have finalized or reused that object since, and
     // reading it gave prog_get garbage (Diablo III, 10-26 cold run: keys_hash read a control pointer 0x20200ffffffff and crashed; the stage's program was gone, its pointer kept)
@@ -12033,6 +12038,7 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
         int hit = 1; for (int st = 0; st < 5 && hit; st++) hit = ck[i][st] == S.bst[st] && (!S.bst[st] || cs[i][st] == S.bst[st]->serial);
         if (hit) return &cp[i];
     }
+    if (g_la_bind) for (int st = 0; st < 5; st++) if (S.bst[st] && !prog_peek_ptr(S.bst[st])) return NULL;   // 前瞻：有阶段没加载就不合成（合成经 prog_get 会现编，且空阶段会留在环里给真绘制用）
     int i = ncp < NCMP ? g_bind_cache.ncp++ : g_bind_cache.next++ % NCMP;
     if (cp[i].serial) serial_del(cp[i].serial);
     for (int st = 0; st < 5; st++) { ck[i][st] = S.bst[st]; cs[i][st] = S.bst[st] ? S.bst[st]->serial : 0; }
@@ -17536,7 +17542,7 @@ static void pso_predict_rest_(void) {
     static typeof(S) Ssave; memcpy(&Ssave, &S, sizeof S); typeof(R) Rsave = R;
     int pso_dirty = g_pso_dirty, dss_dirty = g_dss_dirty;
     uint32_t cf[8]; memcpy(cf, g_pass.cfmt, sizeof cf); uint32_t df = g_pass.dfmt, sf = g_pass.sfmt, samples = g_pass.samples, dfull = df, sfull = sf; int kicked0 = (int)g_pp_kicked, draws = 0;
-    fz_cursor cur = fz_cursor_from_exec();
+    fz_cursor cur = fz_cursor_from_exec(); g_la_bind = 1;
     // Collect them all first, then dispatch: keys for "attachments attached as-is" go first (most likely to be used), the other attach modes after -- background concurrency is limited, and what is dispatched first is compiled first
     enum { QN = 160 }; static struct { pso_key k; void *vs, *fs; } qa[QN]; int na = 0;
     for (int guard = 0; guard < 200000 && na < QN; guard++) {
@@ -17573,7 +17579,7 @@ static void pso_predict_rest_(void) {
         if (hq.op == OP_CLEAR_COLOR || hq.op == OP_CLEAR_DS) continue;
         state_op(hq.op, aq, hq.size);
     }
-    (void)df; (void)sf;
+    (void)df; (void)sf; g_la_bind = 0;
     int busy = 0; pthread_mutex_lock(&g_pp_mu); for (int i = 0; i < PSO_PEND_MAX; i++) busy += g_pp[i].used && !g_pp[i].done; pthread_mutex_unlock(&g_pp_mu);
     for (int i = 0; i < na && busy < PSO_AHEAD; i++) { uint64_t k0 = g_pp_kicked; pso_pend_kick(&qa[i].k, (__bridge NvShader *)qa[i].vs, (__bridge NvShader *)qa[i].fs); busy += g_pp_kicked != k0; }
     memcpy(&S, &Ssave, sizeof S); R = Rsave; args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; prog_resolve();
