@@ -1505,7 +1505,7 @@ static class Metal
             else if (alive) try { p.Kill(entireProcessTree: true); } catch { }
         }, null, Stall.PollS * 1000L, Stall.PollS * 1000L))
         {
-            err = Stall.ReadCounting(p.StandardError, outN); p.StandardError.Dispose(); p.WaitForExit();   // 显式关管道：Process.Dispose 不关重定向的流，每次漏一个描述符等 GC（实测 1000 次 25→1059），mk8d 编到上限 Too many open files
+            err = Stall.ReadCounting(p.StandardError, outN); p.StandardError.Dispose(); p.WaitForExit();   // 显式关管道：Process.Dispose 不关重定向的流，每次漏一个描述符等 GC（实测 1000 次 25→1059），一款大型游戏编到上限 Too many open files
             using var done = new ManualResetEvent(false); tm.Dispose(done); done.WaitOne();   // 等可能正在跑的回调跑完，再关作业句柄
         }
         WinJob.Close(job);
