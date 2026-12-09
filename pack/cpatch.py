@@ -1124,18 +1124,26 @@ def scan_cheats(dirs, exefs, log, ship=None):
             # #2601：一份文件里几段主代码（{…}）共用一个单元 cheat:<sha>:m。原先各段的写入首尾相接，plan 按字节合并时又跳过「等于原值」的字节
             #   （代码洞原值全 0）→ 几段写同一处、值不同时，拼出一条哪段都没写过的指令。玩家合并库：5 段空桩写 0x5E6B890 = 52800020，
             #   1 段真主代码写 F9403000，拼成 52803020（mov w0,#0x181），进游戏 SIGSEGV。
-            #   现在按文件顺序逐段并：内容相同的重复段只算一次；和前面已收的段写同一处、值不同的段，整段不收，日志写原因，留排前的那段
-            kept, mm, seen_m = [], None, []
+            #   并法：内容相同的重复段只算一次；几段写同一处、值不同时按内容选，不按文件先后（12-08 玩家复核：下载站合并后空桩可能排在真主代码前面，
+            #   先到先收留下的是空桩，真主代码连同它的钩子被拒）——写的字节多的先收（空桩只有一两条返回指令，真主代码还要装钩子、写代码洞），
+            #   一样多才按文件先后；冲突段整段不收、日志写原因。被拒段写入范围内有写入的普通条目（写的是那段主代码的代码洞 / 开关字）跟着不收、日志写明
+            masters, seen_m = [], []
             for i, e, m in picked:
-                if not e['master']: kept.append((i, e, m)); continue
-                if m in seen_m: continue
-                seen_m.append(m)
-                if mm is None: mm = dict(m); kept.append((i, e, mm)); continue
+                if e['master'] and m not in seen_m: seen_m.append(m); masters.append((i, e, m))
+            mm, lost = {}, []
+            for i, e, m in sorted(masters, key=lambda x: (-len(x[2]), x[0])):
                 clash = sorted(o for o, v in m.items() if mm.get(o, v) != v)
                 if clash:
-                    log.append(f'不收\tcheat:{sha}:m\tmain\t{f[:40]}\t主代码「{e["name"][:40]}」与前面的主代码在 {clash[0]:#x} 等 {len(clash)} 字节写的值不同：'
-                               '几段主代码改同一处只收排前的一段'); continue
+                    log.append(f'不收\tcheat:{sha}:m\tmain\t{f[:40]}\t主代码「{e["name"][:40]}」与另一段主代码在 {clash[0]:#x} 等 {len(clash)} 字节写的值不同：'
+                               '几段主代码改同一处只收写得多的一段（一样多收排前的）'); lost.append((e, m)); continue
                 mm.update(m)
+            kept = [(i, e, mm) for i, e, m in masters[:1]] if mm else []
+            for i, e, m in picked:
+                if e['master']: continue
+                dep = next((le for le, lm in lost if any(min(lm) <= o < max(lm) + 1 for o in m) and not set(m) <= set(mm)), None)
+                if dep is not None:
+                    log.append(f'不收\tcheat:{sha}:{i}\tmain\t{f[:40]}\t条目「{e["name"][:40]}」写在落选主代码「{dep["name"][:40]}」的写入范围里（依赖它）：跟着不收'); continue
+                kept.append((i, e, m))
             picked = kept
             why = []
             mir = _cheat_mirror([m for _, _, m in picked], text_end, ro, ln, key, why)
