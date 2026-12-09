@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 门禁手动：需要 Vulkan 容器（android/tests/vk/run.sh --fb-pool-only）
+# 门禁间接：tests/android_vk_extra_test.sh 调它（变异体经 android/tests/vk/run.sh --fb-pool-only 跑；缺环境时调用方退 75）
 """反馈对象池的负对照。
 
 只改临时源码副本（S2A_VK_BACKEND_SRC），不碰跟踪文件：

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 门禁手动：需要 Vulkan 容器（android/tests/vk/run.sh --sampler-minmax-only）
+# 门禁间接：tests/android_vk_extra_test.sh 调它（变异体经 android/tests/vk/run.sh --sampler-minmax-only 跑；缺环境时调用方退 75）
 """samp_plain_variant 原子快路的负对照：撤掉快路后，同一采样器第二次绑定必须判红。"""
 import os
 import subprocess

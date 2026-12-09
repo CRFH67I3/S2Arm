@@ -16,7 +16,6 @@ android/native/direct-vk-tests/run_ns2_lookup.py	11-23 存量，待加标记
 android/native/runtime/fault/tests/run.py	11-23 存量，待加标记
 android/native/runtime/platform/tests/run_lifecycle.py	11-23 存量，待加标记
 android/native/runtime/platform/tests/run_shutdown_consumer.py	11-23 存量，待加标记
-android/tests/compute_image_query_gpu_test.py	11-23 存量，待加标记
 android/tests/devprofiles/lint_test.sh	11-23 存量，待加标记
 android/tests/direct_compile_request_host_test.py	11-23 存量，待加标记
 android/tests/direct_trace_test.py	11-23 存量，待加标记
