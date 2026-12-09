@@ -52,6 +52,7 @@ enum { BC_REC_SETS_PER_POOL = 256 };
 struct nvn_vk_bcdec_pool {
     VkDescriptorPool handle;
     uint32_t used;
+    uint8_t alloc_failed;
     struct nvn_vk_bcdec_pool *next;
 };
 
@@ -195,12 +196,16 @@ static void bc_rec_pool_destroy(VkDevice device, struct nvn_vk_bcdec_pool *block
 
 void nvn_vk_bcdec_destroy(struct s2a_vk_device *d, struct nvn_vk_bcdec *bc) {
     if (!bc || nvn_vk_bcdec_wait(d, bc, 1000000000ull) != 0) return;
-    // 后端已收场所有段并清空套件复用池，块里没有仍在借用的 set。
+    // 后端须先收场所有段并清空套件复用池。
+    pthread_mutex_lock(&bc_rec_pool_mu);
     while (bc->rec_pools) {
         struct nvn_vk_bcdec_pool *block = bc->rec_pools;
         bc->rec_pools = block->next;
+        if (block->used)
+            fprintf(stderr, "【红】bcdec: descriptor pool destroyed with %u borrowed sets\n", block->used);
         bc_rec_pool_destroy(d->device, block);
     }
+    pthread_mutex_unlock(&bc_rec_pool_mu);
     for (int i = 0; i < N_VARIANTS; i++) if (bc->pipe[i]) vkDestroyPipeline(d->device, bc->pipe[i], NULL);
     for (int i = 0; i < 4; i++) if (bc->mod[i]) vkDestroyShaderModule(d->device, bc->mod[i], NULL);
     if (bc->pl) vkDestroyPipelineLayout(d->device, bc->pl, NULL);
@@ -404,32 +409,51 @@ static struct nvn_vk_bcdec_pool *bc_rec_pool_create(VkDevice device) {
     return block;
 }
 
+// 调用者持 bc_rec_pool_mu。只有实际借到 set 才增加 used。
+static int bc_rec_try_set(struct nvn_vk_bcdec *bc, VkDevice device, struct nvn_vk_bcdec_pool *block,
+                          struct nvn_vk_bcdec_rec *rec) {
+    const VkDescriptorSetAllocateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = block->handle,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &bc->dsl,
+    };
+    VkDescriptorSet set;
+    if (vkAllocateDescriptorSets(device, &info, &set) != VK_SUCCESS) return 0;
+    block->used++;
+    rec->pool_block = block;
+    rec->ds = set;
+    return 1;
+}
+
 static int bc_rec_set_alloc(struct nvn_vk_bcdec *bc, VkDevice device, struct nvn_vk_bcdec_rec *rec) {
     pthread_mutex_lock(&bc_rec_pool_mu);
-    struct nvn_vk_bcdec_pool *block = bc->rec_pools;
-    while (block && block->used == BC_REC_SETS_PER_POOL) block = block->next;
-    const int grow = !block;
-    if (grow) block = bc_rec_pool_create(device);
-    if (block) {
-        const VkDescriptorSetAllocateInfo info = {
-            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            .descriptorPool = block->handle,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &bc->dsl,
-        };
-        VkDescriptorSet set;
-        if (vkAllocateDescriptorSets(device, &info, &set) == VK_SUCCESS) {
-            if (grow) {
-                block->next = bc->rec_pools;
-                bc->rec_pools = block;
+    struct nvn_vk_bcdec_pool **link = &bc->rec_pools;
+    while (*link) {
+        struct nvn_vk_bcdec_pool *block = *link;
+        if (block->used < BC_REC_SETS_PER_POOL && !block->alloc_failed) {
+            if (bc_rec_try_set(bc, device, block, rec)) goto done;
+            block->alloc_failed = 1;
+            // 空块没有下一次归还可解禁。直接回收，避免永久占住失效池。
+            if (!block->used) {
+                *link = block->next;
+                bc_rec_pool_destroy(device, block);
+                continue;
             }
-            block->used++;
-            rec->pool_block = block;
-            rec->ds = set;
-        } else if (grow) {
+        }
+        link = &block->next;
+    }
+
+    struct nvn_vk_bcdec_pool *block = bc_rec_pool_create(device);
+    if (block) {
+        if (bc_rec_try_set(bc, device, block, rec)) {
+            block->next = bc->rec_pools;
+            bc->rec_pools = block;
+        } else {
             bc_rec_pool_destroy(device, block);
         }
     }
+done:
     pthread_mutex_unlock(&bc_rec_pool_mu);
     return rec->pool_block ? 0 : -1;
 }
@@ -440,7 +464,9 @@ static void bc_rec_set_free(VkDevice device, struct nvn_vk_bcdec_rec *rec) {
 
     pthread_mutex_lock(&bc_rec_pool_mu);
     VkResult result = vkFreeDescriptorSets(device, block->handle, 1, &rec->ds);
-    if (result == VK_SUCCESS) block->used--;
+    if (result == VK_SUCCESS) {
+        if (--block->used == 0) block->alloc_failed = 0;
+    }
     pthread_mutex_unlock(&bc_rec_pool_mu);
     if (result != VK_SUCCESS) fprintf(stderr, "bcdec: descriptor set free failed (%d)\n", result);
 }

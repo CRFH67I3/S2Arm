@@ -15,6 +15,10 @@ static struct {
     unsigned live;
 } pools[BURST + 4];
 static unsigned creates, destroys, allocs, frees, resets, nonempty, layout_bad;
+static int fault_index = -1;
+static VkResult fault_result;
+static unsigned injected;
+static int fault_all;
 static atomic_uint dispatched;
 static PFN_vkCmdDispatch real_dispatch;
 
@@ -67,6 +71,15 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateDescriptorPool(
 
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateDescriptorSets(
     VkDevice dev, const VkDescriptorSetAllocateInfo *info, VkDescriptorSet *sets) {
+    pthread_mutex_lock(&pool_mu);
+    const unsigned index = pool_index(info->descriptorPool);
+    if (index < creates && (fault_all || fault_index == (int)index)) {
+        ++injected;
+        for (unsigned j = 0; j < info->descriptorSetCount; j++) sets[j] = VK_NULL_HANDLE;
+        pthread_mutex_unlock(&pool_mu);
+        return fault_result;
+    }
+    pthread_mutex_unlock(&pool_mu);
     VkResult r = __real_vkAllocateDescriptorSets(dev, info, sets);
     pthread_mutex_lock(&pool_mu);
     unsigned i = pool_index(info->descriptorPool);
@@ -153,7 +166,135 @@ static void check_pixels(nvn_gpu_buf rb, unsigned count, const uint8_t expected[
 void nvn_vk_bc_pool_trim(void);
 uint64_t nvn_vk_dbg_dq_recs(void);
 
-int main(void) {
+static int prepare_set(struct nvn_vk_bcdec *bc, VkImage image, struct nvn_vk_bcdec_rec *rec) {
+    char why[192] = {0};
+    return nvn_vk_bcdec_prepare(bc, &g_dev, image, NVN_FORMAT_RGBA_DXT1, 4, 4, 0, 0,
+                                rec, why, sizeof why) == 0;
+}
+
+static void check_pool_fault(struct nvn_vk_bcdec *bc, VkImage image, VkResult result) {
+    struct nvn_vk_bcdec_rec original[2] = {0}, fallback = {0}, newer = {0}, reused = {0};
+    int ok = prepare_set(bc, image, &original[0]) && prepare_set(bc, image, &original[1]);
+    CHECK(ok && creates == 1 && pools[0].live == 2, "BC fault arm starts with two borrowed sets");
+    if (!ok) goto done;
+
+    fault_result = result;
+    fault_index = 0;
+    ok = prepare_set(bc, image, &fallback);
+    CHECK(ok && injected == 1 && creates == 2 && pools[0].live == 2 && pools[1].live == 1,
+          "BC exhausted existing block must fall back");
+    if (!ok || creates != 2) goto done;
+
+    nvn_vk_bcdec_rec_free(&g_dev, &original[0]);
+    fault_index = 1;
+    ok = prepare_set(bc, image, &newer);
+    CHECK(ok && injected == 2 && creates == 3 && pools[0].live == 1 && pools[2].live == 1,
+          "BC failed block stays excluded until last set returns");
+    if (!ok || creates != 3) goto done;
+
+    nvn_vk_bcdec_rec_free(&g_dev, &original[1]);
+    fault_index = 2;
+    ok = prepare_set(bc, image, &reused);
+    CHECK(ok && injected == 3 && creates == 3 && pools[0].live == 1,
+          "BC drained failed block is available again");
+done:
+    fault_index = -1;
+    nvn_vk_bcdec_rec_free(&g_dev, &reused);
+    nvn_vk_bcdec_rec_free(&g_dev, &newer);
+    nvn_vk_bcdec_rec_free(&g_dev, &fallback);
+    for (unsigned i = 0; i < 2; i++) nvn_vk_bcdec_rec_free(&g_dev, &original[i]);
+    CHECK(allocs == frees, "BC fallback returns all borrowed sets");
+    printf("bc-desc-pool fault=%d injected=%u creates=%u allocs=%u frees=%u\n",
+           result, injected, creates, allocs, frees);
+}
+
+static void check_new_block_failure(struct nvn_vk_bcdec *bc, VkImage image) {
+    struct nvn_vk_bcdec_rec rec = {0};
+    fault_result = VK_ERROR_OUT_OF_POOL_MEMORY;
+    fault_all = 1;
+    int ok = prepare_set(bc, image, &rec);
+    CHECK(!ok && !rec.ds && !rec.pool_block && creates == 1 && destroys == 1 && injected == 1,
+          "BC fresh block failure cleans up and stops retrying");
+    fault_all = 0;
+    nvn_vk_bcdec_rec_free(&g_dev, &rec);
+
+    ok = prepare_set(bc, image, &rec);
+    CHECK(ok && creates == 2 && pools[1].live == 1, "BC can allocate after fresh failure");
+    if (!ok || creates != 2) { nvn_vk_bcdec_rec_free(&g_dev, &rec); return; }
+    nvn_vk_bcdec_rec_free(&g_dev, &rec);
+    fault_index = 1;
+    ok = prepare_set(bc, image, &rec);
+    CHECK(ok && creates == 3 && destroys == 2 && !pools[1].handle && injected == 2,
+          "BC failed empty block is retired before replacement");
+    fault_index = -1;
+    nvn_vk_bcdec_rec_free(&g_dev, &rec);
+    printf("bc-desc-pool empty failure injected=%u creates=%u destroys=%u\n", injected, creates, destroys);
+}
+
+static void check_borrowed_destroy(struct nvn_vk_bcdec *bc, VkImage image) {
+    struct nvn_vk_bcdec_rec rec[2] = {0};
+    const int ok = prepare_set(bc, image, &rec[0]) && prepare_set(bc, image, &rec[1]);
+    CHECK(ok && creates == 1 && pools[0].live == 2, "BC destroy arm starts with two borrowed sets");
+    nvn_vk_bcdec_destroy(&g_dev, bc);
+    CHECK(creates == 1 && destroys == 1 && nonempty == 2, "BC destroy arm observed two borrowed sets");
+    // They were never recorded or submitted. The pool has retired the sets;
+    // release the test fixture's remaining image resources without returning the sets again.
+    for (unsigned i = 0; i < 2; i++) {
+        rec[i].pool_block = NULL;
+        nvn_vk_bcdec_rec_free(&g_dev, &rec[i]);
+    }
+}
+
+static int pool_fault_cases(const char *mode) {
+    VkDevice device = g_dev.device;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    struct nvn_vk_bcdec *bc = NULL;
+    char why[192] = {0};
+    const VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {4, 4, 1},
+        .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL, .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+        .usage = VK_IMAGE_USAGE_STORAGE_BIT,
+    };
+    int ready = 0;
+    if (vkCreateImage(device, &image_info, NULL, &image) != VK_SUCCESS) goto done;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device, image, &req);
+    const VkMemoryAllocateInfo alloc_info = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size,
+        .memoryTypeIndex = s2a_vk_memory_type(&g_dev, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, NULL),
+    };
+    if (alloc_info.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(device, &alloc_info, NULL, &memory) != VK_SUCCESS ||
+        vkBindImageMemory(device, image, memory, 0) != VK_SUCCESS ||
+        nvn_vk_bcdec_create(&g_dev, &bc, why, sizeof why) != 0) goto done;
+
+    ready = 1;
+    if (!strcmp(mode, "destroy-borrowed")) {
+        check_borrowed_destroy(bc, image);
+        bc = NULL;
+    } else {
+        if (!strcmp(mode, "fresh-failure")) check_new_block_failure(bc, image);
+        else check_pool_fault(bc, image, !strcmp(mode, "fragmented") ? VK_ERROR_FRAGMENTED_POOL : VK_ERROR_OUT_OF_POOL_MEMORY);
+        nvn_vk_bcdec_destroy(&g_dev, bc);
+        bc = NULL;
+        CHECK(destroys == creates && !nonempty && !resets, "BC fallback destroys empty blocks only");
+    }
+done:
+    if (bc) nvn_vk_bcdec_destroy(&g_dev, bc);
+    if (image) vkDestroyImage(device, image, NULL);
+    if (memory) vkFreeMemory(device, memory, NULL);
+    s2a_vk_device_destroy(&g_dev, 1);
+    if (!ready) {
+        fprintf(stderr, "BC fault setup: %s\n", why);
+        return 2;
+    }
+    return g_fail ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
     char why[256] = {0};
     if (s2a_vk_device_create(&g_dev, why, sizeof why) != 0) {
         fprintf(stderr, "create Vulkan device: %s\n", why);
@@ -162,6 +303,7 @@ int main(void) {
     printf("device: %s (%s) bc_decode_mask=0x%x\n",
            g_dev.properties.deviceName, g_dev.driver_name, g_dev.bc_decode_mask);
     if ((g_dev.bc_decode_mask & (1u << (NVN_FORMAT_RGBA_DXT1 - 0x41))) == 0) return 2;
+    if (argc == 2) return pool_fault_cases(argv[1]);
     g_desc.host_device = &g_dev;
     g_desc.app_label = "bc-desc-pool";
     if (!open_backend()) return 2;
