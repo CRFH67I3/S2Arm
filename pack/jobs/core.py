@@ -1673,7 +1673,11 @@ def win_runtime_env(runtime, engine, system_root):
                 S2A_BASH=ntpath.join(rt, r"git\usr\bin\bash.exe"), PYTHONHOME=ntpath.join(rt, "python"), PYTHONUTF8="1",
                 LC_ALL="C.UTF-8",   # 机器上设了 LANG=C / en_US 时 cygpath -m 在第一个中文字符处截断路径（#85：D:/浏览器下载/… → D:/）；与 MSYS 无语言变量时的缺省相同
                 S2A_PREBUILT_TOOLS=ntpath.join(str(engine), r"Binaries\Prepare"),
-                PYTHONPATH=ntpath.join(str(engine), r"pack\orch\site"))   # 子 Python 进程的长路径处理（pack/orch/winlong.py）
+                PYTHONPATH=ntpath.join(str(engine), r"pack\orch\site"),   # 子 Python 进程的长路径处理（pack/orch/winlong.py）
+                # 随包 Python 的 ._pth 隔离下只认 S2A_ENGINE 之下的 PYTHONPATH 条目（bundle_runtime_win.py ENGINE_SITE）。启动器设的 S2A_ENGINE 是安装目录，
+                #   作业实际跑的是库里 hosts\engine.noindex 那份副本（经短入口），钩子目录不在安装目录下、被当成引擎外条目丢掉，子进程没有 winlong（#2892）。
+                #   子进程的引擎就是这一份：一并设成它
+                S2A_ENGINE=str(engine))
 
 
 LINUX_RUNTIME_PATH = ["python/bin", "zstd"]   # 同随包 launchers/linux/s2arm_env.sh 的 PATH（tests 核两处一致）
