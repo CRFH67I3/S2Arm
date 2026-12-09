@@ -56,6 +56,8 @@ function(s2a_android_link_rewriter target)
             "${repo}/build/rewriter-deps、${run_root}/s2arm/deps/rewriter-deps。先跑 python3 runtime/rewriter/prepare_deps.py <目录>，构建本身不下载")
     endif()
     set(S2A_REWRITER_DEPS "${found}" CACHE PATH "prepare_deps.py 生成的依赖目录（离线构建）" FORCE)
+    # 出库可复现（同 android/CMakeLists.txt 顶部）：依赖目录随机器 / 用户名变，Capstone 的断言路径不带它
+    add_compile_options("-ffile-prefix-map=${found}/=rewriter-deps/")
     add_subdirectory("${repo}/runtime/rewriter" rewriter-core EXCLUDE_FROM_ALL)
     set_target_properties(s2a_rewriter capstone PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(${target} PRIVATE s2a_rewriter)
