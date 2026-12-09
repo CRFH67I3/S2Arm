@@ -499,4 +499,35 @@ try:
 finally:
     shutil.rmtree(T17, ignore_errors=True)
 
+# ⑱ 玩家出包收尾也只写虚拟描述（12-09，pack/jobs/ipa.py deliver）：产物根 romfs.std 是指向 RomFS 共享存储（整棵只读）的软链，同出包现场。
+#   期望手写：consume=True → 资源包只有 game.img.v、现拼字节 = 同一份资源包写的真 game.img；共享存储那份与产物根软链都不在了，
+#   资源包 .imgsrc/romfs.std 链接数 1（数据只由资源包持有，不另占）；consume=False → 存储与软链原样、链接数 2
+T18 = Path(tempfile.mkdtemp(prefix='img test 18 '))
+try:
+    blob = tiny_std('data.bin', os.urandom(70000))
+    for consume in (True, False):
+        B = T18 / str(consume); store = B / 'store' / 'id1'; store.mkdir(parents=True); (store / 'romfs.std').write_bytes(blob)
+        os.chmod(store, 0o555)
+        root = B / 'root'; root.mkdir(); (root / 'unpack.tsv').write_text('title_id\t0100F43008C44000\n', encoding='utf-8')
+        os.symlink(store / 'romfs.std', root / 'romfs.std')
+        src = B / 'src'; (src / 'exefs').mkdir(parents=True); (src / 'exefs' / 'main').write_bytes(b'M' * 300)
+        (src / 'index.tsv').write_text('exefs/main\t300\th\n', encoding='utf-8')
+        real, pk = B / 'real', B / 'pack'; shutil.copytree(src, real); shutil.copytree(src, pk)
+        with contextlib.redirect_stdout(io.StringIO()):
+            want = Path(img.convert(str(root), str(real), gid='0100F43008C44000')).read_bytes()
+            g = img.convert(str(root), str(pk), gid='0100F43008C44000', consume=consume, virtual=True)
+        with img.open_img(g) as f: got = f.read()
+        kept = pk / img.VSRC / 'romfs.std'
+        ck(not (pk / 'game.img').exists() and (pk / 'game.img.v').is_file() and got == want,
+           f'⑱ consume={consume}：只有描述、现拼字节 = 真 game.img（{len(got)} / {len(want)}）')
+        if consume:
+            ck(not (store / 'romfs.std').exists() and not os.path.lexists(root / 'romfs.std') and kept.stat().st_nlink == 1,
+               f"⑱ consume：存储那份与产物根软链都删了、资源包独持（链接数 {kept.stat().st_nlink}）")
+        else:
+            ck((store / 'romfs.std').read_bytes() == blob and os.path.islink(root / 'romfs.std') and kept.stat().st_nlink == 2,
+               f"⑱ 不带 consume：存储与软链原样、资源包那份是硬链（链接数 {kept.stat().st_nlink}）")
+        os.chmod(store, 0o755)
+finally:
+    shutil.rmtree(T18, ignore_errors=True)
+
 print(f'img 单测：{"全通" if not bad else f"{bad} 项不通"}'); sys.exit(1 if bad else 0)

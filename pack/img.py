@@ -557,9 +557,11 @@ def _keep_src(src, pack_dir, rel):
     return None
 
 
-def write_virtual(rom, others, pack_dir, out_path, gid, pack_id):
+def write_virtual(rom, others, pack_dir, out_path, gid, pack_id, consume=False):
     """同 build 的输入，只写虚拟描述 out_path.v（见 VIRTUAL）：源文件收进资源包 VSRC/。RomFS 不是单个标准镜像（散文件目录要现建标准段）、
-    或源文件收不进来 → None，调用方照旧写真 IMG"""
+    或源文件收不进来 → None，调用方照旧写真 IMG。
+    consume（出包收尾，同 copy_std）：描述写成之后删掉产物根那份镜像的名字（软链连同它指向的共享存储那份）——数据由资源包里的硬链接接着持有，
+    不另占空间；原先这一步把整份 RomFS 重写进 game.img（一款大型 3D 游戏 26 GB、一到两分钟）"""
     if not rom or not os.path.isfile(rom): return None
     moved = []
     try:
@@ -581,6 +583,12 @@ def write_virtual(rom, others, pack_dir, out_path, gid, pack_id):
             if not os.path.lexists(src): os.replace(dst, src)
             else: os.unlink(dst)
         raise
+    if consume and os.path.lexists(rom):   # 产物根那份（资源包外，资源包里的已改名挪走）：数据已由 VSRC 里的硬链接 / 克隆持有
+        import stat
+        real = os.path.realpath(rom); d = os.path.dirname(real)
+        os.chmod(d, os.stat(d).st_mode | stat.S_IWUSR | stat.S_IXUSR)   # RomFS 共享存储整棵只读（pack/roots.sh）：删要目录可写
+        os.unlink(real)
+        if os.path.islink(rom): os.unlink(rom)
     print(f'IMG v1（虚拟）：{out_path}{VIRTUAL}（{lay["total"] / 1e9:.2f} GB，不落盘；RomFS {lay["romfs"][1] / 1e9:.2f} GB，其余 {len(others)} 个文件）', flush=True)
     return out_path
 
@@ -602,7 +610,7 @@ def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, c
     if rom is None and os.path.isfile(os.path.join(pack_dir, 'romfs.std')):   # 产物根不带 RomFS（adoptProduct 收的程序件根）：资源包里的库内镜像是产物根原版 romfs.std 的硬链（pack/romfs_image.py），同一份原版
         rom = os.path.join(pack_dir, 'romfs.std')
     try:
-        if virtual and not consume and write_virtual(rom, others, pack_dir, out_path, gid, image_id(pack_dir, keep)): return out_path
+        if virtual and write_virtual(rom, others, pack_dir, out_path, gid, image_id(pack_dir, keep), consume): return out_path
         if consume and rom: free_clones(root, rom, pack_dir, work)
         return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume,
                      free_real=_free_real(root, work) if consume and work else None)   # 没给工作目录就只删链接，不猜

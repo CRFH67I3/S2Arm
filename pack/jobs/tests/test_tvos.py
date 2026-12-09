@@ -816,3 +816,45 @@ class PlatformTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VirtualImgTvTest(TvCase):
+    """12-09：iPhone 资源包是虚拟 game.img（只有描述 game.img.v，源文件在 .imgsrc/，pack/img.py VIRTUAL）。期望手写：
+      clone_pack：电视这份带描述与 .imgsrc，源文件与 iPhone 那份同 inode（不拷字节），现拼字节与 iPhone 那份相同；
+      verify：电视上 game.img 长度 = 描述总长 → 过；少 1 字节 / 没有 → 报 resource_transfer_failed（原先本地没有 game.img 文件，整份不核）"""
+    def setUp(self):
+        super().setUp()
+        import importlib.util as _iu; _s = _iu.spec_from_file_location("s2a_pack_img_t", Path(tvos.__file__).resolve().parents[1] / "img.py"); img = _iu.module_from_spec(_s); _s.loader.exec_module(img)   # 按文件路径加载（同 sgrade_bf._img）：别把 pack/ 插进模块路径，pack/pack.py 会顶掉包名 pack
+        self.m = img
+        T = Path(self.root); self.src = T / "ipack"; (self.src / ".imgsrc").mkdir(parents=True)
+        END = 0xFFFFFFFF; payload = os.urandom(5000)   # 标准 RomFS：根目录 + 一个文件（公开格式手写）
+        dmeta = __import__("struct").pack("<6I", 0, END, END, 0, END, 0)
+        fmeta = __import__("struct").pack("<IIQQII", 0, END, 0, len(payload), END, 4) + b"a.bi"
+        dmo = 0x54; fho = dmo + len(dmeta); fmo = fho + 4
+        b = __import__("struct").pack("<10Q", 0x50, 0x50, 4, dmo, len(dmeta), fho, 4, fmo, len(fmeta), 0x200) + b"\xff" * 4 + dmeta + b"\xff" * 4 + fmeta
+        (self.src / ".imgsrc/romfs.std").write_bytes(b + b"\0" * (0x200 - len(b)) + payload)
+        (self.src / ".imgsrc/exefs").mkdir(); (self.src / ".imgsrc/exefs/main").write_bytes(b"M" * 300)
+        img.save_virtual(img.layout(str(self.src / ".imgsrc/romfs.std"), [("exefs/main", str(self.src / ".imgsrc/exefs/main"))], "0100ABCD00000000", "pk"),
+                         str(self.src / "game.img.v"))
+        (self.src / "index.tsv").write_text(f"game.img\t{img.img_size(str(self.src / 'game.img'))}\tpk\n", encoding="utf-8")
+        (self.src / "manifest.json").write_text("{}", encoding="utf-8")
+        with img.open_img(str(self.src / "game.img")) as f: self.want = f.read()
+
+    def test_clone_pack_links_sources(self):
+        dst = Path(self.root) / "tvpack"
+        tvos.clone_pack(self.c, self.src, dst)
+        self.assertTrue(os.path.samefile(dst / ".imgsrc/romfs.std", self.src / ".imgsrc/romfs.std"))
+        self.assertFalse((dst / "game.img").exists())
+        with self.m.open_img(str(dst / "game.img")) as f: self.assertEqual(f.read(), self.want)
+
+    def verify(self, tv_size):
+        files = [dict(relativePath=r, metadata=dict(size=n)) for r, n in (("index.tsv", (self.src / "index.tsv").stat().st_size),
+                 ("manifest.json", 2), ("game.img", tv_size)) if n is not None]
+        with um.patch.object(diag, "devicectl", lambda *a, **k: (0, {"result": {"files": files}}, "")), um.patch.object(tvos, "zst_chunks", lambda c, p: None):
+            return tvos.verify(self.c, "dev", "bid", "0100ABCD00000000", self.src)
+
+    def test_verify_checks_virtual_game_img_length(self):
+        self.assertEqual(self.verify(len(self.want)), 3)
+        for bad in (len(self.want) - 1, None):
+            with self.assertRaises(Failure) as e: self.verify(bad)
+            self.assertEqual(e.exception.code, "resource_transfer_failed")
