@@ -23,6 +23,9 @@ public final class PackActivity extends Activity {
     private static final int SAVE_DIAGNOSTICS = 41, ASK_NOTIFICATIONS = 42, PICK_FOLDER = 43, PICK_KEYS = 44;
     private TextView folderText, stepText, lineText, resultText;
     private ProgressBar bar;
+    private ScrollView scroll;
+    // 上一次把页面滚到状态区时的状态（开始出包 / 出错 / 出好）：只在这三种变化的那一刻滚一次，平时不和玩家的手动滚动抢
+    private String shownPhase = "";
     private Button pick, start, cancel, export, back;
     /** 点「开始出包」时缺目录 / 缺 prod.keys，选完接着开始（重建后接上）。 */
     private boolean startAfterPick;
@@ -123,7 +126,7 @@ public final class PackActivity extends Activity {
         back.setOnClickListener(v -> finish());
         actions.addView(back);
         col.addView(actions);
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.addView(col);
         setContentView(scroll);
     }
@@ -264,6 +267,13 @@ public final class PackActivity extends Activity {
         if (s.error != null) resultText.setText(getString(R.string.odpack_failed, s.error));
         else if (s.done != null) resultText.setText(getString(R.string.odpack_done, s.done));
         else resultText.setText("");
+        // 状态区（进度、结果、取消 / 返回）在页面最底部，横屏下说明文字会把它挤出屏幕：失败原因只写进出包日志、不往下滚就看不到（12-07 断网下载失败）。
+        //   一进入新状态就滚到底，让玩家不滚屏就看到进度和结果
+        final String phase = s.running ? "running" : s.error != null ? "error:" + s.error : s.done != null ? "done:" + s.done : "";
+        if (!phase.equals(shownPhase)) {
+            shownPhase = phase;
+            if (!phase.isEmpty()) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        }
     }
 
     private String stepText(OnDevicePack.Step step) {
