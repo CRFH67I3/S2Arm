@@ -1662,7 +1662,10 @@ static void sample_input(void) {
             live_ids[n] = u; live_pads[n] = nil; live_ctrls[n] = nil; live_ble[n] = S2A_PAD_ORDER_GEN1; live_key[n] = u->key; n++;
         }
     }
-    for (GCController *c in GCController.controllers) {
+    static s2a_hid_pad hid[S2A_HID_PAD_MAX];
+    int nh = s2a_mac_hid_pad_read(hid);
+    NSArray<GCController *> *systemControllers = GCController.controllers;
+    for (GCController *c in systemControllers) {
         GCExtendedGamepad *p = c.extendedGamepad;
         if (!p && !pad_has_profile_buttons(c)) continue;   // 只有通用物理描述的手柄也进槽位（sample_profile_state）
         // 同一只 NS2 手柄也出现在系统手柄列表里：通道那一路已经读了，这里不再占一位玩家
@@ -1672,12 +1675,26 @@ static void sample_input(void) {
             continue;
         }
         if (n >= S2A_LIVE_MAX) break;
-        live_ids[n] = (__bridge const void *)c; live_pads[n] = p; live_ctrls[n] = c; live_ble[n] = -1; n++;
+        // An active Bluetooth Pro report can carry buttons even when the system profile stays neutral.
+        // Match by name only when there is exactly one candidate on each side.
+        const s2a_hid_pad *raw = NULL;
+        if ([c.productCategory isEqualToString:@"Switch Pro Controller"] && c.vendorName.length) {
+            raw = s2a_mac_hid_preferred(hid, nh, c.vendorName.UTF8String);
+            if (raw) {
+                int systemMatches = 0;
+                for (GCController *other in systemControllers)
+                    if ([c.vendorName isEqualToString:other.vendorName]) systemMatches++;
+                if (systemMatches != 1) raw = NULL;
+            }
+        }
+        if (raw) {
+            live_ids[n] = raw->id; live_pads[n] = nil; live_ctrls[n] = nil; live_ble[n] = -1; live_hid[n] = raw; n++;
+        } else {
+            live_ids[n] = (__bridge const void *)c; live_pads[n] = p; live_ctrls[n] = c; live_ble[n] = -1; n++;
+        }
     }
     // 兜底手柄（macos/hid_pad.m，#934）：GameController 认不出的 HID 手柄，排在系统手柄后面；占不占位按 s2a_hidg_route（hid_generic.h）：
     //   系统已枚举到同名手柄就让位（不变成两个玩家，后被认出也照判）；通用手柄另让原生厂商、系统说认得的先等 2 秒。分配玩家里同系统手柄（按名字 + 第几只认）
-    static s2a_hid_pad hid[S2A_HID_PAD_MAX];
-    int nh = s2a_mac_hid_pad_read(hid);
     for (int h = 0; h < nh && n < S2A_LIVE_MAX; h++) {
         BOOL seen = NO;
         for (GCController *c in GCController.controllers) if ([c.vendorName isEqualToString:@(hid[h].name)]) { seen = YES; break; }
