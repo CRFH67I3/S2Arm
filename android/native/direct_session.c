@@ -779,6 +779,14 @@ uint64_t s2a_direct_lookup(const char *name) {
         }
         return (uint64_t)(uintptr_t)sw_xstack_wrap(name, (void *)h_nvnBootstrapLoader);   // 对齐 gfxmode.c 的 Apple 侧包装
     }
+    // 直连档唯一按 SDK 函数名接管的例外（理由与范围见 nvn/nvgr_import_guard.c）：gralloc 句柄导入失败时输出置空并打一行
+    if (name && !strcmp(name, "nvgr_import_nvrmsurface")) {
+        const struct s2a_direct_selection *selection = s2a_direct_selection_current();
+        extern uint64_t s2a_guest_resolve(const char *name) __attribute__((weak));
+        extern void *s2a_nvgr_import_guard_entry(uint64_t original) __attribute__((weak));
+        if (!selection || selection->mode != 1 || !s2a_guest_resolve || !s2a_nvgr_import_guard_entry) return 0;
+        return (uint64_t)(uintptr_t)s2a_nvgr_import_guard_entry(s2a_guest_resolve(name));
+    }
     void *ns2 = name ? ns2_sdk_entry(name) : NULL;
     if (ns2) {
         static _Atomic int said;

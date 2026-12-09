@@ -96,7 +96,8 @@ if(ANDROID)
         # 新回放层直接实现 nvn_be_*：没有名字转接头，没有 shim。回放核心与后端源在 LinkSources.cmake 的 nvk 清单里。
         target_sources(s2arm_android PRIVATE ${s2a_frontend_c}
             native/gfx_plat/provider_nvk.c native/direct/profile_compose.c
-            native/nvn/guest_window_crop.c native/nvn/guest_window_crop.S)
+            native/nvn/guest_window_crop.c native/nvn/guest_window_crop.S
+            native/nvn/nvgr_import_guard.c)
         target_compile_definitions(s2arm_android PRIVATE S2A_ANDROID_VK_BACKEND_NVK=1)
         # S2A_ANDROID_VK_BACKEND_NVN_VK 是历史名，代码里的含义是「不是已删除的 d2r 旧引擎」（vk_device.c 的必需特性表），照旧定义。
         target_compile_definitions(s2arm_android PRIVATE S2A_ANDROID_VK_ENGINE=1 S2A_ANDROID_VK_BACKEND_NVN_VK=1)
