@@ -11424,6 +11424,10 @@
   "en": "Direct library · rewriting sampler emulation variants {0}"
  },
  {
+  "source": "直连库·翻译成 Vulkan {0}",
+  "en": "Direct library · translating to Vulkan {0}"
+ },
+ {
   "source": "直连库·顶点补齐变体改写 {0}",
   "en": "Direct library · rewriting padded vertex variants {0}"
  },
