@@ -47,6 +47,7 @@ REPO = Path(__file__).resolve().parents[3]
 # Windows 出包机（pack/orch/oneclick_win.py）：没有 xcrun，Metal 工具在 S2A_METAL_BIN（Windows 版 Metal Developer Tools 的 bin，metal / metallib / metal-tt.exe，
 #   与直连库同一套安装）；没有 posix_spawn / 进程组 / clonefile，按普通子进程起、超时杀这一个、普通拷贝（12-02：Windows 出的包原先一份随包管线都没有）
 WIN = os.name == 'nt'
+LINUX = sys.platform.startswith('linux')
 
 
 def win_tool(name):
@@ -159,8 +160,14 @@ def run_tt(argv, env, log):
             text += f'\ncs_pipelines: metal-tt ran past {TT_TIMEOUT} s, killed'; log.write_text(text)
         return rc, text
     fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    proc = None
     try:
-        pid = os.posix_spawnp(argv[0], argv, env, setsid=True, file_actions=[(os.POSIX_SPAWN_DUP2, fd, 1), (os.POSIX_SPAWN_DUP2, fd, 2)])
+        if LINUX:   # Linux 随包 Python（python-build-standalone，按旧 glibc 编）的 posix_spawn 不带 setsid（NotImplementedError）；CPython 在 Linux 上
+            #   subprocess 走 vfork + exec，同样不复制父进程。新会话同 setsid，超时照旧整组杀
+            proc = subprocess.Popen(argv, env=env, stdout=fd, stderr=fd, start_new_session=True)
+            pid = proc.pid
+        else:
+            pid = os.posix_spawnp(argv[0], argv, env, setsid=True, file_actions=[(os.POSIX_SPAWN_DUP2, fd, 1), (os.POSIX_SPAWN_DUP2, fd, 2)])
     finally:
         os.close(fd)
     late = []
@@ -172,10 +179,9 @@ def run_tt(argv, env, log):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tm = threading.Timer(TT_TIMEOUT, kill); tm.daemon = True; tm.start()
     try:
-        st = os.waitpid(pid, 0)[1]
+        rc = proc.wait() if proc else os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     finally:
         tm.cancel()
-    rc = os.waitstatus_to_exitcode(st)
     text = log.read_bytes().decode('utf-8', 'replace')
     if late:
         text += f'\ncs_pipelines: metal-tt ran past {TT_TIMEOUT} s, process group killed'; rc = 124

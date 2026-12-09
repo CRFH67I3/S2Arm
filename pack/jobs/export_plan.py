@@ -33,7 +33,8 @@ from errors import Failure, library_lock_failure
 import filelock
 
 OPERATION = {"mac": "build", "iphone": "ipa", "appletv": "ipa", "android": "android"}   # Apple TV：同一个 ipa 作业，请求带 platform = "tvos"（tvOS 壳与 image/tvos 由出包流程出）
-SUPPORTED = ("mac", "iphone", "appletv") if sys.platform == "darwin" else ("iphone", "appletv")   # 这台电脑能出的平台：Mac 版只能在 Mac 上出；Apple TV 包 Windows 也能出（要安装包带的 Shell-tvOS，tvos.derive）
+SUPPORTED = ("mac", "iphone", "appletv")   # 这台电脑能出的平台：12-09 起 Mac 包在 x86_64 Linux / Windows 上也出得来（一键出包 --target mac + Darling Metal 的随包管线），
+#   出好的产物根由 Mac 端 adoptMac 收进游戏库（ipa.adopt_mac_product）；Apple TV 包 Windows 也能出（要安装包带的 Shell-tvOS，tvos.derive）   # 这台电脑能出的平台：Mac 版只能在 Mac 上出；Apple TV 包 Windows 也能出（要安装包带的 Shell-tvOS，tvos.derive）
 UNSUPPORTED_MESSAGE = "这台电脑出不了这个平台的包"
 
 

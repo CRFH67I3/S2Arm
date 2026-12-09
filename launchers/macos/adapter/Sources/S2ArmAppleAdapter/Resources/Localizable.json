@@ -11384,8 +11384,8 @@
   "en": "darling-run not found (bin/darling-run + libexec/darling); offline shaders need Darling standalone."
  },
  {
-  "source": "{0} 里没有 metal / air-lld；需要下载 Apple Metal Toolchain",
-  "en": "No metal / air-lld in {0}; download the Apple Metal Toolchain."
+  "source": "{0} 里的 metal / air-lld 不是 MetalToolchain {1}（{2}）；需要重新下载",
+  "en": "The metal / air-lld in {0} are not MetalToolchain {1} ({2}); download it again."
  },
  {
   "source": "没有 manifest.json / root/；需要随应用带的 Shell/",

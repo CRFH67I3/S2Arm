@@ -573,6 +573,61 @@ def adopt_product(c):
     return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want)
 
 
+def adopt_mac_product(c):
+    """作业 adoptMac（跨机出包 / 内部测试链）：别处出好的 macOS 产物根收进本游戏库的 image/mac，等同这款刚「打 Mac 包」完
+    （起局、S 级优化、换宿主照常）。出包的不是 Mac（x86_64 Linux / Windows 一键出包 --target mac）时，用它把产物搬进来。
+    请求：gameId；productRoot = 产物根（同一键出包 pkg/product 那一份：顶层程序件 + ctl/ + exefs/ + systemdata/ + shaders/direct）。
+    产物根原样克隆进镜像，一个文件都不重写；manifest.json 按收进来的镜像当场量（files=snapshot，字段与 Mac 本地出包同一套），
+    起局后的 missing_after_crash 按它核。宿主不在产物里：manifest 不带宿主兼容记号，起局时 host_update.choose 按本版内置宿主换上。
+    同一份产物再收一次（身份相同）什么都不做。→ {gameId, image, imageKey, skipped?}"""
+    import hashlib
+    from core import trace
+    from build import prune_runtime_extras, snapshot
+    gid = str(c.r.get("gameId") or "").upper()
+    root = Path(c.r.get("productRoot") or "")
+    if not gid:
+        raise Failure("没给游戏号。", code="bad_request")  # 非玩家句
+    if not (root / "main.npdm").is_file():
+        raise Failure(f"产物根里没有程序描述（{root}）。", code="package_failed")  # 非玩家句
+    if not (root / "shaders/direct/keys.tsv").is_file():   # 直连库没有 / 出成 0 键：收进来也是首遇现编，不如当场说清
+        raise Failure(f"产物根里没有直连着色器库（{root}）。", code="package_failed")  # 非玩家句
+    game = c.game()
+    image = contained(layout.root_of(c, gid), layout.image_mac(c, gid))
+    ident = adopt_identity(root, "", current_shell_id(c))
+    if layout.game_info(c, gid).get("adoptedMacFrom") == ident and (image / "manifest.json").is_file():
+        trace(c, f"adoptMac：同一份产物（{ident}）已收过，镜像原样留着，跳过")  # 非玩家句
+        return dict(gameId=gid, image=str(image), skipped=True)
+    temporary, old = image.with_name("mac.partial"), image.with_name("mac.old")
+    if temporary.exists():
+        layout.remove_tree(temporary)
+    make_dirs(temporary.parent)
+    try:
+        from core import clone_tree
+        clone_tree(root, temporary)   # 产物根是出包机组工作根（product() 用 junction 联的）：逐文件拷时跟随软链，收进来是实体文件 / 目录
+        prune_runtime_extras(temporary)
+        identity = dict(schema=1, target="macos-arm64", source="foreign", productIdentity=ident,
+                        engineBundleId=read(Path(c.engine) / "engine.json", {}).get("id"))
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+        manifest = dict(identity, memoryRequirementsVersion=2,
+                        memoryRequirementsSha256=(hashlib.sha256((temporary / "addr_need.tsv").read_bytes()).hexdigest()
+                                                  if (temporary / "addr_need.tsv").is_file() else ""),
+                        engine="S2Arm", gameId=gid, gameName=game["name"], compatibility="unverified",
+                        files=snapshot(c, temporary))
+        atomic(temporary / "manifest.json", manifest)
+        if old.exists():
+            layout.remove_tree(old)
+        if image.exists():
+            os.replace(image, old)
+        os.replace(temporary, image)
+    finally:
+        if temporary.exists():
+            layout.remove_tree(temporary)
+    if old.exists():
+        layout.remove_tree(old)
+    layout.update_info(c, gid, imageKey=key, adoptedMacFrom=ident, hostFailed=[])
+    return dict(gameId=gid, image=str(image), imageKey=key)
+
+
 def _swap_pack(c, gid, pack_dir, want):
     """新资源包就位（锁里调）：旧包挪成 .old、新包改名就位、记 ios。→ 旧包目录（可能不在）：由调用方放锁后再删——
     删一整份资源包（上万个文件）在忙的盘上可达分钟级（12-03 真机测试链一次锁里 8 分钟），装机推送在等这把锁"""
