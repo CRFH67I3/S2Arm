@@ -32,14 +32,15 @@
 # 用法：gfx_api.py <exefs 目录> [romfs 目录]   → 打印「nvn|vulkan|gl|unknown<TAB>依据」
 import os, re, struct, sys
 
-def tree_bytes(p):
-    """目录 / 文件 / RomFS 镜像（<目录>.std）的字节数；不在 → 0"""
-    if not p: return 0
-    if os.path.isfile(p): return os.path.getsize(p)
-    if not os.path.isdir(p):
-        img = str(p).rstrip('/' + os.sep) + '.std'
-        return os.path.getsize(img) if os.path.isfile(img) else 0
-    return sum(os.path.getsize(os.path.join(d, x)) for d, _, fs in os.walk(p) for x in fs if os.path.isfile(os.path.join(d, x)))
+def shell_bytes(exefs, romfs=None):
+    """本体解出多大：exefs 各模块 + RomFS（目录经 romfs_list 遍历；只有镜像 <目录>.std 时取镜像大小）；不在的部分按 0"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import romfs_list
+    n = sum(os.path.getsize(os.path.join(exefs, x)) for x in os.listdir(exefs) if os.path.isfile(os.path.join(exefs, x)))
+    if romfs:
+        img = romfs_list.image_of(str(romfs))
+        if img is not None: n += os.path.getsize(img)
+        elif os.path.isdir(romfs): n += sum(romfs_list.file_size(os.path.join(d, x)) for d, _, fs in romfs_list.walk(str(romfs)) for x in fs)
+    return n
 
 
 def features(exefs, romfs=None):
@@ -71,7 +72,7 @@ def features(exefs, romfs=None):
     if (f['egl_window'] or f['egl_ctx']) and (f['gl_source'] or f['egl_proc']) and not f['glsl_main'] and romfs:   # 只给前两条都中的候选扫 romfs（贵）：碰到第一个就停（含 NVN 款另带 GL 的候选）
         f['glsl_romfs'] = romfs_glsl(romfs)
     if not imp:   # #2877：main 一个导入都没有 = 只剩外壳（完整游戏的 main 总要从 sdk 导入）：量一下本体解出多大，给「本体不完整」那句话用；正常款不量（romfs 大）
-        f['evidence']['bytes'] = tree_bytes(exefs) + (tree_bytes(romfs) if romfs else 0)
+        f['evidence']['bytes'] = shell_bytes(exefs, romfs)
     return f
 
 GLSL_VERSION = re.compile(rb'#version[ \t]+\d+')

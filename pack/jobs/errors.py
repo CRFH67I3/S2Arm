@@ -762,7 +762,8 @@ _FULL_NOTE = re.compile(r"【写满】.*?（盘「(?P<vol>[^」]+)」）所在�
 # 本体只剩 main 外壳（#2877）：gfx_api 依据里「main 导入 0 个」，带「本体解出共 X MB」时说出多大
 _SHELL_ONLY = re.compile(r"unsupported graphics API: unknown（[^\n]*?依据：main 导入 0 个、")  # 非玩家句
 _SHELL_BYTES = re.compile(r"依据：main 导入 0 个、[^\n]*?本体解出共 (?P<mb>[\d.]+) MB")  # 非玩家句
-BASE_SHELL_REASON = "所选本体文件不完整（%s缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
+BASE_SHELL_REASON = "所选本体文件不完整（只有 {0} MB，缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
+BASE_SHELL_REASON_NOSIZE = "所选本体文件不完整（缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
 BASE_SHELL_ADVICE = "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。"
 
 
@@ -782,7 +783,7 @@ def player_words(code, log=None, texts=()):
         for _, text in gather_evidence(log, texts):
             if _SHELL_ONLY.search(text):
                 m = _SHELL_BYTES.search(text)
-                return ((BASE_SHELL_REASON % ("只有 %s MB，" % m["mb"] if m else "")), BASE_SHELL_ADVICE)
+                return (BASE_SHELL_REASON.format(m["mb"]) if m else BASE_SHELL_REASON_NOSIZE), BASE_SHELL_ADVICE
     return player_reason(code), None
 
 
