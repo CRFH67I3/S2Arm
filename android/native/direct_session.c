@@ -134,6 +134,17 @@ static void driver_log(const char *fmt, ...) {
     }
 }
 
+// 这一局实际用的驱动来源（外挂 / 系统 / 外挂失败回落），供宿主日志的 GPU 身份行后面打一行：driver_log 写在 loadRuntime 早期，
+//   不进诊断包里的宿主日志，玩家诊断里看不出驱动是不是自己导入的（12-09 高通编译器崩溃 7 份全判不了来源）
+static char g_driver_origin[384] = "系统驱动（没有选外挂驱动）";
+static void driver_origin_set(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_driver_origin, sizeof g_driver_origin, fmt, ap);
+    va_end(ap);
+}
+const char *s2a_android_vk_driver_origin(void) { return g_driver_origin; }
+
 // 回落系统驱动必须留一条红级（玩家与维护方在 logcat 只看【红】）；stderr 与 probe-result.txt 通道保留。
 static void driver_log_red(const char *fmt, ...) {
     char buf[1024];
@@ -143,6 +154,7 @@ static void driver_log_red(const char *fmt, ...) {
     va_end(ap);
     fprintf(stderr, "[vk-direct] %s\n", buf);
     __android_log_print(ANDROID_LOG_ERROR, "S2Arm", "【红】nvk driver: %s", buf);
+    driver_origin_set("系统驱动（外挂驱动没加载上，回落：%s）", buf);
     const char *ext = s2a_android_gpu_driver_external_dir ? s2a_android_gpu_driver_external_dir() : NULL;
     if (ext && ext[0] == '/') {
         char path[PATH_MAX];
@@ -413,6 +425,7 @@ static void *custom_driver_open(const char *state_dir) {
         return NULL;
     }
     fprintf(stderr, "[vk-direct] 自定义驱动已加载：%s%s（来源 %s；hooks 在 %s）\n", driver_dir, library, how, hooks);
+    driver_origin_set("外挂驱动 %s%s（选择来源 %s）", driver_dir, library, how);
     driver_log("adrenotools_open_libvulkan=ok");
     g_custom_loader = handle;
     s2a_vk_loader_shim shim = {0};
