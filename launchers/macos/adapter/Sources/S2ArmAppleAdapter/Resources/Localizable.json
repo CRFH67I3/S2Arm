@@ -10628,6 +10628,14 @@
   "en": "Export the signing certificate in AltStore or SideStore settings, then open S2Arm on your phone → “Signing certificate” → “Import .p12…”. To have the launcher create a certificate, click “Install S2Arm” (it first explains which certificate would stop working)."
  },
  {
+  "source": "设备没连上：所选 {0} 款已在电脑上更新好。连上设备后再点「更新所选」把它们推过去（只推变了的）。",
+  "en": "The device is not connected: the {0} selected games were updated on this computer. Connect the device and choose \"Update selected\" again to send them (only what changed is sent)."
+ },
+ {
+  "source": "连上设备、解锁并信任这台电脑后，再点一次「更新所选」：只推这次更新过的部分。",
+  "en": "Connect the device, unlock it and trust this computer, then choose \"Update selected\" again: only the updated parts are sent."
+ },
+ {
   "source": "这款已在更新中：等它做完就好，不用再点。",
   "en": "This game is already updating: wait for it to finish, no need to click again."
  },

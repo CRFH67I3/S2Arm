@@ -3806,10 +3806,19 @@ def update_game(c):
     """作业 updateGame（11-21 维护者定：游戏页只有「更新」「导出」两件事）：「更新这款」只在电脑上做——重编这款的 iPhone 与 Mac 着色器库、
     按本版改写器刷新程序，不找设备、不推、不签名、不二次确认。做完再判一次 → {gameId, reasons}：还剩的「建议更新」原因，空 = 已是最新。
     做不齐（缺原料 / 约定号变了 / Mac 上正在运行）照实给黄字 update_incomplete，作业照常算成功。没做过 iPhone 版 → ios_pack 照实报"""
-    import ipa as packer, host_update, filelock
-    from errors import library_lock_failure
+    import host_update
     gid = (c.r.get("gameId") or "").upper()
     ios_pack(c, gid)
+    update_local(c, gid)
+    return dict(gameId=gid, reasons=host_update.game_reasons(c, gid))
+
+
+def update_local(c, gid, step=(1, 1)):
+    """「更新这款」在电脑上的那两步（updateGame 与设备没连上时的「更新所选」共用）：重编 / 刷新 iPhone 程序与着色器库，再更新 Mac 着色器库。
+    step = (第几款, 共几款)：几款连着做时步骤写成「第 k 款的…」，单款时按原来两步"""
+    import ipa as packer, filelock
+    from errors import library_lock_failure
+    k, n = step
     # 12-09 #2875：Windows 3 分钟点 15 次（9 款）起了 10 个 worker、45 个 python 抢同一个库，metal 排队超过 180 秒整款失败。
     #   这款已有一单在更新（在跑或在排队）→ 当场说「已在更新中」，不再起第二单；不同款按游戏库「update」锁一单一单做，后点的排队（进度写在等谁）
     with contextlib.ExitStack() as stack:
@@ -3818,12 +3827,11 @@ def update_game(c):
         except filelock.Busy as busy:
             raise library_lock_failure(busy.holder, UPDATE_ALREADY_RUNNING, f"{gid} 已有一单「更新这款」在跑或在排队") from None  # 非玩家句
         stack.enter_context(c.lock("update", wait=UPDATE_QUEUE_WAIT_S))
-        c.begin("更新这款的 iPhone 程序与着色器库", 1, 2)
+        c.begin("更新这款的 iPhone 程序与着色器库", 2 * k - 1, 2 * n)
         with packer.program_locks(c, [gid]):
-            refresh_local(c, gid, game_page=True)
-        c.begin("更新这款的 Mac 着色器库", 2, 2)
+            refresh_local(c, gid, game_page=n == 1)
+        c.begin("更新这款的 Mac 着色器库", 2 * k, 2 * n)
         update_mac_lib(c, gid)
-    return dict(gameId=gid, reasons=host_update.game_reasons(c, gid))
 
 
 def push_game(c, gid, ph, steps=True):
@@ -4190,6 +4198,8 @@ def update_apps(c, ph, sid):
 
 PUSH_SELECTED = "push_selected.json"   # 「更新所选」这一轮的进度（私有目录）：{device, games, done, failed}，续推按它接着来
 # 换哪一款都一样做不下去的：手机上没装 / 壳不是本版、手机断开或没准备好——整轮停下报这个原因；别的失败只记这一款、接着推下一款
+PUSH_OFFLINE = ("device_not_connected", "device_not_ready", "device_pairing_required")   # 设备没连上 / 没就绪：「更新所选」改成只在电脑上更新（#2875）
+PUSH_OFFLINE_LOCAL = "设备没连上：所选 {0} 款已在电脑上更新好。连上设备后再点「更新所选」把它们推过去（只推变了的）。"
 PUSH_SELECTED_STOP = ("shell_install_required", "shell_update_required", "device_not_connected", "device_not_ready", "device_required")
 
 
@@ -4210,7 +4220,45 @@ def ensure_ios_pack(c, gid):
         raise Failure(out.get("message") or "这款的 iPhone 包没做成。", code=out.get("code") or "job_failed")
 
 
+class _Offline(Exception):
+    def __init__(self, games, why):
+        super().__init__(str(why)); self.games, self.why = games, why
+
+
 def push_selected(c):
+    """作业 pushSelected 的入口。12-09 #2875（11-21 维护者「游戏页只有更新与导出两件事」：更新本不绑设备，设备只属于导出 / 推送）：
+    设备没连上（PUSH_OFFLINE）时不再整单失败，改成把所选各款在电脑上更新好（同「更新这款」，一单一单），给一条黄字说连上后再推。续推（resume）照旧要设备"""
+    try:
+        return _push_selected(c)
+    except _Offline as off:
+        return update_selected_local(c, off.games, off.why)
+
+
+def update_selected_local(c, games, why):
+    """设备没连上时的「更新所选」：各款依次 update_local；一款失败记下接着做下一款（同推送）。→ {games, done, failed, remaining: 所选款数, local: True}"""
+    from core import Cancelled
+    trace(c, f"找设备没成（{getattr(why, 'code', '')}：{why}），所选 {len(games)} 款改为只在电脑上更新")  # 非玩家句
+    rows = []
+    for i, g in enumerate(games, 1):
+        c.check()
+        try:
+            ios_pack(c, g)
+            update_local(c, g, step=(i, len(games)))
+            rows.append(dict(gameId=g, ok=True))
+        except Cancelled:
+            raise
+        except Failure as e:
+            rows.append(dict(gameId=g, ok=False, code=e.code, message=str(e)))
+    ok = [r for r in rows if r["ok"]]
+    if ok:
+        c.diagnostic(PUSH_OFFLINE_LOCAL.format(len(ok)), code="device_offline_local", severity="warning", facts=dict(games=[r["gameId"] for r in ok]))
+    if len(ok) < len(rows):
+        first = next(r for r in rows if not r["ok"])
+        raise Failure(first["message"], code=first["code"], facts=dict(games=rows))
+    return dict(games=rows, done=0, failed=0, remaining=len(games), local=True)
+
+
+def _push_selected(c):
     """作业 pushSelected（总控台「更新所选」，0.6.0 通用壳）：所选几款按顺序各推一次（同单款「推到 iPhone」：push_game，只做这一款、要改写就前台改写）。
     一款失败记下原因、接着推下一款；换哪款都做不下去（PUSH_SELECTED_STOP）才整轮停。玩家点停 = 取消作业，推完的留着。
     每推完一款记一次进度：请求带 resume: true 就从上一轮没推成的（没推到的 + 失败的）接着推；带 gameIds 就开新一轮。
@@ -4232,7 +4280,12 @@ def push_selected(c):
         # 所选全是独立 App（0.6.3 起）：只要签名用的手机，不找通用壳——手机上装着几个 S2Arm、没选用哪个，也不挡独立 App；
         #   有推进通用壳的款才取 push_phone（别的工具装的 S2Arm 推进它自己的包名，结构 4）
         alone = bool(games) and all(chosen_layout(c, g) == "standalone" for g in games)
-        ph = phone_for(c) if alone else push_phone(c)
+        try:
+            ph = phone_for(c) if alone else push_phone(c)
+        except Failure as e:
+            if e.code in PUSH_OFFLINE and c.r.get("resume") is not True and games:
+                raise _Offline(games, e) from e
+            raise
         if c.r.get("resume") is True and old.get("device") != ph.key:
             games = []
         state = dict(device=ph.key, games=games, done=[], failed={})
