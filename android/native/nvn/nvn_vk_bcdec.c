@@ -3,6 +3,7 @@
 #include "nvn_vk_bcdec.h"
 #include "nvn_bc_spv.h"
 #include "vk_device.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,9 +48,22 @@ int nvn_vk_bcdec_route(uint32_t f, VkFormat *view_fmt, VkFormat *decoded_fmt, Vk
     return 0;
 }
 
+enum { BC_REC_SETS_PER_POOL = 256 };
+struct nvn_vk_bcdec_pool {
+    VkDescriptorPool handle;
+    uint32_t used;
+    uint8_t alloc_failed;
+    struct nvn_vk_bcdec_pool *next;
+};
+
+// 段内解码池由解码器持有，池块可以同时容纳多个段和已退休套件的 set。
+// 分配与退休/逐出可来自不同线程，由这把锁同步 Vulkan host access。
+static pthread_mutex_t bc_rec_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+
 struct nvn_vk_bcdec {
     VkDescriptorSetLayout dsl;
-    VkDescriptorPool pool;
+    VkDescriptorPool pool;   // 同步解码专用
+    struct nvn_vk_bcdec_pool *rec_pools;
     VkPipelineLayout pl;
     VkShaderModule mod[4];
     VkPipeline pipe[N_VARIANTS];
@@ -175,8 +189,23 @@ int nvn_vk_bcdec_wait(struct s2a_vk_device *d, struct nvn_vk_bcdec *bc, uint64_t
     return 0;
 }
 
+static void bc_rec_pool_destroy(VkDevice device, struct nvn_vk_bcdec_pool *block) {
+    vkDestroyDescriptorPool(device, block->handle, NULL);
+    free(block);
+}
+
 void nvn_vk_bcdec_destroy(struct s2a_vk_device *d, struct nvn_vk_bcdec *bc) {
     if (!bc || nvn_vk_bcdec_wait(d, bc, 1000000000ull) != 0) return;
+    // 后端须先收场所有段并清空套件复用池。
+    pthread_mutex_lock(&bc_rec_pool_mu);
+    while (bc->rec_pools) {
+        struct nvn_vk_bcdec_pool *block = bc->rec_pools;
+        bc->rec_pools = block->next;
+        if (block->used)
+            fprintf(stderr, "【红】bcdec: descriptor pool destroyed with %u borrowed sets\n", block->used);
+        bc_rec_pool_destroy(d->device, block);
+    }
+    pthread_mutex_unlock(&bc_rec_pool_mu);
     for (int i = 0; i < N_VARIANTS; i++) if (bc->pipe[i]) vkDestroyPipeline(d->device, bc->pipe[i], NULL);
     for (int i = 0; i < 4; i++) if (bc->mod[i]) vkDestroyShaderModule(d->device, bc->mod[i], NULL);
     if (bc->pl) vkDestroyPipelineLayout(d->device, bc->pl, NULL);
@@ -358,9 +387,93 @@ static VkResult bc_in_bind(struct nvn_vk_bcdec *bc, struct s2a_vk_device *d, con
     }
     return vkBindImageMemory(d->device, rec->in, rec->in_mem, rec->in_off);
 }
+static struct nvn_vk_bcdec_pool *bc_rec_pool_create(VkDevice device) {
+    struct nvn_vk_bcdec_pool *block = calloc(1, sizeof *block);
+    if (!block) return NULL;
+
+    const VkDescriptorPoolSize sizes[] = {
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, BC_REC_SETS_PER_POOL },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BC_REC_SETS_PER_POOL },
+    };
+    const VkDescriptorPoolCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+        .maxSets = BC_REC_SETS_PER_POOL,
+        .poolSizeCount = sizeof sizes / sizeof sizes[0],
+        .pPoolSizes = sizes,
+    };
+    if (vkCreateDescriptorPool(device, &info, NULL, &block->handle) != VK_SUCCESS) {
+        free(block);
+        return NULL;
+    }
+    return block;
+}
+
+// 调用者持 bc_rec_pool_mu。只有实际借到 set 才增加 used。
+static int bc_rec_try_set(struct nvn_vk_bcdec *bc, VkDevice device, struct nvn_vk_bcdec_pool *block,
+                          struct nvn_vk_bcdec_rec *rec) {
+    const VkDescriptorSetAllocateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = block->handle,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &bc->dsl,
+    };
+    VkDescriptorSet set;
+    if (vkAllocateDescriptorSets(device, &info, &set) != VK_SUCCESS) return 0;
+    block->used++;
+    rec->pool_block = block;
+    rec->ds = set;
+    return 1;
+}
+
+static int bc_rec_set_alloc(struct nvn_vk_bcdec *bc, VkDevice device, struct nvn_vk_bcdec_rec *rec) {
+    pthread_mutex_lock(&bc_rec_pool_mu);
+    struct nvn_vk_bcdec_pool **link = &bc->rec_pools;
+    while (*link) {
+        struct nvn_vk_bcdec_pool *block = *link;
+        if (block->used < BC_REC_SETS_PER_POOL && !block->alloc_failed) {
+            if (bc_rec_try_set(bc, device, block, rec)) goto done;
+            block->alloc_failed = 1;
+            // 空块没有下一次归还可解禁。直接回收，避免永久占住失效池。
+            if (!block->used) {
+                *link = block->next;
+                bc_rec_pool_destroy(device, block);
+                continue;
+            }
+        }
+        link = &block->next;
+    }
+
+    struct nvn_vk_bcdec_pool *block = bc_rec_pool_create(device);
+    if (block) {
+        if (bc_rec_try_set(bc, device, block, rec)) {
+            block->next = bc->rec_pools;
+            bc->rec_pools = block;
+        } else {
+            bc_rec_pool_destroy(device, block);
+        }
+    }
+done:
+    pthread_mutex_unlock(&bc_rec_pool_mu);
+    return rec->pool_block ? 0 : -1;
+}
+
+static void bc_rec_set_free(VkDevice device, struct nvn_vk_bcdec_rec *rec) {
+    struct nvn_vk_bcdec_pool *block = rec->pool_block;
+    if (!block) return;
+
+    pthread_mutex_lock(&bc_rec_pool_mu);
+    VkResult result = vkFreeDescriptorSets(device, block->handle, 1, &rec->ds);
+    if (result == VK_SUCCESS) {
+        if (--block->used == 0) block->alloc_failed = 0;
+    }
+    pthread_mutex_unlock(&bc_rec_pool_mu);
+    if (result != VK_SUCCESS) fprintf(stderr, "bcdec: descriptor set free failed (%d)\n", result);
+}
+
 void nvn_vk_bcdec_rec_free(struct s2a_vk_device *d, struct nvn_vk_bcdec_rec *rec) {
     if (!rec) return;
-    if (rec->pool) vkDestroyDescriptorPool(d->device, rec->pool, NULL);   // 连带释放其中的描述符集
+    bc_rec_set_free(d->device, rec);
     if (rec->out_view) vkDestroyImageView(d->device, rec->out_view, NULL);
     if (rec->in_view) vkDestroyImageView(d->device, rec->in_view, NULL);
     if (rec->in) vkDestroyImage(d->device, rec->in, NULL);
@@ -368,7 +481,6 @@ void nvn_vk_bcdec_rec_free(struct s2a_vk_device *d, struct nvn_vk_bcdec_rec *rec
     memset(rec, 0, sizeof *rec);
 }
 
-// 描述符池每次一个：段完成前集不能回收，模块共用的 8 个集的池会被同一段里的多次拷贝用光。
 int nvn_vk_bcdec_prepare(struct nvn_vk_bcdec *bc, struct s2a_vk_device *d, VkImage dst, uint32_t nvn_format,
                          uint32_t w, uint32_t h, uint32_t mip, uint32_t layer, struct nvn_vk_bcdec_rec *rec, char *why, size_t why_size) {
     memset(rec, 0, sizeof *rec);
@@ -397,13 +509,7 @@ int nvn_vk_bcdec_prepare(struct nvn_vk_bcdec *bc, struct s2a_vk_device *d, VkIma
     ovci.image = dst; ovci.viewType = VK_IMAGE_VIEW_TYPE_2D; ovci.format = view_fmt;
     ovci.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, layer, 1};
     if (vkCreateImageView(d->device, &ovci, NULL, &rec->out_view) != VK_SUCCESS) goto fail;
-    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1 } };
-    VkDescriptorPoolCreateInfo dpi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpi.maxSets = 1; dpi.poolSizeCount = 2; dpi.pPoolSizes = ps;
-    if (vkCreateDescriptorPool(d->device, &dpi, NULL, &rec->pool) != VK_SUCCESS) goto fail;
-    VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    dai.descriptorPool = rec->pool; dai.descriptorSetCount = 1; dai.pSetLayouts = &bc->dsl;
-    if (vkAllocateDescriptorSets(d->device, &dai, &rec->ds) != VK_SUCCESS) goto fail;
+    if (bc_rec_set_alloc(bc, d->device, rec) != 0) goto fail;
     VkDescriptorImageInfo oi = { VK_NULL_HANDLE, rec->out_view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo ii = { VK_NULL_HANDLE, rec->in_view, VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet wr[2] = {0};
