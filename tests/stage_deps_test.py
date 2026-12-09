@@ -108,17 +108,19 @@ class StageDeps(unittest.TestCase):
                            env=dict(os.environ, TMPDIR=str(tmp), S2A_ROOTS=str(roots), S2A_JOB_TMP=str(job), S2A_DEPS_EXTERNAL=''))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'BASEKEY'), r.stdout + r.stderr)
 
-    def test_key_needs_hook_records(self):
+    @unittest.skipIf(os.name == 'nt', '用 sh 包一层 -E 解释器模拟随包 Python 不读 PYTHONPATH')
+    def test_key_needs_hook_loadable(self):
         # #2883：0.7.3 起 Windows 随包 Python（._pth）不读 PYTHONPATH，钩子没装上，清单只剩脚本自身，增量出包沿用旧产物。
-        #   期望按规则手写：stage_deps_on 之后没起任何 Python 进程就 save → 清单不带「h hook on」，stage_deps_key 打「BASEKEY~d」；
-        #   中间起一个 Python 进程（经钩子记到读入）→ 清单末行是标记、stage_deps_key 原样打 BASEKEY；rehash 原样保留标记行
+        #   期望按规则手写：阶段里不起任何 Python 进程（追加内容阶段就是这样）——解释器装得上钩子 → 清单末行是「h hook on」、stage_deps_key 原样打 BASEKEY，
+        #   rehash 原样保留标记行；同样的阶段换成不读 PYTHONPATH 的解释器（-E，同 ._pth 效果）→ 清单不带标记、打 BASEKEY~d
         b = Path(self.t.name); roots = b / 'stage-roots'; roots.mkdir()
-        env = dict(os.environ, S2A_ROOTS=str(roots), S2A_DEPS_EXTERNAL='')
-        for mid, want in (('true', 'BASEKEY~d'), (f'"{sys.executable}" -c "open({str(self.repo / "table.tsv")!r}).read()"', 'BASEKEY')):
+        noenv = b / 'py-noenv'; noenv.write_text(f'#!/bin/sh\nexec "{sys.executable}" -E "$@"\n'); noenv.chmod(0o755)
+        for py, want in ((sys.executable, 'BASEKEY'), (str(noenv), 'BASEKEY~d')):
             w = roots / f'k@{len(want)}'; w.mkdir()
-            script = (f'source {ROOT}/pack/stage_keyfiles.sh; stage_deps_on || exit 9; {mid}; '
+            env = dict(os.environ, S2A_ROOTS=str(roots), S2A_DEPS_EXTERNAL='', S2A_PYTHON=py)
+            script = (f'source {ROOT}/pack/stage_keyfiles.sh; stage_deps_on || exit 9; true; '
                       f'stage_deps_save {w} t BASEKEY {ROOT}/pack/stage_keyfiles.sh > /dev/null || exit 7; '
-                      f'S2A_PYTHON="{sys.executable}" stage_deps_key {w} t BASEKEY {ROOT}/pack/stage_keyfiles.sh')
+                      f'stage_deps_key {w} t BASEKEY {ROOT}/pack/stage_keyfiles.sh')
             r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stdout + r.stderr)
             m = (w / '.stage_t.deps').read_text()

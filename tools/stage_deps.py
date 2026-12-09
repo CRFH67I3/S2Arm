@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 def _digest(kind, p, keep=None):
     """keep：目录项只算这些名字（仓库内目录 = git 跟踪 / 未忽略的子项；None = 全算）。
@@ -136,7 +137,22 @@ def _ignored(repo, rel):
     return _git(['-C', repo, 'check-ignore', '-q', '--', rel], capture_output=True).returncode == 0
 
 
-HOOKED = ('h', 'hook', 'on')   # 清单里「钩子记到了读入」的标记行（见 collect 末尾）
+HOOKED = ('h', 'hook', 'on')   # 清单里「本解释器装得上钩子」的标记行（见 collect 末尾、_hook_loads）
+
+
+def _hook_loads():
+    """本进程的解释器（带同样的 -E / -I 开关）起的 Python 子进程能不能装上记账钩子：钩子目录放 PYTHONPATH 最前（同 pack/stage_keyfiles.sh stage_deps_on、
+    pack/orch/stages.py Dependencies），起一个空进程，看它退出时有没有写记录。钩子每个进程退出都写一份（哪怕什么都没读），没写 = 这个解释器不读 PYTHONPATH。
+    只探解释器、不看阶段记到了什么：阶段可以合法地不起 Python（追加内容阶段只跑 C# 解包工具，依赖全靠显式记），那样的清单照样完整"""
+    hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stage_deps_hook')
+    flags = ['-I'] if sys.flags.isolated else ['-E'] if sys.flags.ignore_environment else []
+    with tempfile.TemporaryDirectory(prefix='s2a-hookprobe-') as d:
+        env = dict(os.environ, S2A_DEPS_OUT=d, PYTHONPATH=hook + (os.pathsep + os.environ['PYTHONPATH'] if os.environ.get('PYTHONPATH') else ''))
+        try:
+            subprocess.run([sys.executable, *flags, '-c', ''], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return any(f.endswith('.tsv') for f in os.listdir(d))
 
 
 def collect(raw, repo, excl):
@@ -173,10 +189,10 @@ def collect(raw, repo, excl):
             out.add((k, rp))
     kids = _children(files, dirs) if files is not None else None
     res = [(k, n, _eq(repo, k, n, _digest(k, _real(repo, n), _keep(kids, n)))) for k, n in sorted(out)]   # 算键基础设施照记（pack/orch/stages.py 要求清单里有这几行才认）
-    # 钩子确实记到了读入（除调用方自己写的 scripts.tsv 外还有记录文件）才写 HOOKED 行；判跳过两边（stages.py Dependencies.key / stage_keyfiles.sh stage_deps_key）
-    #   没有这一行一律不跳过。#2883：0.7.3 起 Windows 随包 Python 的 ._pth 不读 PYTHONPATH，钩子没装上，清单只剩脚本自身，
-    #   生成器 / 数据表 / 社区补丁改了键却不变，增量出包沿用旧产物。没记到读入 = 只会多重跑，不会用错旧产物；这一行之前的清单一律作废重跑一次
-    if any(fn != 'scripts.tsv' and not fn.startswith('.') and fn.endswith('.tsv') for fn in os.listdir(raw)):
+    # 本解释器装得上钩子才写 HOOKED 行；判跳过两边（stages.py Dependencies.key / stage_keyfiles.sh stage_deps_key）没有这一行一律不跳过。
+    #   #2883：0.7.3 起 Windows 随包 Python 的 ._pth 不读 PYTHONPATH，钩子没装上，清单只剩脚本自身，生成器 / 数据表 / 社区补丁改了键却不变，
+    #   增量出包沿用旧产物。装不上 = 只会多重跑，不会用错旧产物；这一行之前的清单一律作废重跑一次
+    if _hook_loads():
         res.append(HOOKED)
     return res
 
