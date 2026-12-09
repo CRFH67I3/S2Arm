@@ -392,6 +392,28 @@ class RechainIos(unittest.TestCase):
         r, _ = self.run_rechain(chain=cv, ios_miss=3, rebuilt=self.empty_rebuild(cv))
         self.assertEqual(r, "updated"); self.assertTrue((self.pack / "shaders/direct/runtime_only.txt").is_file()); self.assertEqual(diags, [])
 
+    def test_kept_clears_lib_reasons_until_next_engine(self):
+        """#502 D-5TDG：旧库库内容代数旧（libGen）、重编出空库而沿用 → 原先只记 builtBy，libGen 还在，「建议更新」点完还在、每次更新都同样结果（玩家 4 次）。
+        改后：'kept' 记 libKept = 本版、dmshChain = 当前链；判定本版不再列 libGen；下一版引擎（libKept 比当前旧）照常再列。期望手写；
+        负对照：去掉 libKept（= 改前只记 builtBy）→ libGen 仍在"""
+        cv = "0be3f28548fd"
+        shutil.rmtree(self.pack / "shaders/direct/b-old")
+        (self.pack / f"shaders/direct/b-{cv}").mkdir(); (self.pack / f"shaders/direct/b-{cv}/lib.idx").write_bytes(self.libidx(cv, 2))
+        (self.pack / "shaders/direct/shader_map.tsv").write_text("m\n")
+        self.info["ios"].update(dmshChain=cv, libGen=1, builtBy={"version": "0.5.8", "display": "0.5.8"})
+        diags = []; self.c.diagnostic = lambda msg, code=None, severity=None, **k: diags.append((code, msg))
+        self.assertEqual(self.reasons(cv), ["libGen"])
+        r, _ = self.run_rechain(chain=cv, rebuilt=self.empty_rebuild(cv))
+        self.assertEqual(r, "kept"); self.assertEqual([d[0] for d in diags], ["direct_kept_previous"])
+        self.assertEqual((self.info["ios"]["libKept"], self.info["ios"]["dmshChain"], self.info["ios"]["libGen"]), (self.BUILT, cv, 1), "记本版 libKept、链号照实、库代数不假装更新")
+        self.assertEqual(self.reasons(cv), [], "本版已沿用过：不再列 libGen（点完就消）")
+        print("【负对照开始】")
+        del self.info["ios"]["libKept"]
+        self.assertEqual(self.reasons(cv), ["libGen"], "负对照：只记 builtBy（改前）→ libGen 还在、循环")
+        self.info["ios"]["libKept"] = {"version": "0.5.8", "display": "0.5.8"}
+        self.assertEqual(self.reasons(cv), ["libGen"], "下一版引擎（libKept 比当前旧）照常再列、再试")
+        print("【负对照结束】")
+
     def test_gl_only_game_never_flagged(self):
         """走查原样：只走 GL（shaders/direct 下只有 gl/）、链号是本引擎的、记录里没有 libGen → 不标「建议更新」，更新也不动它"""
         shutil.rmtree(self.pack / "shaders/direct/b-old"); (self.pack / "shaders/direct/gl").mkdir()
@@ -692,6 +714,19 @@ class WindowsRebuildTests(unittest.TestCase):
     def test_no_metal_gives_none(self):
         self.metal = False
         self.assertIsNone(self.rebuild())
+
+    def test_success_keeps_direct_logs(self):
+        """#502 D-5TDG：重编出空库、沿用旧库这条成功路径，空库原因只在工作目录的 *.log 里（抽取日志末行），原先只在失败时拷、诊断包看不到。
+        期望：成功也拷进 <logs>/<任务>/win-direct/，内容原样。负对照：改前的写法（只在 except Failure 里拷）此处不会有这个文件"""
+        run0 = self.c.run
+        def run(args, log, env, cwd=None, **k):
+            work = Path(args[-2]); work.mkdir(parents=True, exist_ok=True)
+            (work / "direct_lib.log").write_text("🟡 离线 0 支、运行时首遇现编（直连库失败：Unreal 着色器存档抽不出）\n", encoding="utf-8")
+            run0(args, log, env, cwd=cwd, **k)
+        self.c.run = run
+        self.assertIsNotNone(self.rebuild())
+        kept = Path(self.c.logs) / "t" / "win-direct" / "direct_lib.log"
+        self.assertIn("Unreal 着色器存档抽不出", kept.read_text(encoding="utf-8"))
 
     def test_failure_keeps_direct_lib_log(self):
         # D-Z2VA：直连库那一步失败时，它的日志 direct_lib.log 写在临时工作目录里（oneclick_win.Run.sh），随临时目录删掉、诊断包里没有，定不了崩因。

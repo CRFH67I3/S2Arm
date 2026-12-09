@@ -212,16 +212,19 @@ def ios_lib_reasons(c, gid, ios=None, want=None):
     if not ios or not want or not ios_direct_lib(c, gid):
         return []
     why = []
+    # 本版「更新这款」已重编过、得空库而沿用旧库（sgrade_bf.rechain_ios 'kept' 记 libKept = 本版）：再更新也一样，库内容那几条（libGen / xlateFix）这一版不列，
+    #   否则点完还在、一直循环（#502 D-5TDG）；下一版引擎 libKept 变旧，照常再列再试
+    kept = bool(ios.get("libKept")) and not built_older(c, ios.get("libKept"))
     if ios.get("dmshChain", LEGACY_CHAIN) != want["dmshChain"]:
         why.append("shader")
-    if lib_stale(ios.get("libGen")):
+    if lib_stale(ios.get("libGen")) and not kept:
         why.append("libGen")
     if shader_misses(c, gid)["ios"] > 0 and built_older(c, ios.get("builtBy")):
         why.append("shaderMiss")
     if ios_runtime_only(c, gid) and built_older(c, ios.get("builtBy")):
         why.append("shaderGap")
     # 翻译器修复（链号不变、已出的包不会因链号被提示）：维护者清单 translator/xlate_affected.tsv 里这款包之后的修复步有它的键（xlate_affected.affected）
-    if xlate_affected.affected(getattr(c, "engine", None), ios, Path(layout.ios_pack(c, gid)) / "shaders/direct") > 0:
+    if not kept and xlate_affected.affected(getattr(c, "engine", None), ios, Path(layout.ios_pack(c, gid)) / "shaders/direct") > 0:
         why.append("xlateFix")
     return why
 
