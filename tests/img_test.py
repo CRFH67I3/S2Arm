@@ -478,6 +478,20 @@ try:
     ck(not bad_at, f'⑰ 200 处随机 seek 读回与真 IMG 相同（不同的起点 {bad_at[:3]}）')
     buf = io.BytesIO(); img.emit(g_virt, buf, skip=12345)
     ck(buf.getvalue() == want[12345:], '⑰ emit 从 12345 起的字节 = 真 IMG 同一段（续推）')
+    # 源文件同一时间只开一个：打开文件数上限压到 当前已开 + 8，照样顺序读完整份（原先每个源文件读过就一直开着，真资源包 7842 个文件撞 Errno 24）
+    import resource
+    many = T17 / 'many'; shutil.copytree(src, many)
+    for i in range(64): (many / 'ctl' / f'f{i:02d}').write_bytes(bytes([i]) * (i + 1))
+    (many / 'index.tsv').write_text((many / 'index.tsv').read_text() + ''.join(f'ctl/f{i:02d}\t{i + 1}\th\n' for i in range(64)), encoding='utf-8')
+    with contextlib.redirect_stdout(io.StringIO()): g_many = img.convert(str(root), str(many), gid='0100F43008C44000', virtual=True)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); opened = len(os.listdir('/dev/fd'))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (opened + 8, hard))
+    try:
+        try: n_many = img.emit(g_many, io.BytesIO()); err = ''
+        except OSError as e: n_many, err = -1, str(e)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    ck(n_many == img.img_size(g_many), f'⑰ 64 个其余文件、打开文件数上限只比已开多 8，顺序读完整份（{n_many} / {img.img_size(g_many)} 字节 {err}）')
     with open(virt / img.VSRC / 'ctl' / 'control.nacp', 'ab') as f: f.write(b'x')
     try:
         with img.open_img(g_virt) as f: f.read(); ck(False, '⑰ 源文件长度变了应报红')

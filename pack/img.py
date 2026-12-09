@@ -171,9 +171,10 @@ def layout(std, others, gid, pack_id=''):
 
 
 class Virtual(io.RawIOBase):
-    """按 layout 现拼的只读 IMG（可 seek）：段内读源文件 / 字节，段间补 0；源文件按需打开、关时一并关"""
+    """按 layout 现拼的只读 IMG（可 seek）：段内读源文件 / 字节，段间补 0。源文件同一时间只开一个（换段时关上一个）：
+    一款几千个其余文件，全开着顺序读完整份会撞进程打开文件数上限（真资源包 7842 个文件实测 Errno 24）"""
     def __init__(self, lay):
-        self.lay, self.pos, self.fds = lay, 0, {}
+        self.lay, self.pos, self.cur = lay, 0, (None, None)
         self.offs = [s[0] for s in lay['segs']]
     def readable(self): return True
     def seekable(self): return True
@@ -192,13 +193,15 @@ class Virtual(io.RawIOBase):
             n = min(n, off + size - self.pos)
             if kind == 'bytes': b[:n] = val[self.pos - off: self.pos - off + n]
             else:
-                f = self.fds.get(val) or self.fds.setdefault(val, open(val, 'rb'))
-                f.seek(self.pos - off); got = f.readinto(memoryview(b)[:n])
+                if self.cur[0] != val:
+                    if self.cur[1]: self.cur[1].close()
+                    self.cur = (val, open(val, 'rb'))
+                f = self.cur[1]; f.seek(self.pos - off); got = f.readinto(memoryview(b)[:n])
                 if got != n: raise Red(f'虚拟 IMG 的源文件 {val} 读不满（偏移 {self.pos - off}，要 {n} 得 {got}）：资源包被改过，要重新收')
         self.pos += n; return n
     def close(self):
-        for f in self.fds.values(): f.close()
-        self.fds = {}; super().close()
+        if self.cur[1]: self.cur[1].close()
+        self.cur = (None, None); super().close()
 
 
 def save_virtual(lay, path):
