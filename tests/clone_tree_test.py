@@ -38,6 +38,22 @@ class CloneTree(unittest.TestCase):
         got = self.d / "out" / "link.bin"
         self.assertFalse(got.is_symlink()); self.assertEqual(got.read_bytes(), b"real")
 
+    @unittest.skipUnless(sys.platform == "darwin", "整棵克隆只在 Mac APFS 上")
+    def test_same_volume_clone_takes_no_new_blocks(self):
+        # 12-09：收资源包（ipa.adopt_product）同盘必须克隆、不占新块（26 GB 的镜像整份复制会把测试数据盘写满）。
+        #   期望（手写）：256 MiB 的资源包整棵克隆，卷上可用空间少不到 32 MiB；同一把尺子量一次整份复制（shutil.copytree）要少 ≥ 192 MiB，证明尺子量得出
+        big = self.src / "romfs.img"
+        with open(big, "wb") as f:
+            for _ in range(256): f.write(os.urandom(1 << 20))
+        os.sync()
+        def free(): os.sync(); st = os.statvfs(self.d); return st.f_bavail * st.f_frsize
+        a = free(); whole = core.clone_tree(self.src, self.d / "clone"); b = free()
+        import shutil
+        shutil.copytree(self.src, self.d / "copy"); c = free()
+        self.assertGreaterEqual(b - c, 192 << 20, "整份复制没量出来：可用空间读数不可靠，本条不作数")
+        self.assertLess(a - b, 32 << 20, f"同卷克隆占了 {(a - b) >> 20} MiB 新块")
+        self.assertTrue(whole)
+        self.assertEqual((self.d / "clone/romfs.img").read_bytes()[:4096], big.read_bytes()[:4096])
 
 if __name__ == "__main__":
     unittest.main()
