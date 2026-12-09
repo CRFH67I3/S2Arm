@@ -528,6 +528,9 @@ static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintpt
     if (chained) s2a_w_raw(&w, " chained");
     s2a_w_ch(&w, '\n');
     s2a_fatal_emit(message, w.n);
+    // #1504 诊断环（默认关；开了才有输出）：放在 fatal 行写出之后——环用 snprintf / nvn_plat_log，不是信号安全的，
+    //   万一卡在日志锁上，fatal 行也已经落盘
+    { void s2a_vk_desc_ring_dump(void) __attribute__((weak)); if (s2a_vk_desc_ring_dump) s2a_vk_desc_ring_dump(); }
 }
 
 // 可链回 = 装库前记下的旧处置是有效处理器且有现场（context）可传。
