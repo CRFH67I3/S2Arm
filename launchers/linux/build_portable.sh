@@ -165,13 +165,11 @@ if [ ! -d "$OUT/src/build/rewriter-deps" ]; then
     install -m 644 "$CAPSTONE_SRC" "$LZ4_SRC" "$OUT/src/build/rewriter-deps/"
     python3.12 runtime/rewriter/prepare_deps.py "$OUT/src/build/rewriter-deps"
 fi
-if [ ! -f "$OUT/Prepare/Binaries/Prepare/prepare.json" ]; then
-    say "编预编工具（Prepare）"
-    rm -rf "$OUT/Prepare"   # 上一次中途失败的半成品（bundle_prepare_ios.py 要求空目录）
-    python3.12 launchers/linux/bundle_prepare_ios.py "$OUT/Prepare"
-else
-    say "Prepare 已存在，跳过（要重编先删 $OUT/Prepare）"
-fi
+# 每次都重编：prepare.json 只记文件哈希、不记编它的源码，nx_unpack / gamedec / codecs 等也没有源码指纹，「已存在就跳过」判不出旧件。
+#   12-08 换源码重跑本脚本，沿用了旧源码编的改写器：出包时它的指纹对不上本引擎、退去现编，玩家机上没有 CMake，「准备资源」rc=75
+say "编预编工具（Prepare）"
+rm -rf "$OUT/Prepare"   # 上一次的产物或中途失败的半成品（bundle_prepare_ios.py 要求空目录）
+python3.12 launchers/linux/bundle_prepare_ios.py "$OUT/Prepare"
 
 # 3) 启动器（.NET NativeAOT，RID linux-x64）
 # 界面字体 Manrope 没有中文字形：随包 Noto Sans SC 作 Avalonia 的兜底字体（Program.cs 里 FontManagerOptions），
