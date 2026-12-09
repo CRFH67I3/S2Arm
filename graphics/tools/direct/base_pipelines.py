@@ -149,6 +149,12 @@ def read_pairs(direct):
 _LC = None
 
 
+def lzfse_here():
+    """这台出包机能不能逐对 lzfse 压：压缩靠 macOS 系统库 /usr/lib/libcompression.dylib，Windows / Linux 都没有。
+    12-09 Linux 出 iPhone 包：原先只排除了 Windows，Linux 照压，2797 对全报「libcompression.dylib: cannot open shared object file」、随包管线一份没出"""
+    return sys.platform == 'darwin'
+
+
 def lzfse(data):
     """裸 lzfse 流（libcompression compression_encode_buffer，COMPRESSION_LZFSE = 0x801；设备 NSData decompressedDataUsingAlgorithm:LZFSE 解）。压不出 → ValueError"""
     global _LC
@@ -199,7 +205,7 @@ def main():
     skip = '、'.join(f'{k} {n}' for k, n in left.items() if n) or '无'
     head = f'拉取基础管线归档：着色器对 {len(pairs)} 对（{"、".join(f"{k} {n}" for k, n in src.items())}；跳过：{skip}）'
     a.out.mkdir(parents=True, exist_ok=True)
-    pack = a.plat == 'ios' and not WIN   # Windows 没有 libcompression：iPhone 包也原样放（设备 hybrid_pkg_open 有原样直接开，体积约两倍）
+    pack = a.plat == 'ios' and lzfse_here()   # 只有 macOS 有 libcompression：Windows / Linux 出的 iPhone 包原样放（设备 hybrid_pkg_open 有原样直接开，体积约两倍）
     ext = EXT + '.lzfse' if pack else EXT   # 随包文件扩展名：iPhone 逐对压，Mac 原样
     path = lambda job: a.out / f'{bkey(job[0], job[1], job[2])}{ext}'
     res = {}   # 对 → (结果, 按整段库带函数次数)；结果 'hit' / 'built' / (退出码, 谁, 原因)
