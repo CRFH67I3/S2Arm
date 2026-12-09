@@ -86,8 +86,8 @@ class S2armExport(unittest.TestCase):
     def test_virtual_game_img_exports_real_img_and_keeps_sources_out(self):
         # 12-09：资源包只有虚拟描述 game.img.v（pack/img.py VIRTUAL，源文件在 .imgsrc/）。期望：.s2arm 不带描述和源文件；
         #   游戏包文件夹里的 .img = 现拼出的整份（与同一资源包写真 IMG 的字节逐字节相同，按 pack/img.py convert 另一条路径写出对比）
-        import contextlib, shutil, struct, sys as _sys
-        _sys.path.insert(0, str(Path(install.__file__).resolve().parents[1])); import img
+        import contextlib, shutil, struct
+        import importlib.util as _iu; _s = _iu.spec_from_file_location("s2a_pack_img_t", Path(install.__file__).resolve().parents[1] / "img.py"); img = _iu.module_from_spec(_s); _s.loader.exec_module(img)   # 按文件路径加载（同 sgrade_bf._img）：别把 pack/ 插进模块路径，pack/pack.py 会顶掉包名 pack
         self.fixture(); (self.pack / "game.img").unlink()
         payload, nm = os.urandom(40000), b"d.bin"
         nmp = nm + b"\0" * (-len(nm) % 4)
