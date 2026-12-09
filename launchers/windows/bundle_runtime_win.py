@@ -227,7 +227,8 @@ def smoke(rt):   # 每件跑一下：Python 带四个库、bash 跑管道、zstd
         checks.append(([str(rt / "python/python.exe"), "-I", str(Path(t, "main.py")), str(rt / "python")], "pathok"))
         for cmd, want in checks:
             p = subprocess.run(cmd, capture_output=True, text=True, env=env)
-            if want not in p.stdout: raise SystemExit(f"【红】自检不过：{' '.join(cmd)[:120]} → {(p.stdout + p.stderr).strip()[-300:]}")
+            if p.returncode != 0 or want not in p.stdout:
+                raise SystemExit(f"【红】自检不过：{' '.join(cmd)[:120]}（退出码 {p.returncode}） → {(p.stdout + p.stderr).strip()[-300:]}")
             say(f"  自检 {Path(cmd[-1] if cmd[-1].endswith('python') else cmd[0]).name}：{p.stdout.strip().splitlines()[0][:80]}")
 
 
