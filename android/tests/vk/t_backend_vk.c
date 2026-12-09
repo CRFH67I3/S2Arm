@@ -11540,6 +11540,35 @@ static void c1072_attachment_guard(void) {
     if (b) nvn_gpu_tex_release(b);
 }
 
+// 设备不支持多重采样存储图像时，带存储用途的 4 倍颜色目标要保住 4 倍（去存储用途），否则与同通道 4 倍深度对不上、提交即失败（安卓 Adreno 8xx 黑屏）
+static void c1072_storage_keeps_samples(void) {
+    const VkBool32 saved = g_dev.core_features.shaderStorageImageMultisample;
+    g_dev.core_features.shaderStorageImageMultisample = VK_FALSE;
+    nvn_gpu_tex_desc td = {0}; td.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
+    td.d.format = NVN_FORMAT_RGBA8; td.d.width = td.d.height = 4; td.d.depth = td.d.levels = 1; td.d.samples = 4;
+    td.usage = NVN_GPU_TEX_RENDER | NVN_GPU_TEX_SAMPLED | NVN_GPU_TEX_STORAGE | NVN_GPU_TEX_VIEW_FMT;
+    nvn_gpu_tex col = NULL, dep = NULL; nvn_gpu_err e = {0};
+    CHECK(OK(nvn_gpu_tex_create(&td, &col, &e)) && col, "C1072 4x color with storage usage, no storage-MS feature: %s", e.why);
+    td.d.format = NVN_FORMAT_DEPTH24_STENCIL8; td.usage = NVN_GPU_TEX_RENDER | NVN_GPU_TEX_SAMPLED;
+    CHECK(OK(nvn_gpu_tex_create(&td, &dep, &e)) && dep, "C1072 4x depth: %s", e.why);
+    if (col && dep) {
+        nvn_gpu_tex_info ci = {0}, di = {0}; nvn_gpu_tex_info_get(col, &ci); nvn_gpu_tex_info_get(dep, &di);
+        CHECK(ci.samples == 4 && di.samples == 4, "C1072 storage-flagged color keeps 4x: color=%u depth=%u", ci.samples, di.samples);
+        nvn_gpu_view cv = make_view(col), dv = make_view(dep); nvn_gpu_cmd c = begin_cmd();
+        nvn_gpu_pass_desc p = {0}; p.ncolor = 1; p.w = p.h = 4; p.layers = 1;
+        p.color[0].view = cv; p.color[0].load = NVN_GPU_LOAD_CLEAR; p.color[0].store = NVN_GPU_STORE_STORE;
+        p.depth.view = dv; p.depth.load = NVN_GPU_LOAD_CLEAR; p.depth.store = NVN_GPU_STORE_STORE;
+        nvn_gpu_pass_begin(c, &p); nvn_gpu_pass_end(c);
+        nvn_gpu_rc cr = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
+        CHECK(OK(cr), "C1072 4x color + 4x depth pass commits: rc=%d %s", cr.code, e.why);
+        if (OK(cr) && ci.samples == 4) printf("C1072 storage-flagged 4x color kept 4x, pass with 4x depth committed\n");
+        nvn_gpu_view_release(cv); nvn_gpu_view_release(dv);
+    }
+    if (col) nvn_gpu_tex_release(col);
+    if (dep) nvn_gpu_tex_release(dep);
+    g_dev.core_features.shaderStorageImageMultisample = saved;
+}
+
 static void c1072_pipe_guard(const char *dir) {
     nvn_gpu_tex_desc td = {0}; td.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
     td.d.format = NVN_FORMAT_RGBA8; td.d.width = td.d.height = 4; td.d.depth = td.d.levels = 1; td.d.samples = 4; td.usage = NVN_GPU_TEX_RENDER;
@@ -12124,6 +12153,8 @@ int main(int argc, char **argv) {
         else CHECK(0, "C1072 reopen for attachment guard");
         if (open_backend()) { c1072_pipe_guard(argv[1]); CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C1072 pipe close %s", e.why); }
         else CHECK(0, "C1072 reopen for pipe guard");
+        if (open_backend()) { c1072_storage_keeps_samples(); CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C1072 storage close %s", e.why); }
+        else CHECK(0, "C1072 reopen for storage guard");
         printf("C1072 isolated failures=%d\n", g_fail);
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
