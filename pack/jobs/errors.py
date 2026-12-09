@@ -504,6 +504,9 @@ LOG_CAUSES = (
     (r"链号前后不一", "engine_toolchain_newer"),  # 非玩家句
     # 直连配置推导判不出图形接口（graphics/nvn/tools/direct_profile.py；gfx_api.py 只认动态导入的 NVN / Vulkan / EGL）：
     #   同人移植多把 deko3d / Mesa 静态链进程序（#222 程序号 05F4…，不是官方 0100 段），通用 GPU 模拟路径已拆（11-07 只有直连），这类按现行设计不支持
+    # 本体不完整（#2877：玩家选了 1.28 MB 的本体，只剩 main 外壳，原先报「没认出图形接口」，玩家自己判断不了）：main 一个导入都没有——
+    #   完整游戏的 main 总要从 sdk 导入（gfx_api.classify 的依据「main 导入 0 个」）。归可恢复的 content_invalid，上屏说本体不完整、多大（player_words）
+    (r"unsupported graphics API: unknown（[^\n]*?依据：main 导入 0 个、", "content_invalid"),  # 非玩家句
     (r"unsupported graphics API: unknown", "graphics_api_unsupported"),
     # v0.3.1 拿不准不停 ⑪ / ⑧：物理做不下去的照停，但要说人话。直连配置推导不认本款的程序结构（main 不是 NSO / 动态符号表 / RomFS 符号链接等；图形接口那类上一行先认）
     (r"配置推导不支持本款", "game_structure_unsupported"),  # 非玩家句
@@ -756,6 +759,14 @@ def estimate_low(summary, budget):
 _FULL_NOTE = re.compile(r"【写满】.*?（盘「(?P<vol>[^」]+)」）所在盘剩 (?P<free>[\d.]+) GB，.+? 要 (?P<need>[\d.]+) GB")  # 非玩家句
 
 
+# 本体只剩 main 外壳（#2877）：gfx_api 依据里「main 导入 0 个」，带「本体解出共 X MB」时说出多大
+_SHELL_ONLY = re.compile(r"unsupported graphics API: unknown（[^\n]*?依据：main 导入 0 个、")  # 非玩家句
+_SHELL_BYTES = re.compile(r"依据：main 导入 0 个、[^\n]*?本体解出共 (?P<mb>[\d.]+) MB")  # 非玩家句
+BASE_SHELL_REASON = "所选本体文件不完整（只有 {0} MB，缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
+BASE_SHELL_REASON_NOSIZE = "所选本体文件不完整（缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
+BASE_SHELL_ADVICE = "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。"
+
+
 def player_words(code, log=None, texts=()):
     """上屏的原因与下一步 → (原因, 下一步或 None)。磁盘满且证据里有 tools/clonedir.py 当场量的读数（盘名、这一项要多少、剩多少）：
     点名哪块盘、差多少（#1725：玩家只看到笼统一句，不知道清哪块盘、清多少）；差额 = 要 − 剩，向上取整到整 GB、最少 1。没有当场读数照旧笼统两句，不编数字"""
@@ -768,6 +779,11 @@ def player_words(code, log=None, texts=()):
                 gap = max(1, math.ceil(need - free))
                 return (DISK_FULL_REASON.format(m["vol"], "%.1f" % need, "%.1f" % free),
                         DISK_FULL_ADVICE.format(m["vol"], "%.1f" % need, "%.1f" % free, gap))
+    if code == "content_invalid":
+        for _, text in gather_evidence(log, texts):
+            if _SHELL_ONLY.search(text):
+                m = _SHELL_BYTES.search(text)
+                return (BASE_SHELL_REASON.format(m["mb"]) if m else BASE_SHELL_REASON_NOSIZE), BASE_SHELL_ADVICE
     return player_reason(code), None
 
 

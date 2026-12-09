@@ -32,6 +32,17 @@
 # 用法：gfx_api.py <exefs 目录> [romfs 目录]   → 打印「nvn|vulkan|gl|unknown<TAB>依据」
 import os, re, struct, sys
 
+def shell_bytes(exefs, romfs=None):
+    """本体解出多大：exefs 各模块 + RomFS（目录经 romfs_list 遍历；只有镜像 <目录>.std 时取镜像大小）；不在的部分按 0"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import romfs_list
+    n = sum(os.path.getsize(os.path.join(exefs, x)) for x in os.listdir(exefs) if os.path.isfile(os.path.join(exefs, x)))
+    if romfs:
+        img = romfs_list.image_of(str(romfs))
+        if img is not None: n += os.path.getsize(img)
+        elif os.path.isdir(romfs): n += sum(romfs_list.file_size(os.path.join(d, x)) for d, _, fs in romfs_list.walk(str(romfs)) for x in fs)
+    return n
+
+
 def features(exefs, romfs=None):
     try:
         with open(os.path.join(exefs, 'main.npdm'), 'rb') as h: npdm = h.read(0x10)
@@ -60,6 +71,8 @@ def features(exefs, romfs=None):
         f['nvn_module'] = nvn_module(exefs_syms(exefs), (lambda: romfs_nros(romfs)) if RO_LOAD & imp and romfs else None)   # main 判不出：NVN 渲染器在别的模块（模块头注释 NVN 第 ① ② 条）
     if (f['egl_window'] or f['egl_ctx']) and (f['gl_source'] or f['egl_proc']) and not f['glsl_main'] and romfs:   # 只给前两条都中的候选扫 romfs（贵）：碰到第一个就停（含 NVN 款另带 GL 的候选）
         f['glsl_romfs'] = romfs_glsl(romfs)
+    if not imp:   # #2877：main 一个导入都没有 = 只剩外壳（完整游戏的 main 总要从 sdk 导入）：量一下本体解出多大，给「本体不完整」那句话用；正常款不量（romfs 大）
+        f['evidence']['bytes'] = shell_bytes(exefs, romfs)
     return f
 
 GLSL_VERSION = re.compile(rb'#version[ \t]+\d+')
@@ -191,6 +204,8 @@ def classify(f):
     e = f.get('evidence')
     tail = ('；依据：main 导入 %d 个、按名查找（nn::ro::LookupSymbol）%s、映像里 nvnBootstrapLoader 名字串%s、带 nvn 的导入 %s、ExeFS 模块 %s' %
             (e['imports'], '有' if e['ro_lookup'] else '无', '有' if e['nvn_name'] else '无', '、'.join(e['nvn_like']) or '无', ' '.join(e['mods']))) if e else ''
+    if e and 'bytes' in e:
+        tail += '、本体解出共 %.2f MB' % (e['bytes'] / 1048576)
     if e and (e.get('ns') or e.get('others')):
         tail += '、nn 命名空间 %s、其余导入（前 30）%s' % (' '.join('%s×%d' % x for x in e.get('ns') or []) or '无', ' '.join(e.get('others') or []) or '无')
     return 'unknown', '没有 NVN / Vulkan / OpenGL 任一接口的证据' + tail

@@ -10628,6 +10628,18 @@
   "en": "Export the signing certificate in AltStore or SideStore settings, then open S2Arm on your phone → “Signing certificate” → “Import .p12…”. To have the launcher create a certificate, click “Install S2Arm” (it first explains which certificate would stop working)."
  },
  {
+  "source": "所选本体文件不完整（只有 {0} MB，缺游戏主程序）：出包读不到游戏程序，不是这款不支持。",
+  "en": "The selected base game file is incomplete (only {0} MB, the game's main program is missing): the build can't read the game's program. This doesn't mean the game is unsupported."
+ },
+ {
+  "source": "所选本体文件不完整（缺游戏主程序）：出包读不到游戏程序，不是这款不支持。",
+  "en": "The selected base game file is incomplete (the game's main program is missing): the build can't read the game's program. This doesn't mean the game is unsupported."
+ },
+ {
+  "source": "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。",
+  "en": "Export the complete base game again from your own console (usually several GB), check that the file size looks right, then import it again and build."
+ },
+ {
   "source": "「{0}」空间不够：这一步还要约 {1} GB，盘上只剩 {2} GB。",
   "en": "Not enough space on “{0}”: this step needs about {1} GB, but only {2} GB is free."
  },

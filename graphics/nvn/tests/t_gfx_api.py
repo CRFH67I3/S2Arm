@@ -174,5 +174,23 @@ with tempfile.TemporaryDirectory() as td:
         print(f'  {"过" if ok else "败"} romfs_nros 读不了的 NRO 计红：期望 [] + 一行红（x.nro），得 {got}、红行 {red}')
     finally:
         romfs_list.map_file, romfs_list.read_file = keep
+# #2877：本体只剩 main 外壳（main 一个导入都没有）→ 依据末尾记本体解出多大。桩：exefs 里 main 1 MB（NSO0 头）+ main.npdm（64 位），
+#   romfs 只有镜像 romfs.std 0.5 MB；nso_syms 换成假的（导入表空 / 导入 1 个）。期望手写：0 导入 → 依据带「本体解出共 1.50 MB」；有导入 → 不量、依据不带
+import types
+with tempfile.TemporaryDirectory() as d:
+    ex = os.path.join(d, 'exefs'); os.mkdir(ex)
+    open(os.path.join(ex, 'main.npdm'), 'wb').write(b'META' + bytes(8) + struct.pack('<I', 1) + bytes(0x70))
+    open(os.path.join(ex, 'main'), 'wb').write(b'NSO0' + bytes(1048576 - 4 - 0x80))
+    open(os.path.join(d, 'romfs.std'), 'wb').write(bytes(524288))
+    keep = sys.modules.get('nso_syms')
+    for syms, want_tail in (([], '、ExeFS 模块 main main.npdm、本体解出共 1.50 MB'), ([('_ZN2nn2os10SleepThreadE', 0, 0)], '、ExeFS 模块 main main.npdm、nn 命名空间 os×1、其余导入（前 30）无')):
+        sys.modules['nso_syms'] = types.SimpleNamespace(load=lambda p: b'', dynsyms=lambda img, s=syms: s)
+        try:
+            got_api, got_why = classify(features(ex, os.path.join(d, 'romfs')))
+        finally:
+            if keep is None: sys.modules.pop('nso_syms', None)
+            else: sys.modules['nso_syms'] = keep
+        ok = got_api == 'unknown' and got_why.endswith(want_tail); fails += not ok; CASES.append(None)
+        print(f'  {"过" if ok else "败"} main 导入 {len(syms)} 个：依据尾部期望 {want_tail!r}，得 {got_why[-80:]!r}')
 print(f'✓ t_gfx_api：{len(CASES)} 例全过' if not fails else f'✗ t_gfx_api：{fails} 例不符')
 sys.exit(1 if fails else 0)
