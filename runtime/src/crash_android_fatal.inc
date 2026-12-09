@@ -499,6 +499,7 @@ static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintpt
                                    uint64_t fp, const char *maps, size_t mlen) {
     char message[4096];   // 16 层帧 + 模块名最坏 ~2.3 KB；s2a_w_* 有界拼接兜底，超长只截断
     s2a_w_t w = {message, 0, sizeof message};
+    { void s2a_vk_desc_ring_dump(void) __attribute__((weak)); if (s2a_vk_desc_ring_dump) s2a_vk_desc_ring_dump(); }   // #1504 诊断环（默认关；开了才有输出）
     s2a_w_raw(&w, "[s2a] Android fatal signal ");
     s2a_w_ch(&w, (char)('0' + sig / 10)); s2a_w_ch(&w, (char)('0' + sig % 10));
     const uint64_t values[] = {(uint64_t)addr, (uint64_t)pc, (uint64_t)sp};

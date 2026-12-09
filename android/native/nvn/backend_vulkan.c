@@ -1135,12 +1135,19 @@ static void seg_give_cmd(VkCommandPool pool, VkCommandBuffer cb, VkCommandBuffer
     }
     if (!kept) vkDestroyCommandPool(g.d, pool, NULL);   // 池同时回收它的命令缓冲
 }
+// #1504 诊断环：前置声明（钩子在环定义之前）
+static void s2a_dr_pool_create(VkDescriptorPool p);
+static void s2a_dr_pool_reset(VkDescriptorPool p);
+static void s2a_dr_pool_destroy(VkDescriptorPool p);
+static void s2a_dr_alloc(VkDescriptorSet s, VkDescriptorPool p);
+static void s2a_dr_update(uint32_t nw, const VkWriteDescriptorSet *wr);
 static VkDescriptorPool seg_take_desc(void) {
     VkDescriptorPool p = VK_NULL_HANDLE;
     pthread_mutex_lock(&g_seg_mu);
     if (g_seg_ndesc) { p = g_seg_desc[--g_seg_ndesc]; g_seg_hit_desc++; }
     pthread_mutex_unlock(&g_seg_mu);
-    if (p && vkResetDescriptorPool(g.d, p, 0) != VK_SUCCESS) { vkDestroyDescriptorPool(g.d, p, NULL); p = VK_NULL_HANDLE; }   // 同上：取用时重置
+    if (p && vkResetDescriptorPool(g.d, p, 0) != VK_SUCCESS) { s2a_dr_pool_destroy(p); vkDestroyDescriptorPool(g.d, p, NULL); p = VK_NULL_HANDLE; }   // 同上：取用时重置
+    if (p) s2a_dr_pool_reset(p);
     return p;
 }
 static void seg_give_desc(VkDescriptorPool p) {
@@ -1151,7 +1158,7 @@ static void seg_give_desc(VkDescriptorPool p) {
         if (!g_seg_closed && g_seg_ndesc < SEGPOOL_DESC_N) { g_seg_desc[g_seg_ndesc++] = p; kept = 1; }
         pthread_mutex_unlock(&g_seg_mu);
     }
-    if (!kept) vkDestroyDescriptorPool(g.d, p, NULL);
+    if (!kept) { s2a_dr_pool_destroy(p); vkDestroyDescriptorPool(g.d, p, NULL); }
 }
 static struct desc_memo *seg_take_memo(void) {
     struct desc_memo *m = NULL;
@@ -1236,7 +1243,7 @@ static void tex_batch_flush(struct nvn_gpu_cmd_s *c);
 static void seg_drain(void) {
     pthread_mutex_lock(&g_seg_mu);
     for (uint32_t i = 0; i < g_seg_ncmd; i++) vkDestroyCommandPool(g.d, g_seg_cmd[i].pool, NULL);
-    for (uint32_t i = 0; i < g_seg_ndesc; i++) vkDestroyDescriptorPool(g.d, g_seg_desc[i], NULL);
+    for (uint32_t i = 0; i < g_seg_ndesc; i++) { s2a_dr_pool_destroy(g_seg_desc[i]); vkDestroyDescriptorPool(g.d, g_seg_desc[i], NULL); }
     for (uint32_t i = 0; i < g_seg_nq; i++) vkDestroyQueryPool(g.d, g_seg_q[i].q, NULL);
     for (uint32_t i = 0; i < g_seg_nmemo; i++) free(g_seg_memo[i]);
     g_seg_ncmd = g_seg_ndesc = g_seg_nmemo = 0; g_seg_nq = 0; g_seg_nstg = 0; g_seg_closed = 1;   // 暂存缓冲在 g.bufs 链里，由收尾遍历销毁
@@ -1364,6 +1371,7 @@ static int dset_new_pool(void) {   // 持 g_dset_mu
     if (vkCreateDescriptorPool(g.d, &dpi, NULL, &p) != VK_SUCCESS) return 0;
     g_dset_pools[g_dset_npools++] = p;
     g_dset_cur = p;
+    s2a_dr_pool_create(p);
     return 1;
 }
 // 向驱动要一批组：第一个给调用方，其余留在该布局的空闲串里。要几组看表项的 batch：第一次 1 组，之后每次翻倍（1、2、4、8），封顶 DSET_BATCH，
@@ -1410,6 +1418,110 @@ static int dset_refill(struct dset_bin *b, VkDescriptorSet *first, VkDescriptorP
 // 用 trylock：完成线程在放回 / 还池时会持锁，回放线程是关键路径，碰上就直接走老路径（多一次驱动分配），不等锁。
 // sig：这一笔给这一组写的「写法」（write_binds 求出，见上面的说明）。表项里还没定写法就用这一笔的；已经定了而这一笔不同，就不从这一项取：
 // 表项里的组都只被这一种写法写过，换一种写法去写，没被重写的槽会留着上一次的描述符。
+// ---------- #1504 诊断环：描述符组 / 描述符池事件（默认关） ----------
+// 目的：崩溃时回答「崩的那一笔 vkUpdateDescriptorSets 的 dstSet 所属池，此前是否被 reset / destroy 过」。
+// 开关：debug.s2a.nvk_desc_ring=1（nvn_plat_flag；玩家包里恒 0，整段只读一次开关、不记录）。
+// 记录：update / alloc / 池 create / reset / destroy 各一条；update 上标 UNKNOWN_SET / POOL_DEAD / RESET_BEFORE_ALLOC。
+// 落盘：s2a_vk_desc_ring_dump() 由 fatal 处理器（runtime/src/crash_android_fatal.inc）以弱符号调用，随 fatal 行写宿主日志。
+enum { S2A_DR_N = 8192, S2A_DR_SETS = 4096, S2A_DR_POOLS = 256 };
+enum { S2A_DR_UPDATE = 1, S2A_DR_ALLOC = 2, S2A_DR_POOL_CREATE = 3, S2A_DR_POOL_RESET = 4, S2A_DR_POOL_DESTROY = 5 };
+enum { S2A_DR_F_UNKNOWN_SET = 1, S2A_DR_F_POOL_DEAD = 2, S2A_DR_F_RESET_BEFORE_ALLOC = 4 };
+typedef struct { uint32_t kind, a, b, c, d, flags; } s2a_dr_ev;
+static s2a_dr_ev g_dr_ev[S2A_DR_N];
+static _Atomic uint32_t g_dr_head;
+static _Atomic uint32_t g_dr_pgen;
+static struct { VkDescriptorSet set; VkDescriptorPool pool; uint32_t pgen, rc; } g_dr_set[S2A_DR_SETS];
+static struct { VkDescriptorPool pool; uint32_t gen, reset_cnt, live; } g_dr_pool[S2A_DR_POOLS];
+static int s2a_dr_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_desc_ring", 0) != 0; return v; }
+static uint32_t s2a_dr_pool_find(VkDescriptorPool p) {
+    for (uint32_t i = 0; i < S2A_DR_POOLS; i++) if (g_dr_pool[i].pool == p) return i;
+    return ~0u;
+}
+static uint32_t s2a_dr_pool_slot(VkDescriptorPool p) {
+    uint32_t i = s2a_dr_pool_find(p);
+    if (i != ~0u) return i;
+    for (i = 0; i < S2A_DR_POOLS; i++) if (!g_dr_pool[i].pool) return i;
+    return (uint32_t)(((uintptr_t)p >> 4) % S2A_DR_POOLS);
+}
+static void s2a_dr_put(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t flags) {
+    if (!s2a_dr_on()) return;
+    uint32_t i = atomic_fetch_add_explicit(&g_dr_head, 1, memory_order_relaxed) & (S2A_DR_N - 1);
+    g_dr_ev[i] = (s2a_dr_ev){kind, a, b, c, d, flags};
+}
+static void s2a_dr_pool_create(VkDescriptorPool p) {
+    if (!s2a_dr_on() || !p) return;
+    uint32_t i = s2a_dr_pool_slot(p);
+    g_dr_pool[i].pool = p;
+    g_dr_pool[i].gen = atomic_fetch_add_explicit(&g_dr_pgen, 1, memory_order_relaxed) + 1;
+    g_dr_pool[i].reset_cnt = 0; g_dr_pool[i].live = 1;
+    s2a_dr_put(S2A_DR_POOL_CREATE, (uint32_t)(uintptr_t)p, g_dr_pool[i].gen, 0, 0, 0);
+}
+static void s2a_dr_pool_reset(VkDescriptorPool p) {
+    if (!s2a_dr_on() || !p) return;
+    uint32_t i = s2a_dr_pool_find(p); if (i == ~0u) return;
+    g_dr_pool[i].reset_cnt++;
+    s2a_dr_put(S2A_DR_POOL_RESET, (uint32_t)(uintptr_t)p, g_dr_pool[i].gen, g_dr_pool[i].reset_cnt, 0, 0);
+}
+static void s2a_dr_pool_destroy(VkDescriptorPool p) {
+    if (!s2a_dr_on() || !p) return;
+    uint32_t i = s2a_dr_pool_find(p); if (i == ~0u) return;
+    g_dr_pool[i].live = 0;
+    s2a_dr_put(S2A_DR_POOL_DESTROY, (uint32_t)(uintptr_t)p, g_dr_pool[i].gen, g_dr_pool[i].reset_cnt, 0, 0);
+}
+static void s2a_dr_alloc(VkDescriptorSet s, VkDescriptorPool p) {
+    if (!s2a_dr_on() || !s) return;
+    uint32_t pi = s2a_dr_pool_find(p);
+    uint32_t pg = pi == ~0u ? 0 : g_dr_pool[pi].gen;
+    uint32_t rc = pi == ~0u ? 0 : g_dr_pool[pi].reset_cnt;
+    uint32_t i = (uint32_t)(((uintptr_t)s >> 4) & (S2A_DR_SETS - 1));
+    g_dr_set[i].set = s; g_dr_set[i].pool = p; g_dr_set[i].pgen = pg; g_dr_set[i].rc = rc;
+    s2a_dr_put(S2A_DR_ALLOC, (uint32_t)(uintptr_t)s, (uint32_t)(uintptr_t)p, pg, rc, 0);
+}
+static void s2a_dr_update(uint32_t nw, const VkWriteDescriptorSet *wr) {
+    if (!s2a_dr_on() || !nw || !wr) return;
+    for (uint32_t k = 0; k < nw && k < 8; k++) {
+        VkDescriptorSet s = wr[k].dstSet; uint32_t flags = 0;
+        uint32_t i = (uint32_t)(((uintptr_t)s >> 4) & (S2A_DR_SETS - 1));
+        if (g_dr_set[i].set != s) flags |= S2A_DR_F_UNKNOWN_SET;
+        else {
+            uint32_t pi = s2a_dr_pool_find(g_dr_set[i].pool);
+            if (pi == ~0u || !g_dr_pool[pi].live) flags |= S2A_DR_F_POOL_DEAD;
+            else if (g_dr_pool[pi].reset_cnt != g_dr_set[i].rc) flags |= S2A_DR_F_RESET_BEFORE_ALLOC;
+        }
+        s2a_dr_put(S2A_DR_UPDATE, (uint32_t)(uintptr_t)s, wr[k].dstBinding, (uint32_t)wr[k].descriptorType, wr[k].descriptorCount, flags);
+    }
+}
+static const char *s2a_dr_kind(uint32_t k) {
+    switch (k) {
+    case S2A_DR_UPDATE: return "update";
+    case S2A_DR_ALLOC: return "alloc";
+    case S2A_DR_POOL_CREATE: return "pool+";
+    case S2A_DR_POOL_RESET: return "pool~";
+    case S2A_DR_POOL_DESTROY: return "pool-";
+    default: return "?";
+    }
+}
+void s2a_vk_desc_ring_dump(void) {
+    if (!s2a_dr_on()) return;
+    char line[240];
+    uint32_t head = atomic_load_explicit(&g_dr_head, memory_order_relaxed);
+    uint32_t n = head < S2A_DR_N ? head : S2A_DR_N;
+    snprintf(line, sizeof line, "共记录 %u 条；下列最近 %u 条（地址为低 32 位；flags 1=UNKNOWN_SET 2=POOL_DEAD 4=RESET_BEFORE_ALLOC）", head, n < 96 ? n : 96);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "desc-ring", line);
+    for (uint32_t k = 0; k < n && k < 96; k++) {
+        const s2a_dr_ev *e = &g_dr_ev[(head - 1 - k) & (S2A_DR_N - 1)];
+        if (e->kind == S2A_DR_UPDATE)
+            snprintf(line, sizeof line, "#-%u update set=%#x binding=%u type=%u count=%u flags=%u", k, e->a, e->b, e->c, e->d, e->flags);
+        else
+            snprintf(line, sizeof line, "#-%u %s a=%#x b=%u c=%u", k, s2a_dr_kind(e->kind), e->a, e->b, e->c);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "desc-ring", line);
+    }
+    for (uint32_t i = 0; i < S2A_DR_POOLS; i++) {
+        if (!g_dr_pool[i].pool) continue;
+        snprintf(line, sizeof line, "pool %#x gen=%u live=%u resets=%u", (unsigned)(uintptr_t)g_dr_pool[i].pool, g_dr_pool[i].gen, g_dr_pool[i].live, g_dr_pool[i].reset_cnt);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "desc-ring", line);
+    }
+}
 static int dset_take(struct nvn_gpu_cmd_s *c, struct nvn_gpu_pipe_s *p, uint32_t set, uint64_t sig, VkDescriptorSet *out) {
     int ok = 0;
     if (pthread_mutex_trylock(&g_dset_mu) != 0) { __atomic_fetch_add(&g_dset_busy, 1, __ATOMIC_RELAXED); return 0; }
@@ -1433,7 +1545,7 @@ static int dset_take(struct nvn_gpu_cmd_s *c, struct nvn_gpu_pipe_s *p, uint32_t
         if (ok) {
             if (!b->sig_set) { b->sig = sig; b->sig_set = 1; }   // 第一次取到组：这一项的写法定为这一笔的
             if (!c->ndsu) c->dsu_gen = g_dset_gen;
-            c->dsu[c->ndsu].bin = b; c->dsu[c->ndsu].set = s; c->dsu[c->ndsu].pool = from; c->ndsu++; *out = s; g_dset_taken++;
+            c->dsu[c->ndsu].bin = b; c->dsu[c->ndsu].set = s; c->dsu[c->ndsu].pool = from; c->ndsu++; *out = s; g_dset_taken++; s2a_dr_alloc(s, from);
         }
     }
     pthread_mutex_unlock(&g_dset_mu);
@@ -1479,7 +1591,7 @@ static void dset_close(void) {   // 会话收尾：所有段都完成了、设�
     g_dset_closed = 1;
     for (struct dset_bin *b = g_dset_bins, *nx; b; b = nx) { nx = b->next; free(b->free); free(b); }
     g_dset_bins = NULL; g_dset_nbins = 0;
-    for (uint32_t i = 0; i < g_dset_npools; i++) vkDestroyDescriptorPool(g.d, g_dset_pools[i], NULL);
+    for (uint32_t i = 0; i < g_dset_npools; i++) { s2a_dr_pool_destroy(g_dset_pools[i]); vkDestroyDescriptorPool(g.d, g_dset_pools[i], NULL); }
     free(g_dset_pools); g_dset_pools = NULL; g_dset_npools = g_dset_pools_cap = 0; g_dset_cur = VK_NULL_HANDLE;
     pthread_mutex_unlock(&g_dset_mu);
 }
@@ -2530,7 +2642,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
     prs_release(c, executed);   // 回收的整池组：先把反馈补丁写回正典再放回（要在下面销毁快照视图、归还表引用之前：补丁的正典内容引用着表里的视图）
     // 布局按段跟踪（c->lay）：段不执行时命令缓冲里什么都没跑，没有要回滚的；t->layout 只做诊断。
     detach_live(c);   // 已提交的 cmd 在 commit 时已摘下，这里兜底
-    if (c->cold_pool) vkDestroyDescriptorPool(g.d, c->cold_pool, NULL);
+    if (c->cold_pool) { s2a_dr_pool_destroy(c->cold_pool); vkDestroyDescriptorPool(g.d, c->cold_pool, NULL); }
     free(c->cold_events);
     // 放弃 / 提交前失败的段仍可能有 DQ 待录命令引用快照；先排空录制，再销毁。
     if (c->feedback && !executed) vk_dq_drain();
@@ -2574,7 +2686,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
         if (c->passes[i].fb) vkDestroyFramebuffer(g.d, c->passes[i].fb, NULL);
         if (c->passes[i].rp) vkDestroyRenderPass(g.d, c->passes[i].rp, NULL);
     }
-    for (uint32_t i = 0; i < c->pool_ndpools; i++) vkDestroyDescriptorPool(g.d, c->pool_dpools[i], NULL);
+    for (uint32_t i = 0; i < c->pool_ndpools; i++) { s2a_dr_pool_destroy(c->pool_dpools[i]); vkDestroyDescriptorPool(g.d, c->pool_dpools[i], NULL); }
     free(c->pool_dpools);
     free(c->passes);
     free(c->lay);
@@ -8343,6 +8455,7 @@ static int new_dpool(struct nvn_gpu_cmd_s *c) {
         set_sticky(c, NVN_GPU_E_OOM, "描述符池创建失败");
         return 0;
     }
+    s2a_dr_pool_create(c->dpool);
     return 1;
 }
 // 给一笔绘制 / 派发分配它的 n 组描述符。0 = 失败（已记粘滞错误）
@@ -8360,7 +8473,7 @@ static int alloc_sets(struct nvn_gpu_cmd_s *c, const VkDescriptorSetLayout *dsl,
         ai.pSetLayouts = dsl;
         OC(OC_DALLOC);
         VkResult r = vkAllocateDescriptorSets(g.d, &ai, sets);
-        if (r == VK_SUCCESS) return 1;
+        if (r == VK_SUCCESS) { for (uint32_t i = 0; i < n; i++) s2a_dr_alloc(sets[i], c->dpool); return 1; }
         if (fresh || (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL)) {
             set_sticky(c, NVN_GPU_E_OOM, "vkAllocateDescriptorSets 失败（%d%s）", (int)r, fresh ? "，新池上也分不出" : "");
             return 0;
@@ -8736,7 +8849,7 @@ static int bind_descriptor_groups(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_
         }
     }
     const uint64_t t2 = tm ? now_ns() : 0;
-    if (nw) { OC(OC_DWRITE); vkUpdateDescriptorSets(g.d, nw, wr, 0, NULL); }
+    if (nw) { OC(OC_DWRITE); s2a_dr_update(nw, wr); vkUpdateDescriptorSets(g.d, nw, wr, 0, NULL); }
     if (pool_dirty & ~hit) {   // 命中的整池组已经写好，只写这一笔新建的；回收的组里整池内容已就绪的（valid_mask）也不用写
         const uint32_t full = pool_dirty & ~hit & ~valid_mask & ~delta_mask;
         if (full && !pool_write_sets(c, p, compute, full, rec_mask)) return 0;   // 回收的组整表写正典（反馈视图改走补丁），其余照旧
