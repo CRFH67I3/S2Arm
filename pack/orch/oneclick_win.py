@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from pack.orch import shortroot   # noqa: E402
 from pack.multi_program import programs_of   # noqa: E402
+from pack.metal import toolchain as metal_toolchain   # noqa: E402  Metal 工具链目录与版本的唯一来源
 
 R = Path(__file__).resolve().parents[2]
 PY = sys.executable
@@ -253,12 +254,13 @@ def env_items(target, shell):
         add('clang', os.environ.get('S2A_CLANG') or shutil.which('clang'), '直连翻译库 dsx / Yaz0 小库现编')
     if LINUX and target != 'android':
         # Linux 的 Metal 走 Darling + 设置里一键下载的工具链（不在随包预编件里）。
-        root = Path(os.environ.get('S2A_METAL_TOOLCHAIN') or Path.home() / '.local/share/S2Arm/metal/toolchain')
+        root = metal_toolchain.default_root()
         shim = Path(os.environ.get('S2A_METAL_SHIM') or R / 'tools/darling-metal')
         install = Path(os.environ.get('S2A_DARLING_INSTALL') or Path.home() / '.local/share/S2Arm/darling')
-        ok = ((root / 'bin/metal').is_file() and (shim / 'xcrun').is_file()
+        bad = metal_toolchain.mismatches(root)
+        ok = (not bad and (shim / 'xcrun').is_file()
               and (install / 'bin/darling-run').is_file() and (install / 'libexec/darling').is_dir())
-        add('metal', ok, f'Darling（{install}）+ Apple Metal Toolchain（{root}）；设置里可一键安装工具链', found=(root / 'bin/metal').is_file())
+        add('metal', ok, f'Darling（{install}）+ Apple Metal Toolchain {metal_toolchain.VERSION}（{root}）' + (f'；版本不符：{"、".join(bad)}' if bad else '') + '；设置里可一键安装工具链', found=(root / 'bin/metal').is_file())
     elif not LINUX:
         metal = metal_exe()
         add('metal', metal.is_file() if WIN else True, f'Metal Developer Tools（{metal.parent}；S2A_METAL_BIN 可指定，否则查 PATH / 官方安装目录）')
@@ -734,24 +736,57 @@ def built_lib(run, out):
 
 
 def _linux_metal_ready():
-    """Linux 离线着色器：Darling + Apple Metal 工具链是否就绪（s2arm_env.sh / LinuxHost 会设这些变量）。"""
+    """Linux 离线着色器：Darling + Apple Metal 工具链是否就绪（s2arm_env.sh / LinuxHost 会设这些变量）。
+    工具链在、但件不是钉死版本（旧版 / 手拼混装）→ 抛 Fail 写明哪件什么版本，不当「没装」静默出无着色器包；
+    核过的目录写回 S2A_METAL_TOOLCHAIN，出包子进程与 xcrun 垫片只用这一份"""
     if os.environ.get('S2A_METAL_BACKEND') != 'darling':
         return False
-    root = Path(os.environ.get('S2A_METAL_TOOLCHAIN') or Path.home() / '.local/share/S2Arm/metal/toolchain')
+    root = metal_toolchain.default_root()
     shim = Path(os.environ.get('S2A_METAL_SHIM') or R / 'tools/darling-metal')
     install = Path(os.environ.get('S2A_DARLING_INSTALL') or Path.home() / '.local/share/S2Arm/darling')
     launcher = install / 'bin/darling-run'
-    return ((root / 'bin/metal').is_file() and (shim / 'xcrun').is_file()
-            and launcher.is_file() and (install / 'libexec/darling').is_dir())
+    if not ((root / 'bin/metal').is_file() and (shim / 'xcrun').is_file()
+            and launcher.is_file() and (install / 'libexec/darling').is_dir()):
+        return False
+    bad = metal_toolchain.mismatches(root, translator=(root / 'bin/air-nt').is_file())
+    if bad:
+        raise Fail(f'Metal 工具链 {root} 不是钉死的 MetalToolchain {metal_toolchain.VERSION}（{metal_toolchain.FRONTEND}）：'
+                   f'{"、".join(bad)}；在设置里重装离线着色器后再出包')
+    os.environ['S2A_METAL_TOOLCHAIN'] = str(root)
+    return True
 
 
-def cpso(run, dlib, jobs, tid):
-    """随包计算管线 + 拉取基础管线（同 Mac pack/stage_direct_cpso.sh 那一段，graphics/tools/direct/cs_pipelines.py / base_pipelines.py）→ <直连库输出>/pipelines.ios<大版本>/，
-    组工作根时随 shaders/direct 联进包（product）。目标对同 Mac：pack/jobs/archs.py pairs ios pso（作业层按选的 / 配对过的设备或常见机型表给 S2A_PSO_PAIRS）。
-    原先 Windows 一键出包没有这一段，Windows 出的包一份随包管线都没有、首遇全靠设备现编（12-02 根因②）。出不了照常出包：打黄、记事件，作业层完成页明说没带上"""
+def mac_targets():
+    """目标表（pack/pso_targets.tsv）里 macOS 最新一个大版本的全部「出」架构 → (大版本, [架构])；表读不到 → (None, [])"""
+    try:
+        rows = [line.split('\t') for line in (R / 'pack/pso_targets.tsv').read_text(encoding='utf-8').splitlines()
+                if line.strip() and not line.startswith('#')]
+    except OSError:
+        return None, []
+    ok = [(int(r[1]), r[2]) for r in rows if r[0] == 'macos' and len(r) >= 5 and r[4] == '出' and r[1].isdigit()]
+    if not ok:
+        return None, []
+    major = max(v for v, _ in ok)
+    return major, sorted({a for v, a in ok if v == major})   # 架构去重：同版本可能有多行（表里重复登记）
+
+
+def cpso(run, dlib, jobs, tid, plat='ios'):
+    """随包计算管线 + 拉取基础管线（同 Mac pack/stage_direct_cpso.sh 那一段，graphics/tools/direct/cs_pipelines.py / base_pipelines.py）→ <直连库输出>/pipelines.<ios|macos><大版本>/，
+    组工作根时随 shaders/direct 联进包（product）。目标对同 Mac：pack/jobs/archs.py pairs <平台> pso（作业层按选的 / 配对过的设备或常见机型表给 S2A_PSO_PAIRS）。
+    Mac 包（plat='macos'，Linux / Windows 出给 Mac）：出包机看不到那台 Mac，作业层没给目标就出表里全部 macOS「架构 × 大版本」（S2A_PSO_ARCHS_ALL=1，
+    宁多不缺），Mac 宿主按本机大版本取 pipelines.macos<大版本>（graphics/nvn/gfx/nvn/pso_archive.h par_bundle_dir）。
+    原先 Windows 一键出包没有这一段，Windows 出的包一份随包管线都没有、首遇全靠设备现编（12-02 根因②）；Linux 出包 12-08 前同样没有。出不了照常出包：打黄、记事件，作业层完成页明说没带上"""
     if not dlib or not Path(dlib).is_dir():
         return
-    p = subprocess.run([PY, '-X', 'utf8', str(R / 'pack/jobs/archs.py'), 'pairs', 'ios', 'pso'], capture_output=True, text=True, encoding='utf-8', errors='replace', env=dict(os.environ, PYTHONUTF8='1'))
+    penv = dict(os.environ, PYTHONUTF8='1')
+    if plat == 'macos' and not any(os.environ.get(k, '').strip() for k in ('S2A_PSO_PAIRS', 'S2A_PSO_ARCHS', 'S2A_PSO_ARCHS_ALL', 'S2A_MAC_OS')):
+        # 出包机不是 Mac：没有本机 GPU 可探测（archs.py 的缺省推导在本机 / 跑局机清单两条路上都要 macOS 事实），
+        #   按目标表取 macOS 最新一个大版本的全部「出」架构。别的 macOS 大版本不出：每多一个大版本 / 架构，随包管线耗时线性上涨
+        #   （真机实测单对单架构约 10 秒 × 这款的表：2797 对）。要覆盖别的版本 / 架构给 S2A_MAC_OS / S2A_PSO_ARCHS。
+        mac_os, mac_archs = mac_targets()
+        if mac_archs:
+            penv.update(S2A_MAC_OS=str(mac_os), S2A_PSO_ARCHS=' '.join(mac_archs))
+    p = subprocess.run([PY, '-X', 'utf8', str(R / 'pack/jobs/archs.py'), 'pairs', plat, 'pso'], capture_output=True, text=True, encoding='utf-8', errors='replace', env=penv)
     if p.returncode:
         why = (p.stderr.strip().splitlines() or ['推不出目标对'])[-1][:200]
         run.say(f'【黄】随包管线这次没出：{why}'); run.ev('cpso_skipped', reason='no_pairs'); return
@@ -759,22 +794,23 @@ def cpso(run, dlib, jobs, tid):
     croot = os.environ.get('S2A_DIRECT_CACHE_ROOT'); cache = (Path(croot) / tid.upper() if croot and tid else run.out / 'dcache') / 'store' / 'cpso'
     env = dict(os.environ, PYTHONUTF8='1', S2A_METAL_BIN=mixed(metal_bin()))
     for d in Path(dlib).glob('pipelines*'): rmtree_loud(d)
-    # 按系统大版本分目录（同 Mac pack/stage_direct_cpso.sh：iOS 27 设备不认 26 目标的归档）；Windows Metal 工具出不了的大版本（12-02 Windows 出包机上的
+    # 按系统大版本分目录（同 Mac pack/stage_direct_cpso.sh：iOS 27 设备不认 26 目标的归档）；Metal 工具出不了的大版本（12-02 Windows 出包机上的
     #   32023.850 不认 iOS 27、不认 g19p）这一份就没有，记事件，作业层完成页按缺的大版本明说（pack/jobs/ipa.py base_pipelines_note）
+    name = 'iOS' if plat == 'ios' else 'macOS'
     got, miss = [], []
     for osv in sorted({int(r[1]) for r in rows}, reverse=True):
-        archs = sorted({r[0] for r in rows if int(r[1]) == osv}); out = Path(dlib) / f'pipelines.ios{osv}'
-        arg = ['--plat', 'ios', '--os', str(osv)] + [x for a in archs for x in ('--arch', a)] + ['--cache', mixed(cache), '-j', str(jobs)]
+        archs = sorted({r[0] for r in rows if int(r[1]) == osv}); out = Path(dlib) / f'pipelines.{plat}{osv}'
+        arg = ['--plat', plat, '--os', str(osv)] + [x for a in archs for x in ('--arch', a)] + ['--cache', mixed(cache), '-j', str(jobs)]
         try:
             for tool in ('cs_pipelines', 'base_pipelines'):
-                run.step(f'随包管线 iOS {osv}（{tool}）', lambda: run.sh([PY, '-X', 'utf8', mixed(R / f'graphics/tools/direct/{tool}.py'), mixed(dlib), mixed(out)] + arg,
-                                                                   f'{tool}_ios{osv}.log', env=env, ok=(0, 3)))
+                run.step(f'随包管线 {name} {osv}（{tool}）', lambda: run.sh([PY, '-X', 'utf8', mixed(R / f'graphics/tools/direct/{tool}.py'), mixed(dlib), mixed(out)] + arg,
+                                                                   f'{tool}_{plat}{osv}.log', env=env, ok=(0, 3)))
         except Fail as e:
-            run.say(f'【黄】随包管线 iOS {osv} 这次没出：{e}')
+            run.say(f'【黄】随包管线 {name} {osv} 这次没出：{e}')
         n = sum(1 for f in out.glob('p*.mtl4archive*')) if out.is_dir() else 0
-        if n: got.append(f'iOS {osv} × {" ".join(archs)}：{n} 对')
+        if n: got.append(f'{name} {osv} × {" ".join(archs)}：{n} 对')
         else: rmtree_loud(out, strict=False); miss.append(osv)
-    if miss: run.ev('cpso_skipped', reason='tool', os=miss); run.say(f'【黄】随包管线 iOS {"、".join(map(str, miss))} 没出（这台的 Metal 开发工具出不了），这些系统版本的设备首次遇到的画面现编')
+    if miss: run.ev('cpso_skipped', reason='tool', os=miss); run.say(f'【黄】随包管线 {name} {"、".join(map(str, miss))} 没出（这台的 Metal 开发工具出不了），这些系统版本的设备首次遇到的画面现编')
     if got: run.say('🟢 随包管线：' + '；'.join(got))
 
 
@@ -1131,7 +1167,7 @@ def main(argv=None):
             return 0
         early = Early(run, a, cur, game).start() if a.install and a.target == 'ios' else None
         dlib = direct(run, cur, a.target, a.jobs, tid)
-        if WIN and a.target == 'ios': cpso(run, dlib, a.jobs, tid)
+        if (WIN or LINUX) and a.target in ('ios', 'mac'): cpso(run, dlib, a.jobs, tid, 'ios' if a.target == 'ios' else 'macos')
         w = run.step('组工作根', lambda: product(run, cur, dlib))
         sub_programs(run, a, x, w, src_dir)
         if a.target == 'ios':
