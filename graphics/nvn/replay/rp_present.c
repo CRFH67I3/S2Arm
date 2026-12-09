@@ -673,6 +673,11 @@ static uint64_t present_impl_(const tex_t *t, double period_s, const int crop[4]
                 for (size_t i = 0; i < n; i++) if (u[i] == '\n') u[i] = ';'; else if (u[i] == '\t') u[i] = ' ';
                 snprintf(line, sizeof line, "未接计数：%s", u); nvn_plat_log(NVN_PLAT_LOG_INFO, "present", line);
             }
+            {   // 源快照占用（#1622 族）：条数 / 字节 / 活 program pin / keep 失败次数。dlsym 取符号：宿主单测不链 source_store.c 时跳过
+                static void (*sr)(char *, size_t); static int looked;
+                if (!looked) { sr = (void (*)(char *, size_t))dlsym(RTLD_DEFAULT, "s2a_source_report"); looked = 1; }
+                if (sr) { char sb[440]; sr(sb, sizeof sb); nvn_plat_log(NVN_PLAT_LOG_INFO, "present", sb); }
+            }
             if (nvn_plat_flag("nvk_drawlog", 0)) rp_draw_log_arm(nvn_plat_flag("nvk_drawlog", 0) > 1 ? nvn_plat_flag("nvk_drawlog", 0) : 160);
             if (nvn_plat_flag("nvk_dump", 0)) rp_debug_dump_request(t->serial, g_n_shown);   // 调试开关：把这张图和它上游的贴图读回落盘   // 调试开关：接下来的 160 笔绘制逐笔出日志
         }
