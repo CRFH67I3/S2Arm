@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import pwd
 import subprocess
@@ -22,6 +23,12 @@ SOURCES = [FAULT/'tests/thread_test.c', FAULT/'tests/thread_guest.S', FAULT/'tes
            FAULT/'fault.c', FAULT/'trampoline.S', Path('android/native/guest_signal.c'),
            Path('android/native/redzone.S'), Path('runtime/src/crash.c'), Path('runtime/src/xstack.c'),
            FAULT/'elf_host.c', Path('runtime/src/snapsw.c')]   # snapsw.c：thread.c 调即时存档开关 s2a_snap_*（无平台依赖的真实实现，安卓恒关）
+# thread-svc 程序（#2817 停世界到期不 die）：同一 thread_test.c 加 -DS2A_THREAD_SVC_MEM，再链真实内存 SVC 源（同 writers-gate/run_android.py 的清单），
+#   callback-stuck-release 走真实 svc_mem 0x2D。只编这一个用例，不改上面那套程序的链接面。
+SVC_SOURCES = SOURCES + [Path('runtime/src/'+x) for x in ('svc_mem.c','gate.c','layout.c','det.c','os.c')] + [
+    Path('graphics/track/track.c'), Path('android/native/runtime/tracking/platform.c'), Path('android/native/runtime/tracking/runtime.c'),
+    Path('android/native/runtime/tracking/registry.c'), Path('android/native/plat_android.c'), Path('android/native/memory.c'),
+    Path('android/native/runtime/vm/backing.c'), Path('android/native/redlog.c')]
 def valid_output(status, text, expected_exit=0, contains=None):
     """Both streams must already be merged; a PASS cannot cancel any FAIL."""
     return (status==expected_exit and (not contains or contains in text)
@@ -61,22 +68,32 @@ def main():
             'fixture_boundaries':'module PC range, TSD offset, TLR allocator and tracker callback; actual thread/crash/xstack/fault sources + kernel signals'}
     def run(cmd,name,code=0,contains=None,extra_env=None,guest=False):
         env={'S2A_ANDROID_WAIT_PAUSE':'0',**(extra_env or {})}
-        if guest and colima:cmd=['colima','ssh','--','env',*(f'{k}={v}' for k,v in env.items()),*cmd]   # 程序在虚拟机里跑，环境变量显式带进去
+        # 程序在虚拟机里跑，环境变量显式带进去；colima ssh 不透传退出码（实测程序 abort 退出 134 时它返回 1），真实退出码由虚拟机里的 sh 回显
+        if guest and colima:cmd=['colima','ssh','--','sh','-c',shlex.join(['env',*(f'{k}={v}' for k,v in env.items()),*map(str,cmd)])+'; echo "S2A_EXIT=$?"']
         p=subprocess.run([str(x) for x in cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30,env={**(cenv if guest and colima else os.environ),**env})
-        (out/(name+'.log')).write_text(p.stdout);ok=valid_output(p.returncode,p.stdout,code,contains)
-        result['commands'].append({'argv':[str(x) for x in cmd],'exit':p.returncode,'expected_exit':code,'pass':ok,'log':name+'.log'})
+        status=p.returncode
+        if guest and colima:
+            m=re.search(r'^S2A_EXIT=(\d+)$',p.stdout,re.M);status=int(m.group(1)) if m else -1
+        (out/(name+'.log')).write_text(p.stdout);ok=valid_output(status,p.stdout,code,contains)
+        result['commands'].append({'argv':[str(x) for x in cmd],'exit':status,'expected_exit':code,'pass':ok,'log':name+'.log'})
         (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
         if not ok:   # 失败原因打到标准输出（门禁摘要只收【红】/ FAIL 行；只抛 RuntimeError 时摘要里只剩一行截断的 ✗，11-29 定因要现场复现）
             fails=[l for l in p.stdout.splitlines() if re.search(r'\bFAIL\b',l)][:3] or p.stdout.splitlines()[-3:]
-            print(f'【红】线程联合单测 {name}：退出码 {p.returncode}（期望 {code}）；'+' / '.join(l.strip()[:160] for l in fails),flush=True)
+            print(f'【红】线程联合单测 {name}：退出码 {status}（期望 {code}）；'+' / '.join(l.strip()[:160] for l in fails),flush=True)
             raise RuntimeError(name)
     run([args.cc,'--version'],'compiler')
-    def build(root,name):
+    def build(root,name,svc=False):
         objects=[]
-        for i,p in enumerate(SOURCES):
+        for i,p in enumerate(SVC_SOURCES if svc else SOURCES):
             obj=out/f'{name}-{i}.o';objects.append(obj)
             flags=['-D__ANDROID__','-I'+str(root/'runtime/include'),'-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-Wno-unused-variable','-Wno-missing-field-initializers','-Wno-misleading-indentation','-ffunction-sections','-fdata-sections','-pthread']
             if str(p) in ('runtime/src/crash.c','runtime/src/xstack.c'):flags+=['-D_GNU_SOURCE']
+            if svc:   # 与 writers-gate/run.py compile_source 同一组差异
+                flags+=['-DS2A_UNIT_TEST','-I'+str(root/'android/native'),'-MMD','-MF',str(obj.with_suffix('.d'))]
+                if p==SOURCES[0]:flags+=['-DS2A_THREAD_SVC_MEM']
+                if str(p) in ('runtime/src/gate.c','runtime/src/svc_mem.c','runtime/src/det.c','runtime/src/os.c','android/native/memory.c'):flags+=['-D_GNU_SOURCE']
+                if p.name=='plat_android.c':flags+=['-Dplat_tsd_init=unused_plat_tsd_init','-Dplat_tsd_base=unused_plat_tsd_base','-Dplat_tsd_offset=unused_plat_tsd_offset']
+                if str(p)=='graphics/track/track.c':flags.remove('-D__ANDROID__')
             run([args.cc,*target,*flags,'-c',root/p,'-o',obj],f'{name}-compile-{i}')
         exe=out/name;run([args.cc,*target,*(['-static'] if colima else []),'-pthread',*objects,'-Wl,--gc-sections',*(['-ldl'] if colima else []),'-o',exe],name+'-link');return exe
     try:
@@ -88,6 +105,21 @@ def main():
         for mode in ('pause-waits','pause-vm-orders'):
             run([exe,mode],mode+'-positive',contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':'1'},guest=True)
         run([exe,'diag'],'diagnostic-on',contains='Android-branch diagnostic checks',extra_env={'S2A_WAIT_DIAG':'1'},guest=True)
+        run([exe,'ipc-stuck'],'ipc-stuck-names-call',contains='callback=ipc:?#7(h=0x1234)',guest=True)   # #2817：超时报红点名在途服务调用
+        # #2817：宿主回调卡在服务调用里 10 s 再放行 → 真实 0x2D 到期放开全体、不限次重试，放行后完成、不 abort
+        svc_exe=build(ROOT,'thread-svc',svc=True)
+        for d in out.glob('thread-svc-*.d'):   # 内存 SVC 源及其头进源哈希与负控私有副本
+            for dep in d.read_text().replace('\\\n',' ').split()[1:]:
+                q=Path(dep).resolve()
+                if q.is_relative_to(ROOT) and q.relative_to(ROOT) not in files:files.add(q.relative_to(ROOT));hashes[str(q.relative_to(ROOT))]=sha(q)
+        run([svc_exe,'callback-stuck-release'],'callback-stuck-release',contains='PASS callback-stuck-release',guest=True)
+        # 负控：私有副本把 svc_mem.c 的到期重试恢复成 4 轮上限（f46f185d7 之前）→ 同一用例 ~8 s 时 die → abort 134，须是协调失败这一条，任意崩溃不算
+        private=out/'retry-cap-source';private.mkdir(exist_ok=False)
+        for p in files:(private/p).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/p,private/p)
+        path=private/'runtime/src/svc_mem.c';text=path.read_text();before='        for (unsigned attempt = 1;; ++attempt) {'
+        if text.count(before)!=1:raise RuntimeError('mutation target retry-cap')
+        path.write_text(text.replace(before,'        for (unsigned attempt = 1; attempt <= 4; ++attempt) {'))
+        run([build(private,'retry-cap',svc=True),'callback-stuck-release'],'retry-cap-dies',134,'宿主writer协调失败 errno=110',guest=True)
         variants=[('pause-context-clobbered',Path('runtime/src/thread.c'),'    if (!already) atomic_store(&t->pause, 1);','    if (!already) { t->pmach = 0; atomic_store(&t->pause, 1); }','FAIL rapid resume/pause keeps async context'),
           ('offguest-false-ack',FAULT/'thread_android.inc','thread->exited || thread->vm_wait_safe','thread->exited || atomic_load(&thread->off_guest) || thread->vm_wait_safe','FAIL off_guest is not quiescence'),
           ('host-safepoint-missing',FAULT/'thread_android.inc','    android_vm_barrier(pthread_getspecific(g_keythr));\n}','    /* deliberately omitted host safepoint park */\n}','FAIL host safepoint quiesces'),
