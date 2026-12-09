@@ -23,6 +23,9 @@
   ⑧ 推之前核剩余空间：待推量 + 最大一批 + 每文件 4 KB + S2A_PUSH_SPARE_GB（缺省 1）GB（need_bytes）；读不到照推
   ⑨ 压缩传输（v0.5.0）：game.img 按款量一次 zstd 压缩率，省到 15% 的款切成 1 GiB 一块、每块一个 zstd 帧推进 .incoming，App 解开时流式解回 game.img（zstd_plan / send_zst；
      手机端 runtime/src/pack_apply.c img_unzst）；S2A_PUSH_ZSTD=0 一律原样直写。导出 / 推到「放这里导入」的 .img 不压（手机按文件头认领、原样挪位）
+  ⑩ 库内形态的镜像（包里只有 romfs.files/ 或 romfs.std，没有 romfs.img，#329）边拼边推（12-09）：pack/romfs_image.py stream_image 的输出直接喂
+     s2a-devpush put - 的标准输入，电脑上不落整份镜像（原先现拼 26 GB 落在资源包目录、推完才删）；开推前在机上写 <镜像>.src（sha256 \t 长度），
+     断了下次对得上就从机上已有长度（1 MiB 取整）接着推（put-at -）。推不了流（Mac 没有 s2a-devpush、工具太旧）才退回现拼落盘、推完删
 
 设备操作两种（同一个 Dev 接口）：
   Devpush：s2a-devpush 走 usbmuxd + house_arrest + AFC（Windows 只有它；Mac 上手机连 usbmuxd 时也能用）
@@ -135,6 +138,10 @@ class Fail(Exception):
     """推包失败：reason 是给调用方 fin / 启动器看的一句话"""
 
 
+class NoStream(Fail):
+    """这条路推不了标准输入的流（Mac 没有 s2a-devpush 只能走 devicectl、或 s2a-devpush 太旧不认「-」）：调用方退回现拼落盘再推"""
+
+
 class DeviceLocked(Fail):
     """推之前写探针就写不进（多半是锁屏 / 数据线松了 / 隧道断了）：调用方报 device_locked，不推（#333）"""
     code = "device_locked"
@@ -204,20 +211,34 @@ class Devpush:
     def __init__(self, exe, udid, bid, work, env=None):
         self.exe, self.udid, self.bid, self.work, self.env = exe, udid, bid, Path(work), env
 
-    def call(self, *args):
+    def call(self, *args, feed=None):
+        """feed(写端)：给了就把它写出的字节接到工具的标准输入（put 的本地名为「-」，推送端边拼边喂）；feed 抛的异常在推完后原样抛出（工具读到 EOF 会当推完）"""
+        fed = []
         try:
             cmd = [self.exe, self.udid, self.bid, *map(str, args)]
-            if self.progress is not None and args[0] in ("put", "put-tar", "put-at"):
-                env = dict(os.environ if self.env is None else self.env, S2A_DEVPUSH_PROGRESS="1")
+            if feed is not None or (self.progress is not None and args[0] in ("put", "put-tar", "put-at")):
+                env = dict(os.environ if self.env is None else self.env, **({"S2A_DEVPUSH_PROGRESS": "1"} if self.progress is not None else {}))
                 tail = deque(maxlen=20)
                 # 合并 stderr 持续排空，避免任一管道写满；老工具忽略环境变量，照常只报批末进度。
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env) as p:
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE if feed is not None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env) as p:
+                    if feed is not None:
+                        import threading
+                        def pump():
+                            try: feed(p.stdin.buffer)
+                            except BrokenPipeError: pass   # 工具先退了（写失败 / 不认「-」）：以它的退出码与原话为准
+                            except BaseException as e: fed.append(e)
+                            finally:
+                                try: p.stdin.close()
+                                except OSError: pass
+                        th = threading.Thread(target=pump, daemon=True); th.start()
                     try:
                         for line in p.stdout:
                             m = re.fullmatch(r"S2A_DEVPUSH_PROGRESS (\d+)\s*", line)
-                            if m: self.progress(int(m[1]))
+                            if m:
+                                if self.progress is not None: self.progress(int(m[1]))
                             else: tail.append(line)
                         p.wait()
+                        if feed is not None: th.join()
                     except BaseException:
                         p.kill(); p.wait()   # 回调失败 / 取消时与 subprocess.run 一样回收本次子进程
                         raise
@@ -229,6 +250,7 @@ class Devpush:
             return 1, str(e)
         with open(self.work / "devpush.log", "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%H:%M:%S')}] {args[0]} rc={p.returncode} {out[-300:]}\n")
+        if fed: raise fed[0]
         return p.returncode, out
 
     def get(self, rel, dst, t=None):
@@ -247,6 +269,27 @@ class Devpush:
             return self.fallback(src, rel)
         if rc:
             raise Fail(f"资源包写进 iPhone 时中断（{out.splitlines()[-1] if out else f'退出码 {rc}'}）：确认手机解锁、数据线插稳后再点一次")   # 哪个文件写进 devpush.log
+
+    def put_stream(self, feed, rel, off=0):
+        """feed(写端) 写出的字节推成机上的 rel（s2a-devpush put - <rel>）：库内形态的镜像边拼边推，不在电脑上落整份。
+        off > 0：续传，feed 只喂 off 之后的字节，写进机上同一文件的 off 处（put-at - <rel> <off>）。
+        工具太旧不认「-」→ NoStream（调用方退回现拼）；机上旧文件写不进按 put 同样先删再写一次"""
+        if off:
+            rc, out = self.call("put-at", "-", rel, off, feed=feed)
+            if rc and "读不了 -" in out: raise NoStream(f"s2a-devpush 太旧，不认标准输入（{out.splitlines()[-1]}）")
+            if rc: raise Fail(f"资源包写进 iPhone 时中断（{out.splitlines()[-1] if out else f'退出码 {rc}'}）：确认手机解锁、数据线插稳后再点一次")
+            return
+        rc, out = self.call("put", "-", rel, feed=feed)
+        if rc and "读不了 -" in out: raise NoStream(f"s2a-devpush 太旧，不认标准输入（{out.splitlines()[-1]}）")
+        if rc and DENIED in out:
+            ok, why = self.rm(rel)
+            if not ok:
+                raise DirUnwritable(f"iPhone 上的 S2Arm 写不进 {rel}，也删不掉它（{out.splitlines()[-1] if out else DENIED}；删除：{why.splitlines()[-1] if why else '失败'}）。" + REINSTALL_STEP)
+            rc, out = self.call("put", "-", rel, feed=feed)
+            if rc and DENIED in out:
+                raise DirUnwritable(f"iPhone 上的 S2Arm 写不进 {rel}：删掉旧文件重写也被系统拒绝（{out.splitlines()[-1] if out else DENIED}），它所在的文件夹 S2Arm 写不进。" + REINSTALL_STEP)
+        if rc:
+            raise Fail(f"资源包写进 iPhone 时中断（{out.splitlines()[-1] if out else f'退出码 {rc}'}）：确认手机解锁、数据线插稳后再点一次")
 
     def rewrite(self, src, rel, first):
         """机上这个文件打不开写（afc「Permission denied」，#074d88 三台不同设备：手机上 game.img 写不进，重试 / 续传次次一样）：
@@ -413,6 +456,10 @@ class Devicectl:
             if tv(self.env):   # Apple TV（#1696）：没有数据线，同网经 devicectl 推
                 raise Fail("资源包写进 Apple TV 时中断（" + ("Apple TV 空间不够" if self.nospc() else f"devicectl 退出码 {rc}") + "）：确认 Apple TV 开着、没有休眠、和这台电脑在同一个网络、空间够后再点一次")
             raise Fail("资源包写进 iPhone 时中断（" + ("iPhone 空间不够" if self.nospc() else f"devicectl 退出码 {rc}") + "）：确认手机解锁、数据线插稳、空间够后再点一次")   # 哪个文件写进 cp.log
+
+    def put_stream(self, feed, rel, off=0):   # 边拼边推只走 s2a-devpush（devicectl 只收本地文件）：没有它 → NoStream，调用方退回现拼；断一次由 _send 原地再试（续传点重新量）
+        if not self.dp: raise NoStream(f"没有流式工具 s2a-devpush（{getattr(self, 'why', '没有 s2a-devpush')}）")
+        return self.dp.put_stream(feed, rel, off)
 
     def put_big(self, src, rel):   # 大文件优先走 s2a-devpush 流式（usbmuxd 能到时快且不落临时文件），不行退回 devicectl（大于上限的不退，见 DC_FALLBACK_MAX）
         if self.dp:
@@ -892,9 +939,10 @@ def zstd_plan(pack, row, say=print, stage=None, env=None, comp=None):
     return sizes if yes else None
 
 
-def _send(dev, pack, work, say=print, progress=None, zp=None):
+def _send(dev, pack, work, say=print, progress=None, zp=None, stream=()):
     """推 plan 写好的批次 → 推了几批；每批写完才把它的文件记进 .pushed 并推上机；最后推索引与清单。
     zp：{镜像相对路径: 每块压缩后字节}（zstd_plan 判要压的），这些镜像改推压缩块（send_zst），不直写。
+    stream：库内形态、包里没有实体的镜像（stream_images 判的）：边拼边推（put_stream），推不了流时就地现拼一份、推完删。
     progress(已传字节, 本次待传总字节, 已完成批次, 总批次)：流式工具按秒报文件 / 批内进度，旧工具与 devicectl 退路仍按批报（#266）。
     计数和手机蒙版同一口径：分母 = 已在手机上的 + 本次待传（plan 算好的差量），首装就是本次待传量；批内最多报到 size-1，成功记账后才报满。"""
     pack, work = Path(pack), Path(work)
@@ -1026,8 +1074,16 @@ def _send(dev, pack, work, say=print, progress=None, zp=None):
                 except Fail as e:
                     say(f"  续传 {w[0]} 没成（{str(e)[-160:]}），改为整份重写"); done -= off; off = 0
                     transfer(dev.put_big, pack / w[0], rel, size=size)
+            elif w[0] in stream:
+                def advance(n):
+                    nonlocal done
+                    done += n
+                off = push_stream(dev, pack, w, rel, work, say, lambda m, *a, n: transfer(m, *a, size=n), advance)
             else:
                 transfer(dev.put_big, pack / w[0], rel, size=size)
+            if w[0] in stream and hasattr(dev, "head"):   # 流的长度只有推完核机上实长才知道够不够（工具读到 EOF 就收）：对不上不记账
+                got = (dev.head(rel, 0) or (None,))[0]
+                if got is not None and got != size: raise Fail(f"传完后机上 {w[0]} 长度 {got} 字节，应为 {size} 字节")
             if w[0] == "game.img":   # 写完（整份或续传）都核机上总长，对不上不记账（App 也按头里整长判没传完）；续传读不到长度算没核过，整份写读不到不算错
                 got = (dev.head(rel, 0) or (None,))[0]
                 if (got != size) if off else (got is not None and got != size):
@@ -1111,7 +1167,8 @@ FAILED = re.compile(r"解包失败：(.+)")   # App 解开失败时写进解包�
 def send(dev, pack, work, say=print, progress=None, stage=None):
     """推（plan 之后）：要推的单文件镜像库里没有实体（romfs.files/ 库内形态，#329）先现拼，推完（含失败）就删，库里只留逐文件那一份。
     run 与 dev_run 的两步路（tools/push_pack.sh：plan → send）都经这里：原先只有 run 现拼，dev_run 推库里的包 FileNotFoundError: romfs.img"""
-    made = materialize_images(pack, work, say, stage)
+    stream = stream_images(dev, pack, work)
+    made = materialize_images(pack, work, say, stage, skip=stream)
     try:
         dl = Path(work) / "direct_img.tsv"   # 压不压按款量（zstd_plan，同一份包只量一次）：在现拼之后，库内形态的镜像这时才有实体
         rows = [l.split("\t") for l in dl.read_text(encoding="utf-8").splitlines() if l] if dl.is_file() else []
@@ -1120,7 +1177,7 @@ def send(dev, pack, work, say=print, progress=None, stage=None):
         if guard and not getattr(dev, "dp", None):   # 没有流式工具：整份直写的镜像（不压缩的）只能交给 devicectl，超上限的在写任何机上文件之前就拒推
             for w in rows:
                 if w[0] not in zp: guard(int(w[1]), w[0], f"没有流式工具 s2a-devpush（{getattr(dev, 'why', '没有 s2a-devpush')}）")
-        return _send(dev, pack, work, say, progress, zp)
+        return _send(dev, pack, work, say, progress, zp, stream)
     finally:
         for f in made: Path(f).unlink(missing_ok=True)
 
@@ -1292,12 +1349,63 @@ STAGE_CHECK, STAGE_SPACE, STAGE_IMAGE, STAGE_ZSTD = "核对手机上的文件", 
 STAGE_PREFIX = "S2A_PUSH_STAGE"   # --progress-lines 打的机器读行：S2A_PUSH_STAGE <名字>\t<已做字节>\t<总字节>（没有字节的两栏为空）
 
 
-def materialize_images(pack, work, say=print, stage=None):
-    """这次要推的单文件镜像（plan 写的 direct_img.tsv）包里没有、但有 romfs.files/（pack/romfs_image.py v2 的库内形态）→ 现拼到包里，
-    返回现拼的路径（run 推完删）。本机盘放不下就报红不推：拼一份要镜像那么大的空间，推完即还"""
+def stream_images(dev, pack, work):
+    """这次要推的单文件镜像里，包里没有实体（库内形态：romfs.files/ 或 romfs.std）、能边拼边推的：设备接口有 put_stream 且这条路推得了流（Devicectl 要有 s2a-devpush）。
+    12-09：原先一律先现拼到包里（26 GB 的 romfs.img 落在作业目录 / 外接盘，A、B 两局各拼一份把盘写满），推完才删"""
+    if not hasattr(dev, "put_stream") or (hasattr(dev, "dp") and not dev.dp): return set()
     dl = Path(work) / "direct_img.tsv"
     rows = [l.split("\t") for l in dl.read_text(encoding="utf-8").splitlines() if l] if dl.is_file() else []
-    todo = [w for w in rows if not (Path(pack) / w[0]).is_file()]
+    return {w[0] for w in rows if not (Path(pack) / w[0]).is_file() and w[0].endswith("romfs.img")}
+
+
+STREAM_STEP = 1 << 20   # 续传点按 1 MiB 向下取整（AFC 写到一半断开，末尾那点不一定落盘）
+
+
+def push_stream(dev, pack, w, rel, work, say, transfer, advance=lambda n: None):
+    """一份库内形态的镜像边拼边推：pack/romfs_image.py stream_image 的输出直接接 put_stream；这条路推不了流（NoStream）就现拼落盘推、推完删。
+    断点续传：开推前在机上 <rel>.src 记「这份镜像的 sha256 \t 长度」；下次机上 .src 对得上本包这一行、机上镜像比它短，就从机上已有长度（按 STREAM_STEP
+    向下取整）接着推。旧形态 romfs.img 没有 IMG 头（resume_offset 认不出是不是同一份），靠这份记号认：12-09 真机部署被取消后整份 26 GB 重推"""
+    sys.path.insert(0, str(R / "pack"))
+    import romfs_image
+    size, want = int(w[1]), w[2]
+    mark = f"{want}\t{size}\n"
+    off = 0
+    if hasattr(dev, "head") and (read(dev, f"{rel}.src", work, "r.stream_src") or "") == mark:
+        got = dev.head(rel, 0)
+        if got and 0 < got[0] < size: off = got[0] // STREAM_STEP * STREAM_STEP
+    if not off:
+        m = Path(work) / "stream_src"; m.write_text(mark, encoding="utf-8")
+        try: dev.put(m, f"{rel}.src")
+        finally: m.unlink(missing_ok=True)
+    def feed(out):
+        try: pos, got = romfs_image.stream_image(pack, w[0], size, out, skip=off)
+        except (romfs_image.Red, OSError) as e: raise Fail(f"拼不出要推的镜像：{e}") from None
+        if pos != size or got != want:
+            say(f"🟡 现拼的 {w[0]} 与索引不符（长 {pos} / {size}，sha256 {got[:12]} / {want[:12]}）：资源包里的文件被改过，照常继续；游戏里出问题时重打 iPhone 包")
+    advance(off)   # 进度：机上已有的算已到（同 game.img 续传），失败 / 退回现拼时退回去
+    try:
+        if off: say(f"  续传 {w[0]}：机上已有同一份的前 {off / 1e9:.2f} GB，从这里接着推")
+        transfer(dev.put_stream, feed, rel, off, n=size - off)
+        say(f"  边拼边推 {w[0]}：{(size - off) / 1e9:.2f} GB（电脑上不落整份）")
+        return off
+    except NoStream as e:
+        advance(-off)
+        say(f"  {w[0]} 推不了流（{e}），现拼一份推完删")
+        try: made = romfs_image.materialize(pack, w[0], size, want, say=say)
+        except (romfs_image.Red, OSError) as e2: raise Fail(f"拼不出要推的镜像：{e2}") from None
+        try: transfer(dev.put_big, Path(made), rel, n=size)
+        finally: Path(made).unlink(missing_ok=True)
+        return 0
+    except BaseException:
+        advance(-off); raise
+
+
+def materialize_images(pack, work, say=print, stage=None, skip=()):
+    """这次要推的单文件镜像（plan 写的 direct_img.tsv）包里没有、但有 romfs.files/（pack/romfs_image.py v2 的库内形态）→ 现拼到包里，
+    返回现拼的路径（run 推完删）。skip：能边拼边推的（stream_images），不落盘。本机盘放不下就报红不推：拼一份要镜像那么大的空间，推完即还"""
+    dl = Path(work) / "direct_img.tsv"
+    rows = [l.split("\t") for l in dl.read_text(encoding="utf-8").splitlines() if l] if dl.is_file() else []
+    todo = [w for w in rows if not (Path(pack) / w[0]).is_file() and w[0] not in skip]
     if not todo: return []
     sys.path.insert(0, str(R / "pack"))
     import romfs_image
