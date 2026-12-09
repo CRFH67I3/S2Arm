@@ -224,8 +224,19 @@ def _clone_file(src, dst):
 def clone_pack(c, src, dst):
     """iPhone 资源包派生给 Apple TV（体系文档 L）：game.img 用硬链接引用 iPhone 那份（同一个文件，Windows NTFS 也不再实拷几 GB），
     其余小件照拷（电视这份要改清单、加 astc.pack，都是写新文件替换，不动 game.img）。建不了硬链接（跨盘 / exFAT）→ game.img 照旧拷。
-    game.img 不在或是链接：整棵照旧（clone_tree）"""
+    game.img 不在或是链接：整棵照旧（clone_tree）。虚拟 game.img（只有描述 game.img.v，pack/img.py VIRTUAL）：源文件目录 .imgsrc/ 里逐个硬链接
+    （描述里是相对路径，电视这份照样认；clone_tree 在 Windows 上逐文件实拷，会把几十 GB 的源镜像整份拷一遍）"""
     img = Path(src) / "game.img"
+    if not img.exists() and (Path(src) / "game.img.v").is_file():
+        shutil.copytree(src, dst, ignore=lambda d, names: [".imgsrc"] if Path(d) == Path(src) else [], copy_function=_clone_file)
+        for p in sorted((Path(src) / ".imgsrc").rglob("*")):
+            if p.is_file():
+                q = Path(dst) / p.relative_to(src); make_dirs(q.parent)
+                try:
+                    os.link(p, q)
+                except OSError:
+                    _clone_file(p, q)
+        return
     if not img.is_file() or img.is_symlink():
         return clone_tree(src, dst)
     shutil.copytree(src, dst, ignore=lambda d, names: ["game.img"] if Path(d) == Path(src) else [], copy_function=_clone_file)
@@ -511,12 +522,15 @@ def verify(c, dev_id, bid, gid, pack):
     # 只核直写最终路径的单文件镜像，判法与推送同一条（P.is_direct，整名匹配）：原先这里用 search，game.imgmap 也被当成直写，
     #   而推送按整名把它放进 tar、等 App 打开才解到最终路径 → 推完必报「game.imgmap 电视上没有」（D-NCDE、D-3KDG）
     want = ["index.tsv", "manifest.json"] + sorted(p.relative_to(pack).as_posix() for p in pack.rglob("*") if p.is_file() and not layout.os_junk(p.name) and P.is_direct(p.relative_to(pack).as_posix()))
+    if P.is_virtual(pack / "game.img"):   # 虚拟 game.img（只有描述）：电视上那份照样按整长核（长度取描述里的总长）
+        want.append("game.img")
     chunks = zst_chunks(c, pack)
     for rel in want:
         local = pack / rel
-        if not local.is_file():
+        if not local.is_file() and not (rel == "game.img" and P.is_virtual(local)):
             continue
-        if rel == "game.img" and chunks is not None and there.get(rel) != local.stat().st_size:
+        size = P._img().img_size(str(local)) if rel == "game.img" else local.stat().st_size
+        if rel == "game.img" and chunks is not None and there.get(rel) != size:
             # 压缩分块推的（tools/push_pack.py send_zst）：电视上的 game.img 先被截空，等 App 打开解包（pack_apply.c img_unzst）才拼回原样（#1460：
             #   原先照最终大小核，推完必报「电视上是 0 字节」、重装也一样）。核每一块：在 .incoming 里且字节对；App 已在解的块解完即删，game.img 已有内容时允许不在
             bad = [x for x, n in chunks if there.get(x) not in (n, None)]
@@ -527,9 +541,9 @@ def verify(c, dev_id, bid, gid, pack):
                           "再点一次「装到 Apple TV」会补传。", code="resource_transfer_failed",
                           internal="电视上的压缩块：" + "；".join(f"{x.rsplit('/', 1)[-1]} 电视上 {there.get(x)} / 应为 {n}" for x, n in chunks if x in bad or x in gone)  # 非玩家句
                           + f"；game.img 电视上 {there.get(rel)} 字节")  # 非玩家句
-        if there.get(rel) != local.stat().st_size:
+        if there.get(rel) != size:
             got = there.get(rel)
-            raise Failure(f"资源包没有完整传到 Apple TV：{rel} 电视上{'没有' if got is None else f'是 {got} 字节'}，这台 Mac 上是 {local.stat().st_size} 字节。"  # 非玩家句
+            raise Failure(f"资源包没有完整传到 Apple TV：{rel} 电视上{'没有' if got is None else f'是 {got} 字节'}，这台 Mac 上是 {size} 字节。"  # 非玩家句
                           "再点一次「装到 Apple TV」会补传。", code="resource_transfer_failed")
     return len(want)
 

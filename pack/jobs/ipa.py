@@ -480,7 +480,9 @@ def deliver(c, gid, root, pack_dir, ipa):
         kit = None if root is None else save_container_kit(c, gid, root)
     if kit is None:
         raise Failure("一键出包结束了，但产物根里没有组装 iPhone 版要用的文件（main.npdm），请查看日志。", code="package_failed")
-    to_img(c, gid, root, pack_dir)
+    # 只写虚拟描述 game.img.v（12-09，pack/img.py VIRTUAL）：产物根的 romfs.std 硬链进资源包，推送边拼边推；原先整份重写成 game.img，
+    #   一款大型 3D 游戏 26 GB、一到两分钟。RomFS 不是单个镜像 / 建不了硬链接（跨盘、exFAT）时 img.py 照旧写真 game.img
+    to_img(c, gid, root, pack_dir, virtual=True)
     want = read(Path(pack_dir) / "manifest.json", {}).get("index_sha256")
     if not want:
         raise Failure(f"资源包缺清单或清单没有 index_sha256（{pack_dir}）：请重新打 iPhone 包。", code="package_failed")
