@@ -600,6 +600,8 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
             if os.path.isdir(libs):
                 out += [(f'shaders/direct/{n}', os.path.join(libs, n)) for n in sorted(os.listdir(libs))
                         if n.startswith('b-') and n.endswith('-vk') and os.path.isdir(os.path.join(libs, n))]
+                out += [(f'shaders/direct/{n}', os.path.join(libs, n)) for n in ('shader_pairs.tsv', 'pso_manifest.tsv')
+                        if os.path.isfile(os.path.join(libs, n))]
                 # 首局预热种子不从产物根收（旧产物根里可能还留着 warm-vk/）：出包时 pack/targets/android/package.py warm_seed 现收进资源包
         else:
             out += [(f'shaders/{n}', os.path.join(shaders, n)) for n in sorted(os.listdir(shaders)) if n != 'work']
