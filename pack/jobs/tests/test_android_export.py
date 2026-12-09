@@ -516,8 +516,11 @@ class PushTests(unittest.TestCase):
         self.calls = []
         self.answers = {}
 
-    def fake_run(self, cmd, **kw):
+    def fake_run(self, cmd, **kw):   # 照真 adb：shell 后的参数空格拼接、手机 sh 再拆，记手机上拿到的那一列
+        import shlex
         cmd = [str(x) for x in cmd]
+        if cmd[3] == "shell":
+            cmd = cmd[:4] + shlex.split(" ".join(cmd[4:]))
         self.calls.append(cmd[3:])
         key = cmd[3] if cmd[3] != "shell" else cmd[4]
         rc, out = self.answers.get(key, (0, ""))
@@ -916,6 +919,33 @@ class ProgressTests(unittest.TestCase):
         with mock.patch.dict(ms.WIN_MILESTONES, android=()), mock.patch.dict(ms.WIN_START_MILESTONES, android=()):
             _, entered, _, _ = self.job(win_android_lines())
         self.assertEqual(entered, ["unpack"], "删掉安卓步名表：Windows 一键出包期间一段都不进")
+
+
+class AdbShellQuoteTests(unittest.TestCase):
+    """_adb 的 shell 参数：adb 把 shell 后面的参数用空格拼成一条交给手机 sh 再拆。按真 adb 语义（拼接后 shlex.split）核手机上拿到的参数，
+    带空格的路径必须还是一个参数（12-09 vivo：「D2R Mobile」被拆成两段，ls / stat 落空、rm -rf 落到别的目录）；单个命令串原样交出（手写脚本）"""
+    def phone_argv(self, *args):
+        import shlex
+        seen = []
+        def run(argv, **kw):
+            seen.append(argv)
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(android_export.subprocess, "run", run):
+            android_export._adb("/usr/bin/adb", "S1", *args)
+        argv = seen[0]
+        self.assertEqual(argv[:4], ["/usr/bin/adb", "-s", "S1", "shell"])
+        return shlex.split(" ".join(argv[4:]))
+
+    def test_path_with_space_stays_one_argument(self):
+        self.assertEqual(self.phone_argv("shell", "rm", "-rf", "/sdcard/Download/S2X/D2R Mobile/android"),
+                         ["rm", "-rf", "/sdcard/Download/S2X/D2R Mobile/android"])
+
+    def test_shell_metacharacters_are_not_interpreted(self):
+        self.assertEqual(self.phone_argv("shell", "ls", "-1", "/sdcard/a b/$(id);*"), ["ls", "-1", "/sdcard/a b/$(id);*"])
+
+    def test_single_command_string_passes_through(self):
+        self.assertEqual(self.phone_argv("shell", 'for d in /x/*/; do echo "$d"; done'),
+                         ["for", "d", "in", "/x/*/;", "do", "echo", "$d;", "done"])
 
 
 if __name__ == "__main__":

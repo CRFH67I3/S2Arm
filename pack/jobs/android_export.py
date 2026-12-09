@@ -22,6 +22,7 @@ from core import make_dirs
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -258,12 +259,17 @@ def install_reason(text, app_found=True):
 
 
 def _adb(adb, serial, *args, timeout=600):
-    """adb -s <序列号> …  → (退出码, 合并后的原文)"""
+    """adb -s <序列号> …  → (退出码, 合并后的原文)。
+    shell 后面多个参数：adb 会用空格拼成一条命令交给手机上的 sh 再拆，这里先按 shell 规则整条引好（shlex.join），
+    带空格的路径仍是一个参数、元字符不被解释（12-09 vivo：「D2R Mobile」被拆成两段）。shell 后只给一条命令串 = 调用方手写的脚本，原样交出"""
+    args = [str(a) for a in args]
+    if args[:1] == ["shell"] and len(args) > 2:
+        args = ["shell", shlex.join(args[1:])]
     kw = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if os.name == "nt":
         kw["creationflags"] = 0x08000000   # CREATE_NO_WINDOW
     try:
-        out = subprocess.run([str(adb), "-s", serial, *map(str, args)], **kw)
+        out = subprocess.run([str(adb), "-s", serial, *args], **kw)
     except subprocess.TimeoutExpired as e:
         return 1, f"adb 超时：{e}"  # 非玩家句
     except OSError as e:
