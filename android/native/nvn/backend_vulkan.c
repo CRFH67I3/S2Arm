@@ -9594,6 +9594,12 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
         usage |= nvn_vk_format_is_depth(fmt) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     }
     if (d->usage & NVN_GPU_TEX_STORAGE) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    // 多重采样 + 存储用途而设备不支持多重采样存储图像（Adreno 8xx 多数、Mali 全部）：这种图在 Vulkan 里能用的采样数只剩 1。
+    //   NVN 游戏常给多重采样渲染目标带图像标志（核心按标志一律申请存储用途），若照此降采样，颜色降成 1 倍、同通道深度仍是 4 倍，
+    //   第一次提交就 msaa_attachment_mismatch，时间线进失败终态、整局黑屏。保采样数、去存储用途：这张图真被当图像绑定时
+    //   由 IMAGE 绑定核对具名拒绝（多重采样存储本来也用不了）。
+    if (samples > 1 && (usage & VK_IMAGE_USAGE_STORAGE_BIT) && !g.dev->core_features.shaderStorageImageMultisample)
+        usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT;
     // 紧凑 ASTC 存储也须支持底图可建立的立方体视图，否则保留 RGBA8 解码。
     const VkImageCreateFlags astc_flags = iflags | (cube_candidate ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0);
     if (bc_decoded && bc1_astc_storage((uint32_t)d->d.format, d, itype, layers, astc_flags, &fmt)) sample_fmt = fmt;
