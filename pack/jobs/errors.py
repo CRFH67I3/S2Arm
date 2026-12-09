@@ -25,7 +25,7 @@ RECOVERY = {
     "ios_import_update_mismatch": "把电脑上这次导出的完整 .img 放进「放这里导入」重新导一遍（游戏版本换过，只换着色器套不上）。",   # 更新包的资源包号和本机本体不一致
     "ios_import_img_failed": "检查文件是否拷完整，再打开 S2Arm。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
     "ios_install_unknown": "导出诊断包发给我们。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
-    "rewrite_gap": "之前已经装到 iPhone 上的这款可以照常接着玩。点「复制错误摘要」发给我们，修好后更新 S2Arm 再出一次包。",
+    "rewrite_gap": "之前已经装到 iPhone 上的这款可以照常接着玩。点「故障报修」发给我们，修好后更新 S2Arm 再出一次包。",
     "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
     "device_offline_local": "连上设备、解锁并信任这台电脑后，再点一次「更新所选」：只推这次更新过的部分。",   # 设备没连上时「更新所选」只在电脑上更新（#2875）
     "update_failed": "检查网络后重试；还是不行就到下载页下载新版覆盖安装，当前版本和存档不受影响。",
@@ -46,7 +46,7 @@ RECOVERY = {
     "login_identity_rejected": "密码已通过，但苹果拒绝了这台电脑的登录身份：在 Impactor「设置」里点「Reset Anisette Data」后重新添加账号；仍不行就换一台电脑或稍后再试。",   # Windows 签装交给玩家自装的 Impactor（11-04 维护者）；引导 pack/jobs/impactor_guide.json
     "ipa_needs_repack": "这个包是旧版 S2Arm 出的（zip64 或中文显示名），侧载工具读不了：更新 S2Arm 后重新出包再装。",   # Windows 签装交给玩家自装的 Impactor（11-04 维护者）；引导 pack/jobs/impactor_guide.json
     "job_failed": "查看本任务的具体日志，修复提示的问题后重试；反馈时复制已脱敏的错误摘要。",
-    "tool_exit": "查看本任务日志和失败阶段，按提示修复后重试；反馈时复制错误摘要。",
+    "tool_exit": "查看本任务日志和失败阶段，按提示修复后重试；还不行就点「故障报修」发给我们。",
     "game_crashed": "再启动一次试试；还是这样，就在「环境检查」导出诊断包，到 GitHub 发帖附上，我们按崩溃现场修。",   # Mac 起局：游戏进程中途非 0 退出（build.launch）
     "game_heap_learned": "再点一次「开始」就能进：这一局已记下这款要的内存，下次起局按它给。",   # Mac 起局：普通堆超出堆区、已记下（runtime svc_mem.c heap_need，build.launch）
     "game_gpu_stopped": "点「再启动一次」一般能接着玩，存档停在游戏上次保存的地方。",   # Mac 起局：显卡挂死、运行时安全停（退出码 86，build.launch）
@@ -59,13 +59,13 @@ RECOVERY = {
     "input_type_unsupported": "选择 NSP、XCI 文件或包含它们的文件夹，然后重新导入。",
     "input_empty": "确认所选文件夹包含 NSP 或 XCI 文件，再重新导入。",
     "input_permission": "打开「系统设置 › 隐私与安全性 › 文件与文件夹」（外接盘看「可移除的宗卷」），允许本应用读取游戏文件所在位置，或把游戏文件拷到「下载」之外的本机文件夹，然后重试。",
-    "input_unreadable": "确认游戏文件所在磁盘已连接、文件没有损坏（换一个位置拷一份再放），然后重试；反馈时复制错误摘要。",
+    "input_unreadable": "确认游戏文件所在磁盘已连接、文件没有损坏（换一个位置拷一份再放），然后重试；还不行就点「故障报修」发给我们。",
     "input_missing": "接上游戏原件所在的磁盘，确认文件仍在原位置且可读取；原件挪了位置就把它重新放进来一次。",
     "input_wrong_game": "选这一款的原件（nsp / xci 等）再试：选错的那份没有记进游戏库。",   # 「重新添加原件…」带 expectGameId（#1961）
     "input_base_missing": "将对应的游戏本体 NSP 或 XCI 一并导入；仅更新或 DLC 不能单独打包。",
     "input_update_missing": "在导出工具里把这款连同提示里写的那一版更新一起导出（同一个 NUP 里要有更新包），再重新导入。",
     "guest_isa_unsupported": "这款游戏的 32 位 ARM 程序暂不支持，重试无法解决；请选择 64 位 ARM 游戏。",
-    "content_invalid": "检查原始游戏文件是否完整，重新导入后再试；仍失败时复制错误摘要并保留对应日志。",
+    "content_invalid": "检查原始游戏文件是否完整，重新导入后再试；仍失败就点「故障报修」发给我们。",
     "library_not_apfs": "游戏原件放哪块盘都行，导出时的工作数据（游戏库）要放在 APFS 或 exFAT 格式的磁盘上：在「设置 → 游戏库与玩家数据」改用这台 Mac 上的默认位置（内置盘），或选一块 APFS / exFAT 外接盘，再重试；FAT32 等格式不适合做游戏库。游戏原件不用挪。",
     "library_in_cloud": "游戏库在云盘同步目录里（iCloud 云盘、OneDrive、Dropbox 等）：出包时会写几十 GB 中间文件，云盘会上传它们、换成占位文件，出包中途会读不到。在「设置 → 游戏库与玩家数据」把游戏库改到本机磁盘上不同步的位置（例如默认位置），再重试；游戏原件放在哪都行。",
     "library_offline": "接上游戏库所在的磁盘，或把挪走的游戏库文件夹放回原处，再试一次；文件夹换了地方，就到设置里重新选游戏库。",   # 游戏库（存放位置根）在作业中途或开始前就不在了：不替玩家把它建回来（core.make_dirs，11-29）
@@ -102,12 +102,12 @@ RECOVERY = {
     "adb_failed": "重新插好数据线，在手机上允许 USB 调试，然后点「刷新」再试。",
     "android_install_failed": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
                               "空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；"
-                              "其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或复制错误摘要发给我们）。",
+                              "其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或点「故障报修」发给我们）。",
     "reader_unavailable": "重新安装完整的 S2Arm，然后重新导入游戏。",
     "engine_incomplete": "重新安装完整的 S2Arm，然后点「重新检查」。",
     "engine_toolchain_newer": "把 S2Arm 更新到最新版（新版认得你的 Xcode），然后再点一次。",
-    "graphics_api_unsupported": "这款暂时打不了包，换一款官方游戏试试；如果确定是正版游戏，点「复制错误摘要」发给我们。",   # #222：同人移植把图形库静态链进程序，判不出图形接口   # 11-07 联合开发者：beta.4 遇 Xcode 27.2（metal 比锁新）直连库「链号前后不一」
-    "game_structure_unsupported": "这款还没适配，点「复制错误摘要」发给我们，我们按它补上。",   # v0.3.1：直连配置推导不认这款的程序结构（⑪ 照停、说人话）
+    "graphics_api_unsupported": "这款暂时打不了包，换一款官方游戏试试；如果确定是正版游戏，点「故障报修」发给我们。",   # #222：同人移植把图形库静态链进程序，判不出图形接口   # 11-07 联合开发者：beta.4 遇 Xcode 27.2（metal 比锁新）直连库「链号前后不一」
+    "game_structure_unsupported": "这款还没适配，点「故障报修」发给我们，我们按它补上。",   # v0.3.1：直连配置推导不认这款的程序结构（⑪ 照停、说人话）
     "tool_missing": "重新安装完整的 S2Arm，点「重新检查」后重试。",
     "target_unsupported": "这台设备的 GPU 或系统不在当前支持范围内，重试无法解决；需要 A14 / M1 或更新芯片及 iOS / iPadOS 18 或更新系统。",
     "xcode_sdk_too_old": "把 Xcode 更新到最新版，装好打开一次，回来点「重新检查」，再打 iPhone 包。",
@@ -147,11 +147,11 @@ RECOVERY = {
     "save_carry_failed": "手机连稳（数据线插好、解锁）后，对这款再导出到这台手机一次，会重新复制。",   # install.carry_saves / saves_elsewhere（黄字）
     "signing_server_unreachable": "这台电脑连不上 Impactor 签名要用的登录辅助服务器（mac-ani.jkcoxson.com，Impactor 内置、改不了），已自动重试过一次。检查这台电脑的网络：浏览器能打开这个地址就再点一次「推到 iPhone」；打不开就换个 DNS（如 223.5.5.5 或 1.1.1.1）或开 / 关代理后再装。手机、已装的 App 和存档都不受影响。",   # #3fc02b：plumesign 取 anisette（mac-ani.jkcoxson.com，Impactor v2.7.3 omnisette 写死）时 DNS / 连接失败（impactor.explain）
     "apple_session_expired": "Apple ID 登录已过期，请重新登录后再装：在导出页点「打开 Impactor」→「设置」，选中你的 Apple ID 点「移除账号」，再点「添加账号」用同一个 Apple ID 重新登录（邮箱、密码、手机上的验证码，输入前切到英文输入法），然后回来点这台的「重试」。密码只在 Impactor 里输，S2Arm 不经手。",   # Windows plumesign 恢复保存的会话时 Apple 1100（impactor.explain）；Mac 同类原文归 xcode_account_missing（去 Xcode 重新登录）
-    "apple_team_not_chosen": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「复制错误摘要」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。",   # plumesign 多团队（D-QH77）
-    "apple_no_team": "苹果那边没有给这个 Apple ID 建签名团队，签不了。重新登录没有用。在浏览器打开 developer.apple.com/account，用这个 Apple ID 登录一次，同意开发者协议（免费，不用付费加入），再点「重试」；还不行就换一个 Apple ID，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 账号没有团队
-    "signing_tool_prompted": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 在别处要终端
+    "apple_team_not_chosen": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。",   # plumesign 多团队（D-QH77）
+    "apple_no_team": "苹果那边没有给这个 Apple ID 建签名团队，签不了。重新登录没有用。在浏览器打开 developer.apple.com/account，用这个 Apple ID 登录一次，同意开发者协议（免费，不用付费加入），再点「重试」；还不行就换一个 Apple ID，或点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 账号没有团队
+    "signing_tool_prompted": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 在别处要终端
     "apple_not_signed_in": "还没用 Apple ID 登录：点「登录 Apple ID」（导出页和失败那一行都有，也可以在设置 →「签名身份」下面点），在弹出的「用 Apple ID 签名」里填邮箱和密码（你的苹果设备上会弹出验证码），再点这台的「重试」。密码只用于这次向 Apple 登录，S2Arm 不保存。",   # Mac 通用壳：随包 plumesign 自己的登录面板（launchers/macos AppleLoginViews，按钮名 / 面板名与界面逐字一致；Windows 的 Impactor 说法在 WINDOWS_RECOVERY）
-    "apple_login_refused": "苹果的登录服务器拒收了这次登录请求（回了「服务暂不可用」，还没到核对账号密码那一步），不是这台电脑的网络、Apple ID 或密码的问题，换网络、换 DNS 也没用。多半是苹果又调整了对第三方签名工具的规则：把 S2Arm 更新到最新版后再登录；最新版仍这样，点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",   # 苹果 GSA 回 5xx（11-20 起拒收系统名写 macOS; 的请求：随包 plumesign 补丁 0002 曾这样拼，D-6NB2 / D-KRNJ / #1798）：不是网络问题
+    "apple_login_refused": "苹果的登录服务器拒收了这次登录请求（回了「服务暂不可用」，还没到核对账号密码那一步），不是这台电脑的网络、Apple ID 或密码的问题，换网络、换 DNS 也没用。多半是苹果又调整了对第三方签名工具的规则：把 S2Arm 更新到最新版后再登录；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # 苹果 GSA 回 5xx（11-20 起拒收系统名写 macOS; 的请求：随包 plumesign 补丁 0002 曾这样拼，D-6NB2 / D-KRNJ / #1798）：不是网络问题
     "devcert_reclaimed": "用过自己的开发者证书的，在设置里重新导入一次证书；以后不用管理员身份打开 S2Arm。没用过开发者证书可以不管这条。",   # 开发者证书文件夹本人进不去（D-FNC6 / D-QDTV：旧版管理员身份建的受保护目录），已挪开重建
     "devcert_unreadable": "要用自己的开发者证书：检查杀毒软件或 Windows 安全中心的「受控文件夹访问」有没有拦 S2Arm（把 S2Arm 加进允许的应用），然后在设置里重新导入证书。没启用过开发者证书可以不管这条。",   # 开发者证书设置读不了（D-BW75 Windows 拒绝访问）：照常按 Apple ID 签名，只说清楚
     "apple_server_unreachable": "这台电脑连不上苹果的服务器（Impactor 登录和签名都要连），不是 Apple ID 或密码的问题。检查这台电脑的网络：浏览器能打开 appleid.apple.com 就再点一次「推到 iPhone」；打不开就换个 DNS（如 223.5.5.5 或 1.1.1.1）或开 / 关代理后再装。手机、已装的 App 和存档都没动。",   # 连不上 *.apple.com（#edc5f5 拆分：网络问题，不让玩家去重登 Apple ID）
@@ -185,7 +185,7 @@ RECOVERY = {
     'compilation_failed': '按编译错误检查 Xcode、Metal 组件和 .NET SDK；完成环境检查后重试，保留原有成功版本与存档。',
     'rewrite_failed': '检查程序改写的首个错误；保留原始游戏文件，更新完整引擎后重试，仍失败时反馈摘要。',
     'resource_preparation_failed': '检查资源准备错误和输入目录权限，确认资源完整后重新准备；不要删除存档或上次成功的包。',
-    'package_failed': '这一步的失败还没归类：错误摘要里有失败阶段、退出码和错误原文，点「复制错误摘要」发给我们。',   # 11-07 维护者：失败摘要不再带阶段 / 红行原文（只进复制诊断），原句「看摘要里的阶段」已无从看起
+    'package_failed': '这一步的失败还没归类：点「故障报修」把诊断发给我们，里面带着失败阶段、退出码和错误原文。',   # 11-07 维护者：失败摘要不再带阶段 / 红行原文（只进复制诊断），原句「看摘要里的阶段」已无从看起
     'device_install_failed': '按安装错误检查设备连接与包的有效性；保持手机解锁后重试，保留原 App 和存档。',
     'resource_transfer_failed': '解锁手机并检查数据线及剩余空间后重试资源传输；保留已有 App、存档和电脑上的资源包。',
     'developer_mode_required': '在 iPhone「设置 → 隐私与安全性 → 开发者模式」按系统提示开启开发者模式，再重新安装。',
@@ -264,9 +264,9 @@ DEVELOPMENT_RECOVERY = {
 #   Windows 上「拒绝访问」多半是文件 / 文件夹正被别的程序拿着（资源管理器开着、自签工具还拿着上次的 S2Arm.ipa、杀毒软件在扫），
 #   其次是「受控文件夹访问」（Windows 安全中心 → 病毒和威胁防护 → 勒索软件防护）拦了往文档 / 桌面写
 WINDOWS_RECOVERY = {
-    "apple_team_not_chosen": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",
-    "apple_no_team": "苹果那边没有给这个 Apple ID 建签名团队，签不了。重新登录没有用。在浏览器打开 developer.apple.com/account，用这个 Apple ID 登录一次，同意开发者协议（免费，不用付费加入），再点「重试」；还不行就换一个 Apple ID，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 账号没有团队
-    "signing_tool_prompted": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 在别处要终端
+    "apple_team_not_chosen": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「故障报修」发给我们。手机、已装的 App 和存档都没动。",
+    "apple_no_team": "苹果那边没有给这个 Apple ID 建签名团队，签不了。重新登录没有用。在浏览器打开 developer.apple.com/account，用这个 Apple ID 登录一次，同意开发者协议（免费，不用付费加入），再点「重试」；还不行就换一个 Apple ID，或点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 账号没有团队
+    "signing_tool_prompted": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 在别处要终端
     "apple_not_signed_in": "Impactor 里还没登录 Apple ID：在导出页点「打开 Impactor」→「设置」→「添加账号」，用你的 Apple ID 登录（邮箱、密码、手机上的验证码，输入前切到英文输入法）；已经存了几个账号的，选中要用的那个（或移除后重新添加）。然后回来点这台的「重试」。密码只在 Impactor 里输，S2Arm 不经手。",   # Impactor 里没有选中的 Apple ID（从没登录 / 存了几个没选中，#edc5f5 从登录过期拆出）
     "permission_denied": "关掉打开着这个文件夹的资源管理器窗口和自签工具（如 Sideloadly），稍等杀毒软件扫完再重试；"
                          "若开了「受控文件夹访问」（Windows 安全中心 → 病毒和威胁防护 → 勒索软件防护），把 S2Arm 加进「允许的应用」。",
@@ -314,7 +314,7 @@ def recovery(code, *, packaged, windows=None, tv=False, device=""):
 
 
 class Failure(Exception):
-    """message 是上屏的那句；internal 是只进诊断 detail（「复制错误摘要」带走）的内部原文：阶段、rc、构建号、红行。"""
+    """message 是上屏的那句；internal 是只进诊断 detail（「故障报修」带走）的内部原文：阶段、rc、构建号、红行。"""
     def __init__(self, message, *, code="job_failed", internal="", holder=None, facts=None, advice=None):
         super().__init__(message)
         self.advice = advice   # 这一次的「下一步」（带当场读数的，如磁盘满点名哪块盘、差多少）；None = 按码查 RECOVERY
@@ -424,7 +424,7 @@ STAGE_CODES = {
     "host": "compilation_failed", "sign": "signing_failed",
     "install": "device_install_failed", "seed": "resource_preparation_failed",
     # direct（直连库：.NET 翻译 + Metal 编库 + 打包写库）不设阶段默认码：根因日志读不到时说不清是哪一步，
-    #   按 package_failed 让玩家「复制错误摘要」发给我们（11-07 维护者：判不出不猜；发版应用也已不要 .NET SDK，「检查 SDK」会误导）
+    #   按 package_failed 让玩家点「故障报修」发给我们（11-07 维护者：判不出不猜；发版应用也已不要 .NET SDK，「检查 SDK」会误导）
 }
 
 # 出包 / 准备失败上屏的那一句（11-07 维护者：阶段 id、rc、构建号、红行原文不上屏，只进复制诊断）。
