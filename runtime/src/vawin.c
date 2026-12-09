@@ -1867,7 +1867,12 @@ static int snap_retake(void);
 static int reserve_late_(void);
 // 即时存档恢复（游戏库长按「回到上次存下的这一刻」）：构造期还不知道要恢复（玩家在库里点了才设 S2A_SNAP_RESTORE），窗口 / 命令记录区按普通局占；
 //   起宿主前（这里）按快照清单里记的落点核一次，不同就就地重占（snap_retake）。补占 / 重占本身照旧
+void s2a_vm_low(const char *when);
+// 起宿主前低区全列（诊断#a1d15f，iOS 低区耗尽族）：多款容器里游戏库与游戏同一进程，D-BSA9 构造期低区空余 1801 MB、重占窗口前只剩 465 MB，
+//   「C# 初始化后」那份全列已混进宿主起来后的占用，崩溃时的全列只认得出约 355 MB 系统字体 / 符号图集。在补占 / 重占之前（游戏库阶段刚结束）逐块列一次、
+//   文件映射按目录合计一次，下一份同族诊断就能把游戏库阶段吃掉的那段拆到使用者
 int s2a_window_reserve_late(void) {
+    s2a_vm_low("起宿主前"); s2a_low_files("起宿主前");
     int ok = reserve_late_();
     if (g_noreserve) return ok;
     snap_retake();

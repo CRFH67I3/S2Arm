@@ -82,6 +82,7 @@ static int winok(const char *self, const char *dir, int apply_only, unsigned lon
 }
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[2], "winok")) { uint64_t base, size; s2a_window_get(&base, &size); printf("%d %llu %d\n", s2a_window_ok(), (unsigned long long)(size >> 20), g_gc_reapply); return 0; }
+    if (argc == 3 && !strcmp(argv[2], "late")) { dup2(1, 2); int s2a_window_reserve_late(void); s2a_window_reserve_late(); return 0; }   // ⑩ 子进程：stderr（LOG）并进 stdout
     if (argc == 3 && !strcmp(argv[2], "child")) { uint64_t nd, fit; s2a_window_need(&nd, &fit); printf("%llu\n", (unsigned long long)(nd >> 20)); return 0; }
     unsetenv("S2A_WIN_NEED_MB"); unsetenv("S2A_VAWIN_NORESERVE"); unsetenv("S2A_VA_CAP_MB"); unsetenv("S2A_VA_IOS26");
     char tmp[] = "/tmp/t_vawin_container.XXXXXX"; if (!mkdtemp(tmp)) { printf("✗ mkdtemp\n"); return 1; }
@@ -103,6 +104,17 @@ int main(int argc, char **argv) {
       // ⑨ 占下窗口后按占完的低区重选 GC 档位（诊断#f1e327：多款容器起宿主前补占窗口，档位仍是按整块空洞选的 10 GB 总上限档，.NET 初始化失败）：
       //   补占 / 重占（s2a_window_reserve_late）与构造期走同一个占窗口函数，这里核那个函数占成功后调了 1 次重选
       ck(gc_off == 1, "⑨ 占下窗口后调一次 GC 档位重选（补占 / 重占走同一处）"); }
+    // ⑩ 起宿主前低区全列（诊断#a1d15f：游戏库阶段吃掉的低区，崩溃时与「C# 初始化后」的全列都拆不出）：子进程按单款 A 起（构造期占窗口），
+    //   调 s2a_window_reserve_late。期望：打出「低区全列 [起宿主前]」开头行与「完」行（文件映射合计只在有 ≥1 MB 文件块时才打，不作判据）
+    { snprintf(p, sizeof p, "%s/Games/%s", b, A); char out[1300]; snprintf(out, sizeof out, "%s/late.txt", tmp);
+      posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_addopen(&fa, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      char *av[] = {argv[0], p, "late", NULL}; pid_t pid; int st = -1;
+      if (posix_spawn(&pid, argv[0], &fa, NULL, av, environ) || waitpid(pid, &st, 0) != pid) st = -1;
+      posix_spawn_file_actions_destroy(&fa);
+      static char lg[1 << 20]; FILE *f = fopen(out, "r"); size_t k = f ? fread(lg, 1, sizeof lg - 1, f) : 0; if (f) fclose(f); lg[k] = 0;
+      const char *h = strstr(lg, "低区全列 [起宿主前]："), *e = strstr(lg, "低区全列 [起宿主前] 完：");
+      ck(WIFEXITED(st) && WEXITSTATUS(st) == 0, "⑩ 子进程正常退出");
+      ck(h && e && h < e, "⑩ 起宿主前打低区全列（开头行与「完」行都在）"); }
     // ②
     uint64_t pool0 = s2a_app_pool(), r;
     snprintf(b, sizeof b, "%s/ab", tmp); bundle(b, (const char *[]){A, B}, (const int[]){0, 1}, 2);
