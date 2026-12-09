@@ -47,6 +47,8 @@ def supported(platform):
 CHILD_ENTRY = Path(__file__).resolve().with_name("main.py")
 # 子作业也是作业进程：作业层自己读的开关要原样传下去（c.env() 是给外部工具的环境，会清掉 S2A_*，从那里起的子作业永远读到缺省）
 CHILD_SWITCHES = ("S2A_ANDROID_EXPORT", "S2A_ANDROID_ENGINE")
+# 子作业自己的字段只认计划里的那一份（_run_step 从 plan 填）：放在 export 请求最外层的这几个会被丢掉
+MISPLACED_KEYS = {"installSerial": "plan.androidSerial", "target": "plan.deviceTarget"}
 CHILD_KEYS_DROPPED = ("plan", "taskId", "jobId", "operation", "gameId", "target", "followUp", "location", "spaceOverride", "parentPid", "installSerial")
 
 
@@ -61,6 +63,10 @@ def export(c):
     plan = c.r.get("plan")
     if not isinstance(plan, dict) or plan.get("source") not in ("inline", "batch"):
         raise Failure("出包计划不完整：plan.source 只认 inline / batch。")
+    for key, where in MISPLACED_KEYS.items():   # 放错层的字段拆子作业时按 CHILD_KEYS_DROPPED 丢掉：记一行黄，别静默不生效（不拦）
+        if key in c.r:
+            print(f"[s2a] 【黄】出包请求最外层的 {key} 不生效（拆子作业时丢弃），要放 {where}；作业 {c.r.get('taskId') or '?'}",
+                  file=sys.stderr, flush=True)  # 非玩家句
     c.begin("出包")
     try:
         with filelock.held(c.private / "export.lock", holder=c.lock_holder()):
