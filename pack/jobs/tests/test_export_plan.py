@@ -111,6 +111,23 @@ class ExportPlanTests(JobCase):
         child = self.seen(f"{task}-1")
         self.assertEqual((child["operation"], child["installSerial"], child["_switch"]), ("android", "10AF4N00TA002NC", "1"))
 
+    # 设备号放在 export 请求最外层（应放 plan.androidSerial）：照常出包、不装机，但要记一行黄点名字段和作业号，不能静默（12-09 D2R 验收撞到）
+    def test_misplaced_install_serial_warns(self):
+        import contextlib, io
+        task, path = self.new_request({"source": "inline", "items": [{"gameId": A, "name": "甲", "platforms": ["android"]}]},
+                                      installSerial="10AF4N00TA002NC")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_inline(path), 0)
+        self.assertNotIn("installSerial", self.seen(f"{task}-1"))
+        self.assertIn(f"【黄】出包请求最外层的 installSerial 不生效（拆子作业时丢弃），要放 plan.androidSerial；作业 {task}", err.getvalue())
+        task2, path2 = self.new_request({"source": "inline", "items": [{"gameId": A, "name": "甲", "platforms": ["android"]}],
+                                         "androidSerial": "10AF4N00TA002NC"})
+        err2 = io.StringIO()
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), contextlib.redirect_stderr(err2):
+            self.assertEqual(self.run_inline(path2), 0)
+        self.assertNotIn("【黄】出包请求最外层", err2.getvalue())   # 放对了不报
+
     # Linux 离线着色器：s2arm_env.sh 给作业进程设的 Darling / Metal 工具链配置要传到出 iPhone 包的子作业（c.env() 清 S2A_*，
     #   原先子作业一项都拿不到，随包 Darling 判成没装、Linux 出的包不带着色器库）；别的 S2A_* 照旧不传
     def test_iphone_step_gets_darling_env(self):
