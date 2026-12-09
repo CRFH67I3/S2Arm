@@ -284,13 +284,17 @@ def ios_inputs(c, gid, work):
     mac = layout.image_mac(c, gid, create=False)
     exefs = sgrade.saved_program(c, gid) or ((mac / "exefs") if (mac / "exefs/main").is_file() and (mac / "exefs/main.npdm").is_file() else None)
     gimg = pack / "game.img"
-    if gimg.is_file() and exefs is not None:
+    if img.img_exists(str(gimg)) and exefs is not None:   # 真 game.img，或收资源包时只写的虚拟描述 game.img.v（pack/img.py VIRTUAL）
         root = Path(work) / "src"
         h = img.header(str(gimg))
         make_dirs(root, exist_ok=False)
-        with open(gimg, "rb") as f:
-            # 标准 RomFS 段原样拷成产物根的镜像 romfs.std（段内偏移相对段首，拷出来就是独立的标准 RomFS），不再展开成几十万个散文件
-            if h["romfs"][1]:
+        src, _ = img.romfs_source(str(gimg))
+        with img.open_img(str(gimg)) as f:
+            # 标准 RomFS 段原样拷成产物根的镜像 romfs.std（段内偏移相对段首，拷出来就是独立的标准 RomFS），不再展开成几十万个散文件；
+            #   虚拟 IMG 的 RomFS 段本来就是一个独立的 romfs.std：同卷克隆过来，不拷
+            if h["romfs"][1] and src != str(gimg):
+                _clone_file(src, root / "romfs.std")
+            elif h["romfs"][1]:
                 _copy_range(f, h["romfs"][0], h["romfs"][1], root / "romfs.std")
             else:
                 (root / "romfs").mkdir()

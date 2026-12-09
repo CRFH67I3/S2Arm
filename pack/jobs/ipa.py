@@ -557,9 +557,11 @@ def adopt_product(c):
     whole = clone_tree(src, tmp)
     lap("克隆资源包" + ("（整棵一次）" if whole else "（逐文件）"))  # 非玩家句
     if read(tmp / "manifest.json", {}).get("format") != "img":   # 已是 IMG 形态（来源本来就是出包交付件）不再转
-        to_img(c, gid, root, tmp, consume=False)
+        # 只写虚拟描述（12-09）：源镜像 romfs.std 是克隆进来的，game.img 的每段字节都已在盘上，推送边拼边推；原先整份重写成 game.img，
+        #   一款大型 3D 游戏 26 GB、几分钟，测试数据盘每收一次多一整份
+        to_img(c, gid, root, tmp, consume=False, virtual=True)
         want = read(tmp / "manifest.json", {}).get("index_sha256") or want
-        lap("转单一 IMG")  # 非玩家句
+        lap("转单一 IMG（虚拟）")  # 非玩家句
     with program_locks(c, [gid]):
         old = _swap_pack(c, gid, tmp, want)
     lap("锁里换包")  # 非玩家句
@@ -691,10 +693,11 @@ def drop_half_consumed(c, gid):
         clear_build(c, gid)
 
 
-def to_img(c, gid, root, pack_dir, consume=None):
+def to_img(c, gid, root, pack_dir, consume=None, virtual=False):
     """资源包就地转单一 IMG 形态（v0.3.0，pack/img.py convert）：游戏原始资源进 game.img（之后字节不变），着色器库 / 覆盖层照旧按文件。
     多程序合集的 programs/ 一并进 IMG（#1545）。转失败 = 出包失败（不交一半）。
-    consume：None = 出包收尾的规矩（不接着出别的平台就边写边删产物根 RomFS）；adoptProduct 传 False（产物根是别处的来源，不动）"""
+    consume：None = 出包收尾的规矩（不接着出别的平台就边写边删产物根 RomFS）；adoptProduct 传 False（产物根是别处的来源，不动）。
+    virtual：只写虚拟描述 game.img.v、不落整份 game.img（pack/img.py VIRTUAL；adoptProduct 传 True）"""
     c.begin("把游戏资源写成单一 IMG（game.img）")
     # 按作业分份（#1880）：原先所有游戏、所有作业共用一份 logs/img.log 追加写，失败摘要取它末尾 16000 字节、归因也读它，
     #   前一款写 IMG 的输出（别的游戏的路径、它当时的盘满）串进这一款的失败里。<作业号>-img.log 归这次作业：诊断包、错误摘要都按作业号收
@@ -709,7 +712,7 @@ def to_img(c, gid, root, pack_dir, consume=None):
     #   不删它边写边腾腾不出空间——#2164：Windows 上镜像硬链接数 2，img.py 退回从头整份拷，峰值多一整份 RomFS（25 GB），空间预检按「不另占」放行后写满盘。
     #   build/ 下这些出包成功本来整个删（prune_build），失败 / 被杀也整个清（clear_build / drop_half_consumed），提前删不丢东西
     try:   # 走 c.run：它每秒读 S2A_PROGRESS，img.py 按已写字节报进度，出包页这一步有进度条（几十 GB 要写一两分钟）
-        c.run([os.sys.executable, "-X", "utf8", "pack/img.py", "convert", str(root), str(pack_dir), "--gid", gid.upper(), *(["--consume", "--work", str(layout.build_dir(c, gid))] if consume else [])],
+        c.run([os.sys.executable, "-X", "utf8", "pack/img.py", "convert", str(root), str(pack_dir), "--gid", gid.upper(), *(["--consume", "--work", str(layout.build_dir(c, gid))] if consume else []), *(["--virtual"] if virtual else [])],
               log, c.env(), cwd=c.engine)
     except BaseException as e:
         # 解包已删了一部分：清掉整个出包工作目录（同出包成功的收尾），重试从解包重做，不拿残缺的产物根接着出。
