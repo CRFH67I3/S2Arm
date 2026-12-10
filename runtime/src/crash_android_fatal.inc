@@ -530,7 +530,11 @@ static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintpt
     s2a_fatal_emit(message, w.n);
     // #1504 诊断环（默认关；开了才有输出）：放在 fatal 行写出之后——环用 snprintf / nvn_plat_log，不是信号安全的，
     //   万一卡在日志锁上，fatal 行也已经落盘
+    //   只在安卓 / 鸿蒙下引用（同上面 s2a_android_redlog_write）：实现在 Vulkan 后端 android/native/nvn/backend_vulkan.c，
+    //   宿主单测（make native-test-crash_android_fatal，单个 .c 直接链）没有它，macOS ld64 拒绝未定义弱引用
+#if defined(__ANDROID__) || defined(__OHOS__)
     { void s2a_vk_desc_ring_dump(void) __attribute__((weak)); if (s2a_vk_desc_ring_dump) s2a_vk_desc_ring_dump(); }
+#endif
 }
 
 // 可链回 = 装库前记下的旧处置是有效处理器且有现场（context）可传。
