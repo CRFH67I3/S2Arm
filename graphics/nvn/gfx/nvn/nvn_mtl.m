@@ -23771,7 +23771,7 @@ tess_pass:
     static int once; if (!once++) MLOG("tessellation draw: first patch draw (vertex %s hull %s domain %s, P %u N %u, %llu patches, domain code %u, factor stride %u)", vs->key, hs->key, ds->key, P, N, (unsigned long long)Pt, dom, fstride);
 }
 
-static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx);
+static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx, int pulling);
 // S2Arm (10-30, Bare Knuckle IV, census c1029c: "NVN unimplemented function called: nvnCommandBufferDrawTexture"): DrawTexture draws a textured rectangle into the bound targets.
 //   As Ryujinx (Vulkan PipelineBase.DrawTexture / HelperShader.DrawTexture): the current blend state, channel masks and multisample state stay, culling and the depth / stencil
 //   tests are off, the viewport is the destination rectangle (in the game's viewport coordinates, so the widen mapping and the lower-left flip apply as to any viewport,
@@ -24338,7 +24338,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (wide_draw(en, pr, prim, dw, di)) return;
         static int once; if (!once++) MLOG("wide line: no compatible vertex entry for this draw, keeping native one-pixel lines");
     }
-    draw_emit(en, pr, mp, prim, dw, di, mdx);
+    draw_emit(en, pr, mp, prim, dw, di, mdx, !!cur_pull);
 }
 // The draw itself, once the pass, pipeline and bindings are in place: picks the Metal draw call for the NVN draw (indirect, quads / fans, 8-bit indices, plain)
 // Repeat only the outside of a proven border piece. Its original inner
@@ -24485,7 +24485,9 @@ static void panel_draw_caps(id en, __unsafe_unretained NvProg *pr,
 }
 
 
-static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx) {
+#include "nvn_wide_grid.inc"
+
+static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp, int prim, const p_draw *dw, const p_draw_idx *di, uint64_t mdx, int pulling) {
     if ((dw && dw->ind) || (di && di->ind)) {   // DrawArraysIndirect / DrawElementsIndirect: NVN's argument records {count, instances, first, base instance} and {count, instances, first index,
         // base vertex, base instance} have the layouts of MTLDrawPrimitivesIndirectArguments and MTLDrawIndexedPrimitivesIndirectArguments; quads, fans and 8-bit indices use the converted ones (ixc_run)
         const ixc_ent *e = ixc_wanted(dw, di) ? ixc_find(dw, di) : NULL; void *mb, *ab; uint64_t mo, ao, ig;
@@ -24575,6 +24577,9 @@ static void draw_emit(id en, __unsafe_unretained NvProg *pr, MTLPrimitiveType mp
                 di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
         if (g_panel_caps_pending) panel_draw_caps(en,pr,mp,NULL,di,gpu,((__bridge id<MTLBuffer>)mb).length-mo);
         if (g_panel_fringe) panel_draw_fringe(en,pr,mp,NULL,di,gpu,((__bridge id<MTLBuffer>)mb).length-mo);
+        if ((g_wd_taller || g_wd_wider) && S.nattr==1 && !pulling && mp==MTLPrimitiveTypeTriangle &&
+            g_wd_mode==S2A_WIDEN_HOR && !mdx)
+            grid_margins(en,pr,di,(__bridge id<MTLBuffer>)mb,mo);
     }
     if (g_rt_range_pending) { PD("j rt_level_range pass=%llu vc=%u", g_stat_pass, (unsigned)(dw ? dw->count : di->count)); g_rt_range_pending=0; }
 }

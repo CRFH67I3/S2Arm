@@ -43,7 +43,7 @@ static void shared_ib(void) {
     enum { NQ = 65536 + 2, FIRST = 100 };
     FakeEnc *f = [FakeEnc new];
     p_draw q = {.prim = 7, .first = FIRST, .count = 4 * NQ, .instances = 1};
-    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 7, &q, NULL, 0);
+    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 7, &q, NULL, 0, 0);
     VERIFY(fake_ok(f) && f->n == (NSUInteger)NQ * 6, "① 四边形 count %d：期望 1 次 32 位索引绘制、%u 个索引、索引数 × 4 ≤ 缓冲长度，实得 %d 次、%lu 个、长度 %lu 字节",
            4 * NQ, NQ * 6, f->calls, (unsigned long)f->n, (unsigned long)f->len);
     const uint32_t *ix = fake_ok(f) ? (const uint32_t *)cpu_of(f->gpu, (uint64_t)f->n * 4) : NULL; unsigned bad = 0;
@@ -52,7 +52,7 @@ static void shared_ib(void) {
     enum { NF = 65536 + 4 };
     f = [FakeEnc new];
     p_draw fan = {.prim = 6, .first = FIRST, .count = NF, .instances = 2, .base_instance = 3};
-    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 6, &fan, NULL, 0);
+    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 6, &fan, NULL, 0, 0);
     VERIFY(fake_ok(f) && f->n == (NSUInteger)(NF - 2) * 3 && f->inst == 2 && f->bi == 3, "① 扇形 count %d：期望 %u 个索引、索引数 × 4 ≤ 缓冲长度、实例 2 / 基实例 3，实得 %d 次、%lu 个、长度 %lu、实例 %lu / %lu",
            NF, (NF - 2) * 3, f->calls, (unsigned long)f->n, (unsigned long)f->len, (unsigned long)f->inst, (unsigned long)f->bi);
     ix = fake_ok(f) ? (const uint32_t *)cpu_of(f->gpu, (uint64_t)f->n * 4) : NULL; bad = 0;
@@ -60,7 +60,7 @@ static void shared_ib(void) {
     VERIFY(ix && !bad && f->bv == FIRST, "① 扇形索引 = (0, t+1, t+2)、基顶点 %d：错 %u 个三角形%s", FIRST, bad, ix ? "" : "（索引不在可读缓冲里）");
     f = [FakeEnc new];
     p_draw small = {.prim = 7, .first = 0, .count = 8, .instances = 1};
-    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 7, &small, NULL, 0);
+    draw_emit(f, nil, MTLPrimitiveTypeTriangle, 7, &small, NULL, 0, 0);
     VERIFY(f->calls == 1 && f->n == 12 && f->gpu == g_quad_gpu, "① 小四边形（2 个）仍走共享索引缓冲：12 个索引，实得 %lu 个、%s", (unsigned long)f->n, f->gpu == g_quad_gpu ? "共享" : "非共享");
 }
 
@@ -69,7 +69,7 @@ static FakeEnc *idx_draw(int prim, int itype, const void *ix, int n, int on, uin
     static size_t at; size_t isz = itype == 0 ? 1 : itype == 1 ? 2 : 4; at = (at + 255) & ~(size_t)255; memcpy(g_mem + at, ix, (size_t)n * isz);
     S.restart = (p_prim_restart){(uint32_t)on, rv};
     p_draw_idx d = {.prim = prim, .itype = itype, .count = n, .instances = 1, .ibuf = (uint64_t)(uintptr_t)(g_mem + at)};
-    FakeEnc *f = [FakeEnc new]; draw_emit(f, nil, prim == 3 ? MTLPrimitiveTypeLineStrip : prim == 5 ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle, prim, NULL, &d, 0);
+    FakeEnc *f = [FakeEnc new]; draw_emit(f, nil, prim == 3 ? MTLPrimitiveTypeLineStrip : prim == 5 ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle, prim, NULL, &d, 0, 0);
     at += (size_t)n * isz; return f;
 }
 // 实际交给 Metal 的索引与期望逐个比（期望按 32 位写；16 位绘制按 16 位读）
