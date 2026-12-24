@@ -24,6 +24,71 @@ namespace S2Arm.Gfx.Widen
         // Restored：GPU 上暂时写回了原值（非放宽目标 / 原比例页读过），回到放宽目标再写改写值
         internal struct Hit { public int Lo, Len; public WidenKind Kind; public bool Restored; public Bytes64 Orig, New; }
 
+        // Each record carries the original and replacement data inline.
+        // Edits move only four-byte indices. The active prefix of _order
+        // and the unused suffix of _free partition the storage exactly.
+        internal sealed class HitTable
+        {
+            Hit[] _records = Array.Empty<Hit>();
+            int[] _order = Array.Empty<int>(), _free = Array.Empty<int>();
+            public int Count { get; private set; }
+
+            public ref Hit this[int index]
+            {
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                get
+                {
+                    if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+                    return ref _records[_order[index]];
+                }
+            }
+            public void Clear()
+            {
+                // No references in Hit. Recycle its slot rather than copying it.
+                Array.Copy(_order, _free, Count);
+                Count = 0;
+            }
+            void Grow(int needed)
+            {
+                int from = _records.Length;
+                int capacity = Math.Max(Math.Max(4, 2 * from), needed);
+                Array.Resize(ref _order, capacity);
+                Array.Resize(ref _free, capacity);
+                Array.Resize(ref _records, capacity);
+                for (int i = from; i < capacity; i++) _free[i] = i;
+            }
+            public void Insert(int index, Hit value)
+            {
+                if ((uint)index > (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+                if (Count == _records.Length) Grow(Count + 1);
+                int slot = _free[Count];
+                _records[slot] = value;
+                if (index < Count) Array.Copy(_order, index, _order, index + 1, Count - index);
+                _order[index] = slot;
+                Count++;
+            }
+            public void Reserve(int index, int size)
+            {
+                if ((uint)index > (uint)Count || size < 0) throw new ArgumentOutOfRangeException();
+                int next = checked(Count + size);
+                if (next > _records.Length) Grow(next);
+                if (index < Count) Array.Copy(_order, index, _order, index + size, Count - index);
+                Array.Copy(_free, Count, _order, index, size);
+                Count = next;
+            }
+            public void RemoveAt(int index) => RemoveRange(index, 1);
+            public void RemoveRange(int index, int size)
+            {
+                if ((uint)index > (uint)Count || (uint)size > (uint)(Count - index))
+                    throw new ArgumentOutOfRangeException();
+                int next = Count - size;
+                if (size == 1) _free[next] = _order[index];
+                else Array.Copy(_order, index, _free, next, size);
+                if (index < next) Array.Copy(_order, index + size, _order, index, next - index);
+                Count = next;
+            }
+        }
+
         // 一页的「粒」位图（每粒 16 字节，一页 256 粒 = 4 个 ulong），内联在 Page 里，不单独分配
         [System.Runtime.CompilerServices.InlineArray(GranPerPage / 64)] internal struct Bits { ulong _e; }
 
@@ -46,11 +111,13 @@ namespace S2Arm.Gfx.Widen
         {
             internal ulong Key;
             internal Page[] Pages = Array.Empty<Page>();
-            internal List<Hit> Hits = new();   // 不是 readonly：缓冲迁移时整张命中表从源交给目标（见 CopyHits）
+            internal HitTable Hits = new();   // 不是 readonly：缓冲迁移时整张命中表从源交给目标（见 CopyHits）
             internal bool Deleted;
             internal long Version;   // 有内容变了 / 影子作废就换新值（镜头跟踪的读法缓存按它判失效）
             // 上一次 ScanUpload 判完时的范围、内容版本、相机签名版本（WidenFrame.ScanUpload 同段未变跳过用；ScanLo = −1 没扫过）
-            internal int ScanLo = -1, ScanEnd; internal long ScanVer, ScanCam;
+            // 隔开的上一个绑定与最后一次扫描共用版本及镜头检查。
+            internal int OtherLo = -1, OtherEnd;
+            internal int ScanLo = -1, ScanEnd; internal long ScanVer, ScanCam, ScanTick = -1;
             internal Buf(ulong key) { Key = key; }
             public long Ver => Version;
             public bool IsDeleted => Deleted;
@@ -62,8 +129,10 @@ namespace S2Arm.Gfx.Widen
             /// <summary>命中表里第一个末端 &gt; lo 的下标（命中按 Lo 升序、互不重叠，末端同样升序）。</summary>
             internal int FirstHitEndingAfter(int lo)
             {
-                Span<Hit> hs = CollectionsMarshal.AsSpan(Hits);
-                int a = 0, b = hs.Length;
+                HitTable hs = Hits;
+                if (hs.Count == 0 || hs[0].Lo + hs[0].Len > lo) return 0;
+                if (hs[hs.Count - 1].Lo + hs[hs.Count - 1].Len <= lo) return hs.Count;
+                int a = 1, b = hs.Count - 1;
                 while (a < b) { int m = (a + b) >> 1; if (hs[m].Lo + hs[m].Len > lo) b = m; else a = m + 1; }
                 return a;
             }
@@ -72,10 +141,10 @@ namespace S2Arm.Gfx.Widen
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal int FirstHitEndingAfter(int lo, int hint)
             {
-                Span<Hit> hs = CollectionsMarshal.AsSpan(Hits);
-                if (hs.Length == 1) return hs[0].Lo + hs[0].Len > lo ? 0 : 1;
-                if ((uint)hint <= (uint)hs.Length && (hint == 0 || hs[hint - 1].Lo + hs[hint - 1].Len <= lo)
-                    && (hint == hs.Length || hs[hint].Lo + hs[hint].Len > lo)) return hint;
+                HitTable hs = Hits;
+                if (hs.Count == 1) return hs[0].Lo + hs[0].Len > lo ? 0 : 1;
+                if ((uint)hint <= (uint)hs.Count && (hint == 0 || hs[hint - 1].Lo + hs[hint - 1].Len <= lo)
+                    && (hint == hs.Count || hs[hint].Lo + hs[hint].Len > lo)) return hint;
                 return FirstHitEndingAfter(lo);
             }
             // 最近几次上传的末尾 48 字节（环形 8 条，按缓冲建一次、零分配）：没绑过常量的区间没有影子页，矩阵被分两次传时靠它判跨界窗口（WidenFrame.ScanStraddle）
@@ -150,10 +219,10 @@ namespace S2Arm.Gfx.Widen
             /// k &lt; 0 时二分定位。命中表改过（插入 / 删除）后调用方把 k 置 −1（10-26 八方2 真机：扫描循环里每个候选重新二分占游戏渲染线程 3.8%）。</summary>
             internal bool OverlapsHitFrom(ref int k, int lo, int hi)
             {
-                Span<Hit> hs = CollectionsMarshal.AsSpan(Hits);
+                HitTable hs = Hits;
                 if (k < 0) k = FirstHitEndingAfter(lo);
-                else while (k < hs.Length && hs[k].Lo + hs[k].Len <= lo) k++;
-                return k < hs.Length && hs[k].Lo < hi;
+                else while (k < hs.Count && hs[k].Lo + hs[k].Len <= lo) k++;
+                return k < hs.Count && hs[k].Lo < hi;
             }
             internal void InsertHit(in Hit h) => Hits.Insert(FirstHitEndingAfter(h.Lo), h);
             /// <summary>一批新命中一次插入（WidenFrame.ScanAll 用，S2A_WIDEN_HIT_BATCH=1）：结果与逐条 InsertHit 完全相同的条件——
@@ -168,7 +237,12 @@ namespace S2Arm.Gfx.Widen
                 for (int k = 1; k < a.Length && ok; k++) ok = a[k].Lo >= a[k - 1].Lo + a[k - 1].Len;
                 int i = FirstHitEndingAfter(a[0].Lo);
                 if (ok && i < Hits.Count) { Hit nx = Hits[i]; ok = nx.Lo + nx.Len > a[^1].Lo; }
-                if (ok) { Hits.InsertRange(i, add); return; }
+                if (ok)
+                {
+                    Hits.Reserve(i, a.Length);
+                    for (int j = 0; j < a.Length; ++j) Hits[i + j] = a[j];
+                    return;
+                }
                 foreach (ref readonly Hit h in a) InsertHit(h);
             }
             /// <summary>丢掉与 [lo, hi) 相交的命中。</summary>
@@ -272,6 +346,24 @@ namespace S2Arm.Gfx.Widen
         }
 
         /// <summary>[offset, offset+size) 被绑成常量缓冲：给覆盖到的页建影子（内容未知，下次上传整段扫一次、记进影子）。</summary>
+        // 同页整粒、逐字节相同并且没有待重判的边缘。邻粒在其他绑定中变成已知时，
+        // 此次依然要给自己的头尾置位，供以后跨边界的绑定使用。
+        internal Buf CoverEqual(ulong key, int offset, ReadOnlySpan<byte> data)
+        {
+            int n = data.Length, end = offset + n;
+            if (((offset | n) & 15) != 0 || offset < 0 || offset >> 10 != (end - 1) >> 10) return null;
+            Buf b = TryGet(key);
+            Page pg = b?.PageAt(offset);
+            if (pg == null) return null;
+            int g = (offset & (PageSize - 1)) >> 4, w = g >> 6;
+            ulong mask = (ulong.MaxValue << (g & 63)) & (ulong.MaxValue >> (63 - ((g + (n >> 4) - 1) & 63)));
+            if ((pg.Known[w] & mask) != mask || (pg.Edge[w] & mask) != 0 || !data.SequenceEqual(pg.Data.Slice(g << 4, n))) return null;
+            pg.Bound = _frame;
+            if (IsKnown(b, offset - 16)) pg.Edge[w] |= mask & (7UL << (g & 63));
+            if (IsKnown(b, end)) pg.Edge[w] |= mask & (0xe000000000000000UL >> (63 - ((g + (n >> 4) - 1) & 63)));
+            return b;
+        }
+
         public void Cover(ulong key, int offset, int size)
         {
             if (size <= 0 || offset < 0) return;
@@ -312,12 +404,50 @@ namespace S2Arm.Gfx.Widen
             }
         }
 
+        // 同一个已知位字内的对齐片段。整粒比较，和通用分段算法产出完全相同的有序差异段。
+        static bool WriteKnown(Buf b, int offset, ReadOnlySpan<byte> data, List<(int Lo, int Hi)> changed)
+        {
+            if (offset < 0 || data.Length == 0 || ((offset | data.Length) & 15) != 0 ||
+                (offset >> 10) != ((offset + data.Length - 1) >> 10)) return false;
+            Page pg = b.PageAt(offset);
+            int a = offset & (PageSize - 1);
+            if (pg == null || !KnownWord(pg, a >> 4, (a + data.Length - 1) >> 4)) return false;
+            var dst = pg.Data.Slice(a, data.Length);
+            if (data.SequenceEqual(dst)) return true;
+            ReadOnlySpan<Vector128<byte>> src = MemoryMarshal.Cast<byte, Vector128<byte>>(data);
+            Span<Vector128<byte>> span = MemoryMarshal.Cast<byte, Vector128<byte>>(dst);
+            int lo = -1;
+            for (int i = 0; i < src.Length; i++)
+            {
+                if (src[i] != span[i])
+                {
+                    if (lo < 0) lo = offset + (i << 4);
+                    span[i] = src[i];
+                }
+                else if (lo >= 0)
+                {
+                    int hi = offset + (i << 4);
+                    b.DcRange((lo >> 4) - 3, hi >> 4);
+                    changed.Add((lo, hi)); lo = -1;
+                }
+            }
+            if (lo >= 0)
+            {
+                int hi = offset + data.Length;
+                b.DcRange((lo >> 4) - 3, hi >> 4);
+                changed.Add((lo, hi));
+            }
+            b.Version = NextVer();
+            return true;
+        }
+
         /// <summary>CPU 上传：有影子的页逐粒比，内容变了的（或原来未知的）粒拷进影子、标已知；没影子的部分整段算变了。
         /// 变了的字节区间（按粒取整、截在上传之内）按升序写进 changed；返回是否有变。</summary>
         public bool Write(ulong key, int offset, ReadOnlySpan<byte> data, List<(int Lo, int Hi)> changed, out Buf buf)
         {
             changed.Clear();
             Buf b = buf = Get(key);
+            if (WriteKnown(b, offset, data, changed)) return changed.Count != 0;
             int end = offset + data.Length;
             int runLo = -1, runHi = -1;
             void Add(int lo, int hi)
@@ -386,10 +516,32 @@ namespace S2Arm.Gfx.Widen
                 Page pg = b.PageAt(pos);
                 if (pg == null) return false;
                 int pb = pos & ~(PageSize - 1), g0 = (pos - pb) >> 4, g1 = (pe - pb) >> 4;
-                if (KnownRunEnd(pg.Known, g0) < g1 || (pg.Known[g0 >> 6] >> (g0 & 63) & 1) == 0) return false;
+                if (g0 >> 6 == (g1 - 1) >> 6 ? !KnownWord(pg, g0, g1 - 1) : KnownRunEnd(pg.Known, g0) < g1) return false;
                 pos = pe;
             }
             changed.Clear(); buf = b;
+            if (ranges.Length == 1)
+            {
+                var (rl, rh) = ranges[0];
+                int lo = Math.Max(offset, (offset + rl) & ~15), hi = Math.Min(end, (offset + rh + 15) & ~15);
+                RangeBytes = Math.Max(0, hi - lo);
+                // 上面已确认整段的每一粒都在影子内且已知。单粒不会跨页，
+                // 直接比较并更新，不重复查缓冲表或重新寻找连续改动区间。
+                if (hi > lo && hi - lo == 16)
+                {
+                    var dest = b.PageAt(lo).Data.Slice(lo & (PageSize - 1), 16);
+                    var word = data.Slice(lo - offset, 16);
+                    if (!word.SequenceEqual(dest))
+                    {
+                        word.CopyTo(dest);
+                        b.DcRange((lo >> 4) - 3, hi >> 4);
+                        changed.Add((lo, hi));
+                        b.Version = NextVer();
+                    }
+                }
+                else if (hi > lo) Write(key, lo, data.Slice(lo - offset, hi - lo), changed, out _);
+                return true;
+            }
             _rangeTmp.Clear();
             int curLo = -1, curHi = -1;
             foreach (var (rl, rh) in ranges)
@@ -495,6 +647,12 @@ namespace S2Arm.Gfx.Widen
                 k[w] |= m; a = e;
             }
         }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool KnownWord(Page pg, int a, int z)
+        {
+            ulong mask = (ulong.MaxValue << (a & 63)) & (ulong.MaxValue >> (63 - (z & 63)));
+            return (pg.Known[a >> 6] & mask) == mask;
+        }
         static int KnownRunEnd(ReadOnlySpan<ulong> k, int g)
         {
             while (g < GranPerPage)
@@ -536,11 +694,11 @@ namespace S2Arm.Gfx.Widen
             int i0 = 0, i1 = 0;
             if (s != null && size > 0)
             {
-                Span<Hit> hs = CollectionsMarshal.AsSpan(s.Hits);
+                HitTable hs = s.Hits;
                 i0 = s.FirstHitEndingAfter(srcOffset);
-                if (i0 < hs.Length && hs[i0].Lo < srcOffset) i0++;   // 跨拷贝起点、只拷了一截的不搬
+                if (i0 < hs.Count && hs[i0].Lo < srcOffset) i0++;   // 跨拷贝起点、只拷了一截的不搬
                 i1 = i0;
-                while (i1 < hs.Length && hs[i1].Lo + hs[i1].Len <= srcOffset + size) i1++;
+                while (i1 < hs.Count && hs[i1].Lo + hs[i1].Len <= srcOffset + size) i1++;
                 if (self) { _copy.Clear(); for (int k = i0; k < i1; k++) _copy.Add(hs[k]); }
             }
             Overwritten(dst, dstOffset, size);
@@ -578,15 +736,18 @@ namespace S2Arm.Gfx.Widen
             {
                 // 目标区间已被覆写清空：搬来的一段整体插在同一处（升序不变），再原地改偏移
                 int at = d.FirstHitEndingAfter(dstOffset);
-                ReadOnlySpan<Hit> part = self ? CollectionsMarshal.AsSpan(_copy) : CollectionsMarshal.AsSpan(s.Hits)[i0..i1];
-                d.Hits.InsertRange(at, part);
-                Span<Hit> ins = CollectionsMarshal.AsSpan(d.Hits).Slice(at, n);
-                for (int k = 0; k < n; k++) ins[k].Lo += shift;
+                d.Hits.Reserve(at, n);
+                for (int k = 0; k < n; k++)
+                {
+                    ref Hit h = ref d.Hits[at + k];
+                    h = self ? _copy[k] : s.Hits[i0 + k];
+                    h.Lo += shift;
+                }
             }
             {
-                Span<Hit> dh = CollectionsMarshal.AsSpan(d.Hits);
+                HitTable dh = d.Hits;
                 int a = d.FirstHitEndingAfter(dstOffset);
-                for (int k = a; k < dh.Length && dh[k].Lo < dstOffset + size; k++) if (dh[k].Restored) { restored?.Add((dst, dh[k].Lo)); nr++; }
+                for (int k = a; k < dh.Count && dh[k].Lo < dstOffset + size; k++) if (dh[k].Restored) { restored?.Add((dst, dh[k].Lo)); nr++; }
             }
             d.Version = NextVer();
             return nr;
