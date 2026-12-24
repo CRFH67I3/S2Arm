@@ -208,6 +208,14 @@ static void written_zeros(uint8_t *p, size_t n, size_t pg) {
     CHECK(stale_bytes(p, n) == n, "partial first and last pages include all changed bytes");
     p[pg - 1] = p[pg] = p[3 * pg - 513] = 0;
     CHECK(stale_bytes(p, n) == n - 3 * 512, "returning the three bytes to zero still counts as a change");
+    mark(p, n);
+    p[271] = 19;
+    mark(p, 512);
+    CHECK(stale_bytes(p, 512) == 512, "rewriting a zero block keeps changed middle bytes");
+    p[271] = 0;
+    CHECK(stale_bytes(p, n) == n - 512, "the prior zero hint cannot hide a change in the middle");
+    mark(p, 512);
+    CHECK(stale_bytes(p, n) == n, "rewriting a nonzero block back to zero rechecks the data");
     gpw_clear((uintptr_t)p, n);
 }
 static void pending_notify_test(void) {

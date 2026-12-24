@@ -6762,7 +6762,7 @@ static inline uint64_t gob_readable_hash(const uint8_t *p) {
 static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
     const uint8_t *h = gob_host((const uint8_t *)(uintptr_t)(g << 9));
     if (gob_zero_page(w, h, g, ge)) { g_gob_untouched++; return gob_zero_hash(); }
-    return gob_readable_hash(h);
+    return gob_bytes_hash(h);
 }
 static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u = the texture's storage base: [lo, hi) are offsets from it
     uint64_t base = (uint64_t)(uintptr_t)u, u0 = g_gob_untouched, st = 0; gob_win w = gob_win_new();
@@ -6788,7 +6788,13 @@ static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u 
                 g_gob_untouched += count;
                 for (unsigned j = 0; j < count; j++) b->h[i + j] = z;
             } else {
-                for (unsigned j = 0; j < count; j++) b->h[i + j] = gob_readable_hash(h + j * 512);
+                // The previous value is only a hint. Even on a hit, read
+                // every current byte before accepting the all-zero case.
+                uint64_t z = gob_zero_hash();
+                for (unsigned j = 0; j < count; j++) {
+                    const uint8_t *data = h + j * 512;
+                    b->h[i + j] = b->h[i + j] == z ? gob_readable_hash(data) : gob_bytes_hash(data);
+                }
             }
             for (unsigned j = 0; j < count; j++) b->st[i + j] = st;
             g += count;
