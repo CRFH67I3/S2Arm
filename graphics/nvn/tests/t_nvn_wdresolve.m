@@ -164,10 +164,13 @@ static void widen_slots(void) {
            g_wd_gpu[4][15] == 123, "复用地址时保留实际改写的槽 15，不误认成槽 0");
     g_wd_bound[4] = g_wd_viewm[4] = g_wd_vsame[4] = 0;
     g_wd_last[4][15] = saved;
-    g_args_dirty[4] = 0;
-    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_wd_gpu[4][15] && g_args_dirty[4], "阶段停用时撤销上次地址");
-    g_args_dirty[4] = 0;
-    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_args_dirty[4] && !skipped, "连续停用不重复重编");
+    g_args_dirty[4] = 0; g_args_ubo[4] = 1u << 2;
+    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_wd_gpu[4][15] && !g_wd_had[4],
+           "阶段停用时撤销上次地址");
+    VERIFY(!g_args_dirty[4] && g_args_ubo[4] == 0x8004, "撤销只增补失效槽，保留既有更新");
+    g_args_ubo[4] = 0;
+    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_args_dirty[4] && !g_args_ubo[4] && !skipped,
+           "连续停用不重复重编");
 }
 static void constant_output(void) {
     g_wd = s2a_widen_init(2346, 1080, S2A_WIDEN_GAME);
@@ -222,11 +225,14 @@ static void constant_output(void) {
     VERIFY((info.no_hit[0] & 1) && !(info.no_hit[1] & 1) && info.gen == s2a_widen_state_gen(), "⑲ 只排除这一阶段已证明无命中的槽");
     head = g_cur_arena->used; seg = g_arena_seg;
     int64_t old_gen = g_wd_last[0][0].gen;
-    g_args_dirty[0] = 0;
-    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) && g_args_dirty[0] && !g_wd_gpu[0][0] &&
+    REQUIRE(g_wd_had[0] == 1);
+    g_args_dirty[0] = 0; g_args_ubo[0] = 0;
+    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) &&
+           !g_args_dirty[0] && g_args_ubo[0] == 1 && !g_wd_gpu[0][0] &&
            !g_wd_had[0] && g_wd_last[0][0].gen == old_gen, "⑲ 只清掉上笔地址，不进出数入口，不覆盖上次实际出数的版本");
-    g_args_dirty[0] = 0;
-    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) && !g_args_dirty[0], "⑲ 连续空地址不重编参数表");
+    g_args_ubo[0] = 0;
+    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) &&
+           !g_args_dirty[0] && !g_args_ubo[0], "⑲ 连续空地址不重编参数表");
     VERIFY(!wd_emit_stage(0, 4, 0, &skipped) && !g_wd_gpu[0][0] && g_cur_arena->used == head && g_arena_seg == seg,
            "⑲ 这笔不需改写时不消耗暂存区");
     uint64_t fence = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fence, 10000000000ull));

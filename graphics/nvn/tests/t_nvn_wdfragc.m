@@ -57,6 +57,19 @@ int main(void) {
         VERIFY(wd_shader_fragc_ok(sh_bad) == 0, "8 fragc=1 exact=0 wd_fragc_imgw=0 -> blocked");
         VERIFY(wd_shader_fragc_ok(sh_exact) == 1, "9 fragc=1 exact=1 -> allowed");
 
+        VERIFY(wd_target_scale_needed(sh_ok, S2A_WIDEN_CENTER, 1),
+               "10 centered fragment coordinates still need the canvas without exact slots");
+        VERIFY(!wd_target_scale_needed(sh_ok, S2A_WIDEN_CENTER, 0),
+               "11 centered draw with no coordinate read omits the lookup");
+        VERIFY(!wd_target_scale_needed(sh_exact, S2A_WIDEN_SCALEK, 0),
+               "12 no texture scale slots");
+        sh_exact->nts = 1;
+        VERIFY(wd_target_scale_needed(sh_exact, S2A_WIDEN_SCALEK, 0) &&
+               wd_target_scale_needed(sh_exact, S2A_WIDEN_HOR, 0),
+               "13 expanded viewport with exact slots needs the target");
+        VERIFY(!wd_target_scale_needed(sh_exact, S2A_WIDEN_KEEP, 0),
+               "14 unchanged viewport skips the target");
+
         printf("%s t_nvn_wdfragc：%u 项，%u 项失败\n", failures ? "✗" : "✓", checks, failures);
         return failures != 0;
     }

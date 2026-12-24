@@ -212,7 +212,31 @@ int main(void) { @autoreleasepool {
         bind_cb0((uint64_t)(uintptr_t)pool, 96); encode_args(nil, pair, 1, 0);
         VERIFY(slot(pair, 0) == A && table0(pair) == 6 && slot(pair, 2) == A + 4096 && table_at(pair, 9) == 5,
                "⑪j 改另一个槽之后，短副本的界长仍为 5");
-        g_wd_gpu[1][9] = 0; g_wd_last[1][9].len = 0; g_wd = saved;
+        // 同一次提交内第 9 槽的视口改写副本切换。其余槽没有换，cb0 的原位地址可保留。
+        int skipped = 0;
+        g_wd_bound[1] = 1u << 9;
+        g_wd_b[1][9].ptr = ninth.addr; g_wd_b[1][9].len = 80;
+        g_wd_last[1][9].sub = g_arena_gen;
+        g_wd_last[1][9].ptr = ninth.addr; g_wd_last[1][9].gen = 9;
+        g_wd_last[1][9].gpu = A+8192;
+        wd_emit_slots(1,9,~0u,&skipped);
+        VERIFY(!g_args_dirty[1] && g_args_ubo[1] == (1u << 9), "⑪k 发生改写的槽单独标记");
+        p0 = g_stat_args_patch;
+        encode_args(nil,pair,1,0);
+        VERIFY(g_stat_args_patch == p0+1 && slot(pair,0) == A && slot(pair,2) == A+8192 &&
+               table_at(pair,9) == 5, "⑪l 修补第 9 槽保留短副本界长");
+        wd_emit_slots(1,9,~0u,&skipped);
+        VERIFY(!g_args_ubo[1] && !g_args_dirty[1], "⑪m 同副本未变不重编");
+        bind_cb0((uint64_t)(uintptr_t)pool+64,128);
+        wd_emit_slots(1,9,0,&skipped);
+        VERIFY(!g_args_dirty[1] && g_args_ubo[1] == (1u | (1u << 9)), "⑪n 停止改写合并此前待换的绑定");
+        encode_args(nil,pair,1,0);
+        VERIFY(slot(pair,0) == A+64 && table0(pair) == 8 && slot(pair,2) == A+34816 &&
+               table_at(pair,9) == 64, "⑪o 同笔恢复原始指针与完整界长");
+        args_dirty_all(); wd_emit_slots(1,9,~0u,&skipped);
+        VERIFY(g_args_dirty[1] && g_wd_gpu[1][9] == A+8192, "⑪p 其他原因的整块重编必须保留");
+        wd_drop(); VERIFY(!g_wd_gpu[1][9] && !g_wd_had[1] && g_args_dirty[1], "⑪q 清除改写不影响整块重编");
+        g_wd_bound[1] = 0; g_wd_last[1][9] = (typeof(g_wd_last[1][9])){0}; g_wd = saved;
         bind_cb0((uint64_t)(uintptr_t)pool + 16384, 256); args_dirty_all();
         encode_args(nil, sh, 1, 0);
     }

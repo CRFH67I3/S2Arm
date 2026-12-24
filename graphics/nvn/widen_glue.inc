@@ -633,7 +633,13 @@ static void wd_release(uint64_t ser) {
 // 不经 wd_draw 的编码：光栅化丢弃下为写入而跑的顶点着色器（nvn_geometry.inc sx_draw）、变换反馈捕获（nvn_mtl.m tf_draw）。这两类绘制只产出数据给后面的绘制读、
 //   不上屏，宽屏不改写它们；丢掉上一笔常规绘制留下的改写副本，encode_args 照原样零拷贝绑游戏内存。11-01 异度3：骨骼矩阵着色器 cf66cef403c57845 把上一笔绘制的
 //   改写副本当成自己的 c3（两次调用绑到同一份副本），写出的 664 个矩阵全错，场景物件被拉成巨型三角形；丢掉后 664 个与按原样输入在 GPU 上算的结果全符
-static void wd_drop(void) { for (int st = 0; st < 5; st++) if (g_wd_had[st]) { for (int r = 0; r < 16; r++) g_wd_gpu[st][r] = 0; g_wd_had[st] = 0; g_args_dirty[st] = 1; } }
+static void wd_drop(void) {
+    for (int st = 0; st < 5; st++) if (g_wd_had[st]) {
+        g_args_ubo[st] |= g_wd_had[st];
+        memset(g_wd_gpu[st], 0, sizeof g_wd_gpu[st]);
+        g_wd_had[st] = 0;
+    }
+}
 // 没进核心的笔（s2a_widen_viewport 返回 0、整笔原样画）按目标汇总，常驻：每 300 次提交一行，列这一段里笔数最多的 8 个目标——
 //   序号、游戏尺寸、颜色 / 深度、格式、NVN 标志、登记表里核心给的宽高（没登记 = 游戏尺寸）、第一笔视口、笔数；印完清零，下一段重新数（标题 / 加载 / 局内各段分开看）。
 //   11-05 旷野之息 Duo（k 1、ky 1.25）：总账 31% 的笔没进核心、游戏内画面只占 900 行目标的顶部 720 行，旧日志只有总数、点不出是哪张目标。持 g_wd_mu 调
@@ -776,17 +782,20 @@ static void wd_bind_stage(int st, NvShader *sh) {
 static int wd_emit_slots(int st, int64_t gen, uint32_t candidates, int *skipped) {
     uint32_t slots = g_wd_bound[st] & candidates;
     if (!g_wd_had[st] && !slots) return 0;
-    int had = 0, same = 1; uint64_t prev[16]; memcpy(prev, g_wd_gpu[st], sizeof prev);
-    if (g_wd_had[st]) memset(g_wd_gpu[st], 0, sizeof g_wd_gpu[st]);
+    // The overrides feed only cbuf_slot. Carry the changed slots into the existing
+    // argument patch path. Its allow-list still rejects indirect handles and tables.
+    uint16_t had = 0, changed = g_wd_had[st] & ~slots;
+    for (unsigned m = changed; m; m &= m - 1) g_wd_gpu[st][__builtin_ctz(m)] = 0;
     for (uint32_t m = slots; m; m &= m - 1) {
         int r = __builtin_ctz(m); uint32_t n = g_wd_b[st][r].len; uint64_t p = g_wd_b[st][r].ptr;
         typeof(g_wd_last[0][0]) *L = &g_wd_last[st][r];
+        uint64_t g;
         int view = g_wd_viewm[st] >> r & 1;   // 交给核心的是 GPU 会读到的内容（影子）：改写副本可用，但内容每笔可能变，不复用上次
         if (view && (g_wd_vsame[st] >> r & 1) && L->sub == g_arena_gen && L->ptr == p && L->len == n && L->gen == gen) {   // 内容同上次、核心状态没变：出数同上次
-            g_wd_gpu[st][r] = L->gpu; if (L->gpu) had |= 1u << r; g_wd_view_reuse++; continue; }
+            g = L->gpu; g_wd_view_reuse++; goto emit; }
         if (!view && L->sub == g_arena_gen && L->ptr == p && L->len == n && L->gen == gen &&   // 同提交同绑定、核心状态没变：出数与上次相同
-            !(L->gpu && (pend_hits(p, n) || (g_nubd && ubd_hits(p, p + n))))) { g_wd_gpu[st][r] = L->gpu; if (L->gpu) had |= 1u << r; g_wd_reuse++; continue; }   // 副本之后排了 GPU 侧写就不能再用
-        uint64_t g = 0;
+            !(L->gpu && (pend_hits(p, n) || (g_nubd && ubd_hits(p, p + n))))) { g = L->gpu; g_wd_reuse++; goto emit; }   // 副本之后排了 GPU 侧写就不能再用
+        g = 0;
         // cbuf_emit 同步写调用者给的空间，这里到 arena_alloc_u 之间没有别的暂存分配。
         // 直接把改写结果放在当前块的尾部，只有真的要绑定新副本时才领取这段。没改、同值、遇到待落地写都不前进。
         uint32_t cap = n <= sizeof g_wd_scr ? n : (uint32_t)sizeof g_wd_scr;
@@ -802,11 +811,12 @@ static int wd_emit_slots(int st, int64_t gen, uint32_t candidates, int *skipped)
             }
         }
         L->gpu = g; L->ptr = p; L->len = n; L->sub = g_arena_gen; L->gen = gen;
-        g_wd_gpu[st][r] = g; if (g) had |= 1u << r;
+    emit:
+        if (g) had |= (uint16_t)(1u << r);
+        if (g != g_wd_gpu[st][r]) { g_wd_gpu[st][r] = g; changed |= (uint16_t)(1u << r); }
     }
-    same = !memcmp(prev, g_wd_gpu[st], sizeof prev);
-    if (!same) g_args_dirty[st] = 1;   // 改写副本地址变了（或改写停了，换回游戏内存）就重编；和上一笔完全一样时上一笔编好的参数块照用
-    g_wd_had[st] = (uint16_t)had;
+    g_args_ubo[st] |= changed;
+    g_wd_had[st] = had;
     return had != 0;
 }
 static int wd_emit_stage(int st, int64_t gen, int no_emit, int *skipped) {
@@ -888,7 +898,16 @@ static int wd_tex_scales_locked(const NvShader *fs, float tk, uint8_t *ix, float
     }
     return n;
 }
+// Centred fragment coordinates use the canvas dimensions even when
+// there are no texture-scale slots. Other draws only need them for
+// exact texture-scale bindings in the expanded viewport.
+static inline int wd_target_scale_needed(const NvShader *fs, int mode, int centered_fragcoord) {
+    if (centered_fragcoord) return 1;
+    return fs && fs->exact == 1 && fs->nts &&
+           (mode == S2A_WIDEN_SCALEK || mode == S2A_WIDEN_HOR);
+}
 static int wd_tex_scales(const NvShader *fs, float tk, uint8_t *ix, float *v, float tky, float *vy) {
+    if (!fs || fs->exact != 1 || !fs->nts) return 0;
     rmu_lock(); int n = wd_tex_scales_locked(fs, tk, ix, v, tky, vy); rmu_unlock(); return n;
 }
 // 计算派发（nvn_mtl.m dispatch()，编参数块之前、没有开着的遍）：同通用模式 WidenRenderer.DispatchCompute。
@@ -1047,7 +1066,7 @@ static void wd_draw_(NvProg *pr) {
     in.tex = tx; in.ntex = ntx;
     // 写深度 3D 笔旁路（核心 WidenSession.DrawLight，满屏线审）：游戏自出宽图、原生宽场景目标、开深度测试且写深度 → 核心只记账、画法 ScaleK、出数 0，
     //   不交常量（wd_bind_stage）、不出数（wd_emit_stage）。胶水与核心两边的「上次交过什么」都没动，下一笔全量照常比对续交
-    if ((in.flags & S2A_WIDEN_DRAW_DEPTH_WRITE)) { s2a_widen_draw_out lo; memset(&lo, 0, sizeof lo);
+    if (g_wd == S2A_WIDEN_UI && (in.flags & S2A_WIDEN_DRAW_DEPTH_WRITE)) { s2a_widen_draw_out lo; memset(&lo, 0, sizeof lo);
         if (s2a_widen_draw_light(&in, &lo)) {
             g_wd_mode = S2A_WIDEN_SCALEK; wd_uvx_set(g_wd_mode); g_wd_light++;
             // 颜色目标 0 存储 ÷ 客体的倍率：只随这张目标与存储代（g_ser_gen：换存储 / 放宽 / 重传都加）变，按两者记住，不每笔取 MTLTexture（11-02 塞尔达回放：旁路笔每笔一次 tex_mtl，占提交线程约 2%）
@@ -1062,11 +1081,11 @@ static void wd_draw_(NvProg *pr) {
             g_wd_side_on = g_wd_row_on = 0;
             if (pr->sh[0] && pr->sh[0]->push) memset(g_wd_push, 0, sizeof g_wd_push);
             wd_uvext_set(0);
-            for (int st = 0; st < 5; st++) if (g_wd_had[st]) { for (int r = 0; r < 16; r++) g_wd_gpu[st][r] = 0; g_wd_had[st] = 0; g_args_dirty[st] = 1; }
+            wd_drop();
             wd_trace("light", &in, ntx, tx);
             return;
         } }
-    for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (sh) in.shader[st] = wd_sh(st, sh); wd_bind_stage(st, sh); }
+    for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (sh) in.shader[st] = wd_sh(st, sh); if (sh || g_wd_bound[st]) wd_bind_stage(st, sh); }
     s2a_widen_draw_out out; s2a_widen_emit_info info;
     g_wd_mode = s2a_widen_draw_info(&in, &out, &info);
     int fc_center = g_wd_mode == S2A_WIDEN_CENTER && (in.flags & S2A_WIDEN_DRAW_FRAGCOORD) != 0;
@@ -1080,7 +1099,13 @@ static void wd_draw_(NvProg *pr) {
     static __strong id<MTLTexture> c0_last; static uint64_t c0_ser = ~0ull, c0_gen = ~0ull;
     id<MTLTexture> c0m = nil; int c0m_ok = 0;
     if (c0 && c0->serial == c0_ser && c0_gen == g_ser_gen) { c0m = c0_last; c0m_ok = 1; }
-    { float tk = 1.0f, tky = 1.0f; if ((g_wd_mode == S2A_WIDEN_SCALEK || g_wd_mode == S2A_WIDEN_HOR || fc_center) && c0 && c0->d.width) { if (!c0m_ok) { c0m = tex_mtl(c0); c0m_ok = 1; } NSUInteger mw = c0m.width, mh = c0m.height; if (mw) tk = (float)mw / (float)c0->d.width; if (mh && c0->d.height) tky = (float)mh / (float)c0->d.height; }
+    { float tk = 1.0f, tky = 1.0f;
+      if (c0 && c0->d.width && wd_target_scale_needed(fs, g_wd_mode, fc_center)) {
+          if (!c0m_ok) { c0m = tex_mtl(c0); c0m_ok = 1; }
+          NSUInteger mw = c0m.width, mh = c0m.height;
+          if (mw) tk = (float)mw / (float)c0->d.width;
+          if (mh && c0->d.height) tky = (float)mh / (float)c0->d.height;
+      }
       uint8_t six[72]; float sv[72], svy[72]; int sn = wd_tex_scales(pr->sh[1], tk, six, sv, tky, svy);
       int fc = (in.flags & S2A_WIDEN_DRAW_FRAGCOORD) != 0;
       float fsx = fc ? (fc_center && c0m && c0 && c0->d.width ? (float)rs_cw(c0m) / (float)c0->d.width : out.frag_scale_x) : 1.0f;
