@@ -90,6 +90,13 @@ namespace S2A.DirectCompiler
             if (vertexOutput > int.MaxValue || fragmentInput > int.MaxValue)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE", "varying component limits exceed translator integer range");
 
+            // 顶点/细分阶段写渲染目标层（gl_Layer）：本编译器固定 vulkan1.1 + SPIR-V 1.3，唯一通路是
+            //   SPV_EXT_shader_viewport_index_layer。enabledExtensions 只列后端真启用的设备扩展：vk_device.c 在设备带
+            //   VK_EXT_shader_viewport_index_layer 时启用它（预编库的层输出着色器一直走这条），device_caps.c 照实写进 caps；
+            //   与 VulkanRenderer 的 legacyLayerOutput 同口径（Vulkan 1.1 宿主看扩展，不看 Vulkan12Features）。
+            //   没有扩展时保持 false：翻译器把层写进用户属性，渲染通道按非分层开。
+            bool layerOutput = c.HasExtension("VK_EXT_shader_viewport_index_layer");
+
             return new Capabilities(
                 api: TargetApi.Vulkan,
                 vendorName: c.DeviceName,
@@ -126,7 +133,8 @@ namespace S2A.DirectCompiler
                 // 变换反馈：设备真启用了 VK_EXT_transform_feedback 与 transformFeedback 特性才报支持（安卓后端按它录 Begin / End、绑捕获缓冲）
                 supportsTransformFeedback: c.TransformFeedback && c.HasExtension("VK_EXT_transform_feedback"),
                 supportsImageLoadFormatted: c.ShaderStorageImageReadWithoutFormat,
-                supportsLayerVertexTessellation: false,
+                supportsLayerVertexTessellation: layerOutput,
+                s2aSpirvLayerExt: layerOutput,
                 supportsMismatchingViewFormat: true,
                 supportsCubemapView: true,
                 supportsNonConstantTextureOffset: false,

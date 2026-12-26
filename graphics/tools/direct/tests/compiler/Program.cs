@@ -215,6 +215,66 @@ internal static unsafe class Program
         }
         return b;
     }
+    // SPIR-V 结构核对：只看指令头（word0 低 16 位 opcode、高 16 位 word 数），从模块第 6 个字扫到末尾。
+    private static bool SpvHasBuiltIn(uint[] words, int builtin)
+    {
+        for (int i = 5; i < words.Length;)
+        {
+            int count = (int)(words[i] >> 16), opcode = (int)(words[i] & 0xFFFF);
+            if (count == 0) break;
+            if (opcode == 71 && count >= 4 && words[i + 2] == 11 && words[i + 3] == builtin) return true;   // OpDecorate … BuiltIn
+            if (opcode == 72 && count >= 5 && words[i + 3] == 11 && words[i + 4] == builtin) return true;   // OpMemberDecorate … BuiltIn
+            i += count;
+        }
+        return false;
+    }
+    private static int SpvCountDecoration(uint[] words, int decoration, int operand)
+    {
+        int n = 0;
+        for (int i = 5; i < words.Length;)
+        {
+            int count = (int)(words[i] >> 16), opcode = (int)(words[i] & 0xFFFF);
+            if (count == 0) break;
+            if (opcode == 71 && count >= 4 && words[i + 2] == decoration && words[i + 3] == operand) n++;   // OpDecorate … <decoration> <operand>
+            i += count;
+        }
+        return n;
+    }
+    private static bool SpvHasCapability(uint[] words, int capability)
+    {
+        for (int i = 5; i < words.Length;)
+        {
+            int count = (int)(words[i] >> 16), opcode = (int)(words[i] & 0xFFFF);
+            if (count == 0) break;
+            if (opcode == 17 && count >= 2 && words[i + 1] == capability) return true;   // OpCapability
+            i += count;
+        }
+        return false;
+    }
+    private static bool SpvHasExtension(uint[] words, string name)
+    {
+        for (int i = 5; i < words.Length;)
+        {
+            int count = (int)(words[i] >> 16), opcode = (int)(words[i] & 0xFFFF);
+            if (count == 0) break;
+            if (opcode == 10 && count >= 2)   // OpExtension：后接以 0 结尾的字面串
+            {
+                byte[] text = new byte[(count - 1) * 4];
+                for (int k = 0; k < count - 1; k++) BitConverter.GetBytes(words[i + 1 + k]).CopyTo(text, k * 4);
+                int end = Array.IndexOf(text, (byte)0);
+                if ((end < 0 ? text.Length : end) == name.Length && Encoding.ASCII.GetString(text, 0, name.Length) == name) return true;
+            }
+            i += count;
+        }
+        return false;
+    }
+    private static uint[] SpvWords(JsonDocument doc, int stage) =>
+        MemoryMarshal.Cast<byte, uint>(doc.RootElement.GetProperty("content").GetProperty("stages")[stage]
+            .GetProperty("spirv").GetBytesFromBase64()).ToArray();
+
+    // IPA.Pass Rd, RZ, a[imm10], RZ：片元按插值读属性（0x064 = AttributeConsts.Layer 这类固定功能属性走 IPA，不走 ALD）。
+    private static ulong IpaPass(int dest, int attrOffset) =>
+        0xE000000000000000UL | (7UL << 16) | ((ulong)(attrOffset & 0x3FF) << 28) | (0xFFUL << 20) | (0xFFUL << 8) | (uint)dest;
     // STS / LDS [RZ + imm], B32（InstSts / InstLds：Rd 0..7、Ra 8..15、Imm24 20..43、LsSize 48..50 = B32 4）；BAR.SYNC 0（InstBar，BarOp Sync = 0）
     private static ulong Sts(int reg, int offset) => 0xEF58000000000000UL | (4UL << 48) | ((ulong)offset << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
     private static ulong Lds(int reg, int offset) => 0xEF48000000000000UL | (4UL << 48) | ((ulong)offset << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
@@ -780,7 +840,7 @@ internal static unsafe class Program
 
     private static byte[] CapsJson(bool geometry = false, bool interlock = false, uint sampledImages = 64,
         string schema = null, string duplicateField = null, bool gsOccQuery = false, ulong deviceLocalBytes = 12884901888UL,
-        uint storageBuffers = 4)
+        uint storageBuffers = 4, bool layerExt = false)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
@@ -852,6 +912,7 @@ internal static unsafe class Program
             w.WriteStringValue("VK_KHR_swapchain");
             w.WriteStringValue("VK_EXT_swapchain_maintenance1");
             if (interlock) w.WriteStringValue("VK_EXT_fragment_shader_interlock");
+            if (layerExt) w.WriteStringValue("VK_EXT_shader_viewport_index_layer");
             w.WriteEndArray();
             w.WriteNumber("subgroupSize", 64);
             w.WriteEndObject();
@@ -2087,6 +2148,71 @@ internal static unsafe class Program
             byte[] fsRead5c = Guest(true, new[] { ald5c, Fadd32i(1, 0.0f), Fadd32i(2, 0.0f), Fadd32i(3, 1.0f) });
             Throws("TRANSLATION_DIAGNOSTIC", () => DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "fs-attr-5c",
                 Guest(false, new[] { Ald4(0), Ast4Pos(0) }), fsRead5c)), "fragment a[0x5C] read stays a fatal diagnostic");
+        }
+
+        // 顶点阶段写渲染目标层（Maxwell 属性 0x064 = AttributeConsts.Layer）：设备真启用了 VK_EXT_shader_viewport_index_layer 时，
+        //   合成出的 profile 才开 supportsLayerVertexTessellation（s2aSpirvLayerExt 同值），VS 按 SPV_EXT_shader_viewport_index_layer
+        //   直接写 BuiltIn Layer（SPIR-V 1.3，能力 5254）。运行时按 VS 是否写 BuiltIn Layer 决定渲染通道分不分层；层写进用户属性
+        //   而片元仍读 gl_Layer 的配对等于层没写（多实例分层烘焙只有第 0 层有数据，其余层全 0）。没有扩展的 profile 保持旧路（负对照）。
+        {
+            string layerClosure = DirectBuildIdentity.TranslatorClosure;
+            byte[] layerExtProfile = DirectProfileComposer.Compose(CapsJson(layerExt: true), layerClosure);
+            byte[] noLayerExtProfile = DirectProfileComposer.Compose(CapsJson(), layerClosure);
+            using (JsonDocument dExt = JsonDocument.Parse(layerExtProfile))
+            using (JsonDocument dNo = JsonDocument.Parse(noLayerExtProfile))
+            {
+                DirectProfile pExt = DirectProfile.Parse(dExt.RootElement, "layer-ext profile");
+                DirectProfile pNo = DirectProfile.Parse(dNo.RootElement, "no-layer-ext profile");
+                Check(pExt.Caps.SupportsLayerVertexTessellation && pExt.Caps.S2ASpirvLayerExt,
+                    "VK_EXT_shader_viewport_index_layer in caps enables the layer output EXT route");
+                Check(!pNo.Caps.SupportsLayerVertexTessellation && !pNo.Caps.S2ASpirvLayerExt,
+                    "caps without the extension keep layer output disabled");
+                Check(dExt.RootElement.GetProperty("capabilities").GetProperty("supportsLayerVertexTessellation").GetBoolean(),
+                    "layer-ext profile writes supportsLayerVertexTessellation=true");
+                Check(dExt.RootElement.GetProperty("profileHash").GetString() != dNo.RootElement.GetProperty("profileHash").GetString(),
+                    "enabling layer output changes profileHash (rotates program identity)");
+                var vpProfile = System.Text.Json.Nodes.JsonNode.Parse(layerExtProfile);
+                vpProfile["capabilities"]["supportsViewportIndexVertexTessellation"] = true;
+                Throws("UNSUPPORTED_PROFILE", () => {
+                    using JsonDocument doc = JsonDocument.Parse(vpProfile.ToJsonString());
+                    DirectProfile.Parse(doc.RootElement, "viewport-index profile");
+                }, "viewport index output stays rejected after enabling layer output");
+            }
+
+            ulong astLayer = (Ast(0) & ~(0x7ffUL << 20)) | (0x64UL << 20);
+            byte[] vsLayer = Guest(false, new[] { Ald4(0), Ast4Pos(0), Fadd32i(1, 1.0f), astLayer | 1UL });
+            byte[] fsLayer = Guest(true, new[] { IpaPass(0, 0x64), Fadd32i(1, 0.0f), Fadd32i(2, 0.0f), Fadd32i(3, 1.0f) });
+            try
+            {
+                using JsonDocument ext = ParseResult(DirectShaderCompiler.Compile(
+                    RequestJson(layerExtProfile, "graphics", 1, 1, "vs-layer-ext", vsLayer, fsLayer, linked: true)));
+                uint[] vsExt = SpvWords(ext, 0), fsExt = SpvWords(ext, 1);
+                Check(SpvHasBuiltIn(vsExt, 9), "layer-ext: vertex stage writes BuiltIn Layer (9)");
+                Check(SpvHasCapability(vsExt, 5254) && SpvHasExtension(vsExt, "SPV_EXT_shader_viewport_index_layer"),
+                    "layer-ext: vertex stage declares ShaderViewportIndexLayerEXT + SPV_EXT_shader_viewport_index_layer");
+                Check(SpvCountDecoration(vsExt, 30, 0) == 1, "layer-ext: vertex stage keeps only its vertex input at Location 0 (no user-attribute layer output)");
+                Check(SpvHasBuiltIn(fsExt, 9), "layer-ext: fragment stage reads BuiltIn Layer");
+            }
+            catch (DirectCompileException ex)
+            {
+                Console.Error.WriteLine("vertex layer write (layer ext): " + ex.Code + " " + ex.Message);
+                Check(false, "layer-ext: vertex layer write compiles to BuiltIn Layer");
+            }
+            try
+            {
+                using JsonDocument no = ParseResult(DirectShaderCompiler.Compile(
+                    RequestJson(noLayerExtProfile, "graphics", 1, 1, "vs-layer-no-ext", vsLayer, fsLayer, linked: true)));
+                uint[] vsNo = SpvWords(no, 0), fsNo = SpvWords(no, 1);
+                Check(!SpvHasBuiltIn(vsNo, 9) && !SpvHasCapability(vsNo, 5254) && !SpvHasExtension(vsNo, "SPV_EXT_shader_viewport_index_layer"),
+                    "no layer extension (negative control): vertex stage keeps the user-attribute fallback, no BuiltIn Layer");
+                Check(SpvCountDecoration(vsNo, 30, 0) == 2, "no layer extension: vertex stage writes the layer to user location 0 (vertex input + fallback output)");
+                Check(SpvHasBuiltIn(fsNo, 9), "no layer extension: fragment stage still reads BuiltIn Layer");
+            }
+            catch (DirectCompileException ex)
+            {
+                Console.Error.WriteLine("vertex layer write (no ext): " + ex.Code + " " + ex.Message);
+                Check(false, "no layer extension: vertex layer write compiles via the user-attribute fallback");
+            }
         }
 
         // A large pool must not prevent a program with constant texture handles from compiling.
