@@ -246,6 +246,8 @@ static uint64_t g_deswizzle_reasons[5];
 static uint64_t g_desw_stat[8];   // 0=cpu_fast 1=gpu_batch_slices 2=gpu_batch_flushes 3=gpu_batch_reuses
 enum { DESW_BATCH_MAX = 64, DESW_BATCH_BYTES = 16u << 20, DESW_CPU_STACK_MAX = 16384 };
 struct desw_scratch { struct nvn_gpu_buf_s *buf; struct desw_scratch *next; };
+struct xfb_redir { struct nvn_gpu_buf_s *buf; struct xfb_redir *next; };   // 变换反馈捕获改绑暂存（#3545，见 xfb_resume）
+struct xfb_xfer { VkBuffer from, to; uint64_t from_off, to_off, size; };   // 一笔通道外补做的缓冲拷贝（见 xfb_flush_outside）
 struct desw_batch_item {
     struct nvn_gpu_tex_s *tex;
     nvn_gpu_slice input;
@@ -259,6 +261,8 @@ static int deswizzle_open(void);
 static void deswizzle_close(void);
 static void desw_batch_flush(struct nvn_gpu_cmd_s *c);
 static void desw_scratch_retire(struct nvn_gpu_cmd_s *c);
+static void xfb_redir_retire(struct nvn_gpu_cmd_s *c);
+static int pass_reopen(struct nvn_gpu_cmd_s *c, int continue_occlusion);   // 拆开 / 重开渲染通道（xfb_resume 借它在通道外冲刷拷贝）
 static struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkPipeline pipe; } g_d24_readback;
 static int d24_readback_open(void);
 static void d24_readback_close(void);
@@ -912,8 +916,14 @@ struct nvn_gpu_cmd_s {
     //   bar = 本通道捕获过，结束通道后补屏障；fresh = 下次开始时从绑定起点写的槽；mask = 绑了的槽
     nvn_gpu_xfb_desc xfb;
     struct nvn_gpu_buf_s *xfb_scratch;   // 计数占位缓冲（xfb_set 时取、已 cmd_ref）
+    struct xfb_redir *xfb_redir;         // 捕获重定向暂存（本段自有，finish_cmd 释放）；reg = 各槽在暂存里的区段偏移（32 的倍数）
+    uint64_t xfb_redir_reg[4];
+    struct xfb_xfer xfb_out[4], xfb_in[4];   // 欠下的拷回（暂存→游戏缓冲）/ 拷入（游戏缓冲→暂存）：通道内不能拷贝、加屏障，留到通道外冲刷
+    uint8_t xfb_pend_out, xfb_pend_in;
     uint8_t xfb_want, xfb_active, xfb_bar;
     uint32_t xfb_fresh, xfb_mask;
+    uint8_t xfb_redir_need;   // 当前绑定里偏移没 32 对齐、开始捕获时改绑暂存的槽
+    uint8_t xfb_redir_mask;   // 本次捕获正改绑暂存的槽（暂停时拷回）
     struct { nvn_gpu_binding b; } binds[6][NVK_MAX_BINDS_PER_STAGE];   // 每阶段一张表，bind 只替换该阶段（含描述符数组展开后的逐项绑定）
     uint32_t nbinds[6];
     nvn_gpu_pipe bind_pipe[6];
@@ -3713,6 +3723,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
     }
     pthread_mutex_unlock(&g_mu);
     if (c->desw_scratch) desw_scratch_retire(c);
+    if (c->xfb_redir) xfb_redir_retire(c);
     free(c->desw_items); c->desw_items = NULL; c->desw_n = 0; c->desw_bytes = 0;
     dirty_cmd_free(c);
     if (c->bc1_astc_scratch) bc1_astc_scratch_retire(c);
@@ -6647,6 +6658,31 @@ static void xfb_scratch_release_locked(void) {
         if (b->refs == 0) queue_retire_locked(&g, b);
     }
 }
+// 变换反馈捕获重定向（#3545）：Adreno 750 原厂 Vulkan 驱动（实测）把捕获流的写入起点向下对齐到 32 字节：
+//   vkCmdBindTransformFeedbackBuffersEXT 绑定偏移 off、长度 size 时实际写 [off & ~31, (off & ~31) + size) 这么多字节，
+//   顶点 k 的输出落在 (off & ~31) + k*XfbStride + XfbOffset。off % 32 非零时整条流左移 off % 32 字节：
+//   缓冲末尾 off % 32 字节没写（留着旧内容），开头前 off % 32 字节被前一个资源的尾部覆盖。错位后的分量仍是正常量级的浮点，
+//   只查巨大值发现不了。真机抓帧（0100A3D008C5C000）按 U0.10 骨骼矩阵逐 float 对照：off % 32 = 0 / 4 / 8 / 12 四条
+//   分别错位 0 / 4 / 8 / 12 字节（57 / 56 / 55 / 54 个 float 全中）。
+// 偏移没 32 对齐的槽改绑到 32 对齐的暂存区段：开始捕获前把游戏缓冲的该槽拷进暂存（没被捕获写到的字节保留原内容），
+//   暂停时（vkCmdEndTransformFeedbackEXT 之后）把整槽拷回游戏缓冲。计数缓冲照旧（开始读游戏计数 / 结束写游戏控制缓冲），
+//   续写偏移是槽内字节偏移，改绑不影响。偏移本来就 32 对齐的槽照旧直接绑游戏缓冲，不拷贝。
+// 通道里不能 vkCmdCopyBuffer / vkCmdPipelineBarrier（VUID-vkCmdCopyBuffer-renderpass），而开始 / 暂停捕获都在通道里：
+//   开始捕获时把拷入记成待办（xfb_in），暂停时把拷回记成待办（xfb_out），到通道外由 xfb_flush_outside 补做——
+//   时机是通道结束（xfb_after_pass）、xfb_resume 开头（有待拷回就 pass_reopen 拆一次通道）、通道外调 xfb_set 时。
+//   待拷的槽都先快照（源 / 目标缓冲句柄与偏移），之后改绑定也照样落回原缓冲。
+static void xfb_redir_retire(struct nvn_gpu_cmd_s *c) {
+    while (c->xfb_redir) {
+        struct xfb_redir *h = c->xfb_redir;
+        c->xfb_redir = h->next;
+        nvn_gpu_buf_release(h->buf, NULL, NULL);
+        free(h);
+    }
+    c->xfb_redir_mask = 0;
+    c->xfb_redir_need = 0;
+    c->xfb_pend_out = 0;
+    c->xfb_pend_in = 0;
+}
 static void xfb_pause(struct nvn_gpu_cmd_s *c) {
     if (!c->xfb_active) return;
     VkBuffer ctr[4]; VkDeviceSize co[4];
@@ -6656,24 +6692,88 @@ static void xfb_pause(struct nvn_gpu_cmd_s *c) {
         co[i] = bound ? c->xfb.ctr_off + 8u * (unsigned)i : XFB_SCRATCH_SINK + 8u * (unsigned)i;
     }
     vkCmdEndTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
+    const uint8_t redir = (uint8_t)(c->xfb_redir_mask & c->xfb_mask);
+    if (redir) {
+        // 捕获写的是暂存：整槽拷回游戏缓冲（没被捕获写到的字节是开始前拷进来的原内容）；在通道里，记成待办，到通道外再拷
+        for (int i = 0; i < 4; i++) if (redir >> i & 1) {
+            struct xfb_xfer *x = &c->xfb_out[i];
+            x->from = c->xfb_redir->buf->buffer; x->from_off = c->xfb_redir_reg[i];
+            x->to = c->xfb.buf[i]->buffer; x->to_off = c->xfb.off[i]; x->size = c->xfb.size[i];
+        }
+        c->xfb_pend_out |= redir;
+    }
+    c->xfb_redir_mask = 0;
     c->gstore_cs_dirty = 1;
     c->xfb_active = 0;
 }
-static void xfb_resume(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p) {
-    if (!c->xfb_want || c->xfb_active) return;
+static void xfb_copy_slots(struct nvn_gpu_cmd_s *c, const struct xfb_xfer *x, uint8_t mask) {
+    for (int i = 0; i < 4; i++) if (mask >> i & 1) {
+        const VkBufferCopy rc = {x[i].from_off, x[i].to_off, x[i].size};
+        vkCmdCopyBuffer(c->cb, x[i].from, x[i].to, 1, &rc);
+    }
+}
+// 只许在通道外调（通道里不能 vkCmdCopyBuffer / vkCmdPipelineBarrier）：把欠下的拷回、拷入落到缓冲上。
+//   先拷回再拷入：同一区段两头都动时，拷回的数据不能被拷入抄进暂存的旧值盖掉。
+static void xfb_flush_outside(struct nvn_gpu_cmd_s *c) {
+    if (c->in_pass || (!c->xfb_pend_out && !c->xfb_pend_in)) return;
+    const uint8_t out = c->xfb_pend_out, in = c->xfb_pend_in;
+    c->xfb_pend_out = 0; c->xfb_pend_in = 0;
+    if (out) {   // 拷回：暂存 → 游戏缓冲，之后对一切读可见
+        mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+        xfb_copy_slots(c, c->xfb_out, out);
+        mem_barrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    }
+    if (in) {   // 拷入：游戏缓冲 → 暂存，之后捕获才能写暂存
+        mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+        xfb_copy_slots(c, c->xfb_in, in);
+        mem_barrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
+    }
+}
+// 只在通道里调（nvn_gpu_draw）；返回 0 = 已置粘滞错，调用方放弃这一笔；1 = 继续
+static int xfb_resume(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p) {
+    if (c->xfb_pend_out && !pass_reopen(c, 1)) {   // 暂停欠下的拷回要在本笔读到捕获结果之前落回游戏缓冲：拆一次通道，xfb_after_pass 里冲刷
+        if (rc_is(c->sticky, NVN_GPU_OK)) set_sticky(c, NVN_GPU_E_ORDER, "变换反馈拷回：无法拆开渲染通道冲刷");
+        return 0;
+    }
+    if (!c->xfb_want || c->xfb_active) return 1;
     if (!pipe_xfb_capable(p)) {   // 管线没声明 Xfb：这一笔照画、不捕获（开了就是非法调用，Adreno 崩）；下一笔换成声明了的管线再续上
         const uint64_t k = atomic_fetch_add(&g_xfb_noxfb_draws, 1) + 1;
         if ((k & (k - 1)) == 0) {
             char m[160]; snprintf(m, sizeof m, "变换反馈：游戏要捕获，但这笔的管线顶点前末阶段没声明 Xfb，本笔照画不捕获（累计 %llu 笔）", (unsigned long long)k);
             nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", m);
         }
-        return;
+        return 1;
+    }
+    const uint8_t redir = (uint8_t)(c->xfb_redir_need & c->xfb_mask);   // 非零必有 xfb_redir（xfb_set 里分配失败会把 need 清 0）
+    if (redir) {
+        // 捕获前把游戏缓冲的槽内容拷进暂存（没被捕获写到的字节保留原样）；通道内不能拷贝，记成待办拆一次通道在通道外做
+        for (int i = 0; i < 4; i++) if (redir >> i & 1) {
+            struct xfb_xfer *x = &c->xfb_in[i];
+            x->from = c->xfb.buf[i]->buffer; x->from_off = c->xfb.off[i];
+            x->to = c->xfb_redir->buf->buffer; x->to_off = c->xfb_redir_reg[i]; x->size = c->xfb.size[i];
+        }
+        c->xfb_pend_in |= redir;
+        if (!pass_reopen(c, 1)) {
+            c->xfb_pend_in = 0;
+            if (rc_is(c->sticky, NVN_GPU_OK)) set_sticky(c, NVN_GPU_E_ORDER, "变换反馈拷入：无法拆开渲染通道");
+            return 0;
+        }
     }
     VkBuffer ctr[4], bb[4]; VkDeviceSize co[4], bo[4], bn[4];
     for (int i = 0; i < 4; i++) {
         const int bound = c->xfb_mask >> i & 1;
-        bb[i] = bound ? c->xfb.buf[i]->buffer : c->xfb_scratch->buffer;   // 没绑的槽绑占位：计数范围里每个槽都要有捕获缓冲
-        bo[i] = bound ? c->xfb.off[i] : XFB_SCRATCH_DUMMY; bn[i] = bound ? c->xfb.size[i] : XFB_SCRATCH_BYTES - XFB_SCRATCH_DUMMY;
+        if (bound && (redir >> i & 1)) {   // 偏移没 32 对齐：改绑暂存的 32 对齐区段
+            bb[i] = c->xfb_redir->buf->buffer;
+            bo[i] = c->xfb_redir_reg[i];
+            bn[i] = c->xfb.size[i];
+        } else {
+            bb[i] = bound ? c->xfb.buf[i]->buffer : c->xfb_scratch->buffer;   // 没绑的槽绑占位：计数范围里每个槽都要有捕获缓冲
+            bo[i] = bound ? c->xfb.off[i] : XFB_SCRATCH_DUMMY; bn[i] = bound ? c->xfb.size[i] : XFB_SCRATCH_BYTES - XFB_SCRATCH_DUMMY;
+        }
         const int cont = bound && !(c->xfb_fresh >> i & 1);   // 接着上次写；否则读占位缓冲里的 0 = 从绑定起点写
         ctr[i] = cont ? c->xfb.ctr->buffer : c->xfb_scratch->buffer;
         co[i] = cont ? c->xfb.ctr_off + 8u * (unsigned)i : 8u * (unsigned)i;
@@ -6682,10 +6782,12 @@ static void xfb_resume(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p) 
     //   校验层按最近一次绑定调用的 first + count 算；逐槽各绑一次时它只认最后一次，照样报（宿主 m4 lavapipe + VVL 1.4.341 实测 5 条）
     vkCmdBindTransformFeedbackBuffersEXT(c->cb, 0, 4, bb, bo, bn);
     vkCmdBeginTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
-    c->xfb_fresh = 0; c->xfb_active = 1; c->xfb_bar = 1;
+    c->xfb_redir_mask = redir; c->xfb_fresh = 0; c->xfb_active = 1; c->xfb_bar = 1;
+    return 1;
 }
-// 通道刚结束（vkCmdEndRenderPass 之后）：本通道捕获过就让捕获结果与计数对之后的一切读写可见（顶点读、拷贝、回读、下一次续上读计数）
+// 通道刚结束（vkCmdEndRenderPass 之后，c->in_pass 已清）：先冲刷欠下的暂存拷贝；本通道捕获过再让捕获结果与计数对之后的一切读写可见（顶点读、拷贝、回读、下一次续上读计数）
 static void xfb_after_pass(struct nvn_gpu_cmd_s *c) {
+    xfb_flush_outside(c);
     if (!c->xfb_bar) return;
     c->xfb_bar = 0;
     mem_barrier(c, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
@@ -6697,7 +6799,8 @@ void nvn_gpu_xfb_set(nvn_gpu_cmd ch, const nvn_gpu_xfb_desc *d) {
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
     if (!(g.caps.caps & NVN_GPU_CAP_XFB)) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "xfb_set：设备没有启用变换反馈"); return; }
     xfb_pause(c);
-    if (!d) { c->xfb_want = 0; return; }
+    if (!c->in_pass) xfb_flush_outside(c);   // 通道外：暂停欠下的拷回当场落下去（快照自成一体，放在改绑定前 / 后都一样）；通道内留到通道结束或下次拆通道
+    if (!d) { c->xfb_want = 0; c->xfb_redir_need = 0; return; }
     uint32_t mask = 0;
     if (!d->ctr || (d->ctr_off & 3) || d->ctr->bytes < 32 || d->ctr_off > d->ctr->bytes - 32) { set_sticky(c, NVN_GPU_E_ARG, "xfb_set：计数缓冲为空、放不下 32 字节或偏移没对齐"); return; }
     for (int i = 0; i < 4; i++) {
@@ -6713,11 +6816,31 @@ void nvn_gpu_xfb_set(nvn_gpu_cmd ch, const nvn_gpu_xfb_desc *d) {
     if (!mask) { set_sticky(c, NVN_GPU_E_ARG, "xfb_set：四个槽都没绑"); return; }
     struct nvn_gpu_buf_s *scratch = xfb_scratch();
     if (!scratch) { set_sticky(c, NVN_GPU_E_OOM, "xfb_set：计数占位缓冲建不出"); return; }
+    // 偏移没 32 对齐的槽改绑暂存（见 xfb_resume）：按槽算好暂存区段偏移，暂存不够大就换一块（旧块留给 finish_cmd 释放）
+    uint8_t need = 0; uint64_t reg[4] = {0, 0, 0, 0}, total = 0;
+    for (int i = 0; i < 4; i++) if (mask >> i & 1)
+        if (d->off[i] & 31u) { need |= (uint8_t)(1u << i); reg[i] = total; total += (d->size[i] + 31u) & ~(uint64_t)31u; }
+    if (need && (!c->xfb_redir || c->xfb_redir->buf->bytes < total)) {
+        struct xfb_redir *h = malloc(sizeof *h);
+        nvn_gpu_err e = {0};
+        if (h && rc_is(buf_create_impl(total, NVN_GPU_MEM_DEVICE, NULL, BUF_COHERENT, NVK_MA_OTHER, &h->buf, &e), NVN_GPU_OK)) {
+            h->next = c->xfb_redir; c->xfb_redir = h;
+        } else {
+            free(h);
+            static unsigned said;
+            if (!__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED)) {
+                char m[160]; snprintf(m, sizeof m, "变换反馈改绑暂存建不出（%llu 字节）：偏移没 32 对齐的槽照旧直接绑游戏缓冲", (unsigned long long)total);
+                nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", m);
+            }
+            need = 0;
+        }
+    }
     cmd_ref(c, scratch, REF_BUF);
     cmd_ref(c, d->ctr, REF_BUF);
     for (int i = 0; i < 4; i++) if (mask >> i & 1) cmd_ref(c, d->buf[i], REF_BUF);
     if (!rc_is(c->sticky, NVN_GPU_OK)) return;
     c->xfb = *d; c->xfb_scratch = scratch; c->xfb_mask = mask; c->xfb_fresh = d->fresh & mask; c->xfb_want = 1;
+    c->xfb_redir_need = need; memcpy(c->xfb_redir_reg, reg, sizeof reg);
 }
 // 只在目标阶段覆盖了跟踪器的全部消费者时销账。尤其是传输前导不能
 // 代替下个通道的顶点/片元依赖，也不能把仍在途的附件和采样读抹掉。
@@ -14407,7 +14530,7 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     // 换游戏管线不动动态状态：所有游戏管线声明的动态状态是同一组（见建管线处的 dyn[7]；丢弃光栅化的管线例外，见下方 frag_state），按规范切换时保留；
     // 只声明了一部分的管线（矩形清除的）用过之后整份影子作废（nvn_gpu_clear_rect）。
     if (!c->es.gpipe || c->es.gpipe != p->pipe) { xfb_pause(c); vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; pipe_ring_note(p->key.st, 0); }
-    xfb_resume(c, p);   // 通道和管线到这里都不会再变（拆通道、补区域在上面）
+    if (!xfb_resume(c, p)) return;   // 通道和管线到这里都不会再变（拆通道、补区域在上面）；置错时放弃这一笔
     VkViewport vp;
     if (c->has_dyn && c->dyn.nvp) {
         vp = (VkViewport){c->dyn.vp[0][0], c->dyn.vp[0][1], c->dyn.vp[0][2], c->dyn.vp[0][3], c->dyn.vp[0][4], c->dyn.vp[0][5]};
