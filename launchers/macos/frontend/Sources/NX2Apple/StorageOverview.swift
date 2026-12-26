@@ -33,12 +33,9 @@ struct GameSizesList: View {
                 HStack {
                     Text(t(row.id)).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Text(sizes.measured || row.id == "sources" ? size(row.bytes) : "-").monospacedDigit()
+                    Text(row.bytes > 0 ? size(row.bytes) : "-").monospacedDigit()
                 }
                 .help(note(row.id))
-            }
-            if !sizes.measured {
-                Text(t("unmeasured")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(LauncherTheme.TypeStyle.caption)
@@ -48,7 +45,7 @@ struct GameSizesList: View {
 /// 一组里没有内容：写淡色「-」，看得出是没有，不是没画出来
 struct EmptyValueRow: View {
     var body: some View {
-        Text("-").font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.tertiary).frame(maxWidth: .infinity, alignment: .leading)
+        Text("-").font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.tertiary).launcherGroupLine().frame(maxWidth: .infinity, alignment: .leading)
             .launcherRow()
     }
 }
@@ -62,8 +59,8 @@ struct GameUsageRow: View {
 
     var body: some View {
         let rows = GameSizesList.rows(sizes)
-        CardRow(name, detail: sizes.measured ? rows.map { t($0.id) + " " + size($0.bytes) }.joined(separator: " · ") : t("unmeasured")) {
-            Text(sizes.measured ? size(rows.reduce(0) { $0 + $1.bytes }) : "-").font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
+        CardRow(name, detail: sizes.measured ? rows.map { t($0.id) + " " + size($0.bytes) }.joined(separator: " · ") : loc.t("s2arm.space.unmeasured")) {
+            Text(sizes.measured ? size(rows.reduce(0) { $0 + $1.bytes }) : "-").font(LauncherTheme.TypeStyle.detail).monospacedDigit()
                 .foregroundStyle(sizes.measured ? LauncherTheme.Colors.text : LauncherTheme.Colors.tertiary)
         }
         .help(sizes.categories == nil ? "" : GameSizes.categoryOrder.map { t($0) + "\n" + t($0 + "Note") }.joined(separator: "\n\n"))
@@ -78,9 +75,9 @@ struct StorageOverviewSection: View {
     private func t(_ id: String) -> String { BackendText.launcherText("storage." + id, language: loc.lang.sharedCode) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
+        Group {
             if let error = model.overviewError {
-                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
+                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
             }
             if let o = model.overview {
                 CardGroup(t("locations")) {
@@ -93,18 +90,18 @@ struct StorageOverviewSection: View {
                         if l.id != o.locations.last?.id { CardDivider() }
                     }
                 }
-                CardGroup(t("shared")) {
+                CardGroup(t("shared"), plain: true) {
                     if o.shared.isEmpty { EmptyValueRow() }
                     ForEach(o.shared) { part in
                         CardRow(t("shared." + part.id)) {
-                            Text(size(part.bytes)).font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
+                            Text(size(part.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit()
                         }
                         if part.id != o.shared.last?.id { CardDivider() }
                     }
                 }
                 // 0.6.0 四类时多一句：这里是盘上真实占用，访达显示逻辑大小（克隆、硬链接不额外占盘）
                 CardGroup(t("games"), footnote: o.games.isEmpty ? "" : BackendText.launcherText("library.sizes.sourcesNote", language: loc.lang.sharedCode)
-                          + (o.games.contains { $0.sizes.categories != nil } ? "\n" + t("finderNote") : "")) {
+                          + (o.games.contains { $0.sizes.categories != nil } ? "\n" + loc.t("s2arm.storage.finderNote") : "")) {
                     if o.games.isEmpty { EmptyValueRow() }
                     ForEach(o.games) { g in
                         GameUsageRow(name: g.name, sizes: g.sizes)
@@ -112,7 +109,7 @@ struct StorageOverviewSection: View {
                     }
                 }
             } else if model.overviewError == nil {   // 还在读：说在统计，不留一片空白
-                HStack(spacing: 8) { LauncherSpinner(); Text(t("loading")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary) }
+                HStack(spacing: 8) { LauncherSpinner(); Text(t("loading")).font(LauncherTheme.TypeStyle.detail).launcherProcessing() }
             }
         }
         .onAppear { model.loadOverview() }

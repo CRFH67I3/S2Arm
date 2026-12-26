@@ -15,22 +15,25 @@ struct DiagCodeView: View {
     @State private var working = false
 
     var body: some View {
-        CardGroup(s("settings.diagCode"), accessory: AnyView(LauncherInfoTip(text: s("settings.diagCode.tip"), id: "settings.diagCode.info"))) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                Text(s("settings.diagCode.hint")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: LauncherTheme.Space.small) {
-                    TextField(s("settings.diagCode"), text: $code, prompt: Text(verbatim: "S2A-DIAG1-…").foregroundColor(LauncherTheme.Colors.tertiary)).textFieldStyle(LauncherTextFieldStyle())
-                        .accessibilityLabel(s("settings.diagCode")).controllerID("settings.diagCode.input")
-                    Button(s("settings.diagCode.use")) { use() }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(working || code.isEmpty)
-                        .accessibilityIdentifier("settings.diagCode.use")
-                }
-                if let said {
-                    Text(loc.backend(said)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(failed ? LauncherPalette.danger : .primary)
-                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("settings.diagCode.result")
-                }
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            HStack(spacing: LauncherTheme.Space.info) {
+                Text(s("settings.diagCode")).font(LauncherTheme.TypeStyle.section)
+                LauncherInfoTip(text: s("settings.diagCode.tip"), id: "settings.diagCode.info", content: LauncherTipContent(title: s("settings.diagCode"), note: s("settings.diagCode.tip")))
+                    .frame(height: LauncherTheme.IconSize.button)
             }
-            .launcherRow()   // 和别的行同一条左右缘
+            HStack(spacing: LauncherTheme.Space.medium) {
+                LauncherPasteField(loc.t("action.paste"), text: $code, id: "settings.diagCode.paste") {
+                    TextField(s("settings.diagCode"), text: $code, prompt: Text(s("settings.diagCode.hint")).foregroundColor(LauncherTheme.Colors.tertiary))
+                        .accessibilityLabel(s("settings.diagCode")).controllerID("settings.diagCode.input")
+                }
+                Button(s("settings.diagCode.use")) { use() }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(working || code.isEmpty)
+                    .controllerID("settings.diagCode.use")
+            }
+            if let said {
+                Text(said).font(LauncherTheme.TypeStyle.caption).foregroundStyle(failed ? LauncherPalette.warning : LauncherTheme.Colors.secondary)
+                    .launcherWrap().accessibilityIdentifier("settings.diagCode.result")
+            }
         }
     }
 
@@ -39,8 +42,10 @@ struct DiagCodeView: View {
     private func use() {
         working = true
         Task {
-            do { said = try await model.provider.diagCodeSet(code); failed = false; code = "" }
-            catch { said = error.localizedDescription; failed = true }
+            do { _ = try await model.provider.diagCodeSet(code); said = loc.t("s2arm.env.diag.done"); failed = false; code = "" }
+            catch {   // 码不对用这一页自己的短句，别的原因照作业层说的
+                said = (error as? JobFailure)?.code == "diag_code_invalid" ? loc.t("s2arm.env.diag.invalid") : LauncherCopy.note(loc.backend(error.localizedDescription)); failed = true
+            }
             working = false
         }
     }

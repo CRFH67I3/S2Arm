@@ -20,7 +20,7 @@ final class LauncherStyleTests: XCTestCase {
 
     /// 颜色、圆角、图标大小也只在主题里定。画手柄、背景流光这类图形的文件不算界面
     func testViewsUseThemeColorsRadiiAndIconSizes() throws {
-        let drawings: Set<String> = ["LauncherTheme.swift", "LauncherPalette.swift", "Typography.swift", "HomeBackdrop.swift", "InputSettingsSheet.swift",
+        let drawings: Set<String> = ["LauncherTheme.swift", "LauncherPalette.swift", "Typography.swift", "HomeBackdrop.swift", "AmbientLight.swift", "InputSettingsSheet.swift",
                                      "ControllerIcon.swift", "ControllerColorSimulator.swift", "ControllerFaceButton.swift"]
         let raw = try NSRegularExpression(pattern: #"\.foregroundStyle\(\.(orange|yellow|green|red)\)|Color\.(orange|yellow|green|red)\b|cornerRadius: ([5-9]|[1-9][0-9])\b|\.system\(size: [0-9]+[,)]|(foregroundStyle|background|fill|strokeBorder)\((Color)?\.white\.opacity"#)
         let bad = try lines(in: ["frontend/Sources"], except: drawings) {
@@ -47,12 +47,13 @@ final class LauncherStyleTests: XCTestCase {
             (#"ProgressView\(value:"#, [], "进度用 LauncherProgressBar"),
             (#"ProgressView\(\)"#, [], "转圈用 LauncherSpinner：系统的在深色底上看不清"),
             (#"\.trim\(from: 0, to: [^)]*(raction|rogress|ercent|done)"#, [], "进度用直条 LauncherProgressBar，不画圆环"),
-            (#"\.(regular|thin|ultraThin|thick)Material"#, ["ConsoleButtonStyles.swift", "HomeSearchControl.swift"],
-             "页面和弹窗的底用 LauncherWindowMaterial，浮层用 launcherFloatingSurface；系统材质只给压在封面上的首页按钮和搜索框"),
+            (#"\.(regular|thin|ultraThin|thick)Material"#, ["LauncherSurface.swift"],
+             "页面和弹窗的底用 LauncherWindowMaterial，浮层用 launcherFloatingSurface；能点的控件用 launcherGlass"),
             (#"fill\(LauncherTheme\.Colors\.card\)|background\(LauncherTheme\.Colors\.card\b"#, ["LauncherSurface.swift", "ImportSheet.swift", "SGradeCard.swift"],
              "一组内容用 LauncherSection / launcherRow，并排的选项用 launcherTile，不自己画卡片底"),
+            (#"TimelineView\(\.animation|repeatForever"#, ["WelcomeDevices.swift"], "一直在动的画面用 LauncherLoop，交给系统动画：不占主线程，有游戏在跑时让出显卡"),
             (#"textFieldStyle\(\.(roundedBorder|squareBorder)"#, [], "输入框用 LauncherTextFieldStyle：和别的控件同一种底，手柄也走得到"),
-            (#"LauncherSegmented\("#, ["InputSettingsSheet.swift"], "弹窗里换页用 LauncherTabs；LauncherSegmented 只给设置行里选一个值"),
+            (#"LauncherSegmented\("#, ["InputSettingsSheet.swift", "WelcomeView.swift", "DeviceExportSheets.swift"], "弹窗里换页用 LauncherTabs；LauncherSegmented 只给设置行里选一个值，和欢迎页标题旁选平台"),
         ]
         for (pattern, except, advice) in rules {
             let raw = try NSRegularExpression(pattern: pattern)

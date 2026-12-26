@@ -20,7 +20,7 @@
     {
       "zh-Hans": "推到 iPhone",
       "en": "Push to iPhone",
-      "zh-Hant": "推到 iPhone",
+      "zh-Hant": "安裝到 iPhone",
       "ja": "iPhone に送る",
       "es": "Enviar al iPhone",
       "fr": "Envoyer sur l'iPhone"
@@ -52,7 +52,7 @@
     {
       "zh-Hans": "满屏",
       "en": "Full screen",
-      "zh-Hant": "滿屏",
+      "zh-Hant": "全螢幕",
       "ja": "全画面",
       "es": "Pantalla completa",
       "fr": "Plein écran"
@@ -68,7 +68,7 @@
     {
       "zh-Hans": "社区补丁",
       "en": "Community patches",
-      "zh-Hant": "社群補丁",
+      "zh-Hant": "社群修補檔",
       "ja": "コミュニティパッチ",
       "es": "Parches de la comunidad",
       "fr": "Correctifs de la communauté"
@@ -180,7 +180,7 @@
     {
       "zh-Hans": "签名",
       "en": "Signing",
-      "zh-Hant": "簽名",
+      "zh-Hant": "簽署",
       "ja": "署名",
       "es": "Firma",
       "fr": "Signature"
@@ -205,6 +205,36 @@
   "zhHantFixes": {
     "S 級最佳化": "S 級優化",
     "自籤": "自簽",
-    "手柄": "手把"
+    "手柄": "手把",
+    "訪達": "Finder",
+    "後臺": "背景",
+    "前臺": "前景",
+    "證書": "憑證",
+    "賬號": "帳號",
+    "賬戶": "帳號",
+    "鑰匙串": "鑰匙圈",
+    "始終允許": "永遠允許",
+    "廢紙簍": "垃圾桶",
+    "描述檔案": "描述檔",
+    "許可權": "權限",
+    "資料線": "傳輸線",
+    "隱私與安全性": "隱私權與安全性",
+    "鎖屏": "鎖定螢幕",
+    "臺": "台",
+    "運行環境": "執行環境",
+    "簽名": "簽署",
+    "身份": "身分",
+    "iCloud 雲盤": "iCloud 雲碟",
+    "補丁": "修補檔",
+    "滿屏": "全螢幕",
+    "滿螢幕": "全螢幕",
+    "窗口": "視窗",
+    "黑屏": "黑畫面",
+    "安卓": "Android",
+    "應用內建": "App 內建",
+    "帖子": "討論串",
+    "構建": "建置",
+    "推到 iPhone": "安裝到 iPhone",
+    "推送": "傳送"
   }
 }

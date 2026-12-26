@@ -19,7 +19,7 @@ final class GameSettingsSpecTests: XCTestCase {
         let quality = try XCTUnwrap(items.first { $0.id == "quality" })
         XCTAssertEqual(quality.text("zh-Hans"), "画质提升")
         XCTAssertEqual(quality.options.map(\.value), ["Bilinear", "Nearest", "MetalFX", "Fsr"])
-        XCTAssertEqual(quality.options.map { $0.label["zh-Hans"] ?? "" }, ["标准", "2D 游戏专用", "锐利放大（MetalFX）", "FSR 锐化放大"])
+        XCTAssertEqual(quality.options.map { $0.label["zh-Hans"] ?? "" }, ["标准", "2D 游戏专用", "MetalFX 锐利放大", "FSR 锐化放大"])
         XCTAssertEqual(quality.options.map { $0.detail("zh-Hans") }, [nil, nil, "锐利放大（MetalFX）会每帧多花一点显卡时间，帧率和能耗会略有影响。", nil])
         XCTAssertEqual(quality.detail("zh-Hans"), "")
         XCTAssertEqual(try XCTUnwrap(items.first { $0.id == "docked" }).options.map(\.value), ["docked", "handheld"])

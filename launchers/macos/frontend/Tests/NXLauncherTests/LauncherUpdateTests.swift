@@ -36,8 +36,8 @@ import S2ArmAppleAdapter
         let item = ["zh-Hans": "修复启动问题。", "en": "Fixed startup."]
         XCTAssertEqual(UpdateNoteCopy.text(item, language: "zh-Hans"), "修复启动问题")
         XCTAssertEqual(UpdateNoteCopy.heading("修复", language: "zh-Hans"), "修复")
-        XCTAssertEqual(UpdateNoteCopy.text(item, language: "zh-Hant"), "修復啟動問題")
-        XCTAssertEqual(UpdateNoteCopy.heading("修复", language: "zh-Hant"), "修復")
+        XCTAssertEqual(UpdateNoteCopy.text(item, language: "zh-Hant"), "修正啟動問題")
+        XCTAssertEqual(UpdateNoteCopy.heading("修复", language: "zh-Hant"), "修正")
         XCTAssertEqual(UpdateNoteCopy.text(["zh-Hans": "在设置里导出文件"], language: "zh-Hant"), "在設定裡匯出檔案", "用词跟繁中界面的按钮一致")
         for language in ["en", "ja", "fr", ""] {
             XCTAssertEqual(UpdateNoteCopy.text(item, language: language), "Fixed startup", language)
@@ -138,11 +138,11 @@ import S2ArmAppleAdapter
     func testPopupActionsAndMenuStates() {
         sim.simulateStartupCheck(failed: false)
         let rows: [(UpdateState, String, String, Bool, Bool, String)] = [
-            (.idle, "update.popup.later", "update.popup.updateNow", true, true, "Update Available (v9.9.9)"),
-            (.working("update.downloading", nil), "update.popup.close", "update.popup.downloadingBtn", true, false, "Downloading Update"),
-            (.working("update.downloading", 9), "update.popup.close", "update.popup.downloadingBtn", true, false, "Downloading Update"),
-            (.ready, "update.popup.later", "update.popup.restartNow", false, true, "Ready to Update (v9.9.9)"),
-            (.failed("update_failed"), "update.popup.later", "update.popup.retryNow", true, true, "Update Available (v9.9.9)"),
+            (.idle, "update.popup.later", "update.popup.updateNow", true, true, "Update Available v9.9.9"),
+            (.working("update.downloading", nil), "update.popup.later", "update.popup.downloadingBtn", true, false, "Downloading Update"),
+            (.working("update.downloading", 9), "update.popup.later", "update.popup.downloadingBtn", true, false, "Downloading Update"),
+            (.ready, "update.popup.later", "update.popup.restartNow", false, true, "Ready to Update v9.9.9"),
+            (.failed("update_failed"), "update.popup.later", "update.popup.retryNow", true, true, "Update Available v9.9.9"),
         ]
         for (state, secondary, primary, checkbox, enabled, menu) in rows {
             let actions = state.popupActions

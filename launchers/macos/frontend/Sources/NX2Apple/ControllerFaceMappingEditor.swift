@@ -46,7 +46,7 @@ struct ControllerFaceMappingEditor: View {
             }
             if let problem = store.problem {
                 Text(t("problem").replacingOccurrences(of: "{0}", with: problem)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .launcherWrap()
             }
         }.accessibilityElement(children: .contain).accessibilityIdentifier("controller.face-mapping")
     }

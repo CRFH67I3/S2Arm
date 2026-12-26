@@ -137,6 +137,7 @@ extension S2ArmLauncherModel {
                 if Task.isCancelled { return }
                 let suggestion = (error as? JobFailure)?.outcome.failureDiagnostic?["suggestion"] as? String ?? ""
                 if (error as? JobFailure)?.code == "apple_session_expired" { self?.appleLoginReason = "expired" }
+                self?.appleLoginFailureCode = (error as? JobFailure)?.code
                 self?.appleLoginPhase = .failed(message: error.localizedDescription, suggestion: suggestion)
             }
         }

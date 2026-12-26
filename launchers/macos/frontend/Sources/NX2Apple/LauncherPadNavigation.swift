@@ -15,6 +15,14 @@ struct LauncherPadTarget {
     var clippingFrame: CGRect? = nil
     var ringRadius: CGFloat? = nil
     var ringOutset: CGFloat = 0
+    var ringBox: PadRingBox? = nil
+    /// 框圈着的那一块：整个控件，或勾选项左边的勾选框
+    /// 两个控件共用同一圈焦点框（展开的搜索：放大镜和输入框）：方向键不在它们之间走，不然按了看不出动
+    func sharesRing(with other: LauncherPadTarget) -> Bool {
+        let a = ringFrame, b = other.ringFrame
+        return ringBox != nil && other.ringBox != nil && abs(a.minX - b.minX) < 2 && abs(a.maxX - b.maxX) < 2 && abs(a.midY - b.midY) < 2
+    }
+    var ringFrame: CGRect { let whole = unclippedFrame ?? frame; return ringBox?.rect(in: whole, flipped: false) ?? whole }
 }
 
 enum LauncherPadSpatial {
@@ -25,7 +33,12 @@ enum LauncherPadSpatial {
         func verticalGap(_ frame: CGRect) -> CGFloat {
             action == .up ? frame.minY - current.maxY : current.minY - frame.maxY
         }
+        /// 小按钮的按压范围可以比整行高出一点（ⓘ 24 点高、那行字 20 点）
+        func holds(_ row: CGRect, _ small: CGRect) -> Bool { small.width * 2 < row.width && row.insetBy(dx: 0, dy: -4).contains(small) }
         let candidates = targets.compactMap { target -> (LauncherPadTarget, CGFloat, Bool)? in
+            // 整行都能按、行里又有小按钮（名字旁的 ⓘ）：往右先进里面那颗，往左回到整行
+            if horizontal, holds(current, target.frame) { return action == .right ? (target, 0, true) : nil }
+            if horizontal, holds(target.frame, current) { return action == .left ? (target, 0, true) : nil }
             let along = horizontal ? (target.frame.midX - current.midX) * sign : (target.frame.midY - current.midY) * sign
             guard along > 4 else { return nil }
             // Different-height controls in the same row still belong to left/right.
@@ -117,10 +130,15 @@ enum LauncherPadSpatial {
         let visible = full.intersection(clip)
         let frame = includeOffscreen ? full : visible
         guard frame.width > 2, frame.height > 2 else { return nil }
-        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset)
+        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset, ringBox: control.ringBox)
     }
     func controlTargets(in window: NSWindow) -> [LauncherPadTarget] {
         registeredControls(in: window).compactMap { controlTarget($0) }.sorted(by: Self.order)
+    }
+    /// 标题栏右边那排里最左的一颗（那排装在标题栏里，不在窗口内容里）
+    var firstTopIcon: String? {
+        guard let window, let content = window.contentView else { return nil }
+        return registeredControls(in: window).filter { !$0.view.isDescendant(of: content) }.compactMap { controlTarget($0) }.min { $0.frame.minX < $1.frame.minX }?.id
     }
     /// 单测失败时的现场：这个窗口登记的全部控件（含被筛掉的）与筛掉原因，按 id 排序一行一个
     func registrationReport(in window: NSWindow) -> String {
@@ -145,7 +163,9 @@ enum LauncherPadSpatial {
     private func requestGeometryRefresh() {
         guard visible, !geometryRefreshPending else { return }
         geometryRefreshPending = true
-        DispatchQueue.main.async { [weak self] in
+        // 焦点在封面上时焦点框由卡片自己画，这里不急：等放大缩小完再扫一遍整窗控件，途中扫会掉格
+        let wait = focusedID?.hasPrefix("card.") == true ? 0.4 : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self else { return }
             self.geometryRefreshPending = false
             self.refreshFocusGeometry()
@@ -176,8 +196,10 @@ enum LauncherPadSpatial {
     private func reveal(_ id: String, in window: NSWindow) {
         if let control = controls.values.first(where: { $0.id == id && $0.view.window === window }) {
             // 上下多留出边缘淡出的那一段：停在淡出里的控件会半明半暗，焦点框却是亮的
-            let area = control.view.bounds, top = LauncherTheme.Space.medium, bottom = LauncherTheme.Space.section
-            control.view.scrollToVisible(CGRect(x: area.minX - 6, y: area.minY - (control.view.isFlipped ? top : bottom), width: area.width + 12, height: area.height + top + bottom))
+            let area = control.view.bounds, room = control.view.enclosingScrollView?.contentView.bounds.height ?? .infinity
+            let fade = LauncherFadingScroll<EmptyView>.hiddenEdge + LauncherFadingScroll<EmptyView>.fadeEdge   // 最宽的一种淡出；滚动区矮时平分剩下的高度
+            let margin = max(0, min(fade, (room - area.height) / 2))
+            control.view.scrollToVisible(area.insetBy(dx: -6, dy: -margin))
         }
     }
     /// `visible`：现在看得见的全部目标。链接、系统菜单这类没登记的控件只在里面，夹在两个登记的控件中间时不能跳过去
@@ -292,10 +314,9 @@ enum LauncherPadSpatial {
         if let key = NSApp.keyWindow, key !== window, LauncherWindowPresenter.current.isShown(key) { return key }
         // macOS 27 hangs a decorative glass backdrop window under alerts and panels: visible, but it holds nothing to operate.
         if let child = LauncherWindowPresenter.current.children(window).last(where: isOperableChild) { return child }
-        if let popup = LauncherWindowPresenter.current.orderedWindows().first(where: { candidate in
-            candidate !== window && LauncherWindowPresenter.current.isShown(candidate) && !candidate.canBecomeMain && controls.values.contains { $0.view.window === candidate }
-        }) { return popup }
-        return window
+        // 先看有没有登记了控件的小窗，有才去问前后顺序：这里每秒走 60 次（手柄轮询），`orderedWindows` 每次都要等系统回话，动画会跟着卡
+        let popups = Set(controls.values.compactMap(\.view.window)).filter { $0 !== window && LauncherWindowPresenter.current.isShown($0) && !$0.canBecomeMain }
+        return popups.isEmpty ? window : LauncherWindowPresenter.current.orderedWindows().first(where: popups.contains) ?? window
     }
     private static func holdsControl(_ view: NSView) -> Bool {
         view is NSControl || view.subviews.contains(where: holdsControl)
@@ -350,11 +371,12 @@ enum LauncherPadSpatial {
     func focus(_ id: String) {
         visible = true
         guard let window = activeWindow else { focusedID = id; return }
-        _ = prepare(in: window)
+        let before = prepare(in: window)
         focusedID = id
         memories[scope] = id
         reveal(id, in: window)
-        draw(targets(in: window).first { $0.id == id }, in: window)
+        // 封面的焦点框由卡片自己画，用不到滚动后的位置：不再扫第二遍，点下去才跟手
+        draw((id.hasPrefix("card.") ? before : targets(in: window)).first { $0.id == id }, in: window)
     }
     private func prepare(in window: NSWindow) -> [LauncherPadTarget] {
         let nextScope = "\(window.windowNumber):\(context()):\(hasDropdown ? "dropdown" : "page")"
@@ -401,6 +423,11 @@ enum LauncherPadSpatial {
         }
         let all = prepare(in: currentWindow)
         if let keyboard, currentWindow === keyboard.panel, keyboard.handle(action) { return }
+        if isPrompt(currentWindow) {
+            if action == .previousGroup || action == .nextGroup { return }
+            if performShortcut(action == .confirm ? .submit : action, in: currentWindow) { return }
+            if action != .back { return }
+        }
         if performShortcut(action, in: currentWindow) { return }
         if inMainContent, onAction?(action) == true { return }
         let selected = all.first { $0.id == focusedID }
@@ -433,7 +460,7 @@ enum LauncherPadSpatial {
             if let selected, ["AXSlider", "AXIncrementor"].contains(selected.role), action == .left || action == .right,
                S2ALauncherAX.adjust(selected.element, step: step) { break }
             if let selected, let next = nextInScroll(from: selected, visible: all, action: action, window: currentWindow)
-                ?? LauncherPadSpatial.next(from: selected.frame, targets: all.filter { $0.id != selected.id }, action: action) {
+                ?? LauncherPadSpatial.next(from: selected.frame, targets: all.filter { $0.id != selected.id && !$0.sharesRing(with: selected) }, action: action) {
                 focus(landing(next.id, from: selected.id))
                 if next.role == "AXRow" { _ = S2ALauncherAX.pick(next.element) }
             } else if let selected, action == .up || action == .down,
@@ -446,14 +473,19 @@ enum LauncherPadSpatial {
                     if let next = LauncherPadSpatial.next(from: from.frame, targets: fresh.filter { $0.id != selected.id }, action: action) { self.focus(self.landing(next.id, from: selected.id)) }
                 }
             }
-        case .previousGroup: linear(-1, all: all)
-        case .nextGroup: linear(1, all: all)
+        case .previousGroup: if !cycleTab(-1, in: currentWindow) { linear(-1, all: all) }
+        case .nextGroup: if !cycleTab(1, in: currentWindow) { linear(1, all: all) }
         case .scrollUp, .pageUp: scroll(-1, page: action == .pageUp, window: currentWindow, selected: selected)
         case .scrollDown: scroll(1, page: false, window: currentWindow, selected: selected)
         default: break
         }
         if let focusedID { memories[scope] = focusedID }
         draw(targets(in: currentWindow).first { $0.id == focusedID }, in: currentWindow)
+    }
+    /// 系统提示框：没有我们登记的控件，每颗按钮都标着手柄上的键，按哪个键就是哪颗。不走方向键，也不画框。
+    /// 访达面板、带输入框或勾选框的窗口不算，照旧用方向键走
+    private func isPrompt(_ window: NSWindow) -> Bool {
+        !(window is NSSavePanel) && !controls.values.contains { $0.view.window === window } && nativeButtons.coversEverything(in: window)
     }
     private func performShortcut(_ action: LauncherPadAction, in window: NSWindow) -> Bool {
         let shortcut: PadShortcut
@@ -470,8 +502,9 @@ enum LauncherPadSpatial {
                 && (!dropdown || $0.scope == "dropdown") && controlTarget($0) != nil
                 && (shortcut != .rightTrigger || !$0.shortcutsRequireFocus || $0.id == focusedID)
         }
+        let layered = matches.filter { $0.scope == "notice" } + matches.filter { $0.scope == "layer" }   // 右上提示先收，再是浮层自己的「返回」「确认」，都不落到底下那页
         // A disabled submit/cancel must not fall through to Escape or to the page underneath.
-        guard let control = matches.first(where: { $0.id == focusedID }) ?? matches.first else {
+        guard let control = matches.first(where: { $0.id == focusedID }) ?? layered.first ?? matches.first else {
             guard !controls.values.contains(where: { $0.view.window === window }),
                   let button = nativeButtons.buttons(in: window).first(where: { $0.0 == shortcut })?.1 else { return false }
             if button.isEnabled { button.performClick(nil) }
@@ -480,6 +513,17 @@ enum LauncherPadSpatial {
         if control.enabled { control.activate() }
         requestGeometryRefresh()
         return true
+    }
+    /// 弹窗里有分页标签时 L / R 换页（到头停住），没有的照旧逐个走
+    private func cycleTab(_ step: Int, in window: NSWindow) -> Bool {
+        let shown = registeredControls(in: window)
+        for (prefix, current) in PadTabs.selected {
+            let tabs = shown.filter { $0.id.hasPrefix(prefix) }.sorted { Self.screenFrame($0.view).minX < Self.screenFrame($1.view).minX }
+            guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == prefix + current }) else { continue }
+            if tabs.indices.contains(index + step) { tabs[index + step].activate(); focus(tabs[index + step].id); requestGeometryRefresh() }
+            return true
+        }
+        return false
     }
     private func linear(_ step: Int, all: [LauncherPadTarget]) {
         guard !all.isEmpty else { return }
@@ -491,9 +535,9 @@ enum LauncherPadSpatial {
         guard let window = activeWindow, let target = targets(in: window).first(where: { $0.id == focusedID }) else { return }
         edit(target, window: window)
     }
-    func editText(value: String, label: String, onClose: @escaping () -> Void = {}, apply: @escaping (String) -> Void) {
+    func editText(value: String, label: String, hint: String = "", onClose: @escaping () -> Void = {}, apply: @escaping (String) -> Void) {
         guard keyboard == nil, let window = activeWindow else { return }
-        keyboard = LauncherPadKeyboard(value: value, label: label, owner: window, navigation: self, onClose: onClose, apply: apply)
+        keyboard = LauncherPadKeyboard(value: value, label: label, hint: hint, owner: window, navigation: self, onClose: onClose, apply: apply)
         keyboard?.show()
     }
     private func edit(_ target: LauncherPadTarget, window: NSWindow) {
@@ -532,10 +576,13 @@ enum LauncherPadSpatial {
         scrollView.contentView.scroll(to: origin); scrollView.reflectScrolledClipView(scrollView.contentView)
         return origin != before
     }
-    private func clearRings() { for overlay in overlays.values { overlay.target = nil } }
+    private func clearRings() { for overlay in overlays.values { overlay.target = nil }; setFocusedToken(nil) }
+    private func setFocusedToken(_ token: UUID?) { if presentation.focusedToken != token { presentation.focusedToken = token } }
     private func draw(_ target: LauncherPadTarget?, in window: NSWindow) {
-        clearRings()
+        for overlay in overlays.values { overlay.target = nil }
+        setFocusedToken(visible ? target.flatMap { target in controls.values.first { $0.view === target.element as AnyObject }?.owner } : nil)
         guard visible, let target, !target.id.hasPrefix("card."), let container = window.contentView?.superview else { return }
+        if isPrompt(window) { return }
         let overlay: LauncherPadRing
         if let existing = overlays[window.windowNumber], existing.superview === container { overlay = existing }
         else {
@@ -550,35 +597,44 @@ enum LauncherPadSpatial {
         overlay.clip = whole ? nil : target.clippingFrame.map { overlay.convert(window.convertFromScreen($0), from: nil) }
         overlay.radius = target.ringRadius
         overlay.outset = target.ringOutset
-        overlay.target = overlay.convert(window.convertFromScreen(target.unclippedFrame ?? target.frame), from: nil)
+        overlay.target = overlay.convert(window.convertFromScreen(target.ringFrame), from: nil)
     }
 }
 
+/// 盖在窗口最上层，把 `LauncherFocusRing` 摆到焦点控件的位置
 private final class LauncherPadRing: NSView {
     var screenTarget: CGRect?
-    var clip: CGRect?
-    var target: CGRect? { didSet { needsDisplay = true } }
+    var clip: CGRect? { didSet { needsLayout = true } }
+    var target: CGRect? { didSet { needsLayout = true } }   // 每次刷新先清空再设回来，等到排版时才动视图，亮光不会断
     var outset: CGFloat = 0   // 奶油底控件：框在外面、同心
-    var radius: CGFloat?   // 控件自报的圆角：有就贴边画；没有（无边框的文字钮、系统控件）照旧往外 3 pt
+    var radius: CGFloat?   // 控件自报的圆角：有就贴边画；没有（无边框的文字钮、系统控件）照旧往外让开
+    /// 顶栏的按钮在标题栏那一段：缺省会让开标题栏，框就被挤没了
+    private final class RingHost: NSHostingView<AnyView> { override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero } }
+    private let clipper = NSView()
+    private var host: NSHostingView<AnyView>?
+    private var drawnRadius: CGFloat?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
-    override func draw(_ dirtyRect: NSRect) {
-        guard let target else { return }
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        if let clip { NSBezierPath(rect: clip).addClip() }
-        NSColor(LauncherTheme.Colors.focus).setStroke()
-        let width = LauncherTheme.Focus.lineWidth
-        guard let radius else {
-            let r = LauncherTheme.Focus.plainRadius
-            let ring = NSBezierPath(roundedRect: target.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY), xRadius: r, yRadius: r)
-            ring.lineWidth = width; ring.stroke(); return
-        }
+    override func layout() {
+        super.layout()
+        guard let target else { host?.removeFromSuperview(); host = nil; return }
+        if clipper.superview == nil { clipper.wantsLayer = true; addSubview(clipper) }
+        clipper.layer?.masksToBounds = clip != nil
+        clipper.frame = clip ?? bounds
         // 有边框的控件：焦点框画在它自己的边框上（同一外缘、同一圆角），与按钮边框对齐
-        let edge = target.insetBy(dx: -outset, dy: -outset)
-        let r = max(0, min(radius, target.height / 2, target.width / 2) + outset - width / 2)
-        let ring = NSBezierPath(roundedRect: edge.insetBy(dx: width / 2, dy: width / 2), xRadius: r, yRadius: r)
-        ring.lineWidth = width; ring.stroke()
+        let edge = radius == nil ? target.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY)
+            : target.insetBy(dx: -outset, dy: -outset)
+        let corner = radius.map { max(0, min($0, target.height / 2, target.width / 2) + outset) } ?? LauncherTheme.Focus.plainRadius
+        if host == nil || drawnRadius != corner {
+            let root = AnyView(LauncherFocusRing(radius: corner).padding(LauncherFocusRing.reach))
+            if let host { host.rootView = root } else {
+                let made = RingHost(rootView: root)
+                made.sizingOptions = []
+                clipper.addSubview(made); host = made
+            }
+            drawnRadius = corner
+        }
+        host?.frame = edge.insetBy(dx: -LauncherFocusRing.reach, dy: -LauncherFocusRing.reach).offsetBy(dx: -clipper.frame.minX, dy: -clipper.frame.minY)
     }
 }
 

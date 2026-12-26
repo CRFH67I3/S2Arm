@@ -87,33 +87,36 @@ struct SGradeUpgradeBody: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: LauncherTheme.Space.medium) {   // S 对着标题加说明上下居中，说明和标题的字对齐（同 SGradeHeading）
                 Image(nsImage: sImage).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: LauncherTheme.IconSize.status, height: LauncherTheme.IconSize.status)
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    Text(x("title")).font(LauncherTheme.TypeStyle.title)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(x("title")).font(LauncherTheme.TypeStyle.panelTitle)
                         .foregroundStyle(LinearGradient(colors: [SGradeCardView.goldHi, SGradeCardView.gold, SGradeCardView.rose], startPoint: .leading, endPoint: .trailing))
                     if !upgrades.isEmpty {   // 整页的说明跟着标题走，正文从列表开始
-                        Text(LauncherCopy.note(x("macNote"))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(LauncherCopy.note(x("macNote"))).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).launcherWrap()
                     }
                 }
             }
-            .launcherSheetHeader()
+            .launcherSheetHeader(upgrades.isEmpty ? .title : .note)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.large) { content }.launcherSheetBody()
             if games != nil || failure != nil {
                 LauncherSheetFooter {
                     if failure == nil, !upgrades.isEmpty {
-                        closeButton; Spacer()
-                        if let b = batch {
+                        if let b = batch {   // 走到哪放最左，动作都在右边
                             Text(x("batchProgress").replacingOccurrences(of: "{0}", with: String(b.index)).replacingOccurrences(of: "{1}", with: String(b.count)))
-                                .font(LauncherTheme.TypeStyle.detail).foregroundStyle(SGradeCardView.gold).accessibilityIdentifier("sgrade.upgrade.batchProgress")
-                            Button(x("stop")) { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop").fixedSize()
+                                .font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing().accessibilityIdentifier("sgrade.upgrade.batchProgress")
+                            Spacer(minLength: LauncherTheme.Space.medium)
+                            closeButton
+                            Button(x("stop")) { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
                         } else {
-                            Button(x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count))) { upgrade(chosen); selected = [] }
+                            Spacer(minLength: LauncherTheme.Space.medium)
+                            closeButton
+                            Button(chosen.isEmpty ? x("selected") : x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count))) { upgrade(chosen); selected = [] }
                                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(chosen.isEmpty)
-                                .controllerID("sgrade.upgrade.batch").controllerShortcut(.rightTrigger).fixedSize()
+                                .controllerID("sgrade.upgrade.batch").controllerShortcut(.rightTrigger)
                         }
                     } else {
                         Spacer()
-                        Button(x("ok")) { close() }.controllerButtonStyle(LauncherPrimaryButtonStyle())
-                            .keyboardShortcut(.defaultAction).controllerID("sgrade.upgrade.ok").controllerShortcut(.rightTrigger, .back)
+                        Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                            .keyboardShortcut(.cancelAction).controllerID("sgrade.upgrade.ok").controllerShortcut(.rightTrigger, .back)
                     }
                 }
             }
@@ -143,7 +146,7 @@ struct SGradeUpgradeBody: View {
             let noVer = found.filter { $0.total == 0 && !$0.bfDue && !$0.available.isEmpty }, no = found.filter { $0.total == 0 && !$0.bfDue && $0.available.isEmpty }
             let missing = games.filter { !$0.found }
             if found.isEmpty {
-                Text(LauncherCopy.note(x("nothing"))).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true)
+                Text(LauncherCopy.note(x("nothing"))).font(LauncherTheme.TypeStyle.body).launcherWrap()
             } else if yes.isEmpty {
                 LauncherReadingPane {
                     VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
@@ -163,7 +166,7 @@ struct SGradeUpgradeBody: View {
                 LauncherReadingPane { groups }
             }
         } else {
-            HStack(spacing: 8) { LauncherSpinner(); Text(x("scanning")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary) }
+            HStack(spacing: 8) { LauncherSpinner(); Text(x("scanning")).font(LauncherTheme.TypeStyle.detail).launcherProcessing() }
         }
     }
 
@@ -235,8 +238,8 @@ struct SGradeUpgradeBody: View {
             Text("\(x("yes")) · \(rows.filter { !upgraded($0.id) }.count)").launcherLabel().padding(.bottom, LauncherTheme.Space.small)
             HStack(spacing: LauncherTheme.Space.large) {   // 全选挨着各行的勾选框，不放到另一头
                 let free = rows.map(\.id).filter { !locked($0) }
-                Toggle(x("selectAll"), isOn: Binding(get: { !free.isEmpty && free.allSatisfy(selected.contains) },
-                                                     set: { selected = $0 ? Set(free) : [] }))
+                let picks = free.map { id in Binding(get: { selected.contains(id) }, set: { if $0 { selected.insert(id) } else { selected.remove(id) } }) }
+                Toggle(x("selectAll"), sources: picks, isOn: \.self)   // 只勾了一部分时画一横，同批量出包
                     .toggleStyle(PadToggleStyle(.checkbox)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).disabled(free.isEmpty).controllerID("sgrade.upgrade.selectAll")
                 Spacer(minLength: 0)
             }.padding(.vertical, LauncherTheme.Space.small)
@@ -248,7 +251,7 @@ struct SGradeUpgradeBody: View {
                         HStack(spacing: 6) {   // 和「全选」同一个间距：勾选框、文字各成一条左缘
                         Toggle("", isOn: Binding(get: { selected.contains(g.id) && !busy }, set: { if $0 { selected.insert(g.id) } else { selected.remove(g.id) } }))
                             .toggleStyle(PadToggleStyle(.checkbox)).labelsHidden().disabled(busy).opacity(busy ? 0 : 1).controllerID("sgrade.upgrade.pick." + g.id)
-                        Text(g.name).font(LauncherTheme.TypeStyle.detail).lineLimit(2)
+                        Text(g.name).font(LauncherTheme.TypeStyle.body).lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, LauncherTheme.Space.small)
                         }
                         Text(gains(g)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
@@ -258,7 +261,7 @@ struct SGradeUpgradeBody: View {
                                 let running = states[g.id] == "running" || (states[g.id] == nil && upgrading.contains(g.id))
                                 HStack(spacing: LauncherTheme.Space.xSmall) {
                                     if upgraded(g.id) { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).accessibilityHidden(true) }
-                                    Text(rowTitle(g.id))
+                                    if running { Text(rowTitle(g.id)).launcherProcessing() } else { Text(rowTitle(g.id)) }
                                 }
                                     .font(running ? LauncherTheme.TypeStyle.captionStrong : LauncherTheme.TypeStyle.caption).monospacedDigit()
                                     .foregroundStyle(upgraded(g.id) ? LauncherPalette.ready : running ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
@@ -277,14 +280,13 @@ struct SGradeUpgradeBody: View {
     }
     private var closeButton: some View {
         Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-            .controllerID("sgrade.upgrade.close").controllerShortcut(.back).fixedSize()
+            .controllerID("sgrade.upgrade.close").controllerShortcut(.back)
     }
 }
 
 /// 升级中的进度（开始按钮底部的细条）：有百分比画实条，没有（排队 / 作业还没给出）画来回走的不定条
 struct SGradeUpgradeBar: View {
     let progress: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
@@ -292,11 +294,8 @@ struct SGradeUpgradeBar: View {
                 if let p = progress {
                     Capsule(style: .circular).fill(SGradeCardView.gold).frame(width: max(4, g.size.width * p)).animation(.easeOut(duration: 0.3), value: p)
                 } else {
-                    TimelineView(.animation(paused: reduceMotion)) { t in
-                        let x = (t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4)) / 1.4
-                        Capsule(style: .circular).fill(SGradeCardView.gold).frame(width: g.size.width * 0.3).offset(x: (g.size.width * 1.3) * x - g.size.width * 0.3)
-                    }
-                    .clipShape(Capsule(style: .circular))
+                    LauncherLoop(image: LauncherLoop.band(SGradeCardView.gold, solid: true), motion: .slide(band: 0.3, rests: true), period: 1.4, decorative: false)
+                        .clipShape(Capsule(style: .circular))
                 }
             }
         }

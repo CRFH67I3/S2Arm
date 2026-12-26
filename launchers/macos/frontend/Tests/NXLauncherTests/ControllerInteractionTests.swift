@@ -294,6 +294,8 @@ import TestPixels
         UIStage.show(window)
         _ = navigation.targets(in: window)
         XCTAssertNil(primary.image, "未连接手柄时，原生按钮不能显示手柄图标")
+        navigation.refreshFocusGeometry()
+        XCTAssertNil(navigation.focusRingFrame(in: window), "系统提示框的按钮上不画选中框")
         XCTAssertNil(cancel.image)
         let snapshot = GCController.withExtendedGamepad()
         navigation.source.stop(); navigation.source.controllers = { [snapshot] }; navigation.source.isActive = { true }
@@ -301,6 +303,7 @@ import TestPixels
         _ = navigation.targets(in: window)
         XCTAssertEqual(primary.image?.name(), "a.circle", "原生确认框的确认钮一律显示 A（单只 Joy-Con 没有 ZR）；按 R2 照样确认")
         XCTAssertNotNil(cancel.image)
+        XCTAssertEqual(cancel.image?.name(), "b.circle")
         let sink = NativeButtonSink()
         primary.target = sink; primary.action = #selector(NativeButtonSink.submit)
         cancel.target = sink; cancel.action = #selector(NativeButtonSink.cancel)
@@ -308,14 +311,45 @@ import TestPixels
         XCTAssertEqual(sink.submits, 1)
         navigation.handle(.back)
         XCTAssertEqual(sink.cancels, 1)
-        navigation.handle(.confirm)
-        XCTAssertEqual(sink.submits, 2, "焦点先落在确认钮：按 A 就是确认")
+        navigation.handle(.left); navigation.handle(.right); navigation.refreshFocusGeometry()
+        XCTAssertNil(navigation.focusRingFrame(in: window), "接着手柄也不画框")
+        XCTAssertEqual(primary.image?.name(), "a.circle", "标记固定在各自的按钮上，不跟着方向键走")
+        navigation.handle(.left); navigation.handle(.confirm)
+        XCTAssertEqual([sink.submits, sink.cancels], [2, 1], "按过方向键，A 仍然是确认")
         navigation.source.controllers = { [] }; navigation.source.tick(now: 0.1)
         _ = navigation.targets(in: window)
         XCTAssertNil(primary.image, "断开后立即恢复原生按钮图标")
         XCTAssertNil(cancel.image)
         navigation.detach()
         XCTAssertNil(primary.image, "解绑时恢复原生按钮，不留下测试状态")
+    }
+
+    /// 三颗以上会竖着排，会删东西的没有默认按钮：照样每颗都标着键，按哪个键就是哪颗
+    func testEveryAlertButtonHasItsOwnControllerButton() async throws {
+        _ = NSApplication.shared
+        for destructive in [false, true] {
+            let alert = NSAlert()
+            alert.messageText = "Original controller fixture"
+            let titles = ["Delete everything", "Keep a copy first", "Show in folder", "Cancel"]
+            let buttons = titles.map(alert.addButton(withTitle:))
+            buttons[3].keyEquivalent = "\u{1b}"
+            if destructive { buttons[0].hasDestructiveAction = true; buttons[0].keyEquivalent = "" }
+            alert.layout()
+            let window = alert.window, navigation = LauncherPadNavigation(), snapshot = GCController.withExtendedGamepad()
+            window.isReleasedWhenClosed = false
+            navigation.source.controllers = { [snapshot] }; navigation.source.isActive = { true }
+            navigation.attach(window)
+            defer { navigation.detach(); window.close() }
+            UIStage.show(window)
+            navigation.source.tick(now: 0)
+            _ = navigation.targets(in: window)
+            XCTAssertEqual(buttons.map { $0.image?.name() }, ["a.circle", "x.circle", "y.circle", "b.circle"], "destructive=\(destructive)")
+            var pressed: [String] = []
+            let sinks = titles.map { title in TitleSink { pressed.append(title) } }
+            for (button, sink) in zip(buttons, sinks) { button.target = sink; button.action = #selector(TitleSink.press) }
+            for action in [LauncherPadAction.confirm, .filter, .details, .back] { navigation.handle(.down); navigation.handle(action) }
+            XCTAssertEqual(pressed, titles, "destructive=\(destructive)")
+        }
     }
 
     func testChildPanelShortcutsDoNotLeakAndParentFocusReturns() async throws {
@@ -363,6 +397,11 @@ private struct ShortcutHintPreview: View {
     }
 }
 
+@MainActor private final class TitleSink: NSObject {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+    @objc func press() { run() }
+}
 @MainActor private final class NativeButtonSink: NSObject {
     var submits = 0, cancels = 0
     @objc func submit() { submits += 1 }

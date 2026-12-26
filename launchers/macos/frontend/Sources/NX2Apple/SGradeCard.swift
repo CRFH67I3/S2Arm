@@ -41,8 +41,8 @@ struct SGradeCard: View {
     var body: some View {
         SGradeCardView(match: match, failed: failed, zh: loc.cjkPunctuation, on: Binding(get: { model.sgradeOn(gameID) }, set: { model.setSgrade(gameID, $0) }),
                        importMod: importMod, modNotes: modNotes,
-                       modHelp: (BackendText.launcherText("mods.help", language: loc.lang.sharedCode), BackendText.launcherText("mods.help.label", language: loc.lang.sharedCode))) {
-            BackendText.launcherText("export.sgrade." + $0, language: loc.lang.sharedCode) }
+                       modHelp: BackendText.launcherText("mods.help.label", language: loc.lang.sharedCode)) {
+            $0.hasSuffix(".mac") ? loc.t("export.sgrade." + $0) : BackendText.launcherText("export.sgrade." + $0, language: loc.lang.sharedCode) }
             .task(id: gameID) { modNotes = []; await refresh() }
     }
 
@@ -80,7 +80,7 @@ struct SGradeCardView: View {
     var importMod: (() -> Void)? = nil
     var modNotes: [String] = []
     /// 「导入 Mod」旁的 mod 格式说明「？」（11-17 维护者，ModHelpButton）：(说明全文, 辅助标签)；nil = 不出
-    var modHelp: (text: String, label: String)? = nil
+    var modHelp: String? = nil
     /// export.sgrade.<键> → 当前语言的文字
     let x: (String) -> String
     /// 金色 S（缺省读 App 资源 s-gold.png；单测传仓库里的原图）
@@ -97,11 +97,11 @@ struct SGradeCardView: View {
 
     /// 和启动设置那张金卡同一种排法：标题行（右边是勾选）→ 一句说明 → 金线 → 补丁和 Mod
     var body: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             SGradeHeading(x("title"), note: summary, sImage: sImage, lit: match == nil || lit, busy: loading) {
                 if let on {
                     Toggle(x("toggle"), isOn: on).toggleStyle(LauncherCheckboxStyle()).font(LauncherTheme.TypeStyle.detailStrong)
-                        .controllerControl(id: "export.sgrade.toggle", activate: { on.wrappedValue.toggle() })
+                        .controllerControl(id: "export.sgrade.toggle", activate: { on.wrappedValue.toggle() }).controllerRingOnCheckmark()
                         .accessibilityIdentifier("export.sgrade.toggle")
                 }
             }
@@ -109,19 +109,24 @@ struct SGradeCardView: View {
                 if let m = match {
                     let chips = hitChips(m)
                     if !chips.isEmpty || importMod != nil { SGradeLine() }
-                    if !chips.isEmpty { patches(chips, m) }
-                    if let importMod { modRow(importMod, divided: !chips.isEmpty) }
+                    if !chips.isEmpty || importMod != nil {   // 内容和标题的字对齐，S 单独挂在左边；金线照样画满
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+                            if !chips.isEmpty { patches(chips, m) }
+                            if let importMod { modRow(importMod, divided: !chips.isEmpty) }
+                        }
+                        .padding(.leading, SGradeHeadingMetrics.indent)
+                    }
                 }
             }
         }
-        .padding(LauncherTheme.Space.large).padding(.bottom, hasModRow ? -LauncherTheme.Space.medium : 0)   // 和下面的平台卡同一条内边；最后一行自己带行距
+        .padding(.horizontal, LauncherTheme.Space.xLarge).padding(.vertical, LauncherTheme.Space.large)
         .sgradeSurface(lit: lit)
         .shadow(color: Self.gold.opacity(lit ? 0.14 : 0), radius: 22, y: 6)
         .animation(.easeOut(duration: 0.35), value: lit)
         .accessibilityIdentifier("export.sgrade")
     }
 
-    private static let catSymbol = ["widescreen": "arrow.up.left.and.arrow.down.right", "fps": "speedometer", "gfx": "wand.and.stars", "cheat": "gamecontroller.fill", "mod": "puzzlepiece.extension.fill"]
+    private static let catSymbol = ["widescreen": "arrow.up.left.and.arrow.down.right.rectangle.fill", "fps": "film.fill", "gfx": "wand.and.stars", "cheat": "gamecontroller.fill", "mod": "puzzlepiece.extension.fill"]
 
     /// 玩家这份游戏的版本：显示版本号优先，没有就用构建号前 16 位
     private func mine(_ m: PatchMatch) -> String { m.version.isEmpty ? m.build.prefix(16).uppercased() : m.version }
@@ -130,8 +135,9 @@ struct SGradeCardView: View {
         let id: String
         let symbol: String
         let title: String
-        let badge: String?
         let status: String
+        /// 只跟这一类有关的说明：收进小卡右上角的 ⓘ
+        var tip: LauncherTipContent?
     }
 
     private func hitChips(_ m: PatchMatch) -> [HitChip] {
@@ -147,28 +153,32 @@ struct SGradeCardView: View {
                 case "mod": x("status.builtIn")
                 default: ""
                 }
-                chips.append(HitChip(id: c, symbol: sym, title: title, badge: "\(n)", status: status))
+                chips.append(HitChip(id: c, symbol: sym, title: title, status: x("count.mac").replacingOccurrences(of: "{0}", with: "\(n)") + " · " + status))
             } else if c == "widescreen", !m.port, m.ownWiden {
-                chips.append(HitChip(id: "ownWiden", symbol: sym, title: title, badge: x("badge.auto"), status: x("status.off")))
+                chips.append(HitChip(id: "ownWiden", symbol: sym, title: title, status: x("badge.auto") + " · " + x("status.off"), tip: tip("own")))
             } else if c == "widescreen", m.port {
-                chips.append(HitChip(id: "port", symbol: sym, title: title, badge: x("badge.port"), status: x("status.on")))
+                chips.append(HitChip(id: "port", symbol: sym, title: title, status: x("badge.port") + " · " + x("status.on"), tip: tip("port", m.portVersions.isEmpty ? x("port.any") : m.portVersions.prefix(3).joined(separator: zh ? "、" : ", "))))
             }
         }
         return chips
     }
 
+    /// 移植来的补丁、S2Arm 通用满屏怎么来的
+    private func tip(_ key: String, _ version: String = "") -> LauncherTipContent {
+        LauncherTipContent(title: x("tip." + key + ".title.mac"), lead: x("tip." + key + ".mac").replacingOccurrences(of: "{0}", with: version))
+    }
+
     private var loading: Bool { on?.wrappedValue != false && !failed && match == nil }
-    private var hasModRow: Bool { on?.wrappedValue != false && !failed && match != nil && importMod != nil }
 
     /// 标题下那一句：现在会怎样。有命中的补丁时写崩溃兜底（同启动设置），没有时写为什么
     private var summary: String {
-        if on?.wrappedValue == false { return x("off") }
+        if on?.wrappedValue == false { return x("off.mac") }
         if failed { return x("unknown") }
         guard let m = match else { return x("loading") }
         if !hitChips(m).isEmpty { return x("hit.note") }
-        var lines = [m.build.isEmpty ? x("later") : x("none").replacingOccurrences(of: "{0}", with: mine(m))]
+        var lines = [m.build.isEmpty ? x("later.mac") : x("none").replacingOccurrences(of: "{0}", with: mine(m))]
         if !m.others.isEmpty {
-            lines.append(x(m.build.isEmpty ? "listed" : "others") + m.others.prefix(6).map { "\($0.version)\(zh ? "（" : " (")\($0.cats.map(catName).joined(separator: zh ? "、" : ", "))\(zh ? "）" : ")")" }
+            lines.append(x("others.mac") + m.others.prefix(6).map { "\($0.version) \($0.cats.map(catName).joined(separator: zh ? "、" : ", "))" }
                 .joined(separator: zh ? "；" : "; "))
         }
         return lines.map(LauncherCopy.note).joined(separator: "\n")
@@ -178,55 +188,46 @@ struct SGradeCardView: View {
     private func patches(_ chips: [HitChip], _ m: PatchMatch) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
             LauncherFlowRow(spacing: 12, rowSpacing: 8) { ForEach(chips) { chip in hitChipView(chip) } }
-            if m.total > 0 { note(x("hit.version").replacingOccurrences(of: "{0}", with: mine(m))) }
-            else if m.build.isEmpty { note(x("later")) }
-            if m.port {
-                note(x("port").replacingOccurrences(of: "{0}", with: m.portVersions.isEmpty ? x("port.any") : m.portVersions.prefix(3).joined(separator: zh ? "、" : ", ")))
-            } else if m.ownWiden, m.total == 0 {
-                note(x("ownWiden"))
-            }
+            if m.total > 0 { note(x("only.mac").replacingOccurrences(of: "{0}", with: mine(m))) }
+            else if m.build.isEmpty { note(x("later.mac")) }
         }
     }
 
     private func modRow(_ importMod: @escaping () -> Void, divided: Bool) -> some View {
-        VStack(spacing: 0) {
-            if divided { CardDivider() }
+        VStack(spacing: LauncherTheme.Space.large) {
+            if divided { CardDivider(full: true) }
             SGradeTopRow(catTitle("mod"), note: ([x("mod.note")] + modNotes).map(LauncherCopy.note).joined(separator: "\n")) {
                 HStack(spacing: LauncherTheme.Space.small) {
-                    if let modHelp { ModHelpButton(text: modHelp.text, label: modHelp.label, id: "export.sgrade.mod.help") }
+                    if let modHelp { ModHelpButton(label: modHelp, id: "export.sgrade.mod.help") }
                     Button(x("mod.import"), action: importMod).controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.sgrade.mod.import")
                 }
             }
+            .launcherList()
+            .padding(.vertical, -LauncherTheme.Space.medium)   // 行自己的上下内距不叠在卡片的间距上
         }
-        .launcherList()
-        .padding(.top, divided ? 0 : -LauncherTheme.Space.medium)   // 没有补丁时直接接在金线下面
     }
 
+    private static let chipWidth: CGFloat = 156, chipHeight: CGFloat = 63
     private func hitChipView(_ chip: HitChip) -> some View {
-        HStack(spacing: 6) {   // 图标对着名字加状态上下居中；状态对齐名字
-            Image(systemName: chip.symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(Self.goldHi)
-                .frame(width: LauncherTheme.IconSize.row, height: 18)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(chip.title).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherPalette.cream).lineLimit(1).fixedSize()
-                    if let badge = chip.badge {
-                        Text(badge).font(LauncherTheme.TypeStyle.captionStrong).monospacedDigit().foregroundStyle(Self.goldHi)
-                            .lineLimit(1).fixedSize()
-                            .padding(.horizontal, 6.5).padding(.vertical, 1)
-                            .background(Self.gold.opacity(0.22), in: Capsule(style: .circular))
-                    }
-                }
-                .frame(height: 18)
+        HStack(spacing: LauncherTheme.Space.medium) {   // 图标对着名字加状态上下居中；状态对齐名字
+            Image(systemName: chip.symbol).symbolRenderingMode(.monochrome).font(.system(size: LauncherTheme.IconSize.button)).foregroundStyle(Self.gold)
+                .frame(width: LauncherTheme.Space.xLarge)
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                Text(chip.title).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text).lineLimit(1).fixedSize()
                 Text(chip.status).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).fixedSize()
             }
+            Spacer(minLength: 0)
         }
-        .fixedSize()
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, LauncherTheme.Metrics.gameRowInset).padding(.trailing, chip.tip == nil ? 0 : LauncherTheme.Space.xLarge)
+        .frame(minWidth: Self.chipWidth, minHeight: Self.chipHeight).fixedSize()
+        .overlay(alignment: .topTrailing) {
+            if let tip = chip.tip { LauncherInfoTip(text: tip.text, id: "export.sgrade.info." + chip.id, content: tip).padding(LauncherTheme.Space.xSmall) }
+        }
         .background(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous).fill(LinearGradient(colors: [Self.gold.opacity(0.18), Self.rose.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)))
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous).strokeBorder(LinearGradient(colors: [Self.goldHi.opacity(0.48), Self.rose.opacity(0.32)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.9))
     }
     private func note(_ text: String) -> some View {
-        Text(LauncherCopy.note(text)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(LauncherCopy.note(text)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
     }
 }
 
@@ -262,6 +263,12 @@ extension View {
     }
 }
 
+enum SGradeHeadingMetrics {
+    static let mark: CGFloat = 32
+    /// 内容缩进：S 的宽度加它和标题的间距
+    static var indent: CGFloat { mark + LauncherTheme.Space.medium }
+}
+
 /// 金卡的标题：S、标题、BETA 同一行，右边可放一个控件；说明在下面、和标题的字对齐
 struct SGradeHeading<Trailing: View>: View {
     let title: String, note: String
@@ -276,20 +283,19 @@ struct SGradeHeading<Trailing: View>: View {
     private typealias G = SGradeCardView
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {   // S 挂在左边、对着标题加说明上下居中；说明和标题的字对齐
-            Image(nsImage: sImage).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: 22, height: 22)
+            Image(nsImage: sImage).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: SGradeHeadingMetrics.mark, height: SGradeHeadingMetrics.mark)
                 .shadow(color: G.gold.opacity(lit ? 0.5 : 0.18), radius: lit ? 10 : 4).saturation(lit ? 1 : 0.55)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                 HStack(spacing: LauncherTheme.Space.small) {
-                    Text(title).font(LauncherTheme.TypeStyle.card).foregroundStyle(LauncherPalette.goldSheen).lineLimit(1).layoutPriority(1)
-                    LauncherBadge("BETA", foreground: G.gold, background: .clear, border: G.gold.opacity(0.55), font: LauncherTheme.TypeStyle.micro,
-                                  tracking: 1, horizontalPadding: 5, height: 16)
+                    Text(title).font(LauncherTheme.TypeStyle.panelTitle).foregroundStyle(LauncherPalette.goldSheen).lineLimit(1).layoutPriority(1)
+                    LauncherBadge.beta(G.gold, border: G.gold.opacity(0.55))
                     Spacer(minLength: LauncherTheme.Space.medium)
                     trailing
                 }
                 .frame(height: 22)
                 if !note.isEmpty {
                     HStack(spacing: LauncherTheme.Space.small) {
-                        Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                         if busy { LauncherSpinner(size: 10, color: G.gold) }
                     }
                 }
@@ -318,15 +324,14 @@ struct SGradeGroupCard<Content: View>: View {
     init(_ title: String, note: String, sImage: NSImage = SGradeCardView.sGold, @ViewBuilder _ content: () -> Content) { self.title = title; self.note = note; self.sImage = sImage; self.content = content() }
     typealias G = SGradeCardView
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             SGradeHeading(title, note: note, sImage: sImage) { EmptyView() }
-            VStack(spacing: 0) {   // 卡里的行照常，上面那条线是金色
-                SGradeLine().padding(.horizontal, LauncherTheme.Metrics.rowInset)
-                content
-            }
-            .launcherList()
+            SGradeLine()
+            VStack(spacing: 0) { content }.launcherList()
+                .padding(.vertical, -LauncherTheme.Space.medium)   // 首尾两行自己的上下内距不叠在卡片的内边上
+                .padding(.leading, SGradeHeadingMetrics.indent)
         }
-        .padding(.horizontal, LauncherTheme.Space.large).padding(.top, LauncherTheme.Space.large).padding(.bottom, LauncherTheme.Space.xSmall)
+        .padding(.horizontal, LauncherTheme.Space.xLarge).padding(.vertical, LauncherTheme.Space.large)
         .sgradeSurface()
         .accessibilityElement(children: .contain).accessibilityIdentifier("launch.sgrade")
     }
@@ -357,8 +362,8 @@ private struct SGradeRowText: View {
     let title: String, note: String
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-            Text(title).font(LauncherTheme.TypeStyle.body)
-            if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Text(title).font(LauncherTheme.TypeStyle.section)
+            if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -373,88 +378,34 @@ struct SGradeToggle: Identifiable {
     var enabled = true
 }
 
-/// S 级优化组的内容：小节与设置行共用卡片内边距，金手指小标题右边是「导入」
+/// S 级优化组里的金手指、社区补丁两行：只写开了几条，点进去是子弹窗（LaunchCheatSheet），卡片不随条数变长
 struct SGradeSettingsRows: View {
-    let patchesTitle: String, patchesNote: String, patches: [SGradeToggle]
+    let patchesTitle: String, patches: [SGradeToggle]
     let cheatsTitle: String, cheatsNote: String, cheats: [SGradeToggle]
     let importTitle: String
     var busy = false
-    var cheatTogglesBusy: Bool? = nil
-    var onPatch: (String, Bool) -> Void = { _, _ in }
-    var onCheat: (String, Bool) -> Void = { _, _ in }
     var onImport: () -> Void = {}
-    typealias G = SGradeCardView
-
-    /// 金手指一节默认收起（11-13 维护者：一款几十条会把框顶得很长）：只出一行「已开 n 条 · 共 m 条」，点开才列；列表限高、自己滚，多于 10 条带搜索
-    @State private var cheatsOpen: Bool?
-    /// 社区补丁明细默认收起（11-15：满屏 / 帧率解锁两行已在金卡最上面，逐份开关是明细）
-    @State private var patchesOpen = false
-    /// 一打开就展开（离屏单测出展开态用）；玩家点过之后按玩家的
-    var startOpen = false
-    private var open: Bool { cheatsOpen ?? startOpen }
-    @State private var query = ""
-    static let listMaxHeight: CGFloat = 300
-    var summary: (Int, Int) -> String = { on, all in "已开 \(on) 条 · 共 \(all) 条" }
-    var searchPrompt = "搜索金手指"
-    var clearSearchTitle = "清除搜索"
-    var patchesSummary: (Int, Int) -> String = { on, all in "已开 \(on) · 共 \(all)" }
-    /// 金手指小标题前的金色 S（与金卡最上面两行同一个标志）；nil = 不画（老样式 / 单测）
+    var onOpen: (LaunchLayer) -> Void = { _ in }
+    var summary: (Int, Int) -> String = { on, all in "已开 \(on) · 共 \(all)" }
 
     var body: some View {
         VStack(spacing: 0) {
-            subhead(cheatsTitle, note: LauncherCopy.note(cheatsNote)) {
-                Button(importTitle) { onImport() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("launch.cheats.import").disabled(busy)
-            }
-            if !cheats.isEmpty {
-                // 汇总行：点一下展开 / 收起
-                Button { withAnimation(.easeOut(duration: 0.2)) { cheatsOpen = !open } } label: {
-                    CardRow(summary(cheats.filter(\.on).count, cheats.count), open: open) { EmptyView() }.contentShape(Rectangle())
+            if cheats.isEmpty {   // 一条都没有：直接给「导入」
+                SGradeTopRow(cheatsTitle, note: cheatsNote) {
+                    Button(importTitle) { onImport() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.import").disabled(busy)
                 }
-                .controllerButtonStyle(.plain).accessibilityIdentifier("launch.cheats.toggleList")
-                if open {
-                    if cheats.count > 10 {
-                        LauncherSearchField(searchPrompt, text: $query, clearTitle: clearSearchTitle)
-                            .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.bottom, LauncherTheme.Space.small)
-                            .accessibilityIdentifier("launch.cheats.search")
-                    }
-                    let shown = query.isEmpty ? cheats : cheats.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.detail.localizedCaseInsensitiveContains(query) }
-                    ScrollView { VStack(spacing: 0) { rows(shown, prefix: "launch.cheat.", disabled: cheatTogglesBusy ?? busy, onCheat) }.padding(.bottom, LauncherTheme.Space.large).launcherScrollContent() }
-                        .launcherScrollFade(top: LauncherTheme.Space.small, bottom: LauncherTheme.Space.large)   // 每行自带的留白比淡出宽
-                        .frame(maxHeight: Self.listMaxHeight)
-                        .launcherScrollGutter()
-                        .fixedSize(horizontal: false, vertical: shown.count <= 4)   // 条数少就按内容高，不留空白
-                }
-            }
+            } else { opener(cheatsTitle, cheats, .cheats) }
             if !patches.isEmpty {
                 CardDivider()
-                Button { withAnimation(.easeOut(duration: 0.2)) { patchesOpen.toggle() } } label: {
-                    CardRow(patchesTitle, detail: patchesSummary(patches.filter(\.on).count, patches.count), open: patchesOpen) { EmptyView() }.contentShape(Rectangle())
-                }
-                .controllerButtonStyle(.plain).accessibilityIdentifier("launch.patches.toggleList")
-                if patchesOpen {
-                    if !patchesNote.isEmpty { Text(patchesNote).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.bottom, LauncherTheme.Space.xSmall).frame(maxWidth: .infinity, alignment: .leading) }
-                    rows(patches, prefix: "launch.patch.", disabled: busy, onPatch)
-                }
+                opener(patchesTitle, patches, .patches)
             }
         }
     }
 
-    private func subhead<T: View>(_ title: String, note: String, @ViewBuilder trailing: () -> T) -> some View {
-        HStack(spacing: LauncherTheme.Space.section) {
-            SGradeRowText(title: title, note: note)
-            trailing().launcherRowControls()
+    private func opener(_ title: String, _ list: [SGradeToggle], _ layer: LaunchLayer) -> some View {
+        Button { onOpen(layer) } label: {
+            CardRow(title, detail: summary(list.filter(\.on).count, list.count), open: false) { EmptyView() }.contentShape(Rectangle())
         }
-        .launcherRow()
-    }
-
-    @ViewBuilder private func rows(_ list: [SGradeToggle], prefix: String, disabled: Bool, _ set: @escaping (String, Bool) -> Void) -> some View {
-        ForEach(list) { r in
-            CardRow(r.label, detail: r.detail) {
-                Toggle("", isOn: Binding(get: { r.on }, set: { set(r.id, $0) }))
-                    .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(r.label)
-                    .accessibilityIdentifier(prefix + r.id).disabled(!r.enabled || disabled)
-            }
-        }
+        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius, outset: -3).controllerID("launch.open." + layer.rawValue)
     }
 }

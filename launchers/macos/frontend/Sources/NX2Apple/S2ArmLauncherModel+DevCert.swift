@@ -53,13 +53,11 @@ extension S2ArmLauncherModel {
         if st.needsChoice { devCertChoice = DevCertChoice(udid: udid, name: d["name"] as? String ?? "", status: st) }
     }
 
-    /// 出包页「换这台的证书…」：不管选没选过都弹
-    func openDevCertChoice() {
-        guard let d = selectedDevice, let udid = d["udid"] as? String, !udid.isEmpty else { return }
-        Task {
-            do { devCertChoice = DevCertChoice(udid: udid, name: d["name"] as? String ?? "", status: try await provider.devCertStatus(device: udid)) }
-            catch { reportFailure("s2arm.fail.devCert", error) }
-        }
+    /// 证书详情「换这台的证书…」：不管选没选过都问；没连设备回 nil
+    func devCertChoiceForSelected() async -> DevCertChoice? {
+        guard let d = selectedDevice, let udid = d["udid"] as? String, !udid.isEmpty else { return nil }
+        do { return DevCertChoice(udid: udid, name: d["name"] as? String ?? "", status: try await provider.devCertStatus(device: udid)) }
+        catch { reportFailure("s2arm.fail.devCert", error); return nil }
     }
 
     /// 给这台选定一张；失败回原因句（弹窗里显示）
@@ -80,6 +78,7 @@ extension S2ArmLauncherModel {
             if !info.adoptedMessage.isEmpty { return (info.adoptedMessage, nil, "", true) }
             if add, device != nil { devCertChoice = nil }
             await reloadDevCert()
+            refreshInstallMode()   // 换了一张：推荐哪种安装方式跟着证书变
             return nil
         } catch {
             let facts = (error as? JobFailure)?.outcome.failureDiagnostic?["facts"] as? [String: Any]
@@ -87,25 +86,9 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 分发证书描述文件签不了游戏（devcert_distribution）的出路：签名方式切到 Apple ID，并直接打开 Apple ID 登录面板（host：挂在哪一层弹）
-    func switchToAppleIdLogin(host: String) {
-        setSignChoice("apple")
-        openAppleLogin(host: host)
-    }
-
-    /// 出包页切签名方式：选证书但还没导入 → 先开导入弹窗（导入成功才算切过去）
-    func setDevCertActive(_ on: Bool) {
-        if on && devCert?.imported != true { showDevCertImport = true; return }
-        Task {
-            do { try await provider.devCertUse(on) } catch { reportFailure("s2arm.fail.devCertUse", error) }
-            await reloadDevCert()
-        }
-    }
-
-    /// 签名方式三选一（自签走查结构 6）：apple = Apple ID（在 S2Arm 里登录）；certificate = 我的证书（没导入先弹导入）；
+    /// 签名方式三选一（自签走查结构 6）：apple = Apple ID（在 S2Arm 里登录）；certificate = 我的证书（没导入时清单里先导入，SignChoiceList）；
     ///   external = 我自己用 AltStore / SideStore 签（S2Arm 不在电脑上签名，导出 .s2arm 不签、手机上用导入的证书签）。作业层 signModeSet 记下，之后导出照这个
     func setSignChoice(_ choice: String) {
-        if choice == "certificate" && devCert?.imported != true { showDevCertImport = true; return }
         let mode = choice == "certificate" ? "devCert" : choice == "external" ? "external" : "appleId"
         Task {
             do { _ = try await provider.signModeSet(mode) } catch { reportFailure("s2arm.fail.devCertUse", error) }
@@ -119,6 +102,7 @@ extension S2ArmLauncherModel {
         Task {
             do { try await provider.devCertDelete(cert: entry) } catch { reportFailure("s2arm.fail.devCertDelete", error) }
             await reloadDevCert()
+            refreshInstallMode()
         }
     }
 }

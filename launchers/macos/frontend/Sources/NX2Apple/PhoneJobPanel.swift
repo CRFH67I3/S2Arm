@@ -19,7 +19,6 @@ struct PhoneJobPanel: View {
     var notes: [String] = []
     /// 外层已用大标题写明是什么操作（导出自签包弹层）时不再画这一行，免得「导出自签包」下面又一行「导出，自己签名安装」
     var showsOperation = true
-    @State private var showDetails = false
     /// 「更新这 N 款」里玩家取消勾的老款（缺省全勾）
     @State private var legacyOff: Set<String> = []
 
@@ -47,10 +46,13 @@ struct PhoneJobPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ended ? LauncherTheme.Space.small : LauncherTheme.Space.section) {
             // 这是什么操作（维护者：原先只看得到「更新中 · …」一小行）：进行中它就是标题；有了结果，标题是结果，它退成一行小字
-            if showsOperation {
+            if showsOperation, !failed {   // 没走成时标题自己就说清楚是哪件事
                 Text(t(exporting ? "phone.title.export" : "phone.title." + kindKey))
                     .font(ended ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.title).foregroundStyle(ended ? .secondary : .primary)
                     .accessibilityIdentifier("phone.operation")
+                if !ended, !exporting {   // 装到哪台，贴着操作名
+                    Text(device).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).padding(.top, 2 - LauncherTheme.Space.section)
+                }
             }
             switch session.phase {
             case .running, .stopping: running
@@ -58,7 +60,7 @@ struct PhoneJobPanel: View {
             case .finished(.completed) where session.kind == .install && model.phoneOutcome?.app != nil: appDone(model.phoneOutcome!.app!)
             case .finished(.completed) where exporting: exported
             case .finished(.completed): success
-            case .finished(.cancelled): headline(seal: AnyView(StatusSeal(symbol: "xmark", color: LauncherPalette.unbuilt)), title: t("phone.cancelled", "已取消"), subtitle: "")
+            case .finished(.cancelled): headline(seal: AnyView(StatusSeal(symbol: "minus", color: LauncherPalette.unbuilt)), title: t("phone.cancelled", "已取消"), subtitle: "")
             case .finished: failure
             }
             details.padding(.top, ended ? LauncherTheme.Space.large : LauncherTheme.Space.small)
@@ -66,64 +68,16 @@ struct PhoneJobPanel: View {
         .padding(.leading, ended ? ResultLayout.indent : 0)
         .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
     }
+    /// 画的是失败页（不是停下问「仍然继续 / 先不」）
+    private var failed: Bool {
+        guard case .finished(let state) = session.phase else { return false }
+        return state != .completed && state != .cancelled && !(state == .failed && pendingConfirm != nil)
+    }
     private var ended: Bool { if case .finished = session.phase { return true }; return false }
 
-    // ---- 进行中：状态行、整体进度（只增不减，作业层 overall）、步骤 ----
     private var running: some View {
-        let p = session.progress
-        let value = p.overall ?? 0
-        return VStack(alignment: .leading, spacing: 24) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(LauncherTheme.Colors.progress).frame(width: 9, height: 9)
-                Text(t(exporting ? "phone.status.running.export" : "phone.status.running." + kindKey)).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.progress)
-                if !exporting { Group { Text("·"); Text(device) }.font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary) }
-            }
-            .lineLimit(1).padding(.top, showsOperation ? -LauncherTheme.Space.medium : 0)   // 和上面的操作名是一组
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            Text("\(Int(value * 100))%").font(LauncherTheme.TypeStyle.display).tracking(-1.4).monospacedDigit()
-                .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: Int(value * 100))
-                .accessibilityLabel(t("export.overall")).accessibilityValue("\(Int(value * 100))%")
-            LauncherProgressBar(value: value)
-            }
-            // 要玩家动手（钥匙串授权：作业事件 keychainPrompt）：步骤上方一块醒目的提示，不只埋在步骤列表里
-            if p.keychainPrompt {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(t("phone.action")).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.warning)
-                    Text(t("install.keychain")).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true)
-                }
-                .launcherNotice()
-                .accessibilityIdentifier("phone.action")
-            }
-            steps
-            if p.unit == "files", !p.countText.isEmpty {
-                Text(p.countText).font(LauncherTheme.TypeStyle.body).monospacedDigit()
-            }
-        }
-        .accessibilityIdentifier("phone.running")
-    }
-
-    /// 走过的阶段打勾，当前这步脉冲点，后面还有几步一行带过（手机作业没有 plan，后面几步叫什么要等作业层走到才知道）
-    private var steps: some View {
-        let names = session.stages
-        let total = session.progress.count ?? names.count
-        return VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(names.enumerated()), id: \.offset) { k, name in
-                let current = k == names.count - 1
-                HStack(spacing: 12) {
-                    Group {
-                        if current { PulseDot() } else { Image(systemName: "checkmark.circle.fill").resizable().frame(width: 16, height: 16).foregroundStyle(LauncherPalette.ready) }
-                    }
-                    .frame(width: 16, height: 22)
-                    Text(loc.backend(name)).font(current ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body).foregroundStyle(current ? .primary : .secondary)
-                }
-            }
-            if total > names.count {
-                HStack(spacing: 12) {
-                    Circle().strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1.5).frame(width: 16, height: 16).frame(width: 16, height: 22)
-                    Text(t("phone.steps.more").replacingOccurrences(of: "{0}", with: "\(total - names.count)")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
-                }
-            }
-        }
+        JobRunningView(session: session, status: t(exporting ? "phone.status.running.export" : "phone.status.running." + kindKey))
+            .accessibilityIdentifier("phone.running")
     }
 
     // ---- 成功：封章、大字、结论句、成果数字 ----
@@ -157,7 +111,7 @@ struct PhoneJobPanel: View {
             if !(lines + notes).isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array((lines + notes).enumerated()), id: \.offset) { _, line in
-                        Text(line).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(line).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                     }
                 }
             }
@@ -173,7 +127,7 @@ struct PhoneJobPanel: View {
         return VStack(alignment: .leading, spacing: 12) {
             if !o.legacy.isEmpty {
                 Text(t("phone.legacy.title").replacingOccurrences(of: "{0}", with: "\(o.legacy.count)")).font(LauncherTheme.TypeStyle.panelTitle).foregroundStyle(LauncherPalette.warning)
-                Text(t("phone.legacy.note")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(t("phone.legacy.note")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).launcherWrap()
                 ForEach(o.legacy) { g in
                     Toggle(isOn: Binding(get: { !legacyOff.contains(g.id) }, set: { on in if on { legacyOff.remove(g.id) } else { legacyOff.insert(g.id) } })) {
                         Text(g.name).font(LauncherTheme.TypeStyle.body)
@@ -185,7 +139,7 @@ struct PhoneJobPanel: View {
             }
             if !o.legacyElsewhere.isEmpty {
                 Text(t("phone.legacy.elsewhere").replacingOccurrences(of: "{0}", with: "\(o.legacyElsewhere.count)").replacingOccurrences(of: "{1}", with: o.legacyElsewhere.joined(separator: "、")))
-                    .font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).launcherWrap()
             }
         }
         .accessibilityIdentifier("phone.legacy")
@@ -219,7 +173,7 @@ struct PhoneJobPanel: View {
             }
             if !o.exportUnwritten.isEmpty {   // 只新写了点的那款：别的款这次没写 .img，说清手机上已有照常能玩、没有怎么办（Windows PhoneJobCard 同）
                 Text(LauncherCopy.note(t("phone.done.export.unwritten").replacingOccurrences(of: "{0}", with: o.exportUnwritten.joined(separator: "、"))))
-                    .font(LauncherTheme.TypeStyle.section).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("phone.export.unwritten")
+                    .font(LauncherTheme.TypeStyle.section).launcherWrap().accessibilityIdentifier("phone.export.unwritten")
             }
             HStack(alignment: .top, spacing: 48) {
                 ForEach(Array(stats.enumerated()), id: \.offset) { _, s in
@@ -231,16 +185,16 @@ struct PhoneJobPanel: View {
             }
             if let first = o.exportNotes.first {   // 包出好了但少了东西（没带上随包管线等，作业层原句）：主区直说（Windows PhoneJobCard 同）
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(loc.backend(first), systemImage: "exclamationmark.triangle.fill").font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.warning)
+                    Label(loc.backend(first), systemImage: "exclamationmark.triangle").font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.warning)
                     ForEach(Array(o.exportNotes.dropFirst()), id: \.self) { note in
-                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).launcherWrap()
                     }
                 }
                 .accessibilityElement(children: .combine).accessibilityIdentifier("phone.export.notes")
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(line).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                 }
             }
             HStack(spacing: 12) {
@@ -285,7 +239,7 @@ struct PhoneJobPanel: View {
             if a.exported {
                 Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: a.ipaPath)]) } label: {
                     Text(t("app.export.folder").replacingOccurrences(of: "{0}", with: (a.gameFolder as NSString).abbreviatingWithTildeInPath))
-                        .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).underline().fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                        .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).underline().launcherWrap().multilineTextAlignment(.leading)
                 }
                 .controllerButtonStyle(.plain).help(a.gameFolder).controllerID("app.export.folder")
             }
@@ -306,7 +260,7 @@ struct PhoneJobPanel: View {
                     }
                     if a.exported, !a.resourceLinked, !a.resourcePath.isEmpty {
                         Text(t("app.export.imgElsewhere").replacingOccurrences(of: "{0}", with: a.resourcePath)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .launcherWrap().textSelection(.enabled)
                     }
                 }
                 .accessibilityIdentifier("app.export.files")
@@ -314,7 +268,7 @@ struct PhoneJobPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 if !a.exported { Text(t("phone.next")).launcherLabel() }
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(LauncherCopy.note(line)).font(a.exported ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.body).foregroundStyle(a.exported ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text).fixedSize(horizontal: false, vertical: true)   // 装好后要照做的用正文
+                    Text(LauncherCopy.note(line)).font(a.exported ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.body).foregroundStyle(a.exported ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text).launcherWrap()   // 装好后要照做的用正文
                 }
             }
             if a.exported, !a.nextSteps.isEmpty {   // 下一步：只给这次签名方式那一段（作业层 app_folder.next_steps，按界面语言写好）
@@ -322,8 +276,8 @@ struct PhoneJobPanel: View {
                     Text(t("phone.next")).launcherLabel()
                     ForEach(Array(a.nextSteps.enumerated()), id: \.offset) { k, step in
                         HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
-                            Text("\(k + 1)").font(LauncherTheme.TypeStyle.badge).frame(width: 22, height: 22).background(LauncherTheme.Colors.control, in: Circle())
-                            Text(LauncherCopy.note(step)).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true)
+                            NumberMark(k + 1)
+                            Text(LauncherCopy.note(step)).font(LauncherTheme.TypeStyle.body).launcherWrap()
                         }
                     }
                     if !a.readmePath.isEmpty {
@@ -348,24 +302,17 @@ struct PhoneJobPanel: View {
         .accessibilityIdentifier(a.exported ? "app.exported" : "app.installed")
     }
 
-    // ---- 失败：红色标记、大字、原因、下一步、复制错误摘要 ----
+    // ---- 失败：红色标记、哪件事没成、原因、怎么办、按钮 ----
     /// 独立 App 已装上、资源没推完（作业失败结果 appInstalled）
     private var partial: Bool { session.kind == .install && model.phoneAppPartial != nil }
 
     private var failure: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            headline(seal: AnyView(StatusSeal(symbol: "exclamationmark", color: LauncherPalette.danger)),
-                     title: partial ? t("app.failed.partial") : exporting ? t("phone.failed.export") : t("phone.failed." + kindKey, t("phone.failed.install")),
-                     subtitle: loc.backend(session.message))
-            if partial {   // 独立 App 装上了、资源没推完：重试只推剩下的（推送只推变了的文件）
-                PhoneJobFact(label: t("phone.next"), text: t("app.failed.partialNext"))
-            } else if !session.suggestion.isEmpty {
-                PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
-            }
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+            headline(seal: AnyView(StatusSeal(symbol: "xmark", color: LauncherPalette.danger)), title: partial ? t("app.failed.partial") : failureTitle, subtitle: "")
+            failureReason
             if let choice = model.pushChoice, session.failureCode == PhoneOverview.choiceRequiredCode, session.kind == .install || session.kind == .pushSelected {
                 chooser(choice)
             }
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {   // 「解决不了」说的是上面这排按钮，跟它们是一组
             LauncherFlowRow(spacing: 12, rowSpacing: 12) {
                 // 还没用 Apple ID 登录 / 登录过期（0.6.0 Mac：S2Arm 自己登录）：就在这里登录，登录好再点一次（RECOVERY 的「登录 Apple ID」指的就是它）
                 if let code = session.failureCode, let reason = S2ArmLauncherModel.appleLoginCodes[code] {
@@ -385,16 +332,68 @@ struct PhoneJobPanel: View {
                 }
                 // 装到 iPhone / 更新没走成（没连手机、签不上…）：换另一条路——导出自签包，不连手机也能一步走完
                 if !exporting, session.kind == .install || session.kind == .installUpdate {
-                    Button { model.switchToSelfSign(session, language: language) } label: { Label(t("phone.switch_export"), systemImage: "square.and.arrow.up") }
+                    Button { model.switchToSelfSign(session, language: language) } label: { Label(loc.t("s2arm.phoneFailed.selfSign"), systemImage: "signature") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.phoneBusy).controllerID("phone.switchExport")
                         .launcherTooltip(t("phone.switch_export.tip"))
                 }
                 CopyReportButton(model: model, gameID: session.gameID, operations: [session.kind.rawValue], fallback: session.message)
             }
             ReportHint()
-            }
         }
         .accessibilityIdentifier("phone.failed")
+    }
+
+    private var failureTitle: String {
+        switch session.kind {
+        case .installRemove: return loc.t("install.remove.failed")
+        case .installRestore: return loc.t("restore.failed.title")
+        default: return loc.t("s2arm.phoneFailed." + (exporting ? "export" : kindKey))
+        }
+    }
+
+    /// 常见原因 → 原因一句 + 要做的事（文案键 s2arm.phoneFailed.*；有 `.note` 的后面跟一句灰字：在哪里开、为什么）。其余错误码照作业层原句
+    static let failureSteps: [String: (reason: String, steps: [String])] = [
+        "device_not_connected": ("missing", ["cable", "trust", "developer"]),
+        "device_not_visible": ("unseen", ["replug", "trust", "developer"]),
+        "device_pairing_required": ("untrusted", ["replug", "trust"]),
+        "developer_mode_required": ("developerOff", ["developer", "restarted"]),
+        "device_tunnel_unavailable": ("cutOff", ["direct", "home", "restart"]),
+        "device_locked": ("locked", ["unlock"]),
+        "free_app_limit": ("appsFull", ["removeApp"]),
+        "free_appid_limit": ("idsUsed", ["waitOrSwitch"]),
+        "xcode_account_missing": ("xcodeNoAccount", ["xcodeSettings", "xcodeAdd"]),
+    ]
+
+    /// 原因 + 怎么办：两件以上编号，一件就一行
+    @ViewBuilder private var failureReason: some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            if !partial, let known = session.failureCode.flatMap({ Self.failureSteps[$0] }) {
+                Text(failureText(known.reason)).font(LauncherTheme.TypeStyle.section).launcherWrap()
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                    ForEach(Array(known.steps.enumerated()), id: \.element) { k, step in
+                        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.medium) {
+                            if known.steps.count > 1 { NumberMark(k + 1) }
+                            LauncherFlowRow(spacing: LauncherTheme.Space.medium, rowSpacing: 2) {
+                                Text(failureText(step)).font(LauncherTheme.TypeStyle.body).launcherWrap()
+                                if Self.notedSteps.contains(step) { Text(failureText(step + ".note")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap() }
+                            }
+                        }
+                    }
+                }.padding(.top, known.steps.count > 1 ? LauncherTheme.Space.xSmall : 0)
+            } else {
+                if !session.message.isEmpty {   // 作业层的长句不加粗：几行粗体读不出重点
+                    Text(loc.backend(session.message)).font(session.message.count > 24 ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).lineSpacing(2).launcherWrap()
+                }
+                let next = partial ? t("app.failed.partialNext") : session.suggestion.isEmpty ? "" : loc.backend(session.suggestion)   // 资源没推完：重试只推剩下的
+                if !next.isEmpty { Text(next).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineSpacing(2).launcherWrap() }
+            }
+        }
+        .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+        .padding(.bottom, LauncherTheme.Space.small)
+    }
+    private static let notedSteps: Set<String> = ["developer", "direct", "removeApp", "waitOrSwitch", "xcodeAdd"]
+    private func failureText(_ key: String) -> String {
+        loc.t("s2arm.phoneFailed." + key).replacingOccurrences(of: "{0}", with: model.deviceKind(of: model.phoneOutcome?.device ?? model.installDeviceID))
     }
 
     private var needsLogin: Bool { session.failureCode.map { S2ArmLauncherModel.appleLoginCodes[$0] != nil } ?? false }
@@ -409,7 +408,7 @@ struct PhoneJobPanel: View {
     /// 推送停在「装着不止一个 S2Arm、还没选」：就在失败页列出候选（同总控台「选用哪个 S2Arm」：只写事实、不推荐），点一个记住并自动重推刚才那一次
     private func chooser(_ choice: S2ArmLauncherModel.PushChoice) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(t("console.choose.title").replacingOccurrences(of: "{0}", with: model.deviceKind(of: choice.device))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(t("console.choose.title").replacingOccurrences(of: "{0}", with: model.deviceKind(of: choice.device))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
             ForEach(choice.candidates, id: \.bundleId) { c in
                 Button { model.chooseApp(device: choice.device, bundleId: c.bundleId) } label: {
                     HStack(spacing: 8) {
@@ -426,7 +425,7 @@ struct PhoneJobPanel: View {
                 .accessibilityIdentifier("phone.chooseApp." + c.bundleId)
             }
             if let why = model.consoleChooseError {
-                Text(loc.backend(why)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).fixedSize(horizontal: false, vertical: true)
+                Text(loc.backend(why)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
             }
         }.accessibilityIdentifier("phone.chooseApp")
     }
@@ -447,13 +446,13 @@ struct PhoneJobPanel: View {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 ResultTitle(text: title) { StatusSeal(symbol: "exclamationmark", color: LauncherPalette.warning) }
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("phone.title")
-                Text(loc.backend(session.message)).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(loc.backend(session.message)).font(LauncherTheme.TypeStyle.body).launcherWrap().textSelection(.enabled)
             }
             if !session.suggestion.isEmpty {
                 PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
             }
             LauncherFlowRow(spacing: 12, rowSpacing: 12) {
-                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code)), systemImage: "arrow.right") }
+                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Text(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code))) }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerID("phone.drop.confirm").controllerShortcut(.rightTrigger)
                 // 这个码有并列的另一条路（共享体验表 alternate，如新建证书确认的「改用已有证书」）：玩家自己选，点了不重发、去那个动作的落点
                 if let d = pendingConfirm, let alt = S2ArmLauncherModel.confirmAlternates[d.code] {
@@ -477,28 +476,7 @@ struct PhoneJobPanel: View {
         }
     }
 
-    // ---- 详细过程（日志收起来，默认不展开）----
-    @ViewBuilder private var details: some View {
-        if !session.log.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Button { withAnimation(.easeInOut(duration: 0.18)) { showDetails.toggle() } } label: {   // 箭头放在字后面，字和上面的正文同一条左缘（同出包页的日志）
-                    HStack(spacing: 6) {
-                        Text(t("phone.details")).font(LauncherTheme.TypeStyle.detail)
-                        Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .bold)).rotationEffect(.degrees(showDetails ? 90 : 0))
-                    }.foregroundStyle(.secondary).contentShape(Rectangle())
-                }.controllerButtonStyle(.plain).controllerID("phone.details")
-                if showDetails {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(session.log.enumerated()), id: \.offset) { _, line in
-                        Text(loc.backendLine(line)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                }
-            }
-            .accessibilityIdentifier("phone.details")
-        }
-    }
+    private var details: some View { JobDetails(session: session) }
 
     /// 「1 分 5 秒」「45 秒」/「1 min 5 s」
     static func duration(_ seconds: Double, language: String) -> String {
@@ -507,16 +485,21 @@ struct PhoneJobPanel: View {
     }
 }
 
-/// 失败 / 取消的标记：和成功的 SuccessSeal 同尺寸，实心圆 + 黑色符号
+/// 步骤前面的编号
+private struct NumberMark: View {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    var body: some View { Text("\(n)").font(LauncherTheme.TypeStyle.badge).frame(width: 22, height: 22).background(LauncherTheme.Colors.control, in: Circle()) }
+}
+
+/// 失败 / 取消的标记：和成功的 SuccessSeal 同尺寸，线条圆圈 + 符号，不垫底色
 struct StatusSeal: View {
     let symbol: String
     let color: Color
     var body: some View {
-        ZStack {
-            Circle().fill(color)
-            Image(systemName: symbol).font(.system(size: LauncherTheme.Metrics.statusIcon * 0.45, weight: .bold)).foregroundStyle(.black)
-        }
-        .frame(width: LauncherTheme.Metrics.statusIcon, height: LauncherTheme.Metrics.statusIcon).accessibilityHidden(true)
+        Image(systemName: symbol + ".circle").resizable().scaledToFit().fontWeight(.medium).foregroundStyle(color)
+            .frame(width: LauncherTheme.Metrics.sealMark, height: LauncherTheme.Metrics.sealMark)
+            .frame(width: LauncherTheme.Metrics.statusIcon, height: LauncherTheme.Metrics.statusIcon).accessibilityHidden(true)
     }
 }
 
@@ -541,11 +524,12 @@ struct SessionStatusLine: View {
     let text: String
     let color: Color
     let finished: JobOutcome.State?
+    var moving = true   // 在做事；游戏已经开着（一开几小时）就不动
     private var symbol: String {
         switch finished {
         case .completed?: return "checkmark"
         case .cancelled?: return "minus"
-        default: return "exclamationmark"
+        default: return "xmark"
         }
     }
     var body: some View {
@@ -553,7 +537,7 @@ struct SessionStatusLine: View {
             if finished == nil { Circle().fill(color).frame(width: 9, height: 9) }
             else { StatusSeal(symbol: symbol, color: color) }   // 每个结果页同一种图标
             Text(text).font(finished == nil ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.title)
-                .foregroundStyle(finished == nil ? color : LauncherTheme.Colors.text)
+                .launcherProcessing(finished == nil && moving)
         }
     }
 }
@@ -565,7 +549,85 @@ struct PhoneJobFact: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-            Text(text).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(text).font(LauncherTheme.TypeStyle.body).launcherWrap().textSelection(.enabled)
+        }
+    }
+}
+
+/// 进度一块：左边大字（百分比，或做完的结论），右边小字（现在做到哪一步），下面一条进度条。
+/// 只写一次：不再另外列步骤、不转圈——进度条自己就在说「还在做」
+struct JobProgressBlock: View {
+    let title: String
+    let step: String
+    let value: Double
+    /// 做完了：标题小一号写结论，整条变绿
+    var done = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .lastTextBaseline, spacing: LauncherTheme.Space.section) {
+                Text(title).font(done ? LauncherTheme.TypeStyle.title : LauncherTheme.TypeStyle.hero).monospacedDigit().lineLimit(1).fixedSize()
+                    .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: title)
+                Text(step).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.trailing).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .frame(height: 48, alignment: .bottom)   // 百分比换成结论时，进度条不上下跳
+            LauncherProgressBar(value: done ? 1 : value, tint: done ? LauncherPalette.ready : LauncherTheme.Colors.progress)
+        }
+    }
+}
+
+/// 作业进行中（装到 iPhone、装到 Apple TV 共用）：整体进度（只增不减，作业层 overall）和现在这一步、要玩家动手的提示。
+/// `status`：还没走到第一步时写的字
+struct JobRunningView: View {
+    @EnvironmentObject var loc: Localizer
+    let session: JobSession
+    let status: String
+
+    /// 步骤名里括号的补充说明不写在进度旁边：各语言都太长，详细过程里有全文
+    static func short(_ step: String) -> String {
+        guard let cut = step.firstIndex(where: { "（(".contains($0) }), cut > step.startIndex else { return step }
+        return step[..<cut].trimmingCharacters(in: .whitespaces)
+    }
+
+    var body: some View {
+        let p = session.progress
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
+            JobProgressBlock(title: "\(Int(p.whole * 100))%", step: session.phase == .stopping ? loc.t("s2arm.job.stopping") : session.stages.last.map { Self.short(loc.backend($0)) } ?? status, value: p.whole)
+                .accessibilityElement(children: .combine)
+            // 要玩家动手（钥匙串授权：作业事件 keychainPrompt）：单独一块醒目的提示
+            if p.keychainPrompt { LauncherWarning(loc.t("s2arm.job.action"), loc.t("s2arm.job.keychain")).accessibilityIdentifier("phone.action") }
+            if p.unit == "files", !p.countText.isEmpty { Text(p.countText).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).monospacedDigit() }
+        }
+    }
+}
+
+/// 详细过程：作业日志收起来，默认不展开
+struct JobDetails: View {
+    @EnvironmentObject var loc: Localizer
+    let session: JobSession
+    @State private var open = false
+
+    var body: some View {
+        if !session.log.isEmpty {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                Button { withAnimation(.easeInOut(duration: 0.18)) { open.toggle() } } label: {   // 字和上面的正文同一条左缘，箭头在最右，整列可点（同出包页的日志）
+                    HStack(spacing: 6) {
+                        Text(BackendText.launcherText("phone.details", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.detail)
+                        Spacer(minLength: 0)
+                        LauncherDisclosureArrow(open: open)
+                    }.foregroundStyle(.secondary).launcherExpandRow()
+                }.controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("phone.details").launcherList()
+                if open {
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                        ForEach(Array(session.log.enumerated()), id: \.offset) { _, line in
+                            Text(loc.backendLine(line)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("phone.details")
         }
     }
 }

@@ -32,81 +32,79 @@ extension S2ArmLauncherModel {
         if androidCheck, androidUpdating.contains(id) { return "entry.blocked.androidCheck" }
         return nil
     }
-
-    /// 右键「出包」「启动设置」等为什么灰：存放位置没连上 / 找不到游戏文件（原判据 location.state 是 offline / missing），nil = 不灰
-    static func locationBlockKey(_ game: GameSummary) -> String? {
-        switch game.location.state {
-        case "offline": return "entry.blocked.offline"
-        case "missing": return "entry.blocked.missing"
-        default: return nil
-        }
-    }
 }
 
-/// 游戏卡片右键菜单的一行（0.7.3）：菜单和离屏核对图用同一份（cardMenuRows），菜单里每项灰不灰、灰了写哪句说明只在这里定一次
+/// 游戏卡片右键菜单的一行：菜单、「⋯」和离屏核对图用同一份（cardMenuRows）。菜单里只放点得下去的项，不写说明、不留灰项
 struct CardMenuRow: Identifiable, Equatable {
-    enum Title: Equatable { case mac(String), shared(String), busy }   // Mac 字符串表键 / 共享文案键 / 有作业在跑的那句（busyHint，显示时按界面语言取）
-    enum Kind: Equatable { case item(enabled: Bool, danger: Bool), note, divider }
+    enum Title: Equatable { case mac(String), shared(String) }   // Mac 字符串表键 / 共享文案键
+    enum Kind: Equatable { case item(danger: Bool), divider }
     let id: String
     let kind: Kind
     var title: Title = .shared("")
     var symbol = ""
 }
 
-extension S2ArmLauncherModel {
-    /// 右键「移动」在这款还没有游戏文件夹时为什么灰（location.state == none：作业层 layout.state 的「还没建」），其余为 nil
-    static func noFolderKey(_ game: GameSummary) -> String? { game.location.state == "none" ? "entry.blocked.noFolder" : nil }
-
-    /// 游戏卡片右键菜单（游戏库结构 v3）：开始游戏、出包、启动设置、在访达中显示、移动到其他位置、清除缓存、删除；灰的项下面一行写为什么（右键菜单项收不到悬停）。
-    func cardMenuRows(_ game: GameSummary) -> [CardMenuRow] {
-        let unreachable = Self.locationBlockKey(game)
-        let reachable = unreachable == nil
-        var rows: [CardMenuRow] = []
-        func item(_ id: String, _ title: CardMenuRow.Title, _ symbol: String, _ enabled: Bool = true, danger: Bool = false) {
-            rows.append(CardMenuRow(id: id, kind: .item(enabled: enabled, danger: danger), title: title, symbol: symbol))
+extension CardMenuRow.Title {
+    @MainActor func text(_ loc: Localizer) -> String {
+        switch self {
+        case .mac(let key): return loc.t(key)
+        case .shared(let key): return BackendText.launcherText(key, language: loc.lang.sharedCode)
         }
-        func note(_ id: String, _ title: CardMenuRow.Title) { rows.append(CardMenuRow(id: "note." + id, kind: .note, title: title)) }
-        if game.playable && reachable { item("play", .mac("library.play"), "play.fill") }
-        item("export", .mac("s2arm.export.action"), "shippingbox", reachable)
+    }
+}
+
+extension S2ArmLauncherModel {
+    /// 存放位置没连上 / 找不到游戏文件：要读这款文件的项都用不了
+    static func reachable(_ game: GameSummary) -> Bool { !["offline", "missing"].contains(game.location.state) }
+
+    /// 游戏卡片右键菜单：用不了的项直接不放（没连上在卡片上已写明；找不到文件换成「重新指定文件夹」；没出过包就没有文件夹可显示、可移动）。
+    ///   有作业在跑只是暂时的，移动、清除缓存照常放，点了才说在等谁（menuMustWait）
+    func cardMenuRows(_ game: GameSummary) -> [CardMenuRow] {
+        let reachable = Self.reachable(game)
+        var groups: [[CardMenuRow]] = [[]]
+        func item(_ id: String, _ title: CardMenuRow.Title, _ symbol: String, _ show: Bool = true, danger: Bool = false) {
+            if show { groups[groups.count - 1].append(CardMenuRow(id: id, kind: .item(danger: danger), title: title, symbol: symbol)) }
+        }
+        item("relink", .shared("library.missing.relink"), "folder.badge.questionmark", game.location.state == "missing")
+        item("play", .mac("library.play"), "play", game.playable && reachable)
+        item("export", .mac("home.menu.export"), "shippingbox", reachable)
+        groups.append([])
         item("launchSettings", .shared("library.menu.launchSettings"), "gearshape", reachable)
-        if let unreachable { note("unreachable", .shared(unreachable)) }   // 出包、启动设置（及下面的移动、清除缓存）为什么灰
-        rows.append(CardMenuRow(id: "divider.1", kind: .divider))
-        item("reveal", .shared("library.menu.reveal"), "folder", !game.location.path.isEmpty)
-        let jobHeld = gameJobHeld(game.id)
-        item("move", .shared("library.menu.move"), "arrow.right.doc.on.clipboard", reachable && game.location.state != "none" && !jobHeld)   // 这款被占着才灰（出别的款照常搬）
-        item("clearCache", .shared("library.menu.clearCache"), "sparkles", reachable && !busy)   // 整库口径（clearCache 注释）
-        if reachable, let key = Self.noFolderKey(game) { note("noFolder", .shared(key)) }   // 移动因还没有游戏文件夹而灰
-        if reachable, jobHeld || busy, busySession != nil { note("busy", .busy) }   // 移动、清除缓存因有作业在跑而灰：说在等谁（busyHint 同判据：有 busySession 才有句子）
-        rows.append(CardMenuRow(id: "divider.2", kind: .divider))
+        item("saves", .shared("game.saves"), "tray.full")
+        item("input", .mac("home.menu.input"), "gamecontroller")
+        groups.append([])
+        item("reveal", .shared("library.menu.reveal"), "folder", reachable && !game.location.path.isEmpty)
+        item("move", .shared("library.menu.move"), "arrow.up.right.square", reachable && game.location.state != "none")
+        item("clearCache", .mac("home.menu.clearCache"), "arrow.triangle.2.circlepath", reachable)
+        groups.append([])
         item("delete", .shared("game.delete"), "trash", danger: true)
-        return rows
+        let filled = groups.filter { !$0.isEmpty }   // 整组都没有时，分隔线也不留
+        return filled.enumerated().flatMap { i, rows in (i == 0 ? [] : [CardMenuRow(id: "divider.\(i)", kind: .divider)]) + rows }
+    }
+
+    /// 点了移动 / 清除缓存，但有作业占着：出一条提示说在等谁，返回 true。移动只看这款（出别的款照常搬），清除缓存是整库口径（clearCache 注释）
+    func menuMustWait(_ id: String, _ game: GameSummary) -> Bool {
+        switch id {
+        case "move" where gameJobHeld(game.id): refuseNotice(then: "move"); return true
+        case "clearCache" where busy: refuseNotice(then: "clearCache"); return true
+        default: return false
+        }
     }
 }
 
 /// 右键菜单的离屏核对图（0.7.3）：系统菜单（NSMenu）只能在弹出时由系统画、离屏画不出来，这里按 cardMenuRows 同一份数据画一个菜单样子的视图，
-///   只给单测出图核「哪项灰、说明写在哪一行、写什么」，不进界面
+///   只给单测出图核有哪几项，不进界面
 struct CardMenuPreview: View {
-    @ObservedObject var model: S2ArmLauncherModel
     let rows: [CardMenuRow]
     @EnvironmentObject var loc: Localizer
-    func text(_ t: CardMenuRow.Title) -> String {
-        switch t {
-        case .mac(let k): return loc.t(k)
-        case .shared(let k): return BackendText.launcherText(k, language: loc.lang.sharedCode)
-        case .busy: return model.busyHint(loc) ?? ""
-        }
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
                 switch row.kind {
-                case .item(let enabled, let danger):
-                    Label(text(row.title), systemImage: row.symbol).font(.system(size: LauncherTheme.IconSize.small))
-                        .foregroundStyle(!enabled ? Color.secondary.opacity(0.55) : danger ? LauncherPalette.danger : Color.primary)
+                case .item(let danger):
+                    Label(row.title.text(loc), systemImage: row.symbol).font(.system(size: LauncherTheme.IconSize.small))
+                        .foregroundStyle(danger ? LauncherPalette.danger : Color.primary)
                         .padding(.horizontal, 12).padding(.vertical, 4)
-                case .note:
-                    Text(text(row.title)).font(.system(size: LauncherTheme.IconSize.small)).foregroundStyle(Color.secondary.opacity(0.55))
-                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 4)
                 case .divider:
                     Divider().padding(.vertical, 4)
                 }

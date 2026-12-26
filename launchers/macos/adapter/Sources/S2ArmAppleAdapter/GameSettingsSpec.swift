@@ -6,7 +6,8 @@ public struct GameSettingItem: Equatable, Identifiable {
     /// note：选中这一档时标题下写的一句（如画质提升的锐利放大写代价）；没有为空
     public struct Option: Equatable {
         public let value: String; public let label: [String: String]; public var note: [String: String] = [:]
-        public func detail(_ language: String) -> String? { (note[language] ?? note["zh-Hans"]).flatMap { $0.isEmpty ? nil : $0 } }
+        public func detail(_ language: String) -> String? { GameSettingItem.said(note, language).flatMap { $0.isEmpty ? nil : $0 } }
+        public func text(_ language: String) -> String { GameSettingItem.said(label, language) ?? value }
     }
     public let id: String
     /// bool / choice / text / patches / page
@@ -17,8 +18,13 @@ public struct GameSettingItem: Equatable, Identifiable {
     public let note: [String: String]
     public let options: [Option]
 
-    public func text(_ language: String) -> String { label[language] ?? label["zh-Hans"] ?? id }
-    public func detail(_ language: String) -> String { note[language] ?? note["zh-Hans"] ?? "" }
+    public func text(_ language: String) -> String { Self.said(label, language) ?? id }
+    public func detail(_ language: String) -> String { Self.said(note, language) ?? "" }
+
+    /// 表里这门语言的列 → 叠加文案（按简中原句查）→ 回落语言（繁中看简中，其他看英文）
+    fileprivate static func said(_ row: [String: String], _ language: String) -> String? {
+        row[language] ?? row["zh-Hans"].flatMap { BackendText.overlay(language).text[$0] } ?? row[BackendText.fallback(language)] ?? row["zh-Hans"]
+    }
 }
 
 public enum GameSettingsSpec {

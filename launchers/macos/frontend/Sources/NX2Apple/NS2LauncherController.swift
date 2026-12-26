@@ -229,8 +229,9 @@ final class NS2LauncherController: ObservableObject {
         retry()
     }
 
-    nonisolated static func statusText(_ status: Status, lang: String, bluetoothDenied: Bool = false) -> String {
-        if status == .bluetoothUnavailable && bluetoothDenied { return Self.text("s2arm.controller.status.bluetoothDenied", lang) }
+    /// `bluetoothDenied` 用到才算：每问一次系统授权约 1 毫秒，顶栏每次重画都会走到这里
+    nonisolated static func statusText(_ status: Status, lang: String, bluetoothDenied: @autoclosure () -> Bool = false) -> String {
+        if status == .bluetoothUnavailable && bluetoothDenied() { return Self.text("s2arm.controller.status.bluetoothDenied", lang) }
         switch status {
         case .notConnected: return Self.text("s2arm.controller.status.notConnected", lang)
         case .searching: return Self.text("s2arm.controller.status.searching", lang)
@@ -242,8 +243,8 @@ final class NS2LauncherController: ObservableObject {
         }
     }
     /// 连接 / 断开合并成一个主按钮（稿）：未连接「连接」、搜索 / 连接中「停止」、连着「断开」、失败「重新连接」
-    nonisolated static func mainButton(_ status: Status, lang: String, bluetoothDenied: Bool = false) -> String {
-        if status == .bluetoothUnavailable && bluetoothDenied { return Self.text("s2arm.controller.button.allowBluetooth", lang) }
+    nonisolated static func mainButton(_ status: Status, lang: String, bluetoothDenied: @autoclosure () -> Bool = false) -> String {
+        if status == .bluetoothUnavailable && bluetoothDenied() { return Self.text("s2arm.controller.button.allowBluetooth", lang) }
         switch status {
         case .notConnected: return Self.text("s2arm.controller.button.connect", lang)
         case .searching, .connecting: return Self.text("s2arm.controller.button.stop", lang)

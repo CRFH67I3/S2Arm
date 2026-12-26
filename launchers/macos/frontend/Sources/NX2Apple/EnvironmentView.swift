@@ -41,27 +41,24 @@ struct EnvironmentView: View {
         let failing = model.checks.filter { !$0.ok }
         let passed = model.checks.filter(\.ok)
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             HStack(alignment: .center, spacing: LauncherTheme.Space.large) {
                 LauncherSheetHeading(s("nav.settings"))
                 if model.checking { LauncherSpinner() }
+                else if let error = model.environmentError { LauncherSheetStatus(text: loc.t("sheet.status.check"), reason: error, hint: model.hints[error] ?? "", id: "env.status") }
+                else if let failed = model.inlineFailure, failed.kind == .keys { LauncherSheetStatus(text: loc.t("sheet.status.import"), reason: failed.message, hint: failed.suggestion, id: "env.status") }
             }
             tabBar(failing: failing)
             }
-            .launcherSheetHeader()
-            if let error = model.environmentError ?? (model.inlineFailure?.kind == .keys ? model.inlineFailure?.message : nil) {
-                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .launcherSheetBanner()
-            }
+            .launcherSheetHeader(.tabs)
             ScrollViewReader { proxy in
             LauncherSheetScroll {
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
                     switch selectedTab {
                     case .general:
-                        generalTabContent
+                        LauncherGroups { generalTabContent }
                     case .iphone:
-                        iphoneTabContent
+                        LauncherGroups { iphoneTabContent }
                     case .environment:
                         environmentTabContent(failing: failing, passed: passed)
                     case .updates:
@@ -77,14 +74,14 @@ struct EnvironmentView: View {
             }
             LauncherSheetFooter {
                 if selectedTab == .environment {
-                    LauncherSheetNote(failing.isEmpty ? "" : loc.t("s2arm.env.note"))
+                    environmentStatus(fine: failing.isEmpty && model.environmentState != .unknown)
                     Button(loc.t("s2arm.env.recheck")) { model.checkEnvironment() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.checking || model.busy).controllerShortcut(.secondary)
                 } else {
                     Spacer()
                 }
-                Button(loc.t("launch.done")) { dismiss() }
-                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                Button(loc.t("action.close")) { dismiss() }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .controllerID("settings.done").controllerShortcut(.rightTrigger, .back)
             }
         }
@@ -110,18 +107,27 @@ struct EnvironmentView: View {
 
     @ViewBuilder private var generalTabContent: some View {
         // 界面语言（原在顶栏，入口整理收进设置）：一键切到另一种，当场生效、记住选择
-        CardGroup("") {
+        CardGroup(loc.t("s2arm.env.group.display")) {
             // 跟随系统 / 简体中文 / English：选了某种就记住（以后不再跟系统），选「跟随系统」回到按系统首选语言（11-13）
             CardRow(s("settings.language"), detail: Lang.saved == nil ? loc.lang.name : "") {
                 LauncherDropdown(options: [("", loc.t("settings.language.system"))] + Lang.all.map { ($0.code, $0.name) },
                                  selection: Lang.saved?.code ?? "", label: s("settings.language")) { loc.choose($0) }
                     .controllerID("settings.language")
             }
+            CardDivider()
+            // 启动游戏时自动全屏（#575）：对所有游戏生效，单款在 env.txt 显式写过 S2A_FULLSCREEN 的照单款
+            savedRow(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.detail", failed: model.launchFullscreenError != nil,
+                     accessory: tip(loc.t("s2arm.env.fullscreen.title"), "s2arm.env.fullscreen.info", "env.launchFullscreen.info")) {
+                Toggle("", isOn: Binding(get: { model.launchFullscreen }, set: { model.setLaunchFullscreen($0) }))
+                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
+                    .accessibilityLabel(loc.t("s2arm.env.fullscreen.title"))
+                    .controllerID("env.launchFullscreen")
+            }
         }
         // 存放位置（社区贡献者补丁 #10）：游戏库、iPhone 包、磁盘空间集中在这一处；单款游戏放在哪看出包页的「存放位置」
         CardGroup(s("settings.locations")) {
             let library = model.provider.client.environment.library
-            CardRow(s("settings.locations.library"), detail: loc.t("s2arm.env.library.detail"), detail2: library) {
+            CardRow(s("settings.locations.library"), detail2: (library as NSString).abbreviatingWithTildeInPath, warning: libraryWarning, accessory: tip(s("settings.locations.library"), "s2arm.env.library.info", "settings.library.info")) {
                 LauncherRowActions {
                     Button(s("settings.open")) { NSWorkspace.shared.open(URL(fileURLWithPath: library)) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(library.isEmpty)
@@ -134,7 +140,7 @@ struct EnvironmentView: View {
             CardDivider()
             let ipa = (library as NSString).appendingPathComponent("S2Arm.ipa")   // 出 iPhone 包时组在游戏库根
             let ipaReady = !library.isEmpty && FileManager.default.fileExists(atPath: ipa)
-            CardRow(s("settings.locations.ipa"), detail: ipaReady ? "" : s("settings.locations.ipa_none"), detail2: ipaReady ? ipa : "") {
+            CardRow(s("settings.locations.ipa"), detail: ipaReady ? "" : s("settings.locations.ipa_none"), detail2: ipaReady ? (ipa as NSString).abbreviatingWithTildeInPath : "") {
                 if ipaReady {
                     Button(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle())
@@ -145,7 +151,7 @@ struct EnvironmentView: View {
             // 安卓两件套的交付文件夹 <游戏库>/Android/（pack/jobs/android_export.py：每款一个 <程序号> 子文件夹）
             let android = (library as NSString).appendingPathComponent("Android")
             let androidReady = !library.isEmpty && FileManager.default.fileExists(atPath: android)
-            CardRow(s("settings.locations.android"), detail: androidReady ? "" : s("settings.locations.android_none"), detail2: androidReady ? android : "") {
+            CardRow(s("settings.locations.android"), detail: androidReady ? "" : loc.t("s2arm.env.android.none"), detail2: androidReady ? (android as NSString).abbreviatingWithTildeInPath : "") {
                 if androidReady {
                     Button(s("settings.open")) { model.revealAndroidFiles(android) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle())
@@ -166,19 +172,11 @@ struct EnvironmentView: View {
         }
         // 密钥：状态 + 导入（同 Windows 设置页；11-14：原先密钥就绪后 Mac 上没有地方换一份）
         CardGroup(s("settings.keys")) {
-            CardRow(s("settings.keys"), detail: model.keysReady == true ? s("welcome.step.keys.done") : s("welcome.step.keys.title")) {
-                Button(s("library.import_keys")) { chooseKeys() }
+            CardRow(loc.t("s2arm.env.keys.title"), detail: model.keysReady.map { loc.t($0 ? "s2arm.env.keys.done" : "s2arm.env.keys.missing") } ?? "",
+                    dot: model.keysReady == false ? LauncherPalette.warning : nil, symbol: model.keysReady == false ? "exclamationmark.triangle" : nil) {
+                Button(loc.t("s2arm.env.keys.import")) { chooseKeys() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy)
                     .controllerID("settings.keys.import")
-            }
-        }
-        // 启动游戏时自动全屏（#575）：对所有游戏生效，单款在 env.txt 显式写过 S2A_FULLSCREEN 的照单款
-        CardGroup(loc.t("s2arm.env.fullscreen.group")) {
-            CardRow(loc.t("s2arm.env.fullscreen.title"), detail: model.launchFullscreenError.map(loc.backend) ?? loc.t("s2arm.env.fullscreen.detail")) {
-                Toggle("", isOn: Binding(get: { model.launchFullscreen }, set: { model.setLaunchFullscreen($0) }))
-                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
-                    .accessibilityLabel(loc.t("s2arm.env.fullscreen.title"))
-                    .controllerID("env.launchFullscreen")
             }
         }
     }
@@ -186,66 +184,63 @@ struct EnvironmentView: View {
     @ViewBuilder private var iphoneTabContent: some View {
         InstallModeCard(model: model)   // 装到 iPhone 的方式（v0.3.0：签名 / 安装入口收在这一处）
             .id(Self.installModeID)
-            .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.cardRadius).strokeBorder(LauncherPalette.cream, lineWidth: model.settingsFocus == "devCertSettings" ? 1.5 : 0))
-        // 主屏小组件（11-16）：装到 iPhone / 更新 / 导出时带不带 iPhone 桌面的游戏机小组件；缺省开，关掉后请求里带 widget: false
-        CardGroup(loc.t("s2arm.env.widget.group")) {
-            CardRow(loc.t("s2arm.env.widget.title"), detail: model.homeWidgetError.map(loc.backend) ?? loc.t("s2arm.env.widget.detail")) {
+            .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.cardRadius).strokeBorder(LauncherPalette.cream, lineWidth: model.settingsFocus == "devCertSettings" ? 1.5 : 0)
+                .padding(-LauncherTheme.Space.xSmall))
+        CardGroup(loc.t("s2arm.env.layout.group")) {
+            InstallLayoutRow(model: model).launcherRow()
+            CardDivider()
+            // 主屏小组件（11-16）：装到 iPhone / 更新 / 导出时带不带 iPhone 桌面的游戏机小组件；缺省开，关掉后请求里带 widget: false
+            savedRow(loc.t("s2arm.env.widget.title"), "s2arm.env.widget.detail", failed: model.homeWidgetError != nil,
+                     accessory: tip(loc.t("s2arm.env.widget.title"), "s2arm.env.widget.info", "env.homeWidget.info")) {
                 Toggle("", isOn: Binding(get: { model.homeWidget }, set: { model.setHomeWidget($0) }))
                     .toggleStyle(LauncherSwitchStyle()).labelsHidden()
                     .accessibilityLabel(loc.t("s2arm.env.widget.title"))
                     .controllerID("env.homeWidget")
             }
         }
-        // 免费签名到期提醒（11-20，缺省开）：游戏库顶部横幅点「×」即关，在这里重新打开
-        CardGroup(s("settings.freeSignReminder")) {
-            CardRow(s("settings.freeSignReminder"), detail: s("settings.freeSignReminder.detail")) {
-                Toggle("", isOn: $model.freeSignReminder)
-                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
-                    .accessibilityLabel(s("settings.freeSignReminder"))
-                    .accessibilityIdentifier("settings.freeSignReminder")
-            }
-        }
-        DiagCodeView(model: model)   // 诊断码（#1449）：帖子里给的码粘这里，下次推那款生效一局
         // iCloud 存档同步（S2ArmLauncherModel+CloudSaves）：选 iCloud 云盘里的文件夹，iPhone / iPad 上选同一个
         CardGroup(loc.t("s2arm.env.cloud.group")) {
-            CardRow(loc.t("s2arm.env.cloud.title"), detail: loc.t(model.cloudFolder == nil ? "s2arm.env.cloud.off" : "s2arm.env.cloud.on"),
-                    detail2: model.cloudFolder?.path ?? "") {
-                if model.cloudFolder != nil {
-                    LauncherRowActions {
-                        Button(loc.t("s2arm.env.cloud.turnOff")) { do { try model.setCloudFolder(nil) } catch { model.reportFailure("s2arm.fail.cloudFolder", error) } }
-                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("env.cloud.off")
+            CardRow(loc.t("s2arm.env.cloud.title"), detail: model.cloudFolder == nil ? loc.t("s2arm.env.cloud.off") : "", path: model.cloudFolder.map { ShortPath.parts($0.path, cloud: loc.t("s2arm.path.icloud")) },
+                    accessory: tip(loc.t("s2arm.env.cloud.title"), "s2arm.env.cloud.info", "env.cloud.info"), toggles: model.cloudFolder == nil) {
+                HStack(spacing: LauncherTheme.Space.medium) {
+                    if model.cloudFolder != nil {
                         Button(loc.t("s2arm.env.library.change")) { chooseCloudFolder() }
                             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("env.cloud.choose")
                     }
-                } else {
-                    Button(loc.t("s2arm.env.cloud.choose")) { chooseCloudFolder() }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("env.cloud.choose")
+                    // 第一次打开直接选文件夹，选好才算开；取消就还是关着。以前选过的沿用，文件夹不在了才重新选
+                    Toggle("", isOn: Binding(get: { model.cloudFolder != nil }, set: { on in
+                        if !on { applyCloud(nil) } else if let last = model.lastCloudFolder { applyCloud(last) } else { chooseCloudFolder() }
+                    }))
+                    .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(loc.t("s2arm.env.cloud.title")).controllerID("env.cloud.sync")
                 }
             }
         }
     }
 
+    /// 一个开关一行；没存成时说明换成黄字
+    private func savedRow<Control: View>(_ title: String, _ detail: String, failed: Bool, accessory: AnyView?, @ViewBuilder control: () -> Control) -> some View {
+        CardRow(title, detail: loc.t(failed ? "s2arm.env.unsaved" : detail), tone: failed ? LauncherPalette.warning : .secondary, accessory: accessory, toggles: true, trailing: control)
+    }
+
+    /// 运行环境现在怎样：放在这一页底栏左边，滚到哪里都看得到
+    private func environmentStatus(fine: Bool) -> some View {
+        let unknown = model.environmentState == .unknown
+        return Label(LauncherCopy.note(summary), systemImage: unknown ? "clock" : fine ? "checkmark" : "exclamationmark.triangle")
+            .font(LauncherTheme.TypeStyle.detail).foregroundStyle(unknown ? LauncherTheme.Colors.secondary : fine ? LauncherPalette.ready : LauncherPalette.warning)
+            .launcherWrap().frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("env.status")
+    }
+
     @ViewBuilder private func environmentTabContent(failing: [ToolCheck], passed: [ToolCheck]) -> some View {
-        Text(LauncherCopy.note(summary)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)   // 说的是运行环境，放在这一页里，不放在每一页的头上
-            .fixedSize(horizontal: false, vertical: true)
-        // Xcode：现在用的是哪一份，可自己选（装在扩展硬盘等自动找不到的位置）；选过的优先用，可改回自动查找
-        CardGroup(loc.t("s2arm.env.xcode.group")) {
-            CardRow(loc.t("s2arm.env.xcode.title"), detail: xcodeDetail) {
-                if model.chosenXcode != nil {
-                    LauncherRowActions {
-                        Button(loc.t("s2arm.env.xcode.auto")) { model.setXcode(nil) }
-                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
-                            .controllerID("env.xcode.auto")
-                        xcodeChooseButton
-                    }
-                } else {
-                    xcodeChooseButton
-                }
-            }
-        }
-        ForEach(ordered(failing), id: \.self) { group in
-            let items = failing.filter { groupOf($0) == group }
+        LauncherGroups {
+        // 缺的按组排，Apple 工具链那一组还带着「使用的 Xcode」
+        ForEach(Self.groups.filter { g in g == "apple" || failing.contains { groupOf($0) == g } }, id: \.self) { group in
+            let items = shownFailing(failing).filter { groupOf($0) == group }
             CardGroup(groupName(group)) {
+                if group == "apple", !xcodeMissing(failing) {
+                    xcodeRow
+                    if !items.isEmpty { CardDivider() }
+                }
                 ForEach(items) { check in
                     row(check)
                     if check.id != items.last?.id { CardDivider() }
@@ -255,35 +250,61 @@ struct EnvironmentView: View {
         if !passed.isEmpty {
             let passedOpen = showPassed ?? failing.isEmpty
             CardGroup(loc.t("s2arm.env.passedGroup")) {
-                CardDisclosure(String(format: loc.t("s2arm.env.passed"), passed.count), isOpen: passedOpen) {
-                    showPassed = !passedOpen
-                }
-                if passedOpen {
-                    ForEach(passed) { check in
-                        CardDivider()
-                        row(check)
+                Button { withAnimation(.easeInOut(duration: 0.18)) { showPassed = !passedOpen } } label: {
+                    HStack(spacing: LauncherTheme.Space.small) {
+                        Text(String(format: loc.t("s2arm.env.passed"), passed.count)).font(LauncherTheme.TypeStyle.captionStrong)
+                        Spacer(minLength: 0)
+                        LauncherDisclosureArrow(open: passedOpen)
                     }
+                    .foregroundStyle(LauncherTheme.Colors.secondary).launcherGroupLine().launcherRow(interactive: true)
                 }
+                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.passed")
+                if passedOpen {
+                    VStack(spacing: LauncherTheme.Space.small) { ForEach(passed) { passedRow($0) } }
+                        .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, LauncherTheme.Space.medium)   // 离标题那一行的亮框远一点
+                }
+            }
+        }
+        }
+    }
+
+    /// 一份 Xcode 都没有：「使用的 Xcode」和「还没安装」并成一行，两颗按钮放一起
+    private func xcodeMissing(_ failing: [ToolCheck]) -> Bool { model.chosenXcode == nil && !needsXcodeSetup(failing) && failing.contains { $0.id == "xcode" } }
+    /// 装了但没打开过（许可没同意）：Metal 那项会给「打开 Xcode」，这时只说首次设置，不再另说没装
+    private func needsXcodeSetup(_ failing: [ToolCheck]) -> Bool { failing.contains { $0.id == "metal" && $0.action == "openXcode" } }
+    private func shownFailing(_ failing: [ToolCheck]) -> [ToolCheck] { needsXcodeSetup(failing) ? failing.filter { $0.id != "xcode" } : failing }
+
+    /// 现在用的是哪一份 Xcode，可自己选（装在扩展硬盘等自动找不到的位置）；选过的优先用，可改回自动查找
+    private var xcodeRow: some View {
+        CardRow(loc.t("s2arm.env.xcode.title"), detail: xcodeDetail, dot: model.xcodeChooseError == nil ? nil : LauncherPalette.warning, symbol: "exclamationmark.triangle") {
+            LauncherRowActions {
+                if model.chosenXcode != nil {
+                    Button(loc.t("s2arm.env.xcode.auto")) { model.setXcode(nil) }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
+                        .controllerID("env.xcode.auto")
+                }
+                xcodeChooseButton
             }
         }
     }
 
     @ViewBuilder private var updatesTabContent: some View {
+        LauncherGroups {
         // 软件更新（自动检查 + 自动下载 + 手动检查按钮，与顶栏手动更新入口对照）
         updateSettingsCard
-        // 允许 AI 操作 S2Arm（本机控制口，S2ArmControl）：玩家用自己的 AI 照 App 自带的操作手册做导入 → 出包 → 装机（维护者 10-23）
-        CardGroup(loc.t("s2arm.env.ai.group")) {
-            CardRow(loc.t("s2arm.env.ai.title"), detail: model.aiControlError.map(loc.backend) ?? loc.t("s2arm.env.ai.detail")) {
+        CardGroup(loc.t("s2arm.env.group.advanced")) {
+            // 允许 AI 操作 S2Arm（本机控制口，S2ArmControl）：玩家用自己的 AI 照 App 自带的操作手册做导入 → 出包 → 装机（维护者 10-23）
+            CardRow(loc.t("s2arm.env.ai.title"), detail: model.aiControlError.map(loc.backend) ?? loc.t("s2arm.env.ai.detail"), tone: model.aiControlError == nil ? .secondary : LauncherPalette.warning,
+                    accessory: tip(loc.t("s2arm.env.ai.title"), "s2arm.env.ai.info", "env.aiControl.info"), toggles: true) {
                 Toggle("", isOn: Binding(get: { model.aiControl }, set: { model.setAIControl($0) }))
                     .toggleStyle(LauncherSwitchStyle()).labelsHidden().disabled(ControlPort.forced)
                     .accessibilityLabel(loc.t("s2arm.env.ai.title"))
                     .controllerID("env.aiControl")
             }
+            CardDivider()
+            DiagCodeView(model: model).launcherRow()   // 诊断码（#1449）：帖子里给的码粘这里，下次推那款生效一局；在 Mac 上开游戏也有效，所以放在这一页
         }
-        // 版本号（三端同号：Windows 启动器、iPhone 上的 S2Arm 显示同一个，装机时写进 iPhone 那份）
-        Text(verbatim: "S2Arm " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"))
-            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center)
-            .accessibilityIdentifier("env.version")
+        }
     }
 
     /// 顶部口径要说清是哪一种「齐了」：只差打 iPhone 包的项时不能写「都齐了」（11-08：iOS 平台组件红着、顶部却全绿）。
@@ -298,8 +319,31 @@ struct EnvironmentView: View {
         }
     }
 
-    private func groupOf(_ check: ToolCheck) -> String { Self.groups.contains(check.group) ? check.group : "system" }
-    private func ordered(_ checks: [ToolCheck]) -> [String] { Self.groups.filter { g in checks.contains { groupOf($0) == g } } }
+    /// 已通过的一项只占一行：勾、名字，右边写它用在哪（出包 / 玩游戏 / 做 iPhone 包）
+    private func passedRow(_ check: ToolCheck) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+            Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(LauncherPalette.ready)
+                .frame(width: LauncherTheme.IconSize.button).accessibilityHidden(true)
+            Text(checkName(check)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.text)
+                .launcherWrap()
+            Spacer(minLength: LauncherTheme.Space.large)
+            Text(check.requiredFor.filter { ["prepare", "launch", "ipa", "install", "appleTV"].contains($0) }.map { loc.t("s2arm.env.use." + $0) }.joined(separator: loc.t("s2arm.punct.list")))
+                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 游戏库放的位置会出事：云盘同步目录（玩家确认过照用也一直写着）、硬盘格式不能用。只提醒，右边就是「更改」
+    private var libraryWarning: String {
+        func hit(_ id: String) -> Bool { model.checks.contains { $0.id == id && (!$0.ok || $0.note != nil) } }
+        return hit("library_disk") ? loc.t("s2arm.env.library.disk") : hit("library_location") ? loc.t("s2arm.env.library.cloud") : ""
+    }
+
+    /// 作业层把 Xcode、Metal 和 iOS 平台组件也记在「Mac 与图形」，这里归到 Apple 工具链
+    private func groupOf(_ check: ToolCheck) -> String {
+        if ["xcode", "metal", "ios_platform", "apple_team", "xcode_team"].contains(check.id) { return "apple" }
+        return Self.groups.contains(check.group) ? check.group : "system"
+    }
     private func groupName(_ group: String) -> String { loc.t("s2arm.env.group." + group) }
 
     /// 换游戏库：选一个本机、不同步的文件夹（作业层 setup 再拦一遍云盘 / 不支持的盘格式），交给 model.changeLibrary。
@@ -310,6 +354,10 @@ struct EnvironmentView: View {
         let drive = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
         if FileManager.default.fileExists(atPath: drive.path) { panel.directoryURL = drive }
         guard LauncherWindowPresenter.current.runPanel(panel) == .OK, let url = panel.url else { return }
+        applyCloud(url)
+    }
+
+    private func applyCloud(_ url: URL?) {
         do { try model.setCloudFolder(url) } catch { model.reportFailure("s2arm.fail.cloudFolder", error) }   // 剃刀 M13：失败报原因，不再停在旧值像没反应
     }
 
@@ -323,30 +371,30 @@ struct EnvironmentView: View {
         model.importKeys(url)
     }
 
+    private func tip(_ title: String, _ key: String, _ id: String) -> AnyView { AnyView(LauncherInfoTip(text: loc.t(key), id: id, content: LauncherTipContent(title: title, note: loc.t(key)))) }
+
     private func s(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
 
     @ViewBuilder private var updateSettingsCard: some View {
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
         let foundVersion = model.availableUpdate?["version"] as? String
         let isWorking: Bool = { if case .working = model.updateState { return true }; return false }()
-        let manualDetail: String = {
+        let failed = model.checkError != nil && foundVersion == nil && !model.isCheckingForUpdates
+        let statusDetail: String = {
             if model.updateState == .ready, let v = foundVersion {
-                return s("update.settings.ready").replacingOccurrences(of: "{0}", with: v)
+                return loc.t("s2arm.env.update.ready").replacingOccurrences(of: "{0}", with: v)
             }
             if case .working(let id, let percent) = model.updateState {
                 if id == "update.downloading", percent == nil { return s("update.menu.downloadingPlain") }
                 return s(id).replacingOccurrences(of: "{0}", with: percent.map(String.init) ?? "")
             }
-            if model.isCheckingForUpdates {
-                return s("update.settings.checking")
-            }
-            if let v = foundVersion {
-                return s("update.settings.found").replacingOccurrences(of: "{0}", with: v)
-            }
-            return s("update.settings.current").replacingOccurrences(of: "{0}", with: current)
+            if model.isCheckingForUpdates { return s("update.settings.checking") }
+            if let v = foundVersion { return s("update.settings.found").replacingOccurrences(of: "{0}", with: v) }
+            if failed { return loc.t("s2arm.env.update.failed") }
+            return model.upToDate ? loc.t("s2arm.env.update.latest") : ""   // 还没查过就不写，不冒充已经是最新
         }()
         let manualButtonTitle: String = {
-            if model.updateState == .ready { return s("update.top.restart") }
+            if model.updateState == .ready { return loc.t("s2arm.env.update.restart") }
             if isWorking { return s("update.settings.btn.downloading") }
             if model.isCheckingForUpdates { return s("update.settings.btn.checking") }
             if foundVersion != nil { return s("update.settings.btn.view") }
@@ -354,22 +402,8 @@ struct EnvironmentView: View {
         }()
 
         CardGroup(s("update.settings.group")) {
-            CardRow(s("update.settings.autoCheck"), detail: s("update.settings.autoCheck.detail")) {
-                Toggle("", isOn: $model.autoCheckUpdates)
-                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
-                    .accessibilityLabel(s("update.settings.autoCheck"))
-                    .controllerID("settings.updates.autoCheck")
-            }
-            CardDivider()
-            CardRow(s("update.settings.autoDownload"), detail: s("update.settings.autoDownload.detail")) {
-                Toggle("", isOn: $model.autoDownloadUpdates)
-                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
-                    .disabled(!model.autoCheckUpdates)
-                    .accessibilityLabel(s("update.settings.autoDownload"))
-                    .controllerID("settings.updates.autoDownload")
-            }
-            CardDivider()
-            CardRow(s("update.settings.manual"), detail: manualDetail) {
+            // 版本号（三端同号：Windows 启动器、iPhone 上的 S2Arm 显示同一个，装机时写进 iPhone 那份）
+            CardRow("S2Arm " + current, detail: statusDetail, dot: failed ? LauncherPalette.warning : nil, symbol: "exclamationmark.triangle") {
                 Button(manualButtonTitle) {
                     if model.updateState == .ready {
                         model.showEnvironment = false
@@ -385,6 +419,22 @@ struct EnvironmentView: View {
                 .disabled(isWorking || model.isCheckingForUpdates)
                 .controllerID("settings.updates.check")
             }
+            CardDivider()
+            CardRow(s("update.settings.autoCheck"), detail: s("update.settings.autoCheck.detail"), toggles: true) {
+                Toggle("", isOn: $model.autoCheckUpdates)
+                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
+                    .accessibilityLabel(s("update.settings.autoCheck"))
+                    .controllerID("settings.updates.autoCheck")
+            }
+            CardDivider()
+            CardRow(s("update.settings.autoDownload"), detail: loc.t("s2arm.env.autoDownload.detail"), accessory: tip(s("update.settings.autoDownload"), "s2arm.env.autoDownload.info", "settings.updates.autoDownload.info"), toggles: true) {
+                Toggle("", isOn: $model.autoDownloadUpdates)
+                    .toggleStyle(LauncherSwitchStyle()).labelsHidden()
+                    .disabled(!model.autoCheckUpdates)
+                    .accessibilityLabel(s("update.settings.autoDownload"))
+                    .controllerID("settings.updates.autoDownload")
+            }
+            .opacity(model.autoCheckUpdates ? 1 : 0.55)
         }
     }
 
@@ -404,7 +454,7 @@ struct EnvironmentView: View {
 
     private func chooseXcode() {
         let panel = NSOpenPanel()
-        panel.title = loc.t("s2arm.env.xcode.choose")
+        panel.title = loc.t("s2arm.env.xcode.panel")
         panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
@@ -421,7 +471,8 @@ struct EnvironmentView: View {
         guard !model.games.isEmpty, contents.allSatisfy({ osJunk.contains($0) || $0.hasPrefix("._") }) else { model.changeLibrary(to: url); return }
         let alert = NSAlert()
         alert.messageText = loc.t("s2arm.library.moveTitle")
-        alert.informativeText = loc.t("s2arm.library.moveBody")
+        let place = FileManager.default.componentsToDisplay(forPath: url.path) ?? [url.path]   // 外接盘只有盘名和文件夹；内置盘层数多，只写末三层
+        alert.informativeText = place.suffix(3).joined(separator: " › ") + "\n\n" + loc.t("s2arm.library.moveBody")
         alert.addButton(withTitle: loc.t("s2arm.library.moveConfirm"))
         alert.addButton(withTitle: loc.t("s2arm.library.moveEmpty"))
         alert.addButton(withTitle: loc.t("fail.confirm.cancel"))
@@ -432,16 +483,39 @@ struct EnvironmentView: View {
         }
     }
 
-    /// 检查项的名字与说明是作业层的定句（中文），按界面语言显示（loc.backend）。
+    /// 检查项的名字与说明是作业层的定句（中文），按界面语言显示（loc.backend）；这一页有自己短句的（按检查项 id）用短句
+    private func own(_ key: String) -> String? { let text = loc.t(key); return text == key ? nil : text }
+    private func checkName(_ check: ToolCheck) -> String { own("s2arm.env.check." + check.id) ?? loc.backend(check.name) }
+    private func fix(_ check: ToolCheck) -> String {
+        let need = check.id + (check.required(for: "prepare") ? ".prepare" : ".ipa")   // Xcode、Metal：挡的是出包还是只挡 iPhone 包，照作业层说的写
+        let short = check.id == "library_location" ? loc.t("s2arm.env.library.cloud")
+            : check.action == "recheck" ? own("s2arm.env.fix." + check.id + ".recheck")
+            : check.code == "xcode_team_pending" ? own("s2arm.env.fix.xcode_team.pending")
+            : own("s2arm.env.fix." + need) ?? own("s2arm.env.fix." + check.id)
+        return short ?? (groupOf(check) == "bundled" ? loc.t("s2arm.env.fix.bundled") : loc.backend(check.message))
+    }
+
     @ViewBuilder private func row(_ check: ToolCheck) -> some View {
-        CardRow(loc.backend(check.name), detail: check.ok ? "" : loc.backend(check.message), dot: check.ok ? LauncherPalette.ready : LauncherPalette.danger) {
-            if !check.ok, let action = check.action, case let key = "s2arm.env.action." + action, loc.t(key) != key {
-                Button(loc.t(key)) {
-                    if action == "appleLogin" { model.openAppleLogin(host: "settings") }   // 0.6.0 Mac 推到 iPhone 的 Apple ID：S2Arm 自己的登录面板
-                    else if model.provider.environment.repairStep(for: action) == .chooseLibrary { chooseLibrary() } else { model.repair(check) }
-                }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy || model.checking)
+        let setup = check.id == "metal" && check.action == "openXcode"
+        CardRow(setup ? "Xcode" : checkName(check), detail: setup ? loc.t("s2arm.env.fix.xcode.setup") : fix(check), dot: LauncherPalette.warning, symbol: "exclamationmark.triangle") {
+            LauncherRowActions {
+                if check.id == "xcode", model.chosenXcode == nil { xcodeChooseButton }
+                fixButton(check)
             }
+        }
+    }
+
+    /// 缺的这一项怎么处理。内建组件坏了作业层不给按钮，这里给重新下载；Metal 要等 Xcode 装好才能下载，先置灰
+    @ViewBuilder private func fixButton(_ check: ToolCheck) -> some View {
+        let action = check.action ?? (check.id == "metal" ? "downloadMetal" : groupOf(check) == "bundled" ? "reinstall" : nil)
+        if let action, let title = own("s2arm.env.action." + action) {
+            Button(title) {
+                if action == "appleLogin" { model.openAppleLogin(host: "settings") }   // 0.6.0 Mac 推到 iPhone 的 Apple ID：S2Arm 自己的登录面板
+                else if model.provider.environment.repairStep(for: action) == .chooseLibrary { chooseLibrary() }
+                else { model.repair(ToolCheck(id: check.id, name: check.name, ok: false, message: check.message, action: action, group: check.group, requiredFor: check.requiredFor, code: check.code)) }
+            }
+            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("env.fix." + check.id)
+            .disabled(model.busy || model.checking || check.id == "metal" && check.action == nil)
         }
     }
 }

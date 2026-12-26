@@ -175,6 +175,13 @@ struct LaunchSettingsSheet: View {
     @State private var settingsWrites = 0
     /// 待确认的玩家分享金手指 id（改走 SwiftUI .alert 挂在当前 sheet 上，避免在 Toggle 回调里同步 NSAlert.runModal() 导致 macOS 26/27 Liquid Glass 按钮文字空白）
     @State private var pendingSharedCheat: String?
+    @State private var hasPrevious = false
+    /// 开在这一页上面的子弹窗（金手指 / 社区补丁）
+    @State private var layer: LaunchLayer?
+    init(model: S2ArmLauncherModel, gameID: String, openInput: @escaping () -> Void = {}, layer: LaunchLayer? = nil) {
+        self.model = model; self.gameID = gameID; self.openInput = openInput; _layer = State(initialValue: layer)
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 待确认的那条会写游戏内存（memw）：提示换成「会往游戏内存写数据」那一句
     private var pendingMemw: Bool { pendingSharedCheat.flatMap { id in cheats.first(where: { $0.id == id })?.memw } ?? false }
 
@@ -188,39 +195,47 @@ struct LaunchSettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LauncherSheetHeading(t("display.title"), subtitle: gameName).launcherSheetHeader()
-            if let failure {
-                Label { Text(loc.backend(failure)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.circle.fill") }
-                    .font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger)
-                    .launcherSheetBanner()
+            HStack(spacing: LauncherTheme.Space.medium) {
+                LauncherSheetHeading(t("display.title"), game: gameName)
+                if loaded, let failure { LauncherSheetStatus(text: loc.t("sheet.status.save"), reason: failure, hint: model.hints[failure] ?? "", id: "launch.status") }
             }
-            if !loaded && failure == nil {
-                LauncherSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loaded {
+            .launcherSheetHeader()
+            if !loaded {
+                Group {
+                    if let failure {   // 一项都没读到：下面本来就是空的，原因直接写在中间
+                        Label { Text(loc.backend(failure)).launcherWrap() } icon: { Image(systemName: "exclamationmark.triangle") }
+                            .font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).padding(LauncherTheme.Space.page)
+                    } else { LauncherSpinner() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 LauncherSheetScroll {
-                    VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
-                        // 分组顺序：画面 → S 级优化（社区补丁 + 金手指，金色卡）→ 手柄 → 其他（定义表 launchers/shared/game_settings.v1.json 的 group）
-                        ForEach(["display", "sgrade", "controls", "other"], id: \.self) { group in
-                            let rows = items.filter { groupOf($0) == group && visible($0) }
-                            if !rows.isEmpty {
-                                if group == "sgrade" {
-                                    SGradeGroupCard(t("display.group.sgrade"), note: t("launch.sgrade.note")) { sgradeRows(rows) }
-                                } else {
-                                    CardGroup(t("display.group." + group)) { groupRows(rows) }
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+                        // 最上面是 S 级优化（金色卡），下面的分组和次序在 LaunchLayout
+                        let top = items.filter { LaunchLayout.sgrade.contains($0.id) && visible($0) }
+                        if !top.isEmpty { SGradeGroupCard(t("display.group.sgrade"), note: t("launch.sgrade.note")) { sgradeRows(top) } }
+                        LauncherGroups {
+                            ForEach(LaunchLayout.groups.map(\.id).filter { !rows($0).isEmpty }, id: \.self) { group in
+                                CardGroup(loc.t("launch.group." + group)) {
+                                    ForEach(Array(rows(group).enumerated()), id: \.element) { i, id in
+                                        if i > 0 { CardDivider() }
+                                        row(id)
+                                    }
                                 }
                             }
                         }
-                        PreviousSaveRow(model: model, gameID: gameID, t: t)   // 回到上一份存档（有上一份才显示）
                     }
+                    .environment(\.launcherChoiceWidth, LauncherDropdown.pageWidth(items.flatMap { $0.options.map { $0.text(lang) } }))
                 }
             }
             Spacer(minLength: 0)
             LauncherSheetFooter {
                 LauncherSheetNote(t("display.hint"))
-                Button(t("display.done")) { dismiss() }.controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back)
+                Button(loc.t("action.close")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, .back)
                     .controllerID("launch.done")
             }
         }
+        .overlay { layerView }
         .launcherSheet()
         .alert(t(pendingMemw ? "display.cheats.memw.warn.title" : "display.cheats.shared.warn.title"),
                isPresented: Binding(get: { pendingSharedCheat != nil }, set: { if !$0 { pendingSharedCheat = nil } })) {
@@ -234,35 +249,97 @@ struct LaunchSettingsSheet: View {
         } message: {
             Text(t(pendingMemw ? "display.cheats.memw.warn.message" : "display.cheats.shared.warn.message"))
         }
-        .onExitCommand { dismiss() }
+        .onExitCommand { if layer != nil { open(nil) } else { dismiss() } }
+        .task { hasPrevious = (try? await model.previousSave(gameID))?.has ?? false }
         .task(id: cheatsDirectory) { await watchCheats(in: cheatsDirectory) }
     }
 
-    /// 满屏 / 帧率解锁（连同帧率档位）放进 S 级金卡最上面（11-15 维护者定：三项挪到一级、金色 S、页面更简洁），定义表里仍在 display 组
-    private static let sgradeTop = ["widescreen", "widescreenMode", "fps60", "fpsPick"]
-    private func groupOf(_ item: GameSettingItem) -> String { Self.sgradeTop.contains(item.id) ? "sgrade" : item.group }
+    /// 这一组现在要画的行
+    private func rows(_ group: String) -> [String] {
+        LaunchLayout.rows(group, all: items.map(\.id)).filter { id in
+            switch id {
+            case "previousSave": return hasPrevious   // 有上一份才显示
+            case "surround": return ["vsSpeakers", "vsHeadphones"].contains { key in items.contains { $0.id == key && visible($0) } }
+            default: return items.contains { $0.id == id && visible($0) }
+            }
+        }
+    }
+    @ViewBuilder private func row(_ id: String) -> some View {
+        switch id {
+        case "previousSave": PreviousSaveRow(model: model, gameID: gameID, t: t)
+        case "surround": surroundRow
+        default: if let item = items.first(where: { $0.id == id }) { row(item) }
+        }
+    }
+
+    /// Mac 这一页自己的短句（launch.row.<键>）；没写就是空
+    private func own(_ key: String) -> String? {
+        let full = "launch.row." + key, text = loc.t(full)
+        return text == full ? nil : text
+    }
+    private func title(_ item: GameSettingItem) -> String { own(item.id + ".title") ?? item.text(lang) }
+    private func detail(_ item: GameSettingItem) -> String { own(item.id) ?? item.detail(lang) }
+    /// 行名旁的 ⓘ 和「所有游戏共用」
+    private func accessory(_ item: GameSettingItem) -> AnyView? {
+        let key = "launch.tip." + item.id, note = loc.t(key), shared = LaunchLayout.shared.contains(item.id)
+        guard note != key || shared else { return nil }
+        // 联机模式的说明一档一行，名目就是下拉里的那几个字
+        let modes = item.options.compactMap { o -> (String, String)? in
+            let said = loc.t(key + "." + o.value)
+            return said == key + "." + o.value ? nil : (o.text(lang), said)
+        }
+        let content = modes.isEmpty ? LauncherTipContent(title: title(item), note: note) : LauncherTipContent(title: title(item), foot: note, rows: modes)
+        return AnyView(HStack(spacing: LauncherTheme.Space.xSmall) {
+            if note != key { LauncherInfoTip(text: content.text, id: "launch." + item.id + ".info", content: content) }
+            if shared { LauncherBadge.scope(loc.t("launch.shared")).padding(.leading, note == key ? LauncherTheme.Space.small : 0) }
+        })
+    }
+
+    /// 虚拟环绕：扬声器、耳机两项共用一行，管的是现在选的那种输出设备；别的设备整行置灰、写明什么时候能用
+    private var surroundRow: some View {
+        let device = value("audioDevice") as? String, id = LaunchLayout.surround(device: device)
+        let usable = id.map { options[$0]?.available == true } ?? false
+        return CardRow(own("surround.title") ?? "", detail: own("surround." + (id == nil ? "off" : device ?? "off")) ?? "", toggles: true) {
+            Toggle("", isOn: Binding(get: { id.flatMap { value($0) as? Bool } ?? false },
+                                     set: { on in if let id { submit(["opt." + id: on]) { await load([id: on]) } } }))
+                .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(own("surround.title") ?? "")
+                .controllerID("launch.surround").disabled(!usable || held)
+        }
+        .opacity(id == nil ? 0.55 : 1)
+    }
 
     /// S 级优化组：最上面满屏 / 帧率解锁两行（金字 + 金色 S）、帧率档位；下面金手指（标题带金色 S）与默认收起的社区补丁明细
     @ViewBuilder private func sgradeRows(_ rows: [GameSettingItem]) -> some View {
         let p = rows.first { $0.type == "patches" }, c = rows.first { $0.type == "cheats" }
-        let top = Self.sgradeTop.compactMap { id in rows.first { $0.id == id } }
+        let top = LaunchLayout.sgradeTop.compactMap { id in rows.first { $0.id == id } }
         ForEach(Array(top.enumerated()), id: \.element.id) { i, item in
             if i > 0 { CardDivider() }
             if item.id == "fpsPick" { row(item) } else { topRow(item) }
         }
         if !top.isEmpty && (p != nil || c != nil) { CardDivider() }
         SGradeSettingsRows(
-            patchesTitle: t("sgrade.cpatch.detail"), patchesNote: p?.detail(lang) ?? "",
-            patches: p == nil ? [] : patches.map { SGradeToggle(id: $0.id, label: $0.label, detail: $0.result.isEmpty ? "" : loc.backend($0.result), on: flag("patch." + $0.id, $0.enabled)) },
-            cheatsTitle: c?.text(lang) ?? "", cheatsNote: cheats.isEmpty && !cheatsReason.isEmpty ? loc.backend(cheatsReason) : (c?.detail(lang) ?? ""),
-            cheats: c == nil ? [] : cheats.map { SGradeToggle(id: $0.id, label: $0.name, detail: cheatDetail($0), on: flag("cheat." + $0.id, $0.enabled), enabled: $0.ok) },
-            importTitle: t("display.cheats.import"), busy: held, cheatTogglesBusy: cheatsHeld,
-            onPatch: { id, on in submit(["patch." + id: on]) { await load(nil, patches: [id: on]) } },
-            onCheat: { id, on in toggleCheat(id, on) },
-            onImport: { importCheats() },
-            summary: { on, all in t("display.cheats.summary").replacingOccurrences(of: "{0}", with: String(on)).replacingOccurrences(of: "{1}", with: String(all)) },
-            searchPrompt: t("display.cheats.search"), clearSearchTitle: loc.t("home.clearSearch"),
-            patchesSummary: { on, all in t("display.cheats.summary").replacingOccurrences(of: "{0}", with: String(on)).replacingOccurrences(of: "{1}", with: String(all)) })
+            patchesTitle: t("sgrade.cpatch.detail"), patches: p == nil ? [] : patchToggles,
+            cheatsTitle: c?.text(lang) ?? "", cheatsNote: cheatsReason.isEmpty ? (c?.detail(lang) ?? "") : loc.backend(cheatsReason),
+            cheats: c == nil ? [] : cheats.map { SGradeToggle(id: $0.id, label: $0.name, detail: "", on: flag("cheat." + $0.id, $0.enabled)) },
+            importTitle: t("display.cheats.import"), busy: held, onImport: importCheats, onOpen: open,
+            summary: { on, all in t("display.cheats.summary").replacingOccurrences(of: "{0}", with: String(on)).replacingOccurrences(of: "{1}", with: String(all)) })
+    }
+    private var patchToggles: [SGradeToggle] {
+        patches.map { SGradeToggle(id: $0.id, label: $0.label, detail: $0.result.isEmpty ? "" : loc.backend($0.result), on: flag("patch." + $0.id, $0.enabled)) }
+    }
+
+    private func open(_ next: LaunchLayer?) { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { layer = next } }
+    /// 金手指、社区补丁的子弹窗：盖在这一页上面，关掉后下面还停在原来的位置
+    @ViewBuilder private var layerView: some View {
+        switch layer {
+        case .cheats:
+            LaunchCheatSheet(gameName: gameName, cheats: cheats, isOn: { flag("cheat." + $0.id, $0.enabled) }, detail: cheatDetail,
+                             busy: held, togglesBusy: cheatsHeld, toggle: toggleCheat, importFiles: importCheats, close: { open(nil) })
+        case .patches:
+            LaunchPatchSheet(gameName: gameName, patches: patchToggles, busy: held,
+                             toggle: { id, on in submit(["patch." + id: on]) { await load(nil, patches: [id: on]) } }, close: { open(nil) })
+        case nil: EmptyView()
+        }
     }
 
     /// 金卡最上面的满屏 / 帧率解锁：同一个开关（作业层 widescreen / fps60），副标题写现在用的是什么；自动关给「重新打开」；真用不了置灰
@@ -298,13 +375,6 @@ struct LaunchSettingsSheet: View {
         }
     }
 
-    @ViewBuilder private func groupRows(_ rows: [GameSettingItem]) -> some View {
-        ForEach(Array(rows.enumerated()), id: \.element.id) { i, item in
-            if i > 0 { CardDivider() }
-            row(item)
-        }
-    }
-
     /// 补丁一栏只在这款列得出补丁时出现；开关 / 选项要作业层给了状态才画
     private func visible(_ item: GameSettingItem) -> Bool {
         // 主玩家四键改在顶栏手柄弹窗设置；共享定义和旧布局值仍供其他平台读取。
@@ -312,6 +382,10 @@ struct LaunchSettingsSheet: View {
         // The legacy boolean is still stored, but only older engines need a separate switch.
         if item.id == "widescreen" && options["widescreenMode"] != nil { return false }
         if item.id == "padFace" { return (options[item.id]?.value as? String ?? "auto") != "auto" }
+        // 联机：只有「指定 IP」才要中继；自己当中继就不用再填地址
+        if item.id == "ldnHost" || item.id == "ldnAddress" {
+            guard value("ldnMode") as? String == "manual", item.id == "ldnHost" || value("ldnHost") as? Bool != true else { return false }
+        }
         switch item.type {
         case "patches": return !patches.isEmpty
         case "page", "cheats", "mods": return true
@@ -321,60 +395,41 @@ struct LaunchSettingsSheet: View {
     }
 
     @ViewBuilder private func row(_ item: GameSettingItem) -> some View {
-        let title = item.text(lang)
+        let title = title(item)
         switch item.type {
         case "page":
-            CardRow(title, detail: item.detail(lang)) {
+            CardRow(title, detail: detail(item)) {
                 Button(t("display.open")) { dismiss(); openInput() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .controllerID("launch." + item.id)
             }
-        case "patches":
-            CardRow(title, detail: item.detail(lang)) { EmptyView() }
-            ForEach(patches) { p in
-                CardRow("  " + p.label, detail: p.result.isEmpty ? "" : loc.backend(p.result)) {
-                    Toggle("", isOn: Binding(get: { flag("patch." + p.id, p.enabled) }, set: { on in submit(["patch." + p.id: on]) { await load(nil, patches: [p.id: on]) } }))
-                        .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(p.label).disabled(held)
-                }
-            }
-        case "cheats":
-            CardRow(title, detail: cheats.isEmpty && !cheatsReason.isEmpty ? loc.backend(cheatsReason) : item.detail(lang)) {
-                Button(t("display.cheats.import")) { importCheats() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-                    .accessibilityIdentifier("launch.cheats.import").disabled(held)
-            }
-            ForEach(cheats) { ch in
-                CardRow("  " + ch.name, detail: cheatDetail(ch)) {
-                    Toggle("", isOn: Binding(get: { flag("cheat." + ch.id, ch.enabled) }, set: { on in toggleCheat(ch.id, on) }))
-                        .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(ch.name)
-                        .accessibilityIdentifier("launch.cheat." + ch.id)
-                        .disabled(!ch.ok || cheatsHeld)
-                }
-            }
         case "text":
             let option = options[item.id]
-            CardRow(title, detail: item.detail(lang)) {
-                TextField("192.168.1.20", text: Binding(get: { option?.value as? String ?? "" }, set: { value in
-                    options[item.id] = LaunchOption(["available": true, "value": value])
-                }))
-                .textFieldStyle(LauncherTextFieldStyle()).frame(width: 150).accessibilityLabel(title)
-                .controllerID("launch." + item.id)
-                .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }
-                .disabled(held)
-                Button(t("input.save")) {
-                    submit { await load([item.id: options[item.id]?.value as? String ?? ""]) }
-                }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(held)
+            CardRow(title, detail: detail(item)) {
+                LauncherRowActions {
+                    TextField(title, text: Binding(get: { option?.value as? String ?? "" }, set: { value in
+                        options[item.id] = LaunchOption(["available": true, "value": value])
+                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.tertiary))
+                    .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
+                    .controllerID("launch." + item.id)
+                    .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }
+                    .disabled(held)
+                    Button(t("input.save")) {
+                        submit { await load([item.id: options[item.id]?.value as? String ?? ""]) }
+                    }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch." + item.id + ".save").disabled(held)
+                }
             }
         case "mods":
             CardRow(title, detail: modsNote(item)) {
                 HStack(spacing: 8) {
-                    ModHelpButton(text: t("mods.help"), label: t("mods.help.label"), id: "launch.mods.help")   // mod 格式说明（11-17 维护者：玩家不知道支持什么、去哪找）
+                    ModHelpButton(label: t("mods.help.label"), id: "launch.mods.help")   // mod 格式说明（11-17 维护者：玩家不知道支持什么、去哪找）
                     Button(t("display.mods.import")) { importMods() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .controllerID("launch.mods.import").disabled(held)
                 }
             }
             ForEach(mods.items) { m in
-                CardRow("  " + m.id, detail: t("display.mods.files").replacingOccurrences(of: "{0}", with: String(m.files))
+                CardRow(m.id, detail: t("display.mods.files").replacingOccurrences(of: "{0}", with: String(m.files))
                             .replacingOccurrences(of: "{1}", with: ByteCountFormatter.string(fromByteCount: m.bytes, countStyle: .file))) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: LauncherTheme.Space.large) {
                         Button(t("display.mods.remove")) { submit { await load(nil, modsRemove: [m.id]) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .controllerID("launch.mods.remove." + m.id).disabled(held)
                         Toggle("", isOn: Binding(get: { flag("mod." + m.id, m.enabled) }, set: { on in submit(["mod." + m.id: on]) { await load(nil, modsEnable: [m.id: on]) } }))
@@ -386,11 +441,11 @@ struct LaunchSettingsSheet: View {
         case "choice":
             let option = options[item.id]
             let current = value(item.id) as? String, picked = item.options.first { $0.value == current }
-            let said = !(option?.reason ?? "").isEmpty ? loc.backend(option?.reason ?? "") : option?.note[lang] ?? picked?.detail(lang) ?? item.detail(lang)
-            CardRow(title, detail: option?.recommended == true ? t("display.recommended") + (said.isEmpty ? "" : " · " + said) : said) {
+            let said = !(option?.reason ?? "").isEmpty ? loc.backend(option?.reason ?? "") : option?.note[lang] ?? own(item.id + "." + (current ?? "")) ?? picked?.detail(lang) ?? detail(item)
+            CardRow(title, detail: option?.recommended == true ? t("display.recommended") + (said.isEmpty ? "" : " · " + said) : said, accessory: accessory(item)) {
                 LauncherDropdown(options: item.options.filter { o in
                     option?.choices.map { $0.contains(o.value) || o.value == current } ?? true
-                }.map { ($0.value, $0.label[lang] ?? $0.value) },
+                }.map { ($0.value, $0.text(lang)) },
                                  selection: current ?? "", label: title,
                                  disabledOptions: Set(option?.blocked ?? [])) { v in submit(["opt." + item.id: v]) { await load([item.id: v]) } }
                 .controllerID("launch." + item.id)
@@ -398,12 +453,14 @@ struct LaunchSettingsSheet: View {
             }
         default:
             let option = options[item.id], state = stateLine(item.id)
-            CardRow(title, detail: option?.available == false ? loc.backend(option?.reason ?? "") : item.detail(lang), detail2: state?.text ?? "") {
+            let on = value(item.id) as? Bool ?? false
+            CardRow(title, detail: option?.available == false ? loc.backend(option?.reason ?? "") : own(item.id + (on ? ".on" : ".off")) ?? detail(item), detail2: state?.text ?? "",
+                    accessory: accessory(item), toggles: true) {
                 if let key = state?.reenable {
                     Button(t("sgrade.state.reenable")) { submit { await reenable(key) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .accessibilityIdentifier("launch." + item.id + ".reenable").disabled(held)
                 } else if option?.hidden != true {   // 包里没有这一类的补丁：只写为什么，不给开关
-                    Toggle("", isOn: Binding(get: { value(item.id) as? Bool ?? false }, set: { on in submit(["opt." + item.id: on]) { await load([item.id: on]) } }))
+                    Toggle("", isOn: Binding(get: { on }, set: { v in submit(["opt." + item.id: v]) { await load([item.id: v]) } }))
                         .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(title)
                         .accessibilityIdentifier("launch." + item.id)
                         .disabled(option?.available != true || held)
@@ -421,7 +478,7 @@ struct LaunchSettingsSheet: View {
                                     backend: { loc.backend($0) })
     }
     private func reenable(_ key: String) async {
-        do { try await model.sgradeReenable(gameID, key: key) } catch { failure = (error as? JobClientError)?.message ?? error.localizedDescription }
+        do { try await model.sgradeReenable(gameID, key: key) } catch { failure = model.explain(error) }
         await load(nil)
     }
 
@@ -444,15 +501,10 @@ struct LaunchSettingsSheet: View {
         }
     }
 
-    /// 每条写清来源与作者（维护者 11-12：每条在游戏内和启动器里写清作者和来源库）；版本不对写原因；运行中写 Cheats.cs 的状态
+    /// 第二行只写这一条特有的：版本不对的原因、运行中的状态（Cheats.cs）、地址写死；来源、作者、授权在子弹窗组名旁的 ⓘ
     private func cheatDetail(_ ch: LaunchCheat) -> String {
         if !ch.ok { return loc.backend(ch.reason) }
-        var parts = [ch.fromLibrary ? t("display.cheats.library").replacingOccurrences(of: "{0}", with: ch.repo + (ch.license.isEmpty ? "" : "（\(ch.license)）"))
-                                    : t("display.cheats.player")]
-        if !ch.author.isEmpty { parts.append(t("display.cheats.author").replacingOccurrences(of: "{0}", with: ch.author)) }
-        if !ch.status.isEmpty { parts.append(ch.status) }
-        if ch.fixed { parts.append(t("display.cheats.fixedAddress")) }
-        return parts.joined(separator: " · ")
+        return ([ch.status] + (ch.fixed ? [loc.t("launch.cheats.fixed")] : [])).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// 打开玩家分享、未验证的条目或会写游戏内存的条目前提示一句（可能坏存档），不拦：玩家点「仍然打开」照开
@@ -469,7 +521,7 @@ struct LaunchSettingsSheet: View {
     private func modsNote(_ item: GameSettingItem) -> String {
         let said = (mods.imported.isEmpty ? [] : [t("display.mods.imported").replacingOccurrences(of: "{0}", with: mods.imported.joined(separator: loc.t("s2arm.punct.list")))])
             + mods.notes.map { loc.backend($0) }
-        return said.isEmpty ? item.detail(lang) : said.joined(separator: "\n")
+        return said.isEmpty ? detail(item) : said.joined(separator: "\n")
     }
 
     /// 选 zip 或文件夹（可多选），交作业层找 romfs、存进这款游戏文件夹的 mods/
@@ -499,7 +551,7 @@ struct LaunchSettingsSheet: View {
         guard LauncherWindowPresenter.current.runPanel(panel) == .OK, !panel.urls.isEmpty else { return }
         let paths = panel.urls.map(\.path), share = box.state == .on
         UserDefaults.standard.set(share, forKey: "S2ACheatsShare")
-        submit { await load(nil, cheatsImport: paths, cheatsShare: share) }
+        submit { await load(nil, cheatsImport: paths, cheatsShare: share); if layer == nil, !cheats.isEmpty { open(.cheats) } }   // 导入成了直接列出来
     }
 
     private func watchCheats(in directory: URL?) async {
@@ -529,7 +581,7 @@ struct LaunchSettingsSheet: View {
                                                                                                        modsImport: modsImport, modsRemove: modsRemove, modsEnable: modsEnable)
             failure = nil; loaded = true
         } catch {
-            failure = (error as? JobClientError)?.message ?? error.localizedDescription
+            failure = model.explain(error)
         }
     }
 }

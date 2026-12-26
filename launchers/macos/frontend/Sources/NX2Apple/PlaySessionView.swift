@@ -1,7 +1,7 @@
 // S2Arm（不是上游文件）：启动游戏页（11-11 维护者：原来的跳转页「太丑、太不 S2Arm」——红点 + 大标题 + 一大块黑框铺英文原始日志）。
 // 版式同出包页（ExportSessionView）：左边这款游戏的封面卡（GameInfoPanel），右边状态与两个阶段（验证运行文件 → 游戏运行中，作业层 build.launch 的 c.begin），
 //   结束后一张结果卡。失败只写一句人话（按作业层错误码取共享规格 errors.items 的标题）+ 下一步（errors.py RECOVERY，诊断里的 suggestion），
-//   原始日志不上屏：进「上传给开发者」（上传没成退回导出诊断包）。底栏：在跑 = 停止游戏；结束 = 回到游戏库。
+//   原始日志不上屏：进「上传给开发者」（上传没成退回导出诊断包）。底栏：在跑 = 停止游戏；结束 = 游戏库（主按钮）和再玩一次。
 import AppKit
 import SwiftUI
 import NXCore
@@ -46,11 +46,12 @@ struct PlaySessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.vertical) {
+            LauncherScroll {
                 HStack(alignment: .top, spacing: 48) {
                     if let game { GameInfoPanel(covers: covers, game: game).frame(width: 270) }
                     VStack(alignment: .leading, spacing: 24) {
                         heading
+                        if finished != nil, let start = session.gameStarted, let end = session.ended { summary(from: start, to: end) }
                         if failed { failureCard } else if finished == nil { stages }   // 结束了不再列「游戏运行中」这种步骤
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,12 +69,44 @@ struct PlaySessionView: View {
 
     private var heading: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SessionStatusLine(text: statusText, color: statusColor, finished: finished)
+            SessionStatusLine(text: statusText, color: statusColor, finished: finished, moving: session.gameStarted == nil)
             .accessibilityElement(children: .combine).accessibilityIdentifier("play.status")
             if game == nil {   // 游戏名在左边封面卡上（同出包页）；库里找不到这款时才在这里写
                 Text(session.name).font(LauncherTheme.TypeStyle.hero).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    // ---- 结束：这次玩了多久、累计、几点到几点 ----
+
+    private func summary(from start: Date, to end: Date) -> some View {
+        let total = game?.playtime?.seconds ?? 0
+        let clock = max(0, Int(end.timeIntervalSince(start)))
+        let played = total > session.playedBefore ? min(clock, total - session.playedBefore) : clock   // 累计由运行时记（切到别的窗口不算）；还没读到时先按起止时刻
+        return HStack(alignment: .top, spacing: LauncherTheme.Space.page) {
+            fact("s2arm.play.session", duration(played)).help(timeRange(start, end)).accessibilityIdentifier("play.summary.session")   // 几点到几点：停上去看
+            if total > 0 { fact("s2arm.play.total", duration(total)) }
+        }
+        .padding(.leading, ResultLayout.indent)   // 和标题「已结束」的字同一条左缘
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+            Text(loc.t(label)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.tertiary)
+            Text(value).font(LauncherTheme.TypeStyle.title).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 只写到分（向下取整）
+    private func duration(_ seconds: Int) -> String {
+        seconds < 60 ? loc.t("s2arm.play.underMinute") : ExportSessionView.duration(seconds: seconds / 60 * 60, exact: false, language: loc.lang.sharedCode)
+    }
+
+    private func timeRange(_ start: Date, _ end: Date) -> String {
+        let f = DateIntervalFormatter()
+        f.locale = Locale(identifier: loc.lang.sharedCode); f.dateStyle = .none; f.timeStyle = .short
+        return f.string(from: start, to: end)
     }
 
     // ---- 两个阶段（在跑 / 正常结束 / 取消）----
@@ -82,8 +115,8 @@ struct PlaySessionView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(Self.stages.enumerated()), id: \.offset) { k, label in stageRow(k, label, last: k == Self.stages.count - 1) }
             if currentStage == 1, finished == nil {
-                Text(loc.t("s2arm.play.windowHint")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 16 + LauncherTheme.Space.medium).padding(.top, LauncherTheme.Space.xSmall)   // 和上面那步的字同一条左缘
+                Text(loc.t("s2arm.play.windowHint")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                    .launcherWrap().padding(.leading, 16 + LauncherTheme.Space.medium).padding(.top, LauncherTheme.Space.xSmall)   // 和上面那步的字同一条左缘
             }
         }
     }
@@ -94,8 +127,8 @@ struct PlaySessionView: View {
         return HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 0) {
                 Group {
-                    if done { Image(systemName: "checkmark.circle.fill").resizable().frame(width: 16, height: 16).foregroundStyle(LauncherPalette.ready) }
-                    else if running { PulseDot() }
+                    if done { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16).foregroundStyle(LauncherPalette.ready) }
+                    else if running { LauncherSpinner() }
                     else { Circle().strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1.5).frame(width: 16, height: 16) }
                 }
                 .frame(width: 16, height: 26)
@@ -117,11 +150,11 @@ struct PlaySessionView: View {
 
     private var failureCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(reasonTitle).font(LauncherTheme.TypeStyle.panelTitle).fixedSize(horizontal: false, vertical: true)
+            Text(reasonTitle).font(LauncherTheme.TypeStyle.panelTitle).launcherWrap()
                 .accessibilityIdentifier("play.reason")
             if !session.suggestion.isEmpty {
                 Text(loc.backend(session.suggestion)).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("play.next")
+                    .launcherWrap().accessibilityIdentifier("play.next")
             }
             HStack(spacing: 12) {
                 if let game {
@@ -143,23 +176,28 @@ struct PlaySessionView: View {
     // ---- 底栏 ----
 
     private var actionBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: LauncherTheme.Space.small) {
             Spacer(minLength: 0)
             if finished == nil {
                 Button { model.stopPlay() } label: { Label(loc.t("s2arm.play.stop"), systemImage: "stop.fill") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(session.phase == .stopping)
                     .keyboardShortcut(".", modifiers: .command).controllerID("play.stop").controllerShortcut(.rightTrigger)
             } else {
+                if !failed, let game {   // 失败时「再玩一次」在上面的失败说明里；这里是次要按钮，确认键仍是回游戏库，不会误开
+                    Button { model.play(game, uiLanguage: uiLanguage) } label: { Label(loc.t("s2arm.play.again"), systemImage: "play.fill") }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(!model.canPlay(game.id))
+                        .controllerID("play.again")
+                }
                 // Match the titlebar/B action even before a newly started session has redrawn this footer.
-                let back = Button(loc.t("s2arm.play.back")) { model.goToLibrary() }
-                Group {   // 失败时主按钮是上面的「再启动一次」
+                let back = Button { model.goToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
+                Group {   // 失败时主按钮是上面的「再玩一次」
                     if finished == .failed || finished == .interrupted, game != nil { back.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                     else { back.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }
                 }
                     .keyboardShortcut(.defaultAction).controllerID("play.back").controllerShortcut(.rightTrigger, .back)
             }
         }
-        .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 16)
+        .launcherPageFooter()
         .frame(maxWidth: .infinity)
     }
 }

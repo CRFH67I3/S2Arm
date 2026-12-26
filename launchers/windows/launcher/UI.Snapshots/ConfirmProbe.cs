@@ -62,7 +62,7 @@ static class ConfirmProbe
         try
         {
             t2.Show(); Dispatcher.UIThread.RunJobs();
-            foreach (var (lang, want) in new[] { ("zh-Hans", "会撤掉一张已有的开发证书"), ("en", "An existing development certificate will be revoked"), ("zh-Hant", "會撤掉一張已有的開發證書"),
+            foreach (var (lang, want) in new[] { ("zh-Hans", "会撤掉一张已有的开发证书"), ("en", "An existing development certificate will be revoked"), ("zh-Hant", "會撤掉一張已有的開發憑證"),
                 ("ja", "既存の開発用証明書が 1 つ失効します"), ("fr", "Un certificat de développement existant sera révoqué"), ("es", "Se revocará un certificado de desarrollo existente") })
             {
                 t2.GetType().GetProperty("language", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(t2, lang); Call(t2, "Render"); Dispatcher.UIThread.RunJobs();

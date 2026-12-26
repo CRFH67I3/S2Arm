@@ -146,6 +146,7 @@ extension S2ArmLauncherModel {
 
     /// 批次出完（没有下一个了）：由更新发起的那批，出好的 iPhone 包逐款装上（暂停 / 取消的不装）
     func batchFinished() {
+        sendBatchPhones()
         guard batchInstallAfter else { return }
         batchInstallAfter = false
         guard batchPaused == nil else { return }

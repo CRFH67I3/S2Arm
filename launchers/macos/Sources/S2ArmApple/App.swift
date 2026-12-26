@@ -97,7 +97,7 @@ struct S2ArmAppleApp: App {
 
     var body: some Scene {
         WindowGroup(Brand.name, id: "launcher") {
-            S2ArmAppleRootView(model: model, brand: Brand.name)
+            S2ArmAppleRootView(model: model, brand: Brand.name).onAppear { model.watchPhones() }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)

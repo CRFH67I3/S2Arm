@@ -5,12 +5,14 @@
 // 关掉（×、Esc、跳过、去出包）= 这一期看过。Windows 同一份内容与布局：launchers/windows/launcher/App/FeatureSpotlight.cs。
 import AppKit
 import SwiftUI
+import NXModel
 import NXLauncher
 import S2ArmAppleAdapter
 
 struct FeatureSpotlightView: View {
     @ObservedObject var model: S2ArmLauncherModel
     let language: String
+    @EnvironmentObject private var loc: Localizer
     @State private var index = 0
     @State private var drag: CGFloat = 0
     @State private var monitor: Any?
@@ -100,7 +102,7 @@ struct FeatureSpotlightView: View {
                         if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).help(Text(kicker)) }
                     }
                     HStack(alignment: .top, spacing: LauncherTheme.Space.section) {
-                        cell("feature.what", page["what"], page, "what"); cell("feature.how", page["how"], page, "how"); cell("feature.where", page["where"], page, "where")
+                        cell("feature.about", page["what"], page, "what"); cell("feature.usage", page["how"], page, "how"); cell("feature.location", page["where"], page, "where")
                     }
                     .padding(.top, 16).fixedSize(horizontal: false, vertical: true)
                 }
@@ -128,7 +130,7 @@ struct FeatureSpotlightView: View {
             // 主次：版本新功能是主角用实心；BETA 只是附注，用细框
             let badge = String(text(popup["badge"]).characters)
             if !badge.isEmpty { LauncherBadge(badge, foreground: .black, background: LauncherTheme.Colors.focus, border: .clear, font: LauncherTheme.TypeStyle.captionStrong) }
-            LauncherBadge("BETA", background: .black.opacity(0.35), font: LauncherTheme.TypeStyle.micro, tracking: 1, horizontalPadding: 5, height: 16)
+            LauncherBadge.beta(background: .black.opacity(0.35))
         }
     }
 
@@ -147,25 +149,24 @@ struct FeatureSpotlightView: View {
     private func cell(_ label: String, _ value: Any?, _ page: [String: Any], _ key: String) -> some View {
         let custom = (page["labels"] as? [String: Any])?[key]
         return VStack(alignment: .leading, spacing: 4) {
-            Text(custom != nil ? String(text(custom).characters) : t(label)).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text)
-            Text(text(value)).font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Text(custom != nil ? String(text(custom).characters) : loc.t(label)).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text)
+            Text(text(value)).font(LauncherTheme.TypeStyle.body).foregroundStyle(LauncherTheme.Colors.secondary).lineSpacing(3).launcherWrap()
         }
         .padding(.top, LauncherTheme.Space.medium).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .top) { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }   // 三栏各一条细线，不画三个框
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 8) {
+        HStack(spacing: LauncherTheme.Space.medium) {
+            HStack(spacing: LauncherTheme.Space.small) {
                 ForEach(pages.indices, id: \.self) { i in
                     Capsule(style: .circular).fill(i == index ? LauncherPalette.cream : LauncherTheme.Colors.disabled).frame(width: i == index ? 24 : 8, height: 8)
-                        .contentShape(Rectangle().inset(by: -6)).onTapGesture { go(i) }
+                        .contentShape(Rectangle().inset(by: -6)).onTapGesture { go(i) }.launcherHandCursor()
                         .accessibilityLabel("\(i + 1) / \(pages.count)").accessibilityAddTraits(.isButton)
                 }
             }
             if let link = (popup["url"] as? String).flatMap(URL.init(string:)) {
-                Button { NSWorkspace.shared.open(link) } label: { Text(t("feature.more")).font(LauncherTheme.TypeStyle.detail).underline() }
-                    .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.cream).padding(.leading, 12).accessibilityIdentifier("feature.more").controllerShortcut(.secondary)
+                LauncherWebLink(t("feature.more"), url: link).padding(.leading, 12).accessibilityIdentifier("feature.more").controllerShortcut(.secondary)
             }
             Spacer()
             Button(index == 0 ? t("feature.skip") : t("feature.back")) {
@@ -174,7 +175,7 @@ struct FeatureSpotlightView: View {
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.back)
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("feature.back")
             Button { if last { model.closeFeatureAndExport() } else { go(index + 1) } } label: {
-                Text(last ? t("feature.go") : t("feature.next"))
+                Text(last ? loc.t("feature.export") : t("feature.next"))
             }
             .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).accessibilityIdentifier("feature.next").controllerShortcut(.rightTrigger)
         }

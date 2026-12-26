@@ -24,35 +24,308 @@ package struct LauncherWindowMaterial: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// `raised`：弹窗比它下面那页亮一点点，看得出浮在上面
     package init(raised: Bool = false) { self.raised = raised }
+    /// 已经盖满的那一张，垫在下面；nil 是没有画面时的深蓝柔光。换画面时新的淡入、盖满了才换掉它，中间不会露出黑底
+    @State private var settled: NSImage?
+    @State private var ready = false
+    private static let fade = 0.32
+
     package var body: some View {
         let glow = art.flatMap(LauncherGlow.image)
         ZStack {
             LauncherPalette.background
-            if let glow {
-                Color.clear.overlay { Image(nsImage: glow).resizable().interpolation(.high).aspectRatio(contentMode: .fill) }
-                    .clipped().id(ObjectIdentifier(glow)).transition(.opacity)
-            } else {
-                GeometryReader { g in
-                    let r = max(g.size.width, g.size.height)
-                    RadialGradient(colors: [Color(red: 0.13, green: 0.21, blue: 0.38), .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
-                    RadialGradient(colors: [Color(red: 0.08, green: 0.13, blue: 0.26), .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
-                }
-            }
+            light(ready ? settled : glow)
+            if ready, settled !== glow { light(glow).id(glow.map(ObjectIdentifier.init)).transition(.opacity) }
             LinearGradient(colors: [LauncherPalette.background.opacity(0.15), LauncherPalette.background.opacity(0.55)], startPoint: .top, endPoint: .bottom)
             if raised { Color.white.opacity(0.025) }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: glow.map(ObjectIdentifier.init))
+        .animation(reduceMotion ? nil : .easeInOut(duration: Self.fade), value: glow.map(ObjectIdentifier.init))
+        .task(id: glow.map(ObjectIdentifier.init)) {
+            if ready {
+                try? await Task.sleep(for: .seconds(Self.fade + 0.1))
+                guard !Task.isCancelled else { return }
+            }
+            settled = glow; ready = true
+        }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+
+    @ViewBuilder private func light(_ glow: NSImage?) -> some View {
+        if let glow {
+            Color.clear.overlay { Image(nsImage: glow).resizable().interpolation(.high).aspectRatio(contentMode: .fill) }.clipped()
+        } else {
+            GeometryReader { g in
+                let r = max(g.size.width, g.size.height)
+                RadialGradient(colors: [Color(red: 0.13, green: 0.21, blue: 0.38), .clear], center: .init(x: 0.85, y: 0), startRadius: 0, endRadius: r * 0.9)
+                RadialGradient(colors: [Color(red: 0.08, green: 0.13, blue: 0.26), .clear], center: .init(x: 0, y: 1), startRadius: 0, endRadius: r * 0.8)
+            }
+            .background(LauncherPalette.background)
+        }
+    }
 }
 
 package extension View {
-    /// 浮在页面或弹窗上的一层（下拉、选单、浮动提示、四键布局）：和弹窗同一套柔光，再亮一阶。不用系统材质和中性灰，那样会和周围不是一个色调
+    /// 浮在页面或弹窗上的一层（通知、下拉、忙碌提示、四键布局）：毛玻璃化开后面的画面，再压一层深色，亮色封面上也看得清字。
+    /// 后面没有自己窗口内容的（单独一个透明窗口）要另外垫不透明的底
     func launcherFloatingSurface(radius: CGFloat = LauncherTheme.Metrics.cardRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background { LauncherWindowMaterial(raised: true).overlay(Color.white.opacity(0.04)).clipShape(shape) }
+        return background { shape.fill(.ultraThinMaterial).overlay(shape.fill(LauncherPalette.floating.opacity(0.3))) }
+    }
+}
+
+package extension View {
+    /// 按钮、下拉这类能点的控件的底：一层淡淡的 `tint`（平时 / 指到 / 按下），透得出底下的柔光。
+    /// `overArt`：直接压在游戏画面上的控件，另外用毛玻璃化开后面的画面。只给这种用：系统材质自带中性灰，铺在柔光底上会变成灰底
+    func launcherGlass<S: Shape>(_ tint: Color = LauncherTheme.Colors.control, in shape: S, overArt: Bool = false) -> some View {
+        background {
+            if overArt { shape.fill(.thinMaterial) }
+            shape.fill(tint)
+        }
+    }
+    /// 封面上的小角标：毛玻璃底压一层深色，再加一圈同色的边。只有毛玻璃的话，黄色封面上的黄字看不清
+    func launcherCoverBadge<S: InsettableShape>(_ color: Color, in shape: S) -> some View {
+        launcherGlass(LauncherPalette.background.opacity(0.62), in: shape, overArt: true).overlay(shape.strokeBorder(color))
+    }
+    /// 奶油色主按钮的底：奶油色的毛玻璃，鼠标指到（或手柄选中）时一团很淡的柔光飘过一次
+    func launcherCreamGlass<S: Shape>(in shape: S, hovered: Bool, pressed: Bool) -> some View {
+        background { LauncherCreamGlass(shape: shape, hovered: hovered, pressed: pressed) }
+    }
+}
+
+private struct LauncherCreamGlass<S: Shape>: View {
+    let shape: S
+    let hovered: Bool
+    let pressed: Bool
+    @Environment(\.padControls) private var registry
+    var body: some View {
+        shape.fill(.thinMaterial)
+            .overlay(shape.fill(LauncherPalette.cream.opacity(pressed ? 0.72 : 0.86)))
+            .overlay {
+                Group {
+                    if let presentation = registry?.presentation { LauncherPadSheen(hovered: hovered, presentation: presentation) }
+                    else { LauncherSheen(on: hovered) }
+                }
+                .clipShape(shape).allowsHitTesting(false).accessibilityHidden(true)
+            }
+    }
+}
+
+private struct LauncherPadSheen: View {
+    let hovered: Bool
+    @ObservedObject var presentation: PadPresentation
+    @Environment(\.padToken) private var token
+    var body: some View { LauncherSheen(on: hovered || (token != nil && presentation.focusedToken == token)) }
+}
+
+package extension View {
+    /// 鼠标指到时的边：一段亮、其余渐渐透明的渐层，淡入淡出，沿着边慢慢绕。`outset`：奶油底按钮画在外面一圈（贴边看不见）
+    func launcherHoverEdge<S: InsettableShape>(_ shape: S, on: Bool, outset: CGFloat = 0) -> some View {
+        overlay {
+            ZStack { if on { LauncherHoverEdge(shape: shape.inset(by: -outset)).transition(.opacity) } }
+                .animation(.easeOut(duration: on ? 0.28 : 0.45), value: on)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+private struct LauncherHoverEdge<S: InsettableShape>: View {
+    let shape: S
+    @State private var start = CACurrentMediaTime()   // 从左上角亮起
+    var body: some View {
+        LauncherEdgeLight(image: LauncherEdgeLight.hover, start: start).mask { shape.strokeBorder(lineWidth: LauncherTheme.Focus.hoverWidth) }
+    }
+}
+
+/// 绕着边走的亮光：一张事先画好的圆锥渐层，外面用边框的形状当遮罩，交给系统动画转，界面不用每一格都更新。
+/// 直接拿 `AngularGradient` 描边的话，每转一格整圈都由处理器重算，光这一项就占掉动画四分之一的时间
+private struct LauncherEdgeLight: View {
+    let image: CGImage?
+    let start: Double   // 从哪个时刻开始绕
+    @MainActor static let hover = make(LauncherTheme.Colors.focus, [(1, 0), (0.42, 0.22), (0.04, 0.42), (0.04, 0.62), (0.42, 0.82), (1, 1)])
+    @MainActor static let focus = make(LauncherPalette.cream, [(0.92, 0), (0.64, 0.2), (0.42, 0.4), (0.42, 0.62), (0.64, 0.82), (0.92, 1)])
+    /// 光晕只有亮点两侧一小段，往两边收到没有
+    @MainActor static let glow = make(LauncherPalette.cream, [(1, 0), (0.75, 0.03), (0.25, 0.07), (0, 0.11), (0, 0.89), (0.25, 0.93), (0.75, 0.97), (1, 1)])
+    var body: some View { LauncherLoop(image: image, motion: .spin(from: -150), period: 5, start: start) }
+    @MainActor private static func make(_ color: Color, _ stops: [(opacity: Double, at: CGFloat)]) -> CGImage? {
+        ImageRenderer(content: AngularGradient(stops: stops.map { .init(color: color.opacity($0.opacity), location: $0.at) }, center: .center).frame(width: 512, height: 512)).cgImage
+    }
+}
+
+/// 手柄 / 键盘焦点停在这里：奶油色的一圈，最暗的地方也看得见；一段亮光沿着边慢慢绕，亮的那段往外微微发光，
+/// 正中最宽、往两边收窄到没有。
+/// 光晕只画在外面，不占版面、不照进控件里。鼠标指到的 `launcherHoverEdge` 没有光晕，两种分得开
+package struct LauncherFocusRing: View {
+    private let radius: CGFloat
+    private let lineWidth: CGFloat
+    package init(radius: CGFloat, lineWidth: CGFloat = LauncherTheme.Focus.lineWidth) { self.radius = radius; self.lineWidth = lineWidth }
+    /// 光晕往外最多到这里，放它的视图要留出这么宽
+    package static let reach: CGFloat = 8
+    package var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .circular)
+        ZStack {   // 按时钟算角度（start 0）：焦点换到别的控件时亮光接着绕，不重来
+            LauncherEdgeLight(image: LauncherEdgeLight.glow, start: 0).padding(-Self.reach).mask {
+                ZStack {   // 贴着边的一道细光，一圈比一圈淡；只画在外面，不照进控件里
+                    ForEach(Array([0.20, 0.14, 0.08, 0.04, 0.015].enumerated()), id: \.offset) { k, strength in
+                        shape.inset(by: -CGFloat(k + 1)).strokeBorder(.black.opacity(strength), lineWidth: 1)
+                    }
+                }
+            }
+            LauncherEdgeLight(image: LauncherEdgeLight.focus, start: 0).mask { shape.strokeBorder(lineWidth: lineWidth) }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// 一张图循环地转或横着扫过。动作由系统的动画进程做，界面的主线程一格都不参与。
+/// 装饰的光（缺省）：窗口不在前面、有游戏在跑时停住。`decorative: false`（「正在做」）：停住会像卡死，所以不停，有游戏在跑时降到一秒 4 格
+package struct LauncherLoop: View {
+    package enum Motion: Equatable { case spin(from: Double), sweep, slide(band: CGFloat, least: CGFloat = 0, rests: Bool = false) }
+    // spin：从几度开始顺时针转；sweep：一道斜光从左边外面扫到右边外面；
+    // slide：一段光贴着左边外面进来、从右边外面出去，宽是整条的 `band` 倍、不窄于 `least`；`rests`：开着「减弱动态效果」时停在正中，不然不画
+    private let image: CGImage?, motion: Motion, period: Double, start: Double?, decorative: Bool
+    @ObservedObject private var activity = LauncherActivity.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var windowState
+    package init(image: CGImage?, motion: Motion, period: Double, start: Double? = 0, decorative: Bool = true) {
+        self.image = image; self.motion = motion; self.period = period; self.start = start; self.decorative = decorative
+    }
+    package var body: some View {
+        if let image {
+            if reduceMotion || LauncherMotion.still || start == nil {
+                if case .spin(let from) = motion {   // 正方形铺满再放大：转到哪个角度都盖得住四个角
+                    Color.clear.overlay { Image(decorative: image, scale: 1).resizable().aspectRatio(1, contentMode: .fill).scaleEffect(1.5).rotationEffect(.degrees(from)) }
+                } else if case .slide(let band, let least, true) = motion {
+                    GeometryReader { g in Image(decorative: image, scale: 1).resizable().frame(width: max(least, g.size.width * band)).frame(maxWidth: .infinity) }
+                }
+            } else {
+                LoopLayer(image: image, motion: motion, period: period, start: start ?? 0,
+                          paused: decorative && (activity.gameRunning || windowState == .inactive), coarse: !decorative && activity.gameRunning)
+            }
+        }
+    }
+
+    /// `slide` 用的一段光：中间是 `color`，两头化开到没有；`solid`：整段一样亮
+    @MainActor package static func band(_ color: Color, solid: Bool = false) -> CGImage? {
+        let key = solid ? [color] : [color, color.opacity(0)]
+        if let made = bands[key] { return made }
+        let light = LinearGradient(colors: solid ? [color, color] : [color.opacity(0), color, color.opacity(0)], startPoint: .leading, endPoint: .trailing)
+        let made = ImageRenderer(content: light.frame(width: 256, height: 4)).cgImage
+        bands[key] = made
+        return made
+    }
+    @MainActor private static var bands: [[Color]: CGImage] = [:]
+}
+private struct LoopLayer: NSViewRepresentable {
+    let image: CGImage, motion: LauncherLoop.Motion, period: Double, start: Double, paused: Bool, coarse: Bool
+    func makeNSView(context: Context) -> Host { Host(self) }
+    func updateNSView(_ view: Host, context: Context) { view.show(image); view.paused = paused; view.coarse = coarse }
+    final class Host: NSView {
+        private let spec: LoopLayer, picture = CALayer()
+        private var drawn = CGSize.zero, shown: CGImage?
+        var paused = false { didSet { if paused != oldValue { hold() } } }
+        var coarse = false { didSet { if coarse != oldValue { picture.removeAnimation(forKey: "loop"); drawn = .zero; needsLayout = true } } }
+        func show(_ image: CGImage) { if shown !== image { shown = image; picture.contents = image } }
+        init(_ spec: LoopLayer) {
+            self.spec = spec
+            super.init(frame: .zero)
+            wantsLayer = true
+            show(spec.image)
+            picture.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull()]
+            layer?.addSublayer(picture)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); drawn = .zero; needsLayout = true }   // 离开窗口时系统会拿掉动画
+        override func layout() {
+            super.layout()
+            guard bounds.size != drawn, bounds.width > 0, window != nil else { return }
+            drawn = bounds.size
+            let side = max(bounds.width, bounds.height)
+            picture.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            picture.bounds.size = CGSize(width: side * 1.5, height: side * 1.5)
+            switch spec.motion {
+            case .spin(let from):
+                if picture.animation(forKey: "loop") == nil { run("transform.rotation.z", -from * .pi / 180, -(from + 360) * .pi / 180) }   // 图层的 y 往上，负的才是顺时针
+            case .sweep:
+                run("position.x", bounds.midX - side * 1.3, bounds.midX + side * 1.3)
+            case .slide(let band, let least, _):
+                let wide = max(least, bounds.width * band), reach = (bounds.width + wide) / 2
+                picture.bounds.size = CGSize(width: wide, height: bounds.height)
+                run("position.x", bounds.midX - reach, bounds.midX + reach)
+            }
+        }
+        private func run(_ key: String, _ from: Double, _ to: Double) {
+            let move = CAKeyframeAnimation(keyPath: key)
+            let steps = coarse ? max(1, Int((spec.period * 4).rounded())) : 1
+            move.values = coarse ? (0..<steps).map { from + (to - from) * (Double($0) + 0.5) / Double(steps) } : [from, to]
+            move.calculationMode = coarse ? .discrete : .linear
+            move.duration = spec.period; move.repeatCount = .infinity
+            move.isRemovedOnCompletion = false   // 切到别的 App 再回来也接着动
+            move.timeOffset = (CACurrentMediaTime() - spec.start).truncatingRemainder(dividingBy: spec.period)
+            picture.add(move, forKey: "loop")
+        }
+        private func hold() {
+            let now = picture.convertTime(CACurrentMediaTime(), from: nil)
+            if paused { picture.speed = 0; picture.timeOffset = now }
+            else {
+                let at = picture.timeOffset
+                picture.speed = 1; picture.timeOffset = 0; picture.beginTime = 0
+                picture.beginTime = picture.convertTime(CACurrentMediaTime(), from: nil) - at
+            }
+        }
+    }
+}
+
+/// 飘过按钮的柔光：一团边缘化开的椭圆，一指到就在左侧亮起，再慢慢往右飘开（从按钮外面进来会显得迟钝，飘快了又太抢眼）。开了「减弱动态效果」时不动，只整体亮一点点
+private struct LauncherSheen: View {
+    let on: Bool
+    @State private var progress: CGFloat = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var still: Bool { reduceMotion || LauncherMotion.still }
+    var body: some View {
+        Group {
+            if still { Color.white.opacity(on ? 0.12 : 0) }
+            else { Color.clear.modifier(LauncherSheenGlow(progress: progress)) }
+        }
+        .onChange(of: on) { inside in
+            guard inside, !still else { return }
+            var reset = Transaction(); reset.disablesAnimations = true
+            withTransaction(reset) { progress = 0 }
+            DispatchQueue.main.async { withAnimation(.linear(duration: 1.7)) { progress = 1 } }
+        }
+    }
+}
+
+private struct LauncherSheenGlow: ViewModifier, Animatable {
+    var progress: CGFloat
+    var animatableData: CGFloat { get { progress } set { progress = newValue } }
+    /// 亮起和飘动分开算：0.15 秒内就在左侧亮起，位置匀缓地往右走，后半段边走边淡
+    private var glow: Double {
+        func smooth(_ x: Double) -> Double { let t = min(1, max(0, x)); return t * t * (3 - 2 * t) }
+        let t = Double(progress)
+        return smooth(t / 0.09) * (1 - smooth((t - 0.4) / 0.6))
+    }
+    func body(content: Content) -> some View {
+        content.overlay {
+            GeometryReader { g in
+                let width = max(g.size.height * 2.8, g.size.width * 0.6)
+                EllipticalGradient(stops: [.init(color: .white.opacity(0.5), location: 0), .init(color: .white.opacity(0.26), location: 0.4),
+                                           .init(color: .white.opacity(0.07), location: 0.75), .init(color: .white.opacity(0), location: 1)])
+                    .frame(width: width, height: g.size.height * 2)
+                    .position(x: g.size.width * (0.1 + sin(progress * .pi / 2)), y: g.size.height * 0.45)
+                    .opacity(glow)
+            }
+        }
+    }
+}
+
+package extension View {
+    /// 能点的东西鼠标移上去换成手指。`controllerButtonStyle` / `controllerControl` 已经带上，只有不经过它们的（菜单、链接、整行点按）才另外写
+    @ViewBuilder func launcherHandCursor(_ on: Bool = true) -> some View {
+        if #available(macOS 15.0, *) { pointerStyle(on ? .link : nil) }
+        else { onHover { inside in if inside, on { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() } } }
     }
 }
 
@@ -111,7 +384,7 @@ package enum LauncherGlow {
 
 // ---- 列表 ----
 
-/// 一行（或一个选项块）：平时没有框，指到时亮白框加一层淡底；选中的选项块底色一直留着，不靠框来分
+/// 一行（或一个选项块）：平时没有框，指到时浮出渐层亮边加一层淡底；选中的选项块底色一直留着，不靠框来分
 private struct LauncherHighlight: ViewModifier {
     let selected: Bool
     let interactive: Bool
@@ -124,7 +397,7 @@ private struct LauncherHighlight: ViewModifier {
         let hot = hovered && interactive && enabled
         content
             .background(selected ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : rest, in: shape)
-            .overlay(shape.strokeBorder(hot ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.hoverWidth).allowsHitTesting(false))
+            .launcherHoverEdge(shape, on: hot)
             .contentShape(shape)
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.12), value: hovered)
@@ -141,10 +414,14 @@ package extension View {
             .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius))
     }
 
+    /// 不在 `launcherList()` 里的展开收合标题：上下留白是真的占位，框不会压到前后内容。展开的内容再隔 `Space.medium`。
+    /// 按钮外面再套 `launcherList()`：字的左右缘不动，框（指到、选中都一样）往两侧伸
+    func launcherExpandRow() -> some View { launcherRow(interactive: true, vertical: LauncherTheme.Space.small) }
+
     /// 装行的一列：把行左右那点留白抵回去，行里的字就和上面的标题对齐
     func launcherList() -> some View { padding(.horizontal, -LauncherTheme.Metrics.rowInset) }
 
-    /// 下拉、按键格这类自己画底的控件：指到时和按钮一样亮白框
+    /// 下拉、按键格这类自己画底的控件：指到时和按钮一样浮出亮边
     func launcherControlHover() -> some View {
         modifier(LauncherHighlight(selected: false, interactive: true, radius: LauncherTheme.Metrics.controlRadius))
     }
@@ -152,6 +429,13 @@ package extension View {
     /// 并排的几个选项（安装方式、出包平台）：一层淡底，没有框；指到和选中的样子和列表行一样
     func launcherTile(selected: Bool = false, interactive: Bool = true) -> some View {
         modifier(LauncherHighlight(selected: selected, interactive: interactive, radius: LauncherTheme.Metrics.cardRadius, rest: LauncherTheme.Colors.card))
+    }
+
+    /// 整页里唯一的一块面板（欢迎页的步骤）：淡底加一圈细边。内容自己留白 24（在面板里滚动时，留白要跟着内容走）
+    func launcherPanel() -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.large)
+        return background(shape.fill(LauncherTheme.Colors.card))
+            .overlay(shape.strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
     }
 
     /// 要用户看一眼或动手的话：左边一道色条。琥珀 = 要你处理，红 = 出错了；别的内容不用
@@ -185,7 +469,7 @@ package struct LauncherSection<Actions: View, Content: View>: View {
     private var heading: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             Text(title).launcherLabel()
-            if !note.isEmpty { Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.tertiary).fixedSize(horizontal: false, vertical: true) }
+            if !note.isEmpty { Text(LauncherCopy.note(note)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap() }
         }
     }
 }
@@ -234,15 +518,62 @@ package struct LauncherTabs: View {
                         if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
                     }
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                    .frame(height: LauncherControl.height)
-                    .overlay(alignment: .bottom) { LauncherTabUnderline(on) }
-                    .contentShape(Rectangle())
+                    .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
+                    .frame(height: 20)
+                    .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))   // 点得到的范围照旧是一整格
                 }
-                .controllerButtonStyle(.plain)
+                .controllerButtonStyle(.launcherSteady)
+                .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
+                .overlay(alignment: .bottom) { LauncherTabUnderline(on) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }
             }
         }
+        .onAppear { PadTabs.selected[idPrefix] = selection }.onChange(of: selection) { PadTabs.selected[idPrefix] = $0 }
+    }
+}
+
+/// 只显示、不能点的状态标签（目前玩家、游戏运行中）：淡底胶囊，图标加一两个词。名字太长时尾端省略，鼠标停上去看全名
+package struct LauncherStateTag: View {
+    let symbol: String?, text: String, warning: Bool
+    package init(_ text: String, symbol: String? = nil, warning: Bool = false) { self.text = text; self.symbol = symbol; self.warning = warning }
+    package var body: some View {
+        HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
+            Text(text).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1).truncationMode(.tail)
+        }
+        .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
+        .padding(.horizontal, LauncherTheme.Space.medium).frame(height: 26)
+        .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
+        .help(text).accessibilityElement(children: .combine)
+    }
+}
+
+/// 要玩家看一眼的两级提醒：左边色条，一行黄色粗体说是什么事，下面次要色说怎么办
+package struct LauncherWarning: View {
+    let title: String, note: String
+    package init(_ title: String, _ note: String) { self.title = title; self.note = note }
+    package var body: some View { LauncherStrip(title: title, note: note, titleColor: LauncherPalette.warning, bar: LauncherPalette.warning) }
+}
+
+/// 不是警告、只是要知道的一件事：样子同 LauncherWarning，左线和标题用中性色
+package struct LauncherNote: View {
+    let title: String, note: String
+    package init(_ title: String, _ note: String) { self.title = title; self.note = note }
+    package var body: some View { LauncherStrip(title: title, note: note, titleColor: LauncherTheme.Colors.text, bar: LauncherTheme.Colors.text.opacity(0.5)) }
+}
+
+private struct LauncherStrip: View {
+    let title: String, note: String, titleColor: Color, bar: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(titleColor).launcherWrap()
+            Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
+        }
+        .padding(.leading, LauncherTheme.Space.medium).padding(.vertical, 2)
+        .overlay(alignment: .leading) { Capsule(style: .circular).fill(bar).frame(width: 3).accessibilityHidden(true) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

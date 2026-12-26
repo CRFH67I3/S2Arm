@@ -12,6 +12,12 @@ import S2ArmAppleAdapter
 enum BrandArt {
     static let wordmark = image("wordmark-transparent")
     static let sGold = image("s-gold")
+    /// 只有前面那个图标（字标左边那块方的）
+    static let mark: NSImage = {
+        guard let whole = wordmark.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return wordmark }
+        let side = whole.height
+        return whole.cropping(to: CGRect(x: 0, y: 0, width: side, height: side)).map { NSImage(cgImage: $0, size: CGSize(width: side, height: side)) } ?? wordmark
+    }()
 
     /// 应用包里的图。单测和截图不在应用包里跑，调试构建改读源码目录，截图里的图标才和正式版一样
     private static func image(_ name: String) -> NSImage {
@@ -26,6 +32,7 @@ enum BrandArt {
 struct GameArtwork: View {
     @ObservedObject var covers: CoverCache
     let cover: String?
+    var fetching = false   // 后台正在抓封面：没有图的格子上一道柔光斜斜扫过，和首页背景的 `DriftingGlow.loading` 同一个意思
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let image = covers.image(cover)
@@ -40,12 +47,24 @@ struct GameArtwork: View {
                         .frame(width: g.size.width, height: g.size.height)
                 }
                 .transition(.opacity)
+                if fetching { ArtworkFetchSweep().transition(.opacity) }
             }
         }
         .clipped()
         .animation(reduceMotion ? nil : .easeOut(duration: 0.5), value: image == nil)   // 封面后到（刚导入、后台抓的横图）时淡入，不突然闪出来
         .accessibilityHidden(true)
     }
+}
+
+/// 很淡、两边都化开的一道斜光：看得出在动就好，不抢字标
+private struct ArtworkFetchSweep: View {
+    @MainActor private static let light: CGImage? = {
+        let tint = Color(red: 0.55, green: 0.70, blue: 1)
+        let band = LinearGradient(stops: [(0.0, 0.0), (0.2, 0.012), (0.4, 0.05), (0.55, 0.085), (0.68, 0.05), (0.82, 0.012), (1, 0)].map { .init(color: tint.opacity($0.1), location: $0.0) },
+                                  startPoint: .leading, endPoint: .trailing)
+        return ImageRenderer(content: band.frame(width: 170, height: 420).rotationEffect(.degrees(20)).frame(width: 256, height: 256).clipped()).cgImage
+    }()
+    var body: some View { LauncherLoop(image: Self.light, motion: .sweep, period: 3.2).allowsHitTesting(false) }
 }
 
 struct GameInfoPanel: View {
@@ -97,46 +116,19 @@ struct GameInfoPanel: View {
 
 /// 进行中的那段进度条上一道缓慢掠过的光：只在作业真的在跑时出现。
 struct ProgressSweep: View {
-    @State private var moving = false
     var body: some View {
-        GeometryReader { g in
-            LinearGradient(colors: [.clear, Color.white.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: max(40, g.size.width * 0.35))
-                .offset(x: moving ? g.size.width : -max(40, g.size.width * 0.35))
-        }
-        .clipped()
-        .allowsHitTesting(false)
-        .onAppear { withAnimation(.linear(duration: 1.7).repeatForever(autoreverses: false)) { moving = true } }
+        LauncherLoop(image: LauncherLoop.band(.white.opacity(0.55)), motion: .slide(band: 0.35, least: 40), period: 1.7, decorative: false)
+            .clipped()
+            .allowsHitTesting(false)
     }
 }
 
-/// 当前步骤前面呼吸的小圆点。
-struct PulseDot: View {
-    var color = LauncherTheme.Colors.progress   // 和上面的状态点同色
-    @State private var on = false
-    var body: some View {
-        ZStack {
-            Circle().fill(color.opacity(on ? 0 : 0.35)).frame(width: on ? 16 : 8, height: on ? 16 : 8)
-            Circle().fill(color).frame(width: 8, height: 8)
-        }
-        .frame(width: 16, height: 16)   // 和旁边的勾、空心圆一样大，左缘对齐
-        .onAppear { withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { on = true } }
-    }
-}
-
-/// 出包成功的封章：绿底对勾弹出，外圈一道光环扩散一次。
+/// 成功的标记：绿色线条勾，出现时轻轻弹一下；不垫底色、不发光
 struct SuccessSeal: View {
-    private let side = LauncherTheme.Metrics.statusIcon
     @State private var shown = LauncherMotion.still
     var body: some View {
-        ZStack {
-            Circle().fill(LauncherPalette.ready.opacity(shown ? 0.35 : 0)).frame(width: side, height: side).blur(radius: 6)   // 光只在对勾周围，不铺到别的区域
-            Circle().strokeBorder(LauncherPalette.ready.opacity(shown ? 0 : 0.7), lineWidth: 1.5).frame(width: side, height: side).scaleEffect(shown ? 2.1 : 1)
-            Circle().fill(LauncherPalette.ready).frame(width: side, height: side).scaleEffect(shown ? 1 : 0.4)
-            Image(systemName: "checkmark").font(.system(size: side * 0.45, weight: .bold)).foregroundStyle(.black).scaleEffect(shown ? 1 : 0.2).opacity(shown ? 1 : 0)
-        }
-        .frame(width: side, height: side)
-        .accessibilityHidden(true)
-        .onAppear { withAnimation(.spring(response: 0.55, dampingFraction: 0.58)) { shown = true } }
+        StatusSeal(symbol: "checkmark", color: LauncherPalette.ready)
+            .scaleEffect(shown ? 1 : 0.6).opacity(shown ? 1 : 0)
+            .onAppear { withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { shown = true } }
     }
 }

@@ -23,7 +23,7 @@ import TestPixels
         _ = NSApplication.shared
         let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Branding/s-gold.png").standardized
         let img = try XCTUnwrap(NSImage(contentsOf: src))
-        let view = SGradeCardView(match: m, failed: false, zh: true, on: on, importMod: mod ? {} : nil, modHelp: mod ? ("", "") : nil, x: { Self.texts[$0] ?? $0 }, sImage: img)
+        let view = SGradeCardView(match: m, failed: false, zh: true, on: on, importMod: mod ? {} : nil, modHelp: mod ? "" : nil, x: { Self.texts[$0] ?? $0 }, sImage: img)
             .frame(width: 760).padding(28).background(Color(red: 0.055, green: 0.055, blue: 0.06)).environment(\.colorScheme, .dark)
         let r = ImageRenderer(content: view); r.scale = 2
         let rep = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(r.nsImage?.tiffRepresentation)))
@@ -103,15 +103,15 @@ import TestPixels
     }
 
     // 启动设置里的「S 级优化」组：金色头 + 金色描边卡 + 真的小节与开关行（SGradeSettingsRows，同启动设置一份代码）。
-    //   金手指 40 条：收起态只多一行汇总（框不随条数变长）；展开态列表限高 300 点、带搜索
-    func renderGroup(open: Bool) throws -> NSBitmapImageRep {
+    //   金手指只占一行汇总、点进去才是清单（第二层），所以框不随条数变长
+    func renderGroup(cheats count: Int) throws -> NSBitmapImageRep {
         _ = NSApplication.shared
-        let cheats = (1...40).map { SGradeToggle(id: "a.txt/\($0)", label: "金手指第 \($0) 条", detail: $0 % 7 == 0 ? "来自社区库 · 地址写死，可能不生效" : "来自社区库", on: $0 <= 2) }
+        let cheats = (1...count).map { SGradeToggle(id: "a.txt/\($0)", label: "金手指第 \($0) 条", detail: $0 % 7 == 0 ? "来自社区库 · 地址写死，可能不生效" : "来自社区库", on: $0 <= 2) }
         let rows = SGradeSettingsRows(
-            patchesTitle: "社区补丁", patchesNote: "出包时按这个版本匹配打入的社区补丁（满屏、帧率、画面）；同组只能开一个，下次启动生效。",
+            patchesTitle: "社区补丁",
             patches: [SGradeToggle(id: "wsauto:1", label: "自适应满屏（13 种画幅合成）", detail: "已生效：上一局画面铺满", on: true),
                       SGradeToggle(id: "fps:1", label: "60 帧（FPSLocker）", detail: "已生效：上一局实测 60 帧", on: true)],
-            cheatsTitle: "金手指", cheatsNote: "逐条开关，改完马上生效。", cheats: cheats, importTitle: "导入…", startOpen: open)
+            cheatsTitle: "金手指", cheatsNote: "逐条开关，改完马上生效。", cheats: cheats, importTitle: "导入…")
         let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Branding/s-gold.png").standardized
         let s = try XCTUnwrap(NSImage(contentsOf: src))
         // 11-15：满屏 / 帧率解锁两行在金卡最上面（同启动设置 LaunchSettingsSheet.topRow），社区补丁明细默认收起
@@ -129,14 +129,13 @@ import TestPixels
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false); window.contentView = host
         host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         let rep = try XCTUnwrap(TestPixels.render(host))
-        if let dir = ProcessInfo.processInfo.environment["S2A_SGRADE_SHOT"] { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sgrade_launch_group_\(open ? "open" : "closed").png")) }
+        if let dir = ProcessInfo.processInfo.environment["S2A_SGRADE_SHOT"] { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sgrade_launch_group_\(count).png")) }
         return rep
     }
     func testLaunchSettingsGroupStaysShortWithManyCheats() throws {
-        let closed = try renderGroup(open: false), opened = try renderGroup(open: true)
-        XCTAssertGreaterThan(goldPixels(closed), 0)
-        // 期望（手算，2 倍图）：收起态 = 头 + 补丁两行 + 金手指小节 + 一行汇总，不到 1400 像素高；展开态多出搜索框 + 限高 300 点的列表（≤ 600 + 搜索约 80 像素）
-        XCTAssertLessThan(closed.pixelsHigh, 1400, "收起态高 \(closed.pixelsHigh)")
-        XCTAssertLessThan(opened.pixelsHigh - closed.pixelsHigh, 720, "展开只多出限高的列表：多了 \(opened.pixelsHigh - closed.pixelsHigh)")
+        let few = try renderGroup(cheats: 2), many = try renderGroup(cheats: 40)
+        XCTAssertGreaterThan(goldPixels(many), 0)
+        XCTAssertEqual(few.pixelsHigh, many.pixelsHigh, "金手指再多框也不变长")
+        XCTAssertLessThan(many.pixelsHigh, 1400, "高 \(many.pixelsHigh)")
     }
 }

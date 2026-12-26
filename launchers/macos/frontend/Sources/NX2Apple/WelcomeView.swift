@@ -1,8 +1,9 @@
 // S2Arm（不是上游文件）：游戏库还是空的时候的欢迎页，同时就是环境检查（11-08 维护者：不做卡片引导，玩家照着做就行）。
-// 准备这台 Mac → 添加游戏 → 放入密钥（只有 NSP / XCI 要）；首次导入后可一键出包，已有游戏时随时回库。
-// 当前步骤提供唯一主操作；已有游戏时可从底部次按钮回库。下载进度和操作就在对应工具的说明下方。
-// 工具来自 preflight 作业（model.checks），只列要玩家动手的；文案在共享规格 launcher.items（welcome.*）。
-// 回到 App 自动重查；还没装 Xcode 时每 5 秒看一眼，装好了 Metal / iOS 组件那两行自动亮起，玩家不用点「重新检查」。
+// 准备这台 Mac → 添加游戏 → 放入密钥（只有 NSP / XCI 要）；三步都做完后可一键出包，随时能进游戏库。
+// 右边一块面板，标题旁选 Apple 或 Android：第 1 步按它显示（Android 版不用另外装工具），一键出包也按它勾平台。
+// 每步左边是编号（做完换成勾）、标题、一句现在的状态，按钮靠右。第 1 步展开是苹果工具（AppleToolRow），第 2 步展开是这次选的游戏。
+// 工具来自 preflight 作业（model.checks），文案在共享规格 launcher.items（welcome.*）。
+// 回到 App 自动重查；还没装 Xcode 时每 5 秒看一眼，装好了 Metal / iOS 组件那两行自动亮起。
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -17,20 +18,16 @@ struct WelcomeView: View {
 
     private enum Step: Int { case mac, games, keys }
 
-    private struct Tool: Identifiable {
-        enum State { case ok, needs(ToolCheck), waiting }
-        let id: String, symbol: String, name: String, what: String, meta: String, state: State
-        var isOK: Bool { if case .ok = state { return true }; return false }
-    }
-
-    private static let appleTools: Set<String> = ["xcode", "metal", "ios_platform", "apple_team"]   // 检查项稳定 id（剃刀 M11）
+    /// 玩家自己点过展开 / 收合才有值；nil = 缺 Xcode、Metal 时展开，准备好就收合
+    @State var toolsOpen: Bool?
+    @State var gamesOpen = false
 
     private var language: String { loc.lang.sharedCode }
     private func w(_ id: String) -> String { BackendText.launcherText("welcome." + id, language: language) }
 
     /// 长介绍句里的设备名窄窗时不拆到两行（同 Windows WelcomePage.KeepTogether，两端同一张词表）：词里的空格换成不断行空格，
     ///   相邻两个非 ASCII 字之间插 U+2060（WORD JOINER，零宽、不画）——中日文本来逐字可断，「安卓手机」会断成「安卓 / 手机」
-    static let deviceTerms = ["iPhone / iPad", "安卓手机", "安卓手機", "Android スマホ", "Android phones", "Android phone",
+    static let deviceTerms = ["iPhone / iPad", "安卓手机", "安卓手機", "安卓", "Android スマホ", "Android phones", "Android phone",
                               "téléphones Android", "téléphone Android", "teléfonos Android", "teléfono Android"]
     static func keepTogether(_ text: String) -> String {
         deviceTerms.reduce(text) { out, term in
@@ -45,73 +42,72 @@ struct WelcomeView: View {
     }
     private func check(_ id: String) -> ToolCheck? { model.checks.first { $0.id == id } }
 
-    private var macReady: Bool { model.welcomeEnvironmentReady }   // 只差 Xcode / Metal 也往下走：它们只在出 iPhone / Mac 包时用（下面那两行写明）
+    private var android: Bool { model.welcomeAndroid && model.androidEnabled }
+    private var macDone: Bool { Self.macDone(model.checks, android: android) }
+    /// 第 1 步打勾：这一页要的都齐了。只管显示，不挡后面的步骤
+    static func macDone(_ checks: [ToolCheck], android: Bool) -> Bool {
+        otherFailing(checks).isEmpty && (android || (!checks.isEmpty && !lacksBuildTools(checks)))
+    }
+    /// 还缺 Xcode 或 Metal
+    private static func lacksBuildTools(_ checks: [ToolCheck]) -> Bool {
+        AppleTool.all(checks, language: "en").contains { !$0.isOK && S2ArmLauncherModel.appleBuildTools.contains($0.id) }
+    }
     private var keysReady: Bool { model.keysReady == true && !model.keysRejected }
-    private var chosenGame: GameSummary? { model.welcomeGame }
-    private var gamesChosen: Bool { !model.pendingImport.isEmpty || chosenGame != nil }
-    private var keysSettled: Bool { keysReady || chosenGame != nil }
-    private var current: Step { !macReady ? .mac : !gamesChosen ? .games : .keys }
+    private var gameCount: Int { model.welcomeGames.count + model.welcomePending.count }
+    /// 这次选的里面，几款要密钥才读得了
+    private var lockedCount: Int { model.welcomeGames.filter(\.needsKeys).count + model.welcomePending.filter(\.needsKeys).count }
+    private var keysSettled: Bool { keysReady || (gameCount > 0 && lockedCount == 0) }
+    private var current: Step { !macDone ? .mac : gameCount == 0 ? .games : .keys }
     private func isDone(_ s: Step) -> Bool {
-        switch s { case .mac: return macReady; case .games: return gamesChosen; case .keys: return keysSettled }
+        switch s { case .mac: return macDone; case .games: return gameCount > 0; case .keys: return keysSettled }
     }
     private var xcodeNotInstalled: Bool { check("xcode")?.action == "appStoreXcode" && check("xcode")?.ok == false }
 
-    /// Xcode 还没走完首次设置时，后端把「打开 Xcode」挂在 Metal 这一项上；对玩家这是 Xcode 的事。
-    private var tools: [Tool] {
-        let xcode = check("xcode"), metal = check("metal"), ios = check("ios_platform")
-        let firstLaunch = metal?.action == "openXcode"
-        let hasXcode = xcode?.ok == true || firstLaunch
-        let xcodeState: Tool.State = firstLaunch ? .needs(metal!) : (xcode.map { $0.ok ? .ok : .needs($0) } ?? .waiting)
-        let metalState: Tool.State = !hasXcode || firstLaunch ? .waiting : (metal.map { $0.ok ? .ok : .needs($0) } ?? .waiting)
-        // 用自己的开发者证书时作业层不出 apple_team（推到 iPhone 不用 Apple ID）：查过了却没有这一项 = 不用做
-        let appleState: Tool.State = !hasXcode || firstLaunch ? .waiting : (check("apple_team").map { $0.ok ? .ok : .needs($0) } ?? (model.checks.isEmpty ? .waiting : .ok))
-        let iosState: Tool.State = !hasXcode || firstLaunch ? .waiting : (ios.map { $0.ok ? .ok : .needs($0) } ?? .waiting)
-        return [
-            Tool(id: "xcode", symbol: "hammer", name: w("tool.xcode.name"), what: w(firstLaunch ? "tool.xcode.open" : "tool.xcode.what"),
-                 meta: firstLaunch ? "" : w("tool.xcode.meta"), state: xcodeState),
-            Tool(id: "metal", symbol: "square.stack.3d.up", name: w("tool.metal.name"), what: w("tool.metal.what"), meta: w("tool.metal.meta"), state: metalState),
-            Tool(id: "ios", symbol: "iphone", name: w("tool.ios.name"), what: w("tool.ios.what"), meta: w("tool.ios.meta"), state: iosState),
-            Tool(id: "apple", symbol: "person.crop.circle", name: w("tool.apple.name"), what: w("tool.apple.what"), meta: "", state: appleState),
-        ]
-    }
-
-    /// 苹果工具以外还没过的项（系统版本、游戏库放在云盘等）：不常见，照后端原话列出，不藏。
-    private var otherFailing: [ToolCheck] {
-        model.checks.filter { !$0.ok && !Self.appleTools.contains($0.id) && ($0.required(for: "prepare") || $0.required(for: "ipa")) }
-    }
-
-    /// 当前步骤里唯一配主按钮的那一项：第一个要动手的、且不是「只有 iPhone 才要」的。
-    private var primaryToolID: String? {
-        guard current == .mac else { return nil }
-        return tools.first { t in if case .needs = t.state, t.id != "ios", t.id != "apple" { return true }; return false }?.id
+    /// 游戏库放的位置（云盘、硬盘格式）在设置「存放位置」那一行提醒，不算这几步
+    private static let elsewhere = AppleTool.checkIDs.union(["library_location", "library_disk"])
+    /// 苹果工具以外还没过的项（系统版本等）：不常见，照后端原话列出，不藏。
+    private var otherFailing: [ToolCheck] { Self.otherFailing(model.checks) }
+    private static func otherFailing(_ checks: [ToolCheck]) -> [ToolCheck] {
+        checks.filter { !$0.ok && !elsewhere.contains($0.id) && ($0.required(for: "prepare") || $0.required(for: "ipa")) }
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            page
+            Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1)
+            footer
+        }
+        .appleLoginSheet(model, host: "welcome")
+        .onDisappear { if model.appleLoginHost == "welcome" { model.closeAppleLogin() } }
+        .onChange(of: lacksBuildTools) { _ in toolsOpen = nil }   // 装好了自动收合
+    }
+
+    private var page: some View {
         GeometryReader { geometry in
             if geometry.size.width >= 1000 {
                 HStack(spacing: 0) {
-                    ScrollView {
-                        intro
-                            .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .leading)
-                    }
-                    ScrollView {
-                        checklist
-                            .padding(.vertical, 48).padding(.trailing, 48)
-                            .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .leading)
-                    }
-                    .frame(width: min(560, geometry.size.width * 0.46))
+                    LauncherFadingScroll { intro.padding(LauncherTheme.Metrics.libraryInset) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 窗口矮时面板的边框仍然完整，内容在面板里滚
+                    LauncherFadingScroll { checklist(low: false).padding(LauncherTheme.Space.page) }
+                        .launcherPanel()
+                        .padding(.vertical, LauncherTheme.Space.section).padding(.trailing, LauncherTheme.Metrics.libraryInset)
+                        .frame(width: min(620, geometry.size.width * 0.52)).frame(maxHeight: .infinity)
                 }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        intro
-                        checklist.padding(.horizontal, 48).padding(.bottom, 48)
+                let low = geometry.size.height < 480   // 又窄又矮：标题区收紧，一打开就看得到步骤
+                LauncherFadingScroll {
+                    VStack(alignment: .leading, spacing: low ? LauncherTheme.Space.xLarge : LauncherTheme.Space.page) {
+                        if low { lowIntro } else { intro }
+                        checklist(low: low).padding(low ? LauncherTheme.Space.section : LauncherTheme.Space.page).launcherPanel()
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, LauncherTheme.Metrics.libraryInset)
+                    .padding(.top, low ? LauncherTheme.Space.section : LauncherTheme.Metrics.libraryInset)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
         }
-        .animation(.spring(response: 0.5, dampingFraction: 0.75), value: model.welcomeGame?.id)
+        .animation(.spring(response: 0.5, dampingFraction: 0.75), value: gameCount)
         .animation(.easeOut(duration: 0.28), value: current)
         .animation(.spring(response: 0.42, dampingFraction: 0.68), value: keysReady)
         .task(id: xcodeNotInstalled) {
@@ -132,238 +128,314 @@ struct WelcomeView: View {
         model.libraryError == LibraryProvider.noLibraryMessage ? nil : model.libraryError
     }
 
-    private var checklist: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            step(.mac, title: macReady ? w("step.mac.done") : w("step.mac.title"), last: false) { macContent }
-            step(.games, title: gamesChosen ? w("step.games.done") : w("step.games.title"), last: false) { gamesContent }
-            step(.keys, title: keysReady ? w("step.keys.done") : chosenGame != nil ? w("step.keys.notNeeded") : w("step.keys.title"), last: true) { keysContent }
+    /// Apple / Android 两页；没开放 Android 时不出现。Beta 不写在分页上（太长），切过去后标在内容里
+    @ViewBuilder private var platforms: some View {
+        if model.androidEnabled {
+            LauncherSegmented(options: [("apple", "Apple"), ("android", "Android")], selection: android ? "android" : "apple",
+                              idPrefix: "welcome.platform.", capsule: true) { model.welcomeAndroid = $0 == "android" }
+                .fixedSize()
+        }
+    }
+
+    /// 面板标题：开始使用 + 平台，下面一格一步的进度条和做完几步
+    private var checklistHeader: some View {
+        let all: [Step] = [.mac, .games, .keys], done = all.filter(isDone).count
+        return VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+            HStack(spacing: LauncherTheme.Space.large) {
+                Text(loc.t("s2arm.welcome.steps")).font(LauncherTheme.TypeStyle.title).lineLimit(1).accessibilityAddTraits(.isHeader)
+                if android { LauncherBadge.beta() }
+                Spacer(minLength: 0)
+                platforms
+            }
+            HStack(spacing: LauncherTheme.Space.large) {
+                HStack(spacing: LauncherTheme.Space.small) {
+                    ForEach(all, id: \.self) { Capsule(style: .circular).fill(isDone($0) ? LauncherPalette.ready : LauncherTheme.Colors.border).frame(height: 4) }
+                }
+                .accessibilityHidden(true)
+                Text(loc.t("s2arm.welcome.progress").replacingOccurrences(of: "{0}", with: "\(done)").replacingOccurrences(of: "{1}", with: "\(all.count)"))
+                    .font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).fixedSize()
+            }
+        }
+        .padding(.bottom, LauncherTheme.Space.xSmall)
+    }
+
+    /// `low`：又窄又矮，不放标题和进度，只留平台，先让步骤露出来
+    private func checklist(low: Bool) -> some View {
+        VStack(alignment: .leading, spacing: low ? LauncherTheme.Space.large : LauncherTheme.Space.section) {
+            if low { HStack(spacing: LauncherTheme.Space.large) { platforms; if android { LauncherBadge.beta() } } } else { checklistHeader }
+            VStack(alignment: .leading, spacing: 0) {
+                step(.mac, title: macTitle, detail: macDetail, open: tools.isEmpty ? nil : showsTools, toggle: { toolsOpen = !showsTools }) {
+                    if model.checks.isEmpty, !android { LauncherSpinner() }
+                } below: {
+                    if !otherFailing.isEmpty { rows(otherFailing) { otherRow($0) } }
+                    if showsTools { toolList }
+                }
+                step(.games, title: gamesTitle, detail: gamesDetail, open: gameCount == 0 ? nil : gamesOpen, toggle: { gamesOpen.toggle() }) {
+                    // Xcode 下载很久：不是当前步骤也能先把游戏选了
+                    actionButton(w("step.games.action"), symbol: "plus", primary: current == .games, enabled: true) { model.openAddGames() }.controllerID("welcome.addGames")
+                } below: {
+                    if gamesOpen, gameCount > 0 { gameList }
+                }
+                step(.keys, title: w("step.keys.title"), detail: keysDetail, last: true) {
+                    actionButton(loc.t(keysReady ? "s2arm.welcome.keysChange" : "s2arm.welcome.keysAction"), symbol: "key", primary: current == .keys && !keysSettled, enabled: !model.busy) { model.showKeys = true }
+                        .controllerID("welcome.keys")
+                } below: { EmptyView() }
+            }
             if let error = model.actionError(for: nil) ?? model.environmentError ?? visibleLibraryError {
                 Text(loc.backend(error)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, Self.stepIndent).padding(.top, 12)
+                    .launcherWrap().padding(.leading, Self.stepIndent)
             }
-            LauncherFlowRow(spacing: 12, rowSpacing: 12) {   // 三步做完后的出口，两颗并排，和第 3 步隔开
-                if macReady, model.welcomeGame != nil {
-                    Button(w("oneclick")) { model.oneClickExport() }
-                        .controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerID("welcome.oneclick")
-                        .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).disabled(model.busy)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if !model.games.isEmpty {   // 库里有游戏才有地方可去
-                    Button(loc.t("library.enter")) { model.goToLibrary() }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("welcome.library")
-                }
-            }
-            .padding(.leading, Self.stepIndent).padding(.top, 32)
         }
+    }
+
+    // ---- 底栏：出口 ----
+
+    private var footer: some View {
+        let export = macDone && !model.welcomeGames.isEmpty && keysSettled
+        return HStack(spacing: LauncherTheme.Space.small) {
+            Text(loc.t("s2arm.welcome.footer"))
+                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+            Spacer(minLength: LauncherTheme.Space.section)
+            // 每个状态都在：没放密钥、还没有游戏也能先进去看；三步都做完时让「一键出包」当主按钮
+            let library = Button { model.openLibrary() } label: { Label(loc.t("library.enter"), systemImage: "square.grid.2x2") }
+            Group {
+                if export { library.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
+                else { library.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction) }
+            }
+            .controllerID("welcome.library")
+            if export {
+                Button { model.oneClickExport() } label: { Label(w("oneclick"), systemImage: "shippingbox") }
+                    .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerID("welcome.oneclick")
+                    .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).disabled(model.busy)
+                    .transition(.opacity)
+            }
+        }
+        .frame(minHeight: LauncherTheme.Metrics.prominentControlHeight)
+        .launcherPageFooter()
     }
 
     // ---- 左：这是什么 ----
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 0) {
-            journey.padding(.bottom, 32)
-            Text(w("title")).font(LauncherTheme.TypeStyle.hero)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(Self.keepTogether(w("lead"))).font(LauncherTheme.TypeStyle.lead).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 440, alignment: .leading).padding(.top, 16)
-            Text(w("soon") + " · " + loc.t("library.localNote"))
-                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 24)
+            WelcomeDevices().padding(.bottom, LauncherTheme.Space.page)
+            ViewThatFits(in: .horizontal) {   // 放得下用大标题；窗口窄时小一档，照文案的断行，不折成四行
+                titleLines(LauncherTheme.TypeStyle.display).fixedSize()
+                titleLines(LauncherTheme.TypeStyle.hero).fixedSize()
+                titleLines(LauncherTheme.TypeStyle.page).fixedSize()
+                titleLines(LauncherTheme.TypeStyle.title)
+            }
+            lead.lineSpacing(LauncherTheme.Space.xSmall).padding(.top, LauncherTheme.Space.xLarge)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(48)
     }
 
-    /// 一眼看懂这个 App 干什么：手柄 → iPhone、Mac。
-    private var journey: some View {
-        HStack(spacing: 16) {
-            Image(systemName: "gamecontroller").font(.system(size: LauncherTheme.Metrics.largeIcon, weight: .light))
-            Capsule(style: .circular).fill(LauncherTheme.Colors.borderStrong).frame(width: 56, height: 1)
-            Image(systemName: "iphone").font(.system(size: LauncherTheme.Metrics.largeIcon, weight: .light))
-            Image(systemName: "laptopcomputer").font(.system(size: LauncherTheme.Metrics.largeIcon, weight: .light))
+    /// 大字按行摆，行距比字体自带的收一点
+    private func titleLines(_ font: Font) -> some View {
+        VStack(alignment: .leading, spacing: -LauncherTheme.Space.xSmall) {
+            ForEach(Array(w("title").components(separatedBy: "\n").enumerated()), id: \.offset) { Text($0.element).font(font).launcherWrap() }
         }
-        .foregroundStyle(LauncherTheme.Colors.text)
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 两句各占一行；放不下时各自折行
+    private var lead: some View {
+        Text(Self.keepTogether(loc.t("s2arm.welcome.lead"))).launcherWrap().frame(maxWidth: 520, alignment: .leading)
+            .font(LauncherTheme.TypeStyle.lead).foregroundStyle(LauncherTheme.Colors.secondary)
+    }
+
+    /// 最小窗口：标题小一级、不照断行，图缩小放到右边
+    private var lowIntro: some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            HStack(alignment: .top, spacing: LauncherTheme.Space.section) {
+                Text(Self.twoLines(w("title"))).font(LauncherTheme.TypeStyle.title).launcherWrap()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                WelcomeDevices(width: WelcomeDevices.compactWidth)
+            }
+            Text(loc.t("s2arm.welcome.lead.short")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+        }
+    }
+
+    /// 只留文案里的第一处断行，后面的接成一行：前一个字是半角时补一个空格，中文、日文直接相连
+    static func twoLines(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        return lines[0] + "\n" + lines.dropFirst().reduce("") { $0.isEmpty ? $1 : $0 + ($0.last?.isASCII == true ? " " : "") + $1 }
     }
 
     // ---- 右：三步 ----
 
     private static let stepIndent = LauncherTheme.Metrics.stepMark + LauncherTheme.Space.medium   // 下面的按钮和报错跟步骤标题左对齐
 
-    private func step<Content: View>(_ s: Step, title: String, last: Bool, @ViewBuilder content: () -> Content) -> some View {
+    /// 一步：标题 + 一句状态在左，按钮在右、和这两行字居中对齐；`open` 有值时整行可点开合，箭头在最右；below 是展开的内容
+    private func step<Action: View, Below: View>(_ s: Step, title: String, detail: String, last: Bool = false, open: Bool? = nil, toggle: @escaping () -> Void = {},
+                                                 @ViewBuilder action: () -> Action, @ViewBuilder below: () -> Below) -> some View {
         let done = isDone(s)
-        let active = s == current
-        return LauncherStep(s.rawValue + 1, state: done ? .done : active ? .current : .pending, last: last) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
+        let flip = { withAnimation(.easeInOut(duration: 0.18)) { toggle() } }
+        let head = HStack(spacing: LauncherTheme.Space.large) {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                HStack(spacing: LauncherTheme.Space.small) {
                     Text(title).font(LauncherTheme.TypeStyle.panelTitle)
-                        .foregroundStyle(active || done ? Color.primary : Color.secondary)
-                    if s == .mac && (model.checking || model.checks.isEmpty) { LauncherSpinner() }
+                        .foregroundStyle(LauncherTheme.Colors.text)
+                    if s == .keys { LauncherInfoTip(text: keysTip.text, id: "welcome.keys.info", content: keysTip) }
                 }
                 .frame(minHeight: LauncherTheme.Metrics.stepMark)
-                content()
+                Text(detail).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: LauncherTheme.Space.medium) {
+                action()
+                if let open {   // 手柄停在箭头上按 A 开合；鼠标点整行
+                    Button(action: flip) { LauncherDisclosureArrow(open: open).contentShape(Rectangle()) }
+                        .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 6)
+                        .controllerID(s == .mac ? "welcome.tools" : "welcome.games").accessibilityLabel(title)
+                }
+            }
+        }
+        return LauncherStep(s.rawValue + 1, state: done ? .done : s == current ? .current : .pending, last: last,
+                            gap: s == .games && open == true ? LauncherTheme.Space.xLarge : LauncherTheme.Space.page) {
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                if open == nil { head } else { head.contentShape(Rectangle()).onTapGesture(perform: flip) }
+                below()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private var macContent: some View {
-        if model.checks.isEmpty {
-            Text(w("step.mac.checking")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
-        } else if macReady && tools.allSatisfy(\.isOK) {
-            Text(w("step.mac.doneDetail")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
-        } else {
-            if macReady {   // 只出安卓包时第 1 步已经好了：先说清下面这些什么时候才要装，再列
-                Text(w("tool.appleBuildOnly")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("welcome.tool.appleBuildOnly")
-            }
-            if !macReady { Text(w("step.mac.what")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            VStack(spacing: 0) {
-                let shown = tools.filter { !$0.isOK || !macReady }
-                ForEach(shown) { tool in
-                    toolRow(tool)
-                    if tool.id != shown.last?.id || !otherFailing.isEmpty { Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1) }
-                }
-                ForEach(otherFailing) { other in
-                    otherRow(other)
-                    if other.id != otherFailing.last?.id { Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1) }
-                }
-            }
-            .padding(.top, 2)
-        }
+    // ---- 第 1 步：苹果工具 ----
+
+    private var macTitle: String { w(macDone ? "step.mac.done" : "step.mac.title") }
+
+    private var macDetail: String {
+        if !otherFailing.isEmpty { return loc.t("s2arm.welcome.mac.fix").replacingOccurrences(of: "{0}", with: "\(otherFailing.count)") }
+        if android { return loc.t("s2arm.welcome.mac.android") }
+        if model.checks.isEmpty { return w("step.mac.checking") }
+        if lacksBuildTools { return loc.t(missingTools.contains { $0.id == "xcode" } ? "s2arm.welcome.mac.tools" : "s2arm.welcome.mac.metal") }
+        if missingTools.isEmpty { return w("step.mac.doneDetail") }
+        return loc.t(missingTools.count == 1 ? "s2arm.welcome.mac.phone.one" : "s2arm.welcome.mac.phone.many").replacingOccurrences(of: "{0}", with: "\(missingTools.count)")
     }
 
-    @ViewBuilder private func toolRow(_ tool: Tool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: tool.symbol).font(.system(size: LauncherTheme.IconSize.row, weight: .light)).foregroundStyle(.secondary)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    let waiting: Bool = { if case .waiting = tool.state { return true }; return false }()
-                    Text(tool.name).font(LauncherTheme.TypeStyle.section).foregroundStyle(waiting ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text)
-                    if waiting {   // 等前一项的，写在名字右边，不另占一行
-                        Spacer(minLength: 0)
-                        Text(w("tool.waiting")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                    }
-                }
-                if !tool.isOK {
-                    Text(tool.what).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if !macReady, tool.id == tools.first(where: { !$0.isOK && S2ArmLauncherModel.appleBuildTools.contains($0.id) })?.id {   // 不挡第 1 步：写明什么时候才要，几项都要时只写一次
-                        Text(w("tool.appleBuildOnly")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.text).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("welcome.tool.appleBuildOnly." + tool.id)
-                    }
-                    if !tool.meta.isEmpty {
-                        Text(tool.meta).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let job = downloading(tool) { InlineProgress(session: job).padding(.top, 8) }
-                    if let failed = failure(of: tool) {
-                        Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                        ReportHint()
-                    }
-                    if case .needs = tool.state { toolAction(tool).padding(.top, 12) }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if tool.isOK {
-                Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.small, weight: .bold)).foregroundStyle(LauncherPalette.ready)
-            }
-        }
-        .padding(.vertical, 12)
-    }
+    /// Android 页不用装；还在检查时也没有可列的
+    private var tools: [AppleTool] { android || model.checks.isEmpty ? [] : AppleTool.all(model.checks, language: language) }
+    private var missingTools: [AppleTool] { tools.filter { !$0.isOK } }
+    /// 缺 Xcode / Metal：Mac 版也出不了；只缺后两项时只差 iPhone
+    private var lacksBuildTools: Bool { !android && !model.checks.isEmpty && Self.lacksBuildTools(model.checks) }
+    private var showsTools: Bool { !tools.isEmpty && (toolsOpen ?? lacksBuildTools) }
 
-    @ViewBuilder private func toolAction(_ tool: Tool) -> some View {
-        switch tool.state {
-        case .ok, .waiting: EmptyView()
-        case .needs(let c):
-            if downloading(tool) != nil {
-                Button(w("tool.cancel")) { model.stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
-                    .disabled(model.session?.phase == .stopping)
-            } else if tool.id == "apple" {
-                VStack(alignment: .leading, spacing: 8) {
-                    // 0.6.0 Mac 推到 iPhone 的 Apple ID 在 S2Arm 里登录（作业层 apple_team 只给 appleLogin）：直接开登录面板，不讲 Xcode 步骤
-                    Button(BackendText.launcherText("install.login.open", language: language)) { model.openAppleLogin(host: "main") }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("welcome.appleLogin")
-                    Button(loc.t("s2arm.env.recheck")) { model.checkEnvironment() }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).disabled(model.checking)
-                }
-            } else if model.repairQueue.contains(c) {
-                Text(w("tool.queued")).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(.secondary)
-            } else {
-                repairButton(c, primary: tool.id == primaryToolID)
+    private var toolList: some View {
+        let first = tools.first { !$0.isOK && !$0.isWaiting }?.id
+        return VStack(spacing: LauncherTheme.Space.medium) {
+            ForEach(tools) { tool in
+                CardDivider(full: true)
+                AppleToolRow(model: model, tool: tool, primary: tool.id == first)
             }
         }
     }
 
-    private func downloading(_ tool: Tool) -> JobSession? {
-        guard case .needs(let c) = tool.state, let s = model.session, s.kind.rawValue == c.action else { return nil }
-        return s
+    // ---- 第 2 步：这次选的游戏 ----
+
+    private struct Picked: Identifiable { let id: String, name: String, detail: String, drop: () -> Void }
+    private var picked: [Picked] {
+        func size(_ bytes: Int64) -> String? { bytes > 0 ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : nil }
+        func line(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " · ") }
+        let needs = loc.t("s2arm.welcome.games.locked"), folder = loc.t("s2arm.welcome.games.folder")
+        return model.welcomeGames.map { game in
+            Picked(id: game.id, name: game.name, detail: line(game.packages.map(\.fileType).first { !$0.isEmpty } ?? folder, size(game.totalBytes), game.needsKeys && !keysReady ? needs : nil)) { model.dropWelcomeGame(game.id) }
+        } + model.welcomePending.map { file in   // 读不到名字，先写文件名
+            Picked(id: file.url.path, name: file.url.lastPathComponent, detail: line(file.folder ? folder : file.url.pathExtension.uppercased(), size(file.bytes), file.needsKeys ? needs : nil)) { model.dropPendingGame(file.url) }
+        }
     }
 
-    private func failure(of tool: Tool) -> String? {
-        guard case .needs(let c) = tool.state, let f = model.inlineFailure, f.kind.rawValue == c.action else { return nil }
-        return f.message
+    private var gamesTitle: String {
+        gameCount == 0 ? w("step.games.title") : loc.t(gameCount == 1 ? "s2arm.welcome.games.one" : "s2arm.welcome.games.many").replacingOccurrences(of: "{0}", with: "\(gameCount)")
+    }
+
+    private var gamesDetail: String {
+        if gameCount == 0 { return loc.t("s2arm.welcome.gamesWhat") }
+        if gamesOpen { return loc.t("s2arm.welcome.games.together") }
+        return picked.prefix(3).map(\.name).joined(separator: loc.t("s2arm.punct.list")) + (gameCount > 3 ? "…" : "")
+    }
+
+    private static let gameRow: CGFloat = 59
+    /// 最多露出 5 款，其余在清单里滚
+    private var gameList: some View {
+        let list = LazyVStack(spacing: 0) {
+            ForEach(picked) { game in
+                CardDivider(full: true)
+                HStack(spacing: LauncherTheme.Space.medium) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(game.name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).help(game.name)
+                        Text(game.detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { withAnimation(.easeInOut(duration: 0.18)) { game.drop() } } label: {
+                        Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .medium)).foregroundStyle(LauncherTheme.Colors.secondary)
+                            .frame(width: LauncherTheme.Metrics.stepMark, height: LauncherTheme.Metrics.stepMark).contentShape(Rectangle())
+                    }
+                    .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID("welcome.drop." + game.id)
+                    .accessibilityLabel(loc.t("s2arm.welcome.games.drop").replacingOccurrences(of: "{0}", with: game.name))
+                    .help(loc.t("s2arm.welcome.games.dropHelp")).disabled(model.busy).padding(.trailing, -6)   // 点按范围比图标大，图标贴着右缘
+                }
+                .frame(height: Self.gameRow - 1)
+            }
+        }
+        return Group {
+            if gameCount > 5 { LauncherScroll { list.launcherScrollContent() }.launcherScrollGutter().frame(height: 5 * Self.gameRow) } else { list }
+        }
+    }
+
+    // ---- 第 3 步：密钥 ----
+
+    private var keysDetail: String {
+        if keysReady { return loc.t("s2arm.welcome.keysLocal") }
+        if gameCount == 0 { return loc.t("s2arm.welcome.keysOptional") }
+        if lockedCount == 0 { return loc.t("s2arm.welcome.keysSkipped") }
+        return loc.t(lockedCount == 1 ? "s2arm.welcome.keysMissing.one" : "s2arm.welcome.keysMissing.many").replacingOccurrences(of: "{0}", with: "\(lockedCount)")
+    }
+
+    private var keysTip: LauncherTipContent {
+        func k(_ id: String) -> String { loc.t("s2arm.welcome.keysTip." + id) }
+        return LauncherTipContent(title: k("title"), foot: k("foot"), rows: ["use", "from", "kept"].map { (k($0), k($0 + ".value")) })
+    }
+
+    /// 几行之间一条细线，上下各 12；最后一行下面不留空，和面板的留白不叠加
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        VStack(spacing: LauncherTheme.Space.medium) {
+            ForEach(items) { item in
+                row(item)
+                if item.id != items.last?.id { Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1) }
+            }
+        }
     }
 
     @ViewBuilder private func otherRow(_ c: ToolCheck) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.circle").font(.system(size: LauncherTheme.IconSize.row, weight: .light)).foregroundStyle(LauncherPalette.danger).frame(width: 24)
+        HStack(spacing: LauncherTheme.Space.medium) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: LauncherTheme.IconSize.row, weight: .light)).foregroundStyle(LauncherPalette.danger).frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
                 Text(loc.backend(c.name)).font(LauncherTheme.TypeStyle.section)
-                Text(loc.backend(c.message)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(loc.backend(c.message)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
             }
             Spacer(minLength: 12)
             repairButton(c, primary: false)
         }
-        .padding(.vertical, 12)
     }
 
     @ViewBuilder private func repairButton(_ c: ToolCheck, primary: Bool) -> some View {
-        if let action = c.action, case let key = "s2arm.env.action." + action, loc.t(key) != key {
-            // 已有一个下载在跑时，另一个下载可以点（排队）；别的作业在跑时不能点
-            let queueable = { if case .job = model.provider.environment.repairStep(for: action) { return true }; return false }() && model.session.map { model.isInline($0) && ![.keys, .importGames].contains($0.kind) } == true
-            actionButton(loc.t(key), primary: primary, enabled: !model.checking && (!model.busy || queueable)) {
+        if let action = c.action, let title = model.repairTitle(c, loc) {
+            actionButton(title, symbol: action.hasPrefix("download") || action.hasPrefix("install") ? "arrow.down.to.line" : "arrow.up.forward.app", primary: primary, enabled: model.canRepair(c)) {
                 // 换游戏库要选目录，选目录面板在环境检查页
                 if model.provider.environment.repairStep(for: action) == .chooseLibrary { model.showEnvironment = true } else { model.repair(c) }
             }
         }
     }
 
-    @ViewBuilder private var gamesContent: some View {
-        if let game = chosenGame {
-            Text(game.name + (game.display.isEmpty ? "" : " · " + game.display)).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1)
-        } else if gamesChosen {
-            let urls = model.pendingImport
-            Text(urls[0].lastPathComponent + (urls.count > 1 ? " +\(urls.count - 1)" : ""))
-                .font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-        } else {
-            if current == .games {
-                Text(w("step.games.what")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            // Xcode 下载很久：不是当前步骤也能先把游戏选了
-            actionButton(w("step.games.action"), primary: current == .games, enabled: !model.busy) { model.showAddGames = true }
-                .padding(.top, 2)
-        }
-    }
-
-    @ViewBuilder private var keysContent: some View {
-        if !keysSettled {
-            if current == .keys {
-                Text(w("step.keys.what")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                actionButton(w("step.keys.action"), primary: true, enabled: !model.busy) { model.showKeys = true }
-                    .padding(.top, 2)
-            } else {
-                Text(w("step.keys.skip")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func actionButton(_ title: String, primary: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Group {
+    /// 步骤右边的按钮。主色只给底栏，这里一律次要样式；primary = 当前步骤那颗，手柄提交键归它
+    private func actionButton(_ title: String, symbol: String, primary: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) { Label(title, systemImage: symbol).fixedSize() }
+        return Group {
             if primary {
-                Button(title, action: action).controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
+                button.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true, size: .compact)).controllerShortcut(.rightTrigger, focused: true)
             } else {
-                Button(action: action) { Text(title).font(LauncherTheme.TypeStyle.detailStrong).fixedSize() }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                button.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true, size: .compact))
             }
         }
         .disabled(!enabled).opacity(enabled ? 1 : 0.5)

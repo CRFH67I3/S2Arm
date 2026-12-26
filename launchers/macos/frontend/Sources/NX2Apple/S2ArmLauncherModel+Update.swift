@@ -14,7 +14,7 @@ enum UpdateState: Equatable {
     var popupActions: (secondary: String, primary: String, showsAutoRestart: Bool, primaryEnabled: Bool) {
         switch self {
         case .idle: return ("update.popup.later", "update.popup.updateNow", true, true)
-        case .working: return ("update.popup.close", "update.popup.downloadingBtn", true, false)
+        case .working: return ("update.popup.later", "update.popup.downloadingBtn", true, false)
         case .ready: return ("update.popup.later", "update.popup.restartNow", false, true)
         case .failed: return ("update.popup.later", "update.popup.retryNow", true, true)
         }
@@ -130,6 +130,7 @@ extension S2ArmLauncherModel {
         let popup = result["popup"] as? [String: Any]
         let update = result["update"] as? [String: Any]
         if let kind = popup?["kind"] as? String, kind != "update" { updatePopup = popup }
+        if let update, update["available"] as? Bool == false, update["error"] == nil { upToDate = true }
         guard allowUpdateOffer, autoCheckUpdates, let update, update["available"] as? Bool == true,
               let version = update["version"] as? String else { return }
         availableUpdate = update
@@ -145,6 +146,7 @@ extension S2ArmLauncherModel {
         guard !isCheckingForUpdates else { return }
         didStartManualUpdateCheck = true
         checkError = nil
+        upToDate = false
         isCheckingForUpdates = true
         updateCheckTask = Task {
             let result = await updateDriver.check(current: currentVersion, fresh: true)
@@ -153,6 +155,7 @@ extension S2ArmLauncherModel {
             isCheckingForUpdates = false
             if let result, result["error"] == nil, let available = result["available"] as? Bool {
                 if !available {
+                    upToDate = true
                     let version = result["version"] as? String ?? currentVersion
                     activateWindow?()
                     updatePopup = ["kind": "upToDate", "version": version]

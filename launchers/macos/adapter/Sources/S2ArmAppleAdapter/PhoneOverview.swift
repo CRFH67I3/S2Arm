@@ -75,6 +75,10 @@ public struct PhoneOverview: Equatable {
         public var sameAccount: Bool = false
         /// 手机上的 S2Arm 导入了签名证书没有（作业 certImported）；作业不带为 nil，导出确认页再看候选里同包名那一个的 certImported
         public var certImported: Bool? = nil
+        /// 手机上 S2Arm 的版本（作业 version）；读不到为空
+        public var version: String = ""
+        /// 能装回的上一版（作业 previousVersion）；没有为 nil，有、但读不出版本号为空串
+        public var previousVersion: String? = nil
         /// 宿主探测失败的实际原因；不能将暂时无法读取当成未安装。
         public var liveContainerProbeError: String? = nil
         /// 这台的 S2Arm 有没有导入签名证书：作业直给的 > 候选里同包名那一个 > 不知道（nil）
@@ -121,6 +125,8 @@ public struct PhoneOverview: Equatable {
             phone.kind = (p["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             phone.certImported = p["certImported"] as? Bool
             phone.sameAccount = p["sameAccount"] as? Bool == true
+            phone.version = p["version"] as? String ?? ""
+            phone.previousVersion = p["previousVersion"] as? String
             phone.liveContainerProbeError = p["liveContainerProbeError"] as? String
             return phone
         }

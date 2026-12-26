@@ -38,25 +38,25 @@ struct SGradeResultView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(text("sgrade.result.title")).launcherLabel()
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, r in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
                         if shown.count > 1 { Text(r.name).font(LauncherTheme.TypeStyle.section) }
                         if !r.outcome.error.isEmpty {
-                            row("xmark.circle.fill", LauncherPalette.warning, text("sgrade.result.error"))
+                            row("xmark", LauncherPalette.warning, text("sgrade.result.error"))
                         }
                         if !r.outcome.applied.isEmpty {
-                            row("checkmark.circle.fill", SGradeCardView.gold, text("sgrade.result.applied") + r.outcome.applied.map { "\(cat($0.cat)) · \($0.name)" }.joined(separator: "、"))
+                            row("checkmark", SGradeCardView.gold, text("sgrade.result.applied") + r.outcome.applied.map { "\(cat($0.cat)) · \($0.name)" }.joined(separator: text("sgrade.result.applied").contains("：") ? "、" : ", "))
                         }
                         if r.outcome.cheats > 0 {
-                            row("checkmark.circle.fill", SGradeCardView.gold, text("export.sgrade.hit.cheat").replacingOccurrences(of: "{0}", with: "\(r.outcome.cheats)"))
+                            row("checkmark", SGradeCardView.gold, text("export.sgrade.hit.cheat").replacingOccurrences(of: "{0}", with: "\(r.outcome.cheats)"))
                         }
                         ForEach(Array(r.outcome.failed.enumerated()), id: \.offset) { _, f in
-                            row("exclamationmark.triangle.fill", LauncherPalette.warning, text("sgrade.result.failed")
+                            row("exclamationmark.triangle", LauncherPalette.warning, text("sgrade.result.failed")
                                 .replacingOccurrences(of: "{0}", with: f.name).replacingOccurrences(of: "{1}", with: cat(f.cat))
                                 .replacingOccurrences(of: "{2}", with: text("sgrade." + f.why)))
                         }
                     }
                 }
-                Text(text("sgrade.result.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(text("sgrade.result.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("result.sgrade")
@@ -66,7 +66,7 @@ struct SGradeResultView: View {
     private func row(_ symbol: String, _ color: Color, _ s: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(color).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold))
-            Text(s).font(LauncherTheme.TypeStyle.detail).fixedSize(horizontal: false, vertical: true)
+            Text(s).font(LauncherTheme.TypeStyle.detail).launcherWrap()
         }
     }
 }

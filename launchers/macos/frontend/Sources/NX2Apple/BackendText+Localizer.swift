@@ -20,7 +20,7 @@ extension Localizer {
     nonisolated var reportHint: String { BackendText.reportHint(language: lang.sharedCode) }
     /// 一句作业层文字在当前界面语言下的显示。
     nonisolated func backend(_ text: String) -> String {
-        LauncherCopy.note(BackendText.translate(text, language: lang.sharedCode))
+        LauncherCopy.note(BackendText.sentences(BackendText.translate(text, language: lang.sharedCode)))
     }
 
     /// 作业页日志行：阶段行带「▸ 」前缀（S2ArmLauncherModel.ingest），前缀不进翻译。

@@ -48,7 +48,7 @@ import S2ArmAppleAdapter
         XCTAssertEqual(m.updateGate, "update.gate.confirm", "有局在跑：先出确认")
         XCTAssertEqual(fake.installs, 0, "确认前不换版")
         let zh = m.updateRestartImpactText { BackendText.launcherText($0, language: "zh-Hans") }
-        XCTAssertEqual(zh, "正在玩的「Original Game」会被关掉，没存的进度会丢；可以先在游戏里存一下再重启。", "说清关掉的是哪款、会丢什么")
+        XCTAssertEqual(zh, "正在玩的 Original Game 会被关掉，没存的进度会丢；可以先在游戏里存一下再重启", "说清关掉的是哪款、会丢什么")
 
         m.restartToUpdate(confirmed: true)
         XCTAssertNil(m.updateGate, "选了「仍然重启」确认框收起")

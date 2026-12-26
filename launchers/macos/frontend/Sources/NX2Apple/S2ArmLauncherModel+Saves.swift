@@ -9,6 +9,8 @@ struct SaveStatusInfo: Equatable {
     let hasSave: Bool
     let fileCount: Int
     let totalBytes: Int64
+    /// 这台 Mac 上最近一次写存档的时间；没有存档为 nil
+    let savedAt: Date?
     /// 上一次恢复前自动保留的存档（before-restore.s2asave）；没有为空。
     let previousBackup: String
     /// 这次读状态时把一次没做完的恢复撤回了。
@@ -23,6 +25,7 @@ struct SaveStatusInfo: Equatable {
         hasSave = has
         fileCount = (r["fileCount"] as? NSNumber)?.intValue ?? 0
         totalBytes = (r["totalBytes"] as? NSNumber)?.int64Value ?? 0
+        savedAt = (r["savedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
         previousBackup = r["previousBackup"] as? String ?? ""
         recovered = r["recovered"] as? Bool ?? false
         recoveryFailed = r["recoveryFailed"] as? String ?? ""
@@ -40,6 +43,8 @@ struct SavePreviewInfo: Equatable {
     let totalBytes: Int64
     /// 社区存档目录结构存疑时作业层的一句提示（STRUCTURE_NOTICE）；正常为空。
     let notice: String
+    /// 恢复范围由备份决定：S2Arm 的备份换掉所有玩家的，别的工具的存档只换当前玩家的
+    let allPlayers: Bool
     let archiveSha256: String
     let targetFingerprint: String
     let previewLibraryId: String
@@ -55,6 +60,7 @@ struct SavePreviewInfo: Equatable {
         fileCount = (r["fileCount"] as? NSNumber)?.intValue ?? 0
         totalBytes = (r["totalBytes"] as? NSNumber)?.int64Value ?? 0
         notice = r["notice"] as? String ?? ""
+        allPlayers = r["allPlayers"] as? Bool ?? true
         archiveSha256 = sha; targetFingerprint = target; previewLibraryId = library
     }
 
@@ -85,6 +91,23 @@ struct SaveRestoreInfo: Equatable {
     }
 }
 
+/// 手机存档在这台 Mac 上的一份备份（phoneSaves）。
+struct PhoneSaveInfo: Equatable, Identifiable {
+    let id: String
+    /// 哪台设备的（设备号、备份时记下的名字）；覆盖装前拉的旧备份没记，为空
+    let device: String
+    let deviceName: String
+    let at: Date
+    let bytes: Int64
+
+    init?(_ r: [String: Any]) {
+        guard let id = r["id"] as? String, let at = (r["at"] as? NSNumber)?.doubleValue else { return nil }
+        self.id = id; self.at = Date(timeIntervalSince1970: at)
+        device = r["device"] as? String ?? ""; deviceName = r["deviceName"] as? String ?? ""
+        bytes = (r["bytes"] as? NSNumber)?.int64Value ?? 0
+    }
+}
+
 /// 存档作业的结果字段缺了（作业层版本不对）。
 struct SaveResultIncomplete: Error {}
 
@@ -109,6 +132,30 @@ extension S2ArmLauncherModel {
     /// 存档页「不要了」：删掉待放区里这款等着的存档（saveDiscardSeed，#2066）
     func saveDiscardSeed(_ gameID: String, events: EventSink? = nil) async throws {
         _ = try await saveJob("saveDiscardSeed", gameID: gameID, events: events)
+    }
+
+    /// 这款的手机存档在这台 Mac 上的备份，新的在前
+    func phoneSaves(_ gameID: String) async throws -> [PhoneSaveInfo] {
+        let r = try await saveJob("phoneSaves", gameID: gameID)
+        return ((r["games"] as? [[String: Any]])?.first?["backups"] as? [[String: Any]] ?? []).compactMap(PhoneSaveInfo.init)
+    }
+
+    /// 存档从哪台拉、放回哪台：装着这款的那台，没记过就是当前选的那台
+    private func phoneSaveDevice(_ gameID: String) -> [String: Any] {
+        (games.first { $0.id == gameID }?.iphoneInstallDevice ?? installDeviceID).map { ["device": $0] } ?? [:]
+    }
+
+    /// 把手机上这款的存档备份到这台 Mac；手机上还没有存档 → false
+    func phoneSaveBackup(_ gameID: String, events: EventSink? = nil) async throws -> Bool {
+        let r = try await saveJob("phoneSaveBackup", gameID: gameID, extra: phoneSaveDevice(gameID), events: events)
+        guard let kept = r["backup"] as? String else { throw SaveResultIncomplete() }
+        return !kept.isEmpty
+    }
+
+    /// 把一份备份放回手机（作业层先备份手机上现在的）；手机上和备份里都没有存档索引、游戏可能认不出 → false
+    func phoneSaveRestore(_ gameID: String, backup: String, events: EventSink? = nil) async throws -> Bool {
+        let r = try await saveJob("phoneSaveRestore", gameID: gameID, extra: phoneSaveDevice(gameID).merging(["backup": backup]) { $1 }, events: events)
+        return r["indexed"] as? Bool ?? true
     }
 
     /// 备份到 destination（玩家在保存面板里选的文件）；回作业层实际写下的路径。

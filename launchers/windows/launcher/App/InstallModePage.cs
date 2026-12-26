@@ -336,7 +336,7 @@ public sealed partial class EnvironmentWindow
         string? choice = null;
         var body = new StackPanel { Spacing = 16, Margin = new Thickness(28) };
         body.Children.Add(Label(T("update.confirm.title"), 20));
-        var names = string.Join(language == "en" ? ", " : "」「", u.Stale.Select(g => g.Name));
+        var names = string.Join(language.StartsWith("zh", StringComparison.Ordinal) || language == "ja" ? "、" : ", ", u.Stale.Select(g => g.Name));
         body.Children.Add(Muted(T("update.confirm.body").Replace("{0}", names).Replace("{1}", (u.Games.Count - u.Stale.Count).ToString()), 14));
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = DialogButton(T("update.confirm.cancel"), false, () => dialog.Close());
