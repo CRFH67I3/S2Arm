@@ -81,7 +81,7 @@ struct LaunchSwitchRow: View {
                 if !detail.isEmpty { Text(LauncherCopy.note(detail)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary) }
             }
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle()).onTapGesture { if enabled { set(!on) } }.accessibilityHidden(true)
+            .contentShape(Rectangle()).onTapGesture { if enabled { set(!on) } }.launcherHandCursor(enabled).accessibilityHidden(true)
         }
         .disabled(!enabled)
         .launcherRow(interactive: enabled)

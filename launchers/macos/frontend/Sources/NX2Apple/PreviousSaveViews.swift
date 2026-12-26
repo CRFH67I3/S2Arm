@@ -16,7 +16,7 @@ struct PreviousSavePromptHost: View {
         Color.clear.frame(width: 0, height: 0)
             .alert(t("save.previous.ask.title"),
                    isPresented: Binding(get: { model.previousSavePrompt != nil }, set: { if !$0, let p, model.previousSavePrompt?.id == p.id { model.answerPreviousSave(p, restore: false) } })) {
-                Button(t("save.previous.ask.restore")) { if let p { model.answerPreviousSave(p, restore: true) } }
+                Button(t("save.previous.ask.restore")) { if let p { model.answerPreviousSave(p, restore: true) } }.keyboardShortcut(.defaultAction)
                 Button(t("save.previous.ask.start"), role: .cancel) { if let p { model.answerPreviousSave(p, restore: false) } }
             } message: {
                 Text(t(p?.trouble == "guardRed" ? "save.previous.ask.guard" : "save.previous.ask.crash"))

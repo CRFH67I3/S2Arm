@@ -57,9 +57,11 @@ struct WelcomeView: View {
     /// 这次选的里面，几款要密钥才读得了
     private var lockedCount: Int { model.welcomeGames.filter(\.needsKeys).count + model.welcomePending.filter(\.needsKeys).count }
     private var keysSettled: Bool { keysReady || (gameCount > 0 && lockedCount == 0) }
-    private var current: Step { !macDone ? .mac : gameCount == 0 ? .games : .keys }
+    /// 第 2 步打勾：这次选了，或者库里本来就有
+    private var gamesDone: Bool { gameCount > 0 || !model.games.isEmpty }
+    private var current: Step { !macDone ? .mac : !gamesDone ? .games : .keys }
     private func isDone(_ s: Step) -> Bool {
-        switch s { case .mac: return macDone; case .games: return gameCount > 0; case .keys: return keysSettled }
+        switch s { case .mac: return macDone; case .games: return gamesDone; case .keys: return keysSettled }
     }
     private var xcodeNotInstalled: Bool { check("xcode")?.action == "appStoreXcode" && check("xcode")?.ok == false }
 
@@ -294,7 +296,7 @@ struct WelcomeView: View {
         return LauncherStep(s.rawValue + 1, state: done ? .done : s == current ? .current : .pending, last: last,
                             gap: s == .games && open == true ? LauncherTheme.Space.xLarge : LauncherTheme.Space.page) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                if open == nil { head } else { head.contentShape(Rectangle()).onTapGesture(perform: flip) }
+                if open == nil { head } else { head.contentShape(Rectangle()).onTapGesture(perform: flip).launcherHandCursor() }
                 below()
             }
         }

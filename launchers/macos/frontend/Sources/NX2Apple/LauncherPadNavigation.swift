@@ -194,7 +194,7 @@ enum LauncherPadSpatial {
         draw(all.first { $0.id == focusedID }, in: window)
     }
     private func reveal(_ id: String, in window: NSWindow) {
-        if let control = controls.values.first(where: { $0.id == id && $0.view.window === window }) {
+        if let control = controls.values.first(where: { $0.id == id && $0.view.window === window }), control.view.enclosingScrollView != nil {
             // 上下多留出边缘淡出的那一段：停在淡出里的控件会半明半暗，焦点框却是亮的
             let area = control.view.bounds, room = control.view.enclosingScrollView?.contentView.bounds.height ?? .infinity
             let fade = LauncherFadingScroll<EmptyView>.hiddenEdge + LauncherFadingScroll<EmptyView>.fadeEdge   // 最宽的一种淡出；滚动区矮时平分剩下的高度
@@ -397,7 +397,9 @@ enum LauncherPadSpatial {
                     targets.first { ($0.element as? NSView) === pair.1 || ($0.element as? NSCell)?.controlView === pair.1 }?.id }
             let preferred = registeredDefault ?? (window === self.window ? defaultFocus() : nil) ?? submit ?? nativeSubmit
             let content = window === self.window ? targets.filter { $0.frame.maxY < window.frame.maxY - 64 } : targets
-            focusedID = preferred.flatMap { id in targets.first(where: { $0.id == id })?.id } ?? content.first?.id ?? targets.first?.id
+            // 原来停着的控件没了、或刚打开还没有焦点：不自己落到 ⓘ 上（它常常是最上面那个），不然说明会突然弹出来，方向键也像被它抢走
+            let landable = content.filter { !$0.id.hasSuffix(".info") }
+            focusedID = preferred.flatMap { id in targets.first(where: { $0.id == id })?.id } ?? landable.first?.id ?? content.first?.id ?? targets.first?.id
         }
         return targets
     }

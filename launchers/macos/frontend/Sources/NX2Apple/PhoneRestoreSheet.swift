@@ -20,7 +20,7 @@ struct PhoneRestoreHost: View {
         let version = restoreLabel(S2ArmLauncherModel.versionLabel(phone?.previousVersion), loc)
         Color.clear
             .alert(loc.t("console.version.ask").replacingOccurrences(of: "{0}", with: version), isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { device in
-                Button(loc.t("console.version.restore")) { model.restorePhone(device: device) }
+                Button(loc.t("console.version.restore")) { model.restorePhone(device: device) }.keyboardShortcut(.defaultAction)
                 Button(BackendText.launcherText("save.cancel", language: loc.lang.sharedCode), role: .cancel) {}
             } message: { _ in Text(loc.t("console.version.ask.body").replacingOccurrences(of: "{0}", with: BackendText.deviceKind(phone?.kind))) }
             .sheet(item: Binding(get: { model.phoneRestore.flatMap { $0.shown ? $0 : nil } }, set: { if $0 == nil { close() } })) { restore in

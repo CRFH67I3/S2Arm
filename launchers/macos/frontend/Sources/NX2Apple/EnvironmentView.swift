@@ -163,8 +163,7 @@ struct EnvironmentView: View {
                 Button(s("storage.open")) {
                     onOpenSpace?()
                     model.showEnvironment = false
-                    let target = model.selectedID ?? model.games.first?.id
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.spaceRequest = target }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.spaceRequest = FreeSpaceView.allGames }   // 不替玩家挑一款
                 }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.games.isEmpty)
                     .controllerID("settings.storage.open")

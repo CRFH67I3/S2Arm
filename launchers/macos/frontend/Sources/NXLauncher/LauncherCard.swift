@@ -107,6 +107,7 @@ package struct CardRow<Trailing: View>: View {
     let open: Bool?
     let accessory: AnyView?
     let toggles: Bool
+    let pressable: Bool
     let symbol: String?
     let path: [String]?
     let trailing: Trailing
@@ -117,11 +118,12 @@ package struct CardRow<Trailing: View>: View {
     /// `warning`：说明下面一行黄字提醒，带三角图标
     /// `accessory`：行名旁的 ⓘ；`toggles`：右边是开关，开关对齐行名那一行，按钮和下拉则对齐整行的中线
     package init(_ title: String, detail: String = "", tone: Color = .secondary, detail2: String = "", warning: String = "", dot: Color? = nil, help: String = "", open: Bool? = nil,
-                 symbol: String? = nil, path: [String]? = nil, accessory: AnyView? = nil, toggles: Bool = false, @ViewBuilder trailing: () -> Trailing) {
+                 symbol: String? = nil, path: [String]? = nil, accessory: AnyView? = nil, toggles: Bool = false, pressable: Bool = false, @ViewBuilder trailing: () -> Trailing) {
         self.symbol = symbol
         self.path = path
         self.accessory = accessory
         self.toggles = toggles
+        self.pressable = pressable
         self.title = title
         self.detail = detail
         self.tone = tone
@@ -141,7 +143,7 @@ package struct CardRow<Trailing: View>: View {
                 LauncherDisclosureArrow(open: open)
             }
         }
-        .launcherRow(interactive: open != nil)   // 能展开的行整行可点；右边有控件的行，亮框在控件上
+        .launcherRow(interactive: open != nil || pressable)   // 能展开、点了进下一页的行整行可点；右边有控件的行，亮框在控件上
     }
 
     private static var dotSize: CGFloat { 7 }

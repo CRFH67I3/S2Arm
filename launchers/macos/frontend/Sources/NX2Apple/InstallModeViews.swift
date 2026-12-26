@@ -50,7 +50,6 @@ struct InstallLayoutRow: View {
     var exportSign: String? = nil
     /// 外层页面的小节标题；给了就用它，不再另起一行「这款装成」
     var title: String? = nil
-    @State private var showWhy = false
 
     /// 卡片下方那一行（只出一行，按顺序取第一个）：(文字, 颜色)
     static func note(now: String, why: String, hint: String?) -> (String, String)? {
@@ -82,8 +81,8 @@ struct InstallLayoutRow: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
                         Text(ix(loc, gameId == nil ? "install.layout.title" : "install.layout.game")).font(gameId == nil ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.card).accessibilityAddTraits(.isHeader)
+                        whyButton.padding(.leading, LauncherTheme.Space.info - 12)
                         Spacer(minLength: 12)
-                        whyButton
                         if let gameId, own != nil, selection == nil {
                             Button(ix(loc, "install.layout.follow")) { model.setLayout(nil, gameId: gameId) }
                                 .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
@@ -102,30 +101,14 @@ struct InstallLayoutRow: View {
     }
 
     private var whyButton: some View {
-        Button { showWhy.toggle() } label: { Label(ix(loc, "layout.card.whyLabel"), systemImage: "questionmark.circle").font(LauncherTheme.TypeStyle.caption).labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: LauncherTheme.Space.xSmall)) }
-            .controllerButtonStyle(.plain).foregroundStyle(.secondary).help(ix(loc, "layout.card.why"))
-            .popover(isPresented: $showWhy, arrowEdge: .bottom) {
-                whyPanel
-                    .controllerBackAction("install.layout.why.close") { showWhy = false }.launcherPopoverEscape { showWhy = false }
-            }
-            .controllerID("install.layout.why")
+        LauncherInfoTip(text: Self.whyTip(loc).text, id: "install.layout.why.info", content: Self.whyTip(loc))
     }
 
     /// 为什么分两种：两张卡各一段（适合谁、为什么这样装），顺序和卡片一样
-    private var whyPanel: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            ForEach(["standalone", "shell"], id: \.self) { kind in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(ix(loc, "install.layout." + kind)).font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherTheme.Colors.text)
-                    Text(loc.t("layout.why." + kind + ".fit")).foregroundStyle(LauncherTheme.Colors.text)
-                    Text(loc.t("layout.why." + kind + ".how")).foregroundStyle(.secondary)
-                }
-                CardDivider(full: true)
-            }
-            Text(loc.t("layout.why.foot")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
-        }
-        .font(LauncherTheme.TypeStyle.detail).fixedSize(horizontal: false, vertical: true)
-        .frame(width: 360, alignment: .leading).padding(LauncherTheme.Space.large)
+    static func whyTip(_ loc: Localizer) -> LauncherTipContent {
+        LauncherTipContent(foot: loc.t("layout.why.foot"), rows: ["standalone", "shell"].map {
+            (ix(loc, "install.layout." + $0), loc.t("layout.why." + $0 + ".fit") + "\n" + loc.t("layout.why." + $0 + ".how"))
+        }, topics: true)
     }
 
     private func choices(_ m: InstallModeInfo, now: String, name: (String) -> String) -> some View {
@@ -139,7 +122,7 @@ struct InstallLayoutRow: View {
             if let (key, tone) = exportSign.map({ Self.exportNote(now: now, sign: $0, hints: m.standaloneHints, why: m.recommendWhy) }) ?? (exportSign == nil ? Self.note(now: now, why: m.recommendWhy, hint: m.standaloneHint) : nil) {
                 let code = key == "layout.card.warn.freeStandalone" ? "appleId" : String(key.split(separator: ".").last ?? "")
                 Group {
-                    if tone == "gray" { LauncherNote(loc.t("layout.note.unknown.title"), loc.t("layout.note.unknown")) }
+                    if tone == "gray" { LauncherWarning(loc.t("layout.note.unknown.title"), loc.t("layout.note.unknown")) }
                     else { LauncherWarning(loc.t("layout.warn." + code + ".title"), loc.t("layout.warn." + code)) }
                 }
                 .accessibilityIdentifier("install.layout.note")
@@ -315,18 +298,30 @@ struct InstallModeLine: View {
 struct PhoneUpdateButton: View {
     @ObservedObject var model: S2ArmLauncherModel
     let language: String
+    /// 胶囊上的短句；完整的一句在悬停提示里
+    let title: String
+    /// 收成圆图标（同 TopPillButton）
+    let collapsed: Bool
     private func t(_ id: String) -> String { BackendText.launcherText(id, language: language) }
+    static func shows(_ model: S2ArmLauncherModel) -> Bool { model.phoneUpdate != nil || model.updateConfirm != nil }
 
     var body: some View {
-        if model.phoneUpdate != nil || model.updateConfirm != nil {
-            Button { model.requestPhoneUpdate(language: language) } label: {
-                Label(t("update.button.device"), systemImage: "arrow.up.circle")
+        if Self.shows(model) {
+            Group {
+                let icon = Image(systemName: "iphone").modifier(StatusDot(on: true))   // 手机 + 黄点 = 有更新可装；在更新时是 TopPill 那颗带百分比的
+                let start = model.openConsoleForUpdate   // 先到总控台看是哪台、什么版本，在那里点更新
+                if collapsed {
+                    Button(action: start) { icon }.controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
+                } else {
+                    Button(action: start) { HStack(spacing: 6) { icon; Text(title) } }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
+                }
             }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).disabled(model.busy || model.phoneUpdate == nil)
+            .launcherTooltip(t("update.button.device"), placement: .below).accessibilityLabel(t("update.button.device"))
+            .disabled(model.phoneUpdate == nil)
             .controllerID("top.phoneUpdate").controllerShortcut(.rightTrigger, focused: true)
             .alert(t("update.confirm.title"), isPresented: Binding(get: { model.updateConfirm != nil }, set: { if !$0 { model.updateConfirm = nil } }),
                    presenting: model.updateConfirm) { u in
-                Button(t("update.confirm.repack")) { model.updatePhone(acceptStale: true, repack: u.stale.map(\.id), language: language, device: u.device) }
+                Button(t("update.confirm.repack")) { model.updatePhone(acceptStale: true, repack: u.stale.map(\.id), language: language, device: u.device) }.keyboardShortcut(.defaultAction)   // 建议的那颗要是主色；不标，系统提示框三颗一个样
                 Button(t("update.confirm.later")) { model.updatePhone(acceptStale: true, repack: [], language: language, device: u.device) }
                 Button(t("update.confirm.cancel"), role: .cancel) {}
             } message: { u in

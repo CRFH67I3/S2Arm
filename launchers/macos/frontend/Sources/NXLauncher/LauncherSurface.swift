@@ -322,6 +322,11 @@ private struct LauncherSheenGlow: ViewModifier, Animatable {
 }
 
 package extension View {
+    /// 按钮四周也点得到，选中框照旧只圈按钮。不要用负的 `contentShape(inset)` 撑大：游标在按钮外面也变手指，按下去却不算。
+    /// 后面垫的是一颗真的按钮（12-26 真窗口逐点按过：整格都算）；上面盖着的图形要 `allowsHitTesting(false)`，否则那一块按不到
+    func launcherWideClick(_ side: CGFloat, vertical: CGFloat = 0, action: @escaping () -> Void) -> some View {
+        background { Button(action: action) { Color.clear.contentShape(Rectangle()) }.buttonStyle(.launcherSteady).focusable(false).launcherHandCursor().padding(.horizontal, -side).padding(.vertical, -vertical).accessibilityHidden(true) }
+    }
     /// 能点的东西鼠标移上去换成手指。`controllerButtonStyle` / `controllerControl` 已经带上，只有不经过它们的（菜单、链接、整行点按）才另外写
     @ViewBuilder func launcherHandCursor(_ on: Bool = true) -> some View {
         if #available(macOS 15.0, *) { pointerStyle(on ? .link : nil) }
@@ -520,11 +525,12 @@ package struct LauncherTabs: View {
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
                     .frame(height: 20)
-                    .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))   // 点得到的范围照旧是一整格
+                    .contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .padding(.top, 6).frame(height: LauncherControl.height, alignment: .top)   // 选中框只圈字，收在下划线上面，不碰标题和分隔线
-                .overlay(alignment: .bottom) { LauncherTabUnderline(on) }
+                .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
+                .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }

@@ -173,7 +173,8 @@ private struct LauncherTooltipTracking: NSViewRepresentable {
         view.presenter?.refresh(for: view)
         guard view.shown != shown else { return }
         view.shown = shown
-        DispatchQueue.main.async { [weak view, shown] in   // 等这一轮排版完再按它的位置画
+        // 等排版和面板变高变矮走完再按它的位置画：正在变大小时弹出来会停在旧位置，盖住 ⓘ
+        DispatchQueue.main.asyncAfter(deadline: .now() + (shown ? LauncherTooltipPresenter.settle : 0)) { [weak view, shown] in
             guard let view, view.shown == shown else { return }
             if shown { view.presenter?.show(for: view) } else { view.presenter?.dismiss(for: view) }
         }
@@ -224,6 +225,8 @@ final class LauncherTooltipPresenter {
         objc_setAssociatedObject(window, &associationKey, presenter, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return presenter
     }
+    /// 弹出面板变高变矮的动画走完要多久
+    static let settle = 0.2
     private weak var source: LauncherTooltipAnchor?
     private var panel: NSPanel?
     private var observers: [NSObjectProtocol] = []
@@ -238,7 +241,13 @@ final class LauncherTooltipPresenter {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in self?.dismiss() })
         }
         for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification,
-                     NSWindow.didMoveNotification, NSWindow.didResizeNotification] { observe(name, object: window) }
+                     NSWindow.didMoveNotification] { observe(name, object: window) }
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self, weak anchor] _ in
+            self?.dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) {   // 焦点还停在上面：窗口定下来后按新位置再出
+                if let self, let anchor, anchor.shown, self.source == nil { self.show(for: anchor) }
+            }
+        })
         observe(NSApplication.didResignActiveNotification, object: NSApplication.shared)
         if let clip = anchor.enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
@@ -285,7 +294,9 @@ final class LauncherTooltipPresenter {
         }
         tip.contentView = bubble
         tip.setFrame(layout.frame, display: true)
-        if tip.parent !== owner { LauncherWindowPresenter.current.attach(tip, owner) }
+        // 弹出面板（NSPopover）自己管窗口大小，不往它上面挂子窗口，只排在它前面
+        if owner.className.contains("Popover") { tip.level = NSWindow.Level(rawValue: owner.level.rawValue + 1) }
+        else if tip.parent !== owner { LauncherWindowPresenter.current.attach(tip, owner) }
         LauncherWindowPresenter.current.orderFront(tip); tip.invalidateShadow()
     }
 

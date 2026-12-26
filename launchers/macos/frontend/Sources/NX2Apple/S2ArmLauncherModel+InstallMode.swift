@@ -45,18 +45,15 @@ extension S2ArmLauncherModel {
     /// 游戏库右上角按钮对应的那台（多台时取第一台：按钮点下去装的是现在连着的那台，作业里按它自己的记录再判一遍）
     var phoneUpdate: PhoneUpdate? { phoneUpdates.first }
 
-    /// 玩家点默认入口时重查 catalog，避免界面仍拿着换线前的设备列表。
+    /// 总控台点「更新 S2Arm」：先重查 catalog，有款要按新版重新出包就先问；不问作业会直接停下。查不到就照旧更新
     @discardableResult
-    func requestPhoneUpdate(language: String) -> Task<Void, Never> {
+    func requestPhoneUpdate(device: String, language: String) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
-            do {
-                self.phoneUpdates = try await self.provider.library.readPhoneUpdates()
-            } catch {
-                self.reportFailure("s2arm.fail.targets", error)
-                return
-            }
-            if let update = self.phoneUpdate { self.requestPhoneUpdate(update, language: language) }
+            do { self.phoneUpdates = try await self.provider.library.readPhoneUpdates() }
+            catch { NSLog("S2Arm phoneUpdates: %@", String(describing: error)) }
+            if let update = self.phoneUpdates.first(where: { $0.device == device }) { self.requestPhoneUpdate(update, language: language) }
+            else { self.updatePhone(acceptStale: false, repack: [], language: language, device: device) }
         }
     }
 

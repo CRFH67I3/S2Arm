@@ -355,7 +355,7 @@ extension S2ArmLauncherModel {
     /// 「停下」：取消这一单（作业层推完的留着；没推完的那款下次续推）
     func stopUpdateSelected() { if consoleUpdating { stopPhone() } }
 
-    // ---- 顶栏动态窗口（《0.6.0 极简流程》iPhone 总控台「五」）：正在做和 App 相关的作业时显示进度，做完闪 ✓，失败留手机图标 + 黄点 ----
+    // ---- 顶栏动态窗口（《0.6.0 极简流程》iPhone 总控台「五」）：正在做和 App 相关的作业时显示进度，做完闪 ✓，失败留手机图标 + 红点 ----
 
     /// 正在跑的手机作业：进度（拿不到为 nil）+ 一行小字；没有 = 普通图标
     var dynamicJob: (fraction: Double?, label: String)? {
@@ -380,7 +380,7 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 点黄点：打开那一单的失败页（原因、重试）。交签名身份的失败写在总控台那一行；手机上又有别的作业在跑时失败页放不下，也到总控台
+    /// 点红点：打开那一单的失败页（原因、重试）。交签名身份的失败写在总控台那一行；手机上又有别的作业在跑时失败页放不下，也到总控台
     func openPhoneFailure() {
         guard let failed = dynamicFailed, failed.wholePage, !phoneBusy else { openConsoleFromTopBar(); return }
         dynamicFailed = nil; phoneSession = failed
@@ -391,6 +391,19 @@ extension S2ArmLauncherModel {
     func openPhoneTask() {
         guard phoneSession?.wholePage == true else { openConsoleFromTopBar(); return }
         batchShown = false; viewingResult = nil; sessionHidden = true; playHidden = true; phoneHidden = false
+    }
+
+    /// 顶栏「更新手机 S2Arm」：到总控台、切到要更新的那台。失败的红点留着
+    func openConsoleForUpdate() {
+        consoleDevice = phoneUpdate?.device ?? consoleDevice
+        consolePlatform = .iphone
+        Task {
+            if phoneOverview == nil { await loadPhoneOverview(probe: false) }   // 还没读到就先读；读不到也进总控台，由那里连手机
+            if phoneOverview == nil { phoneOverview = PhoneOverview(phones: []) }
+            goToLibrary()
+            batchShown = false
+            selectedID = Self.consoleID
+        }
     }
 
     /// 直接到总控台（选中首位卡）

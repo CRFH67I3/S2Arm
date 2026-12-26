@@ -100,7 +100,7 @@ import S2ArmAppleAdapter
         XCTAssertEqual(m.consoleSelection, ["0100B"], "新出现的建议更新款补勾")
     }
 
-    // 顶栏动态窗口：做完闪 ✓（2 秒后收起，一轮里还有排着的不闪），失败留黄点直到点开，自己停下的不留；开关关着都不出。期望手写
+    // 顶栏动态窗口：做完闪 ✓（2 秒后收起，一轮里还有排着的不闪），失败留红点直到点开，自己停下的不留；开关关着都不出。期望手写
     func testDynamicWindowDoneAndAlert() async throws {
         let m = try makeModel(), update = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm", phase: .finished(.failed))
         m.dynamicFinished(update, .completed)
@@ -113,7 +113,7 @@ import S2ArmAppleAdapter
         m.dynamicFinished(update, .cancelled)
         XCTAssertNil(m.dynamicFailed, "自己停下的不提醒")
         m.dynamicFinished(update, .failed); m.batchShown = true
-        XCTAssertEqual(m.dynamicFailed?.kind, .installUpdate, "失败留黄点")
+        XCTAssertEqual(m.dynamicFailed?.kind, .installUpdate, "失败留红点")
         m.openPhoneFailure()
         XCTAssertNil(m.dynamicFailed, "点开看过就收起")
         XCTAssertEqual(m.phoneSession?.kind, .installUpdate, "点它看到失败页"); XCTAssertFalse(m.phoneHidden); XCTAssertFalse(m.batchShown)

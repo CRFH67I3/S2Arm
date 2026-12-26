@@ -285,7 +285,8 @@ extension LauncherView {
                         accessory: external ? AnyView(LauncherInfoTip(text: loc.t(phone.sameAccount ? "console.sameAccount.tip" : "console.external.tip"), id: "console.app.info")) : nil) {
                     // 导出 S2Arm.ipa 不连手机，没连也能点
                     consoleButton(primary: consoleAppFirst(phone, status: status), id: "console.app") {
-                        model.runConsoleAction(app, device: phone.device, language: loc.lang.sharedCode)
+                        if app == .updateShell { model.requestPhoneUpdate(device: phone.device, language: loc.lang.sharedCode) }
+                        else { model.runConsoleAction(app, device: phone.device, language: loc.lang.sharedCode) }
                     } label: { Label(loc.t("console.do." + key), systemImage: app == .exportShellIpa ? "square.and.arrow.up" : "iphone.and.arrow.forward") }
                     .disabled(consoleOffline && app != .exportShellIpa)
                 }

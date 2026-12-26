@@ -136,7 +136,7 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         for language in [Lang.zh, .en] {
-            let (host, window) = try await render(AnyView(FreeSpaceView(model: fixture.model, gameID: "fixture")), fixture: fixture, language: language)
+            let (host, window) = try await render(AnyView(FreeSpaceView(model: fixture.model, entry: "fixture")), fixture: fixture, language: language)
             let navigation = fixture.navigation
             navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
             defer { navigation.detach(); window.close() }
@@ -1138,6 +1138,9 @@ import S2ArmAppleAdapter
             XCTAssertTrue(texts.contains(normalizedText(String(optional))), "必须实际读到欢迎页文案，避免空图让否定断言空过")
             XCTAssertFalse(texts.contains(normalizedText(Localizer(language).t("s2arm.welcome.keysSkipped"))), "库里选中的游戏不能让本次引导跳过密钥")
             XCTAssertFalse(texts.contains(normalizedText("Original UI fixture 0")), "本次还没选游戏，不应显示库里选中的那款")
+            // 示例环境缺工具、没放密钥，做完的只有「添加游戏」这一步
+            let progress = Localizer(language).t("s2arm.welcome.progress").replacingOccurrences(of: "{0}", with: "1").replacingOccurrences(of: "{1}", with: "3")
+            XCTAssertTrue(texts.contains(normalizedText(progress)), "库里已有游戏，第 2 步要打勾：\(texts)")
             XCTAssertFalse(fixture.navigation.shortcutTargets(in: window)[.rightTrigger, default: []].contains("welcome.library"), "进入游戏库不能占用提交键")
             XCTAssertTrue(fixture.navigation.controlTargets(in: window).contains { $0.id == "welcome.library" }, "已有游戏时，回库入口不应依赖本次引导进度")
             try snapshot(host, "welcome-existing-library-" + language.code)
@@ -2742,7 +2745,7 @@ import S2ArmAppleAdapter
                 ("launch-settings", AnyView(LaunchSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("input-settings", AnyView(InputSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("downstream", AnyView(DownstreamConfirmSheet(model: fixture.model, gameID: "fixture", zh: language == .zh))),
-                ("storage", AnyView(FreeSpaceView(model: fixture.model, gameID: "fixture"))),
+                ("storage", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture"))),
                 ("saves", AnyView(SaveManageSheet(model: fixture.model, gameID: "fixture"))),
                 ("certificate", AnyView(DevCertSheet(model: fixture.model))),
                 ("import-games", AnyView(ImportSheet(model: fixture.model, kind: .games))),
@@ -3137,7 +3140,7 @@ final class SettingsRunner: JobProcessRunner {
             result = ["hasSave": true, "fileCount": 3, "totalBytes": 20480]
         }
         if request["operation"] as? String == "spaceSurvey" {
-            result = ["games": [["gameId": "fixture", "name": "Original UI fixture 0",
+            result = ["games": [["gameId": request["gameId"] as? String ?? "fixture", "name": "Original UI fixture 0",
                 "parts": [["id": "shaders", "title": "着色器与出包缓存", "rebuild": "下次出包会重新翻译着色器（大游戏要多花较长时间）", "bytes": 3_100_000_000],
                           ["id": "mac", "title": "Mac 运行版本", "rebuild": "下次在 Mac 上玩之前会重新准备", "bytes": 9_400_000_000],
                           ["id": "android", "title": "已出好的安卓包", "rebuild": "游戏库 Android 文件夹里这款的两个文件：手机上已导入的不受影响；要再装到手机时重新出安卓包", "bytes": 0]],

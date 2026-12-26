@@ -137,7 +137,7 @@ struct InputSettingsSheet: View {
             footer
         }
         .alert(t("rebind.title"), isPresented: Binding(get: { rebind != nil }, set: { if !$0 { rebind = nil } })) {
-            Button(t("rebind.confirm")) { rebind?.apply(); rebind = nil }
+            Button(t("rebind.confirm")) { rebind?.apply(); rebind = nil }.keyboardShortcut(.defaultAction)
             Button(t("cancel"), role: .cancel) { rebind = nil }
         } message: { Text(rebind.map(rebindText) ?? "") }
         .background(InputKeyRecorder(active: recording != nil) { key in
@@ -329,10 +329,11 @@ struct InputSettingsSheet: View {
             .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID("input.keyboard.record")
             .accessibilityLabel(t("keyboard")).accessibilityValue(names.key(config.keyboard[selected]))
             Button { config.keyboard[selected] = nil; recording = nil } label: {
-                Image(systemName: "xmark.circle").frame(width: 24, height: 24).contentShape(Rectangle().inset(by: -6))
+                Image(systemName: "xmark.circle").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .controllerButtonStyle(.plain).controllerRingRadius(.infinity).foregroundStyle(.secondary).accessibilityLabel(t("key.clear"))
-            .controllerID("input.keyboard.clear").padding(.trailing, 6)
+            .controllerID("input.keyboard.clear")
+            .launcherWideClick(6, vertical: 6) { config.keyboard[selected] = nil; recording = nil }.padding(.trailing, 6)
         }
         .background(on ? LauncherTheme.Colors.active : LauncherTheme.Colors.control,
                     in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius))

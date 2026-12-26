@@ -1037,9 +1037,11 @@ package struct LauncherFormStep<Trailing: View, Content: View>: View {
         LauncherStep(number, last: last) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
                 HStack(spacing: LauncherTheme.Space.medium) {
-                    Text(title).font(LauncherTheme.TypeStyle.card).accessibilityAddTraits(.isHeader)
+                    HStack(spacing: LauncherTheme.Space.info) {
+                        Text(title).font(LauncherTheme.TypeStyle.card).accessibilityAddTraits(.isHeader)
+                        trailing   // 标题旁的 ⓘ
+                    }
                     Spacer(minLength: 0)
-                    trailing
                 }
                 .frame(minHeight: LauncherTheme.Metrics.stepMark)
                 content

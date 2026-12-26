@@ -322,7 +322,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var consoleRechoose = false               // 选过了、玩家点了「换一个 S2Arm」：重新列出候选
     @Published var pushChoice: PushChoice?               // 推送停在「装着不止一个 S2Arm、还没选」：失败页就地列的候选与选好后重推的那一次；nil = 没有
     @Published var dynamicDone = false    // 顶栏动态窗口：手机作业刚做完，闪一下 ✓（2 秒后回普通图标，S2ArmLauncherModel+PhoneConsole）
-    @Published var dynamicFailed: JobSession?   // 没走成的手机作业：顶栏手机图标带黄点，直到看过原因。自己停下的不算
+    @Published var dynamicFailed: JobSession?   // 没走成的手机作业：顶栏手机图标带红点，直到看过原因。自己停下的不算
     @Published var phoneUpdates: [PhoneUpdate] = []
     @Published var phoneDevices = 0   // catalog phoneDevices：这台电脑往几台手机装过游戏（更新弹窗按钮写「更新启动器和 iPhone App」）
     /// 点了更新、有要重新出包的款：三选一弹框；选「更新并重新出这几款」时更新完把它们排进批量出包（只出 iPhone），批次出完逐款装上

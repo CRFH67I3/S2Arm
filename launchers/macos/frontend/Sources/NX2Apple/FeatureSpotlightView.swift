@@ -161,7 +161,7 @@ struct FeatureSpotlightView: View {
             HStack(spacing: LauncherTheme.Space.small) {
                 ForEach(pages.indices, id: \.self) { i in
                     Capsule(style: .circular).fill(i == index ? LauncherPalette.cream : LauncherTheme.Colors.disabled).frame(width: i == index ? 24 : 8, height: 8)
-                        .contentShape(Rectangle().inset(by: -6)).onTapGesture { go(i) }.launcherHandCursor()
+                        .allowsHitTesting(false).launcherWideClick(6, vertical: 6) { go(i) }
                         .accessibilityLabel("\(i + 1) / \(pages.count)").accessibilityAddTraits(.isButton)
                 }
             }

@@ -315,7 +315,7 @@ struct MoreMenu: View {
                     HStack(spacing: LauncherTheme.Space.small) {
                         Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
                         Spacer(minLength: LauncherTheme.Space.small)
-                        Text(loc.t("home.menu.total").replacingOccurrences(of: "{0}", with: FreeSpaceView.size(GameSizesList.rows(game.sizes).reduce(0) { $0 + $1.bytes }))).monospacedDigit()
+                        Text(loc.t("home.menu.total").replacingOccurrences(of: "{0}", with: FreeSpaceView.size(GameSizesList.total(game.sizes)))).monospacedDigit()
                     }
                     .font(LauncherTheme.TypeStyle.captionStrong)
                     GameSizesList(sizes: game.sizes)
@@ -517,15 +517,16 @@ struct HeroFitLabel: View {
     }
 }
 
-/// 黄点（有更新、手机作业没走成）：在图标右上角，图标挖空一圈让按钮的底色透出来；按钮带字 / 只剩图标时位置都一样
+/// 状态点（黄 = 有更新，红 = 没走成，绿 = 做完）：在图标右上角，图标挖空一圈让按钮的底色透出来；按钮带字 / 只剩图标时位置都一样
 struct StatusDot: ViewModifier {
     let on: Bool
+    var color = LauncherPalette.warning
     func body(content: Content) -> some View {
         if on {
             content
                 .overlay(alignment: .topTrailing) { Circle().frame(width: 10, height: 10).offset(x: 5, y: -5).blendMode(.destinationOut) }
                 .compositingGroup()
-                .overlay(alignment: .topTrailing) { Circle().fill(LauncherPalette.warning).frame(width: 6, height: 6).offset(x: 3, y: -3).accessibilityHidden(true) }
+                .overlay(alignment: .topTrailing) { Circle().fill(color).frame(width: 6, height: 6).offset(x: 3, y: -3).accessibilityHidden(true) }
         } else { content }
     }
 }

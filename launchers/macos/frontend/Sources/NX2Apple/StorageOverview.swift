@@ -22,10 +22,11 @@ struct GameSizesList: View {
     }
 
     /// 悬停说明：原件说平摊；四类说「删了会怎样」
-    private func note(_ id: String) -> String {
-        if id == "sources" { return t("sourcesNote") }
-        return sizes.categories != nil ? t(id + "Note") : ""
+    static func note(_ id: String, _ sizes: GameSizes, language: String) -> String {
+        guard id == "sources" || sizes.categories != nil else { return "" }
+        return BackendText.launcherText("library.sizes." + id + "Note", language: language)
     }
+    static func total(_ s: GameSizes) -> Int64 { rows(s).reduce(0) { $0 + $1.bytes } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
@@ -35,7 +36,7 @@ struct GameSizesList: View {
                     Spacer(minLength: 8)
                     Text(row.bytes > 0 ? size(row.bytes) : "-").monospacedDigit()
                 }
-                .help(note(row.id))
+                .help(Self.note(row.id, sizes, language: loc.lang.sharedCode))
             }
         }
         .font(LauncherTheme.TypeStyle.caption)
@@ -50,26 +51,54 @@ struct EmptyValueRow: View {
     }
 }
 
-/// 总览里的一款：名字和合计一行，下面一行小字列各项（名称和数字挨着，不左右拉开）；悬停看每项删了会怎样
+/// 总览里的一款：只有名字和合计；点了进这一款的「释放空间」，各项大小在那里
 struct GameUsageRow: View {
     @EnvironmentObject var loc: Localizer
     let name: String
     let sizes: GameSizes
-    private func t(_ id: String) -> String { BackendText.launcherText("library.sizes." + id, language: loc.lang.sharedCode) }
+    let open: () -> Void
 
     var body: some View {
-        let rows = GameSizesList.rows(sizes)
-        CardRow(name, detail: sizes.measured ? rows.map { t($0.id) + " " + size($0.bytes) }.joined(separator: " · ") : loc.t("s2arm.space.unmeasured")) {
-            Text(sizes.measured ? size(rows.reduce(0) { $0 + $1.bytes }) : "-").font(LauncherTheme.TypeStyle.detail).monospacedDigit()
-                .foregroundStyle(sizes.measured ? LauncherTheme.Colors.text : LauncherTheme.Colors.tertiary)
+        Button(action: open) {
+            CardRow(name, pressable: true) {
+                HStack(spacing: LauncherTheme.Space.small) {
+                    Text(sizes.measured ? size(GameSizesList.total(sizes)) : loc.t("s2arm.space.unmeasured")).font(LauncherTheme.TypeStyle.detail).monospacedDigit()
+                        .foregroundStyle(sizes.measured ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                    Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(LauncherTheme.Colors.secondary).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
         }
-        .help(sizes.categories == nil ? "" : GameSizes.categoryOrder.map { t($0) + "\n" + t($0 + "Note") }.joined(separator: "\n\n"))
+        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
+    }
+}
+
+/// 「释放空间」最上面：这一款各项占多少，一项一行；悬停看每项删了会怎样
+struct GameUsageSection: View {
+    @EnvironmentObject var loc: Localizer
+    let sizes: GameSizes
+
+    var body: some View {
+        let rows = GameSizesList.rows(sizes), language = loc.lang.sharedCode
+        CardGroup(BackendText.launcherText("library.sizes.title", language: language), plain: true) {
+            if !sizes.measured { CardRow(loc.t("s2arm.space.unmeasured")) { EmptyView() } }
+            else {
+                ForEach(rows, id: \.id) { row in
+                    CardRow(BackendText.launcherText("library.sizes." + row.id, language: language)) {
+                        Text(size(row.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .help(GameSizesList.note(row.id, sizes, language: language))
+                    if row.id != rows.last?.id { CardDivider() }
+                }
+            }
+        }
     }
 }
 
 /// 存储总览：进来先起一次 storageOverview（作业层会补量没量过的款）。
 struct StorageOverviewSection: View {
     @ObservedObject var model: S2ArmLauncherModel
+    let openGame: (StorageOverview.Game) -> Void
     @EnvironmentObject var loc: Localizer
 
     private func t(_ id: String) -> String { BackendText.launcherText("storage." + id, language: loc.lang.sharedCode) }
@@ -99,13 +128,13 @@ struct StorageOverviewSection: View {
                         if part.id != o.shared.last?.id { CardDivider() }
                     }
                 }
-                // 0.6.0 四类时多一句：这里是盘上真实占用，访达显示逻辑大小（克隆、硬链接不额外占盘）
-                CardGroup(t("games"), footnote: o.games.isEmpty ? "" : BackendText.launcherText("library.sizes.sourcesNote", language: loc.lang.sharedCode)
-                          + (o.games.contains { $0.sizes.categories != nil } ? "\n" + loc.t("s2arm.storage.finderNote") : "")) {
-                    if o.games.isEmpty { EmptyValueRow() }
-                    ForEach(o.games) { g in
-                        GameUsageRow(name: g.name, sizes: g.sizes)
-                        if g.id != o.games.last?.id { CardDivider() }
+                // 占得最多的排最前，没统计过的最后；0.6.0 四类时多一句：这里是盘上真实占用，访达显示逻辑大小（克隆、硬链接不额外占盘）
+                let games = Self.largestFirst(o.games)
+                CardGroup(t("games"), accessory: games.isEmpty ? nil : AnyView(LauncherInfoTip(text: note(games), id: "space.games.info"))) {
+                    if games.isEmpty { EmptyValueRow() }
+                    ForEach(games) { g in
+                        GameUsageRow(name: g.name, sizes: g.sizes, open: { openGame(g) }).controllerID("space.game." + g.id)
+                        if g.id != games.last?.id { CardDivider() }
                     }
                 }
             } else if model.overviewError == nil {   // 还在读：说在统计，不留一片空白
@@ -113,6 +142,15 @@ struct StorageOverviewSection: View {
             }
         }
         .onAppear { model.loadOverview() }
+    }
+
+    static func largestFirst(_ games: [StorageOverview.Game]) -> [StorageOverview.Game] {
+        func total(_ g: StorageOverview.Game) -> Int64 { g.sizes.measured ? GameSizesList.total(g.sizes) : -1 }
+        return games.enumerated().sorted { (total($0.element), -$0.offset) > (total($1.element), -$1.offset) }.map(\.element)
+    }
+    private func note(_ games: [StorageOverview.Game]) -> String {
+        BackendText.launcherText("library.sizes.sourcesNote", language: loc.lang.sharedCode)
+            + (games.contains { $0.sizes.categories != nil } ? "\n" + loc.t("s2arm.storage.finderNote") : "")
     }
 
     private func detail(_ l: StorageOverview.Location) -> String {

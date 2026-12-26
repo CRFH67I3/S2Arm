@@ -279,8 +279,8 @@ struct DevCertSheet: View {
     @State private var failureCode: String?
     @State private var failureRequest = ""
     @State private var adopted: String?
-    /// 有文件正拖在弹窗上
-    @State private var dropping = false
+    /// 正拖着的文件会放进哪几格（p12 / profile）
+    @State private var dropping: Set<String> = []
 
     var body: some View {
         // 标题、按钮固定，中间可滚：失败说明很长、窗口又矮时才会滚
@@ -311,28 +311,20 @@ struct DevCertSheet: View {
             }
         }
         .launcherSheet(.compact, height: nil)
-        // 拖到弹窗哪里都行，两个文件一起拖也行：按扩展名放进对的那一格
-        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            for item in providers {
-                _ = item.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    DispatchQueue.main.async { take(url) }
-                }
-            }
-            return !providers.isEmpty
-        }
+        // 拖到弹窗哪里都行，两个文件一起拖也行：按扩展名放进对的那一格，别的文件不收
+        .onDrop(of: [.fileURL], delegate: CertDrop(targets: $dropping, enabled: !working) { take($0) })
     }
 
-    private static let p12Types = ["p12", "pfx"], profileTypes = ["mobileprovision"]
-    private func take(_ url: URL) {
-        let ext = url.pathExtension.lowercased()
-        if Self.p12Types.contains(ext) { p12 = url.path } else if Self.profileTypes.contains(ext) { profile = url.path }
+    private func take(_ urls: [URL]) {
+        let found = CertDrop.sort(urls)
+        if let url = found["p12"] { p12 = url.path }
+        if let url = found["profile"] { profile = url.path }
     }
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            pick(loc.t("s2arm.cert.p12"), path: $p12, types: Self.p12Types, id: "p12")
-            pick(loc.t("s2arm.cert.profile"), info: loc.t("s2arm.cert.profile.info"), path: $profile, types: Self.profileTypes, id: "profile")   // #2015：只选 .p12 也能导入
+            pick(loc.t("s2arm.cert.p12"), path: $p12, id: "p12")
+            pick(loc.t("s2arm.cert.profile"), tip: Self.profileTip(loc), path: $profile, id: "profile")   // #2015：只选 .p12 也能导入
             row(sx(loc, "sheet.password"), info: sx(loc, "sheet.passwordNote"), id: "password") {
                 SecureField("", text: $password).textFieldStyle(LauncherTextFieldStyle())
                     .accessibilityLabel(sx(loc, "sheet.password")).controllerID("export.sign.sheet.password")
@@ -362,13 +354,19 @@ struct DevCertSheet: View {
         }
     }
 
+    /// 描述文件：做什么用、什么时候可以不选（作业层 devcert.adopt）、什么时候要选、去哪里拿
+    static func profileTip(_ loc: Localizer) -> LauncherTipContent {
+        func k(_ id: String) -> String { loc.t("s2arm.cert.profileTip." + id) }
+        return LauncherTipContent(title: loc.t("s2arm.cert.profile"), foot: k("foot"), rows: ["use", "skip", "need", "from"].map { (k($0), k($0 + ".value")) })
+    }
+
     /// 名字在上（说明收在 ⓘ 里），要填的在下占满整行：名字多长都不挤
-    private func row<Field: View>(_ title: String, info: String, id: String, @ViewBuilder field: () -> Field) -> some View {
+    private func row<Field: View>(_ title: String, info: String, tip: LauncherTipContent? = nil, id: String, @ViewBuilder field: () -> Field) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
             HStack(spacing: LauncherTheme.Space.info) {
                 Text(title).launcherLabel()
                 if !info.isEmpty {
-                    LauncherInfoTip(text: info, id: "export.sign.sheet." + id + ".info", content: LauncherTipContent(title: title, note: info))
+                    LauncherInfoTip(text: info, id: "export.sign.sheet." + id + ".info", content: tip ?? LauncherTipContent(title: title, note: info))
                         .frame(height: LauncherTheme.IconSize.button)
                 }
             }
@@ -376,26 +374,82 @@ struct DevCertSheet: View {
         }
     }
 
-    private func pick(_ title: String, info: String = "", path: Binding<String>, types: [String], id: String) -> some View {
-        row(title, info: info, id: id) {
-            let empty = path.wrappedValue.isEmpty
-            Text(empty ? loc.t("s2arm.cert.drop").replacingOccurrences(of: "{0}", with: "." + types[0]) : (path.wrappedValue as NSString).lastPathComponent)
-                .font(LauncherTheme.TypeStyle.detail).foregroundStyle(empty ? .secondary : .primary)
-                .lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, LauncherTheme.Space.medium)
-                .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .leading)
-                .background(dropping ? LauncherTheme.Colors.active : LauncherTheme.Colors.card, in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous))
-                .help(path.wrappedValue)
-                .accessibilityLabel(title).accessibilityValue((path.wrappedValue as NSString).lastPathComponent)
-            Button(empty ? sx(loc, "sheet.choose") : loc.t("s2arm.cert.change")) {
+    /// 整格是一颗按钮：拖文件进来，或点它（手柄、键盘停在上面按确认也行）打开文件面板；选好了写文件名
+    private func pick(_ title: String, tip: LauncherTipContent? = nil, path: Binding<String>, id: String) -> some View {
+        row(title, info: tip?.text ?? "", tip: tip, id: id) {
+            let empty = path.wrappedValue.isEmpty, types = CertDrop.types[id] ?? [], name = (path.wrappedValue as NSString).lastPathComponent
+            Button {
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = types.compactMap { UTType(filenameExtension: $0) }
                 panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
-                if LauncherWindowPresenter.current.runPanel(panel) == .OK, let url = panel.url { path.wrappedValue = url.path }
+                if LauncherWindowPresenter.current.runPanel(panel) == .OK, let url = panel.url, CertDrop.sort([url])[id] != nil { path.wrappedValue = url.path }
+            } label: {
+                HStack(spacing: LauncherTheme.Space.medium) {
+                    Image(systemName: empty ? "square.and.arrow.down" : "doc").font(.system(size: LauncherTheme.IconSize.row, weight: .medium))
+                        .foregroundStyle(empty ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text).frame(width: 20)
+                    Text(empty ? loc.t("s2arm.cert.drop").replacingOccurrences(of: "{0}", with: "." + types[0]) : name)
+                        .foregroundStyle(empty ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.text).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !empty { Text(loc.t("s2arm.cert.change")).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).fixedSize() }
+                }
+                .font(LauncherTheme.TypeStyle.detail)
             }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle())
-            .accessibilityIdentifier("export.sign.sheet.choose." + id)
+            .controllerButtonStyle(CertFileStyle(targeted: dropping.contains(id), empty: empty)).disabled(working)
+            .help(path.wrappedValue)
+            .accessibilityLabel(title).accessibilityValue(name)
+            .controllerID("export.sign.sheet.choose." + id).accessibilityIdentifier("export.sign.sheet.choose." + id)
         }
+    }
+}
+
+/// 证书弹窗收哪些文件。拖着还没放下就先看扩展名：不是 .p12 / .pfx / .mobileprovision 的不亮框，松手也不收
+struct CertDrop: DropDelegate {
+    static let types = ["p12": ["p12", "pfx"], "profile": ["mobileprovision"]]
+    @Binding var targets: Set<String>
+    let enabled: Bool
+    let take: ([URL]) -> Void
+
+    /// 每格放哪个文件；认不得的扩展名不在里面
+    static func sort(_ urls: [URL]) -> [String: URL] {
+        var found: [String: URL] = [:]
+        for url in urls { if let id = types.first(where: { $0.value.contains(url.pathExtension.lowercased()) })?.key { found[id] = url } }
+        return found
+    }
+    private var dragged: Set<String> {
+        let urls = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return Set(Self.sort(urls).keys)
+    }
+    func validateDrop(info: DropInfo) -> Bool { enabled && !dragged.isEmpty }
+    func dropEntered(info: DropInfo) { targets = dragged }
+    func dropExited(info: DropInfo) { targets = [] }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
+    func performDrop(info: DropInfo) -> Bool {
+        targets = []
+        LauncherView.fileURLs(info.itemProviders(for: [.fileURL]), take)
+        return true
+    }
+}
+
+/// 放文件的一格：没选时虚线框，文件拖过来时变亮；选好了换成实线
+private struct CertFileStyle: ButtonStyle, PadRingShaped {
+    let targeted: Bool, empty: Bool
+    var padRingRadius: CGFloat { LauncherTheme.Metrics.controlRadius }
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous), hot = hovered && enabled
+        configuration.label
+            .padding(.horizontal, LauncherTheme.Space.large)
+            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52)
+            .background(targeted || configuration.isPressed ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : LauncherTheme.Colors.card, in: shape)
+            .overlay(shape.strokeBorder(targeted ? LauncherTheme.Colors.focus : empty ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border,
+                                        style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: empty ? [7, 5] : [])))
+            .launcherHoverEdge(shape, on: hot && !targeted)
+            .opacity(enabled ? 1 : 0.55)
+            .contentShape(shape)
+            .animation(.easeOut(duration: 0.15), value: targeted)
+            .onHover { hovered = $0 }
     }
 }
 
