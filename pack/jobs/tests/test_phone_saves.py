@@ -255,5 +255,22 @@ class PhoneSaves(unittest.TestCase):
             self.assertEqual(calls, [sorted([G, B])], "玩家路径照旧先备份手机存档")
 
 
+class SaveJobsWired(unittest.TestCase):
+    """Mac 启动器存档弹窗发的作业名（saveJob("…")）在作业入口 main.py 的 operations 表里都有、指到 install 里对的函数。
+    新加的作业（如「备份」按钮的 phoneSaveBackup）要是入口表漏登记，前端点了只会报未知作业，函数自己的单测照样全绿"""
+    def test_frontend_save_jobs_registered(self):
+        import ast, re
+        here = Path(__file__).resolve().parents[1]
+        ops = next(n.value for n in ast.walk(ast.parse((here / "main.py").read_text(encoding="utf-8")))
+                   if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "operations" for t in n.targets))
+        table = {k.value: ast.unparse(v) for k, v in zip(ops.keys, ops.values) if isinstance(k, ast.Constant)}
+        swift = here.parents[1] / "launchers/macos/frontend/Sources/NX2Apple"
+        sent = {m for f in swift.glob("*.swift") for m in re.findall(r'saveJob\("(\w+)"', f.read_text(encoding="utf-8"))}
+        self.assertTrue({"phoneSaves", "phoneSaveBackup", "phoneSaveRestore"} <= sent, sent)   # 扫到了前端真发的名字，判据没有空转
+        want = {"phoneSaves": "install.phone_saves", "phoneSaveBackup": "install.backup_phone_save", "phoneSaveRestore": "install.restore_phone_save"}
+        self.assertEqual({k: table.get(k) for k in want}, want)
+        self.assertFalse([k for k in sent if k not in table], "前端发了入口表里没有的作业")
+
+
 if __name__ == "__main__":
     unittest.main()
