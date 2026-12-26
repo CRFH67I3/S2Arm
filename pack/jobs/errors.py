@@ -26,7 +26,7 @@ RECOVERY = {
     "ios_import_img_failed": "检查文件是否拷完整，再打开 S2Arm。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
     "ios_install_unknown": "导出诊断包发给我们。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
     "rewrite_gap": "之前已经装到 iPhone 上的这款可以照常接着玩。点「故障报修」发给我们，修好后更新 S2Arm 再出一次包。",
-    "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
+    "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新游戏」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
     "device_offline_local": "连上设备、解锁并信任这台电脑后，再点一次「更新所选」：只推这次更新过的部分。",   # 设备没连上时「更新所选」只在电脑上更新（#2875）
     "update_failed": "检查网络后重试；还是不行就到下载页下载新版覆盖安装，当前版本和存档不受影响。",
     "glslc_windows_unavailable": "这款游戏的着色器编译目前只能在 Mac 上完成，Windows 版暂不支持；请改用 Mac 版 S2Arm 出包。",
@@ -49,7 +49,7 @@ RECOVERY = {
     "tool_exit": "查看本任务日志和失败阶段，按提示修复后重试；还不行就点「故障报修」发给我们。",
     "game_crashed": "再启动一次试试；还是这样，就在「环境检查」导出诊断包，到 GitHub 发帖附上，我们按崩溃现场修。",   # Mac 起局：游戏进程中途非 0 退出（build.launch）
     "game_heap_learned": "再点一次「开始」就能进：这一局已记下这款要的内存，下次起局按它给。",   # Mac 起局：普通堆超出堆区、已记下（runtime svc_mem.c heap_need，build.launch）
-    "game_gpu_stopped": "点「再启动一次」一般能接着玩，存档停在游戏上次保存的地方。",   # Mac 起局：显卡挂死、运行时安全停（退出码 86，build.launch）
+    "game_gpu_stopped": "点「再玩一次」一般能接着玩，存档停在游戏上次保存的地方。",   # Mac 起局：显卡挂死、运行时安全停（退出码 86，build.launch）
     "keys_missing": "在「设置 → 玩家密钥」导入自行导出的 prod.keys，然后重新导入游戏。",
     "keys_invalid": "重新选择完整的 prod.keys 文本文件，不要手工补写密钥值；原有密钥保持不变。",
     "content_unreadable": "检查文件和票据是否完整；若另行确认 Switch 密钥版本不足，可重新导出并到「设置 → 玩家密钥」重新导入。",
@@ -100,10 +100,10 @@ RECOVERY = {
     "android_disabled": "安卓出包还没开放：等新版本开放后再出。",
     "adb_download_failed": "检查网络后重试；也可以自己装 Android SDK Platform-Tools（含 adb），装好后再试。",
     "adb_failed": "重新插好数据线，在手机上允许 USB 调试，然后点「刷新」再试。",
-    "android_install_failed": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
+    "android_install_failed": "推到手机没成功：按原因处理后点「重新发送」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
                               "空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；"
                               "其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或点「故障报修」发给我们）。",
-    "android_signature_conflict": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新推到手机」。"
+    "android_signature_conflict": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新发送」。"
                                   "同一个包名、不同签名不能覆盖安装，卸载会把 App 里的存档一起删掉，所以这一步不替你点。",
     "reader_unavailable": "重新安装完整的 S2Arm，然后重新导入游戏。",
     "engine_incomplete": "重新安装完整的 S2Arm，然后点「重新检查」。",
@@ -180,7 +180,7 @@ RECOVERY = {
     "devcert_invalid": "选导出的 .p12 证书和开发者网站下载的 .mobileprovision 描述文件，再导入一次。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
     "diag_code_invalid": "从帖子里完整复制那一整串诊断码（以 S2A-DIAG1- 开头）再粘一次；还不行就在帖子里回复，请维护者重发一条。",   # 诊断码（pack/jobs/diagcode.py，#1449）
     "devcert_mismatch": "在开发者网站重新生成描述文件并勾上这张证书，下载后和证书一起重新导入。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
-    "devcert_distribution": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID 登录」用 Apple ID 签名，或点「复制给证书发放人的话」发给对方，换成开发证书和开发描述文件后重新导入。",   # 分发描述文件没有 get-task-allow：通用 S2Arm 里游戏打不开，独立 App 能用（pack/jobs/devcert.py inspect）
+    "devcert_distribution": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID」用 Apple ID 签名，或点「复制申请信息」发给对方，换成开发证书和开发描述文件后重新导入。",   # 分发描述文件没有 get-task-allow：通用 S2Arm 里游戏打不开，独立 App 能用（pack/jobs/devcert.py inspect）
     "devcert_missing": "在出包页「我的开发者证书」里重新导入证书和描述文件，或切回「Apple ID 签名」。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
     "identity_unavailable": "在 AltStore 或 SideStore 的设置里导出签名证书，打开手机上的 S2Arm →「签名证书」→「导入 .p12…」导入；想让启动器新建证书就点「安装 S2Arm」（会先说明会让哪张证书失效）。",   # 交签名身份（install.deliver_identity，11-19）：Apple ID 方式、本机没有可交的证书；不为此新建（会顶掉 AltStore / SideStore 的证书）
     "identity_team_mismatch": "在启动器里登录装 S2Arm 用的那个 Apple ID（或选用和装 S2Arm 同一团队的证书），再点一次「把签名身份交给手机」。",   # 交签名身份（install.identity_target，11-19）：手机上的 S2Arm 是别的团队签的（AltStore 等用了另一个 Apple ID），交过去手机也签不了游戏

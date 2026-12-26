@@ -2057,13 +2057,19 @@ def import_games(c):
     c.import_result["sources"] = [sources[p] for p in sorted(sources)]
     if not sources:
         raise Failure("所选位置没有 NSP、XCI 文件或解包好的游戏文件夹。", code="input_empty")
-    if any(sources[p]["needsKeys"] for p in files) and not c.keys.is_file():
-        raise Failure("请先导入 prod.keys。", code="keys_missing")
+    # 还没有密钥：不用密钥的（NUP、解包好的文件夹）照样先检查、先收进库，要密钥的留着；最后照旧报 keys_missing，前端放好密钥再送来
+    waiting = {p for p in files if sources[p]["needsKeys"]} if not c.keys.is_file() else set()
+    keys_missing = Failure("请先导入 prod.keys。", code="keys_missing")
+    if waiting:
+        paths = [p for p in paths if p not in waiting]
+        if not partial or not paths:
+            raise keys_missing
     # 读原件（元数据、身份）不持锁，只在记进 catalog、放封面、写 catalog.json 那一下拿目录锁（启动器剃刀 H27：原先整段持锁，导入几款大原件的几分钟里
     #   改名 / 换封面 / 删游戏 / 移动全报「另一个任务正在使用游戏库」）。锁里重读 catalog：排队期间别的任务可能改过，判重按最新的
     verified = False
     extract_paths = set(extracts)
     total = len(paths) * 2
+    changed = [row for p, row in sources.items() if p not in waiting]   # 前端的逐个文件清单：第一次给全部，之后只给有结果的那一行；诊断原文留给最后的作业结果
     for idx, source in enumerate(paths):
         c.last_log = None
         c.last_rc = None
@@ -2074,6 +2080,9 @@ def import_games(c):
         diagnostics_before = len(c.job["diagnostics"])
         try:
             c.begin("读取游戏信息", idx * 2 + 1, total)
+            if partial:
+                c.emit(importSources=[r | dict(diagnostic="") for r in changed], importAll=idx == 0, importCurrent=row["id"])
+                changed = [row]
             with tempfile.TemporaryDirectory(prefix="icons-", dir=c.private) as icons:
                 if extracted:
                     packages = extract_inspect(c, source, icons)
@@ -2122,6 +2131,8 @@ def import_games(c):
     added = {r["id"].upper() for r in results if not r["duplicate"]}
     if added:
         store_meta_background(c, added)   # 横图、英文标题：后台查（导入不等联网），查到英文名接着改文件夹名
+    if waiting:
+        raise keys_missing
     # 不开 partialResults 时结果形状同 #124 之前：只有 imports（逐来源的 sources 只给要它的调用方）
     return c.import_result if partial else {"imports": results}
 

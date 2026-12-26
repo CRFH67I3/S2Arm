@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -1001,6 +1002,16 @@ def ipa_games(ipa):
         return [g["title_id"] for g in cat.get("games", [])], cat.get("shell_id") or ""
     except (OSError, StopIteration, ValueError, KeyError, zipfile.BadZipFile):
         return [], ""
+
+
+def ipa_version(ipa):
+    """装机产物里 S2Arm 的版本（Info.plist 的 CFBundleShortVersionString）；读不了 → """""
+    try:
+        with zipfile.ZipFile(ipa) as z:
+            name = next(n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))
+            return str(plistlib.loads(z.read(name)).get("CFBundleShortVersionString") or "")
+    except (OSError, StopIteration, ValueError, zipfile.BadZipFile):   # 坏 plist 的 InvalidFileException 也是 ValueError
+        return ""
 
 
 def sign_container(c, app, log):

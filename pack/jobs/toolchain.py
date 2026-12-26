@@ -285,10 +285,12 @@ def preflight(c):
     c.last_log = c.logs / (c.task + "-preflight.log")
     make_dirs(c.last_log.parent)
     c.last_log.touch()
-    def add(cid, name, ok, message, scopes=("prepare",), action=None, code=None, group=None):
+    def add(cid, name, ok, message, scopes=("prepare",), action=None, code=None, group=None, note=None):
         # cid：稳定的英文检查项 id（剃刀 M11：前端原先按中文 name 分组判状态，这里一改名四行工具全显示「等待」）；name 只给人看
         check = dict(id=cid, name=name, ok=bool(ok), message=message, requiredFor=list(scopes),
                      group=group or ("bundled" if name.startswith(("Python", "S2Arm")) else "system"), action=action, help=message)
+        if note:   # 通过了、界面还要一直提醒的事（错误码）
+            check["note"] = note
         with c.last_log.open("a") as log:
             log.write(c.redact(f"{name}: {'OK' if ok else 'FAIL'}: {message}") + "\n")
         if not ok:
@@ -322,7 +324,7 @@ def preflight(c):
         accepted = bool(cloud) and libloc.cloud_accepted(library)   # 玩家换库时确认过放在云盘里也用：照提示、不算要处理
         add("library_location", "游戏库所在位置", cloud is None or accepted,
             (libloc.CLOUD_ACCEPTED_MESSAGE if accepted else libloc.CLOUD_MESSAGE).format(cloud=cloud) if cloud else "游戏库不在云盘同步目录里。",
-            action="library", code="library_in_cloud", group="storage")
+            action="library", code="library_in_cloud", group="storage", note="library_in_cloud" if accepted else None)
     if platform.system() == "Darwin" and platform.machine() == "x86_64":
         # 给 iPhone 出包是 Intel Mac 的正式用法（#152）：Mac 本机起游戏才要 Apple 芯片，别把出包路径整段标红
         add("apple_silicon", "Apple Silicon", True, "Intel Mac：给 iPhone 出包可用；在 Mac 上起游戏仍要 Apple 芯片。", ("ipa",))

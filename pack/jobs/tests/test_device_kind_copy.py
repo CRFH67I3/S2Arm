@@ -37,8 +37,8 @@ KNOWN = {
     # 共享表里的通用说明（第 2 类：讲这类设备怎么用，不是在说连着的那一台）
     ("launcher:console.status.introduce", "在 iPhone 上玩"),
     ("launcher:console.intro.body", "S2Arm App 在 iPhone 上只装一次"),
-    ("launcher:install.mode.export_note", "每款导出 .s2arm 和 .img 到「S2Arm 游戏包」"),
-    ("launcher:export.after.export_note", "导出到「S2Arm 游戏包」文件夹，在 iPhone 上用 S2Arm 导入"),
+    ("launcher:install.mode.export_note", "每款导出 .s2arm 和 .img 到 S2Arm 游戏包"),
+    ("launcher:export.after.export_note", "导出到 S2Arm 游戏包文件夹，在 iPhone 上用 S2Arm 导入"),
     ("launcher:install.done.open", "已传到 iPhone，打开 S2Arm 会自动完成安装"),   # #1962 清单以外，两端调用不带设备参数，后续项
     ("launcher:update.done", "已更新 iPhone 上的 S2Arm"),   # #1962 复测清单以外：两端调用不带设备参数，后续项（守卫不再把「已更新…」当按钮名去掉后扫出）
     # 作业层：#1962 清单以外、还写着 iPhone 的句子（后续项，见 #1962 讨论）

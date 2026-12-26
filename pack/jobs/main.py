@@ -161,6 +161,7 @@ def _run_request(request_path, *, context_class=Context, operation_overrides=Non
                   "catalog": library.catalog, "customize": library.customize, "remove": library.remove, "delete": library.delete, "clean": library.clean,
                   "spaceSurvey": library.space_survey, "spaceFree": library.space_free, "storageOverview": sizes.overview,
                   "phoneSaves": install.phone_saves,
+                  "phoneSaveBackup": install.backup_phone_save,
                   "phoneSaveRestore": install.restore_phone_save,
                   "diagnostics": library.diagnostics, "diagnosticsUpload": diag_upload.upload, "saveInput": library.save_input, "loadInput": library.load_input, "resetInput": library.reset_input,
                   "setDefaultInput": library.set_default_input,

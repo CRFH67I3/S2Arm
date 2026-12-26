@@ -240,6 +240,20 @@ class PhoneOverview(unittest.TestCase):
         self.assertNotIn("actions", p1, "启动器装的手机照旧由前端按原来的按钮出")
         self.assertEqual(got["PHONE-2"]["installedBy"], "launcher", "没连着：按设备记录（有壳号 = 启动器装的）")
 
+    def test_versions(self):
+        """手机上的版本：连着用现查的，没连用装机时记下的；能装回的上一版只给启动器装的。期望手写"""
+        import plistlib, zipfile
+        self.fixture()
+        layout.save_device(self.c, "PHONE-2", dict(layout.load_device(self.c, "PHONE-2"), appVersion="0.8.4"))
+        ask = dict(probe=True, online={"PHONE-1": "usb", "ALT-1": "usb"}, owners={"PHONE-1": ("launcher", "io.example.one"), "ALT-1": ("external", "io.example.alt")})
+        self.c._s2arm_apps = {"PHONE-1": [dict(bundleId="io.example.one", version="0.8.6")], "ALT-1": [dict(bundleId="io.example.alt", version="0.8.3")]}
+        got = lambda: {p["device"]: (p["version"], p.get("previousVersion")) for p in self.overview(**ask)["phones"]}
+        self.assertEqual(got(), {"PHONE-1": ("0.8.6", None), "PHONE-2": ("0.8.4", None), "ALT-1": ("0.8.3", None)})
+        with zipfile.ZipFile(layout.phone_ipa(self.c, previous=True), "w") as z:
+            z.writestr("Payload/S2Arm.app/Info.plist", plistlib.dumps(dict(CFBundleShortVersionString="0.8.5")))
+            z.writestr("Payload/S2Arm.app/s2a_catalogue.json", '{"shell_id": "SOLD", "games": []}')
+        self.assertEqual(got(), {"PHONE-1": ("0.8.6", "0.8.5"), "PHONE-2": ("0.8.4", "0.8.5"), "ALT-1": ("0.8.3", None)})
+
     def test_external_cert_imported(self):
         """11-21 导出确认页「自签」设备行：别的工具装的 S2Arm 只有一个时也报导没导入签名证书（certImported）；
         同候选的判法：导入的证书团队 = 这个 App 的团队。没现查（不知道）不带这个键。期望手写"""

@@ -110,11 +110,12 @@ class ExportPlanTests(JobCase):
     # 安卓（开关后）：子作业请求带 installSerial、子进程读得到开关（c.env() 清 S2A_*，编排要原样传；11-18 启动器端到端撞到过）
     def test_android_step_gets_serial_and_switch(self):
         task, path = self.new_request({"source": "inline", "items": [{"gameId": A, "name": "甲", "platforms": ["android"]}],
-                                       "androidSerial": "10AF4N00TA002NC"}, installSerial="不该漏给别的子作业")
+                                       "androidSerial": "10AF4N00TA002NC", "androidPackage": "keep"}, installSerial="不该漏给别的子作业")
         with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}):
             self.assertEqual(self.run_inline(path), 0)
         child = self.seen(f"{task}-1")
         self.assertEqual((child["operation"], child["installSerial"], child["_switch"]), ("android", "10AF4N00TA002NC", "1"))
+        self.assertEqual(child["androidPackage"], "keep", "弹窗选的沿用现有要传到安卓那一步")
 
     # 设备号放在 export 请求最外层（应放 plan.androidSerial）：照常出包、不装机，但要记一行黄点名字段和作业号，不能静默（12-09 D2R 验收撞到）
     def test_misplaced_install_serial_warns(self):
