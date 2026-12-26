@@ -23,7 +23,14 @@ import S2ArmAppleAdapter
             runner: runner))
     }
 
-    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+    // 先等模型发起的作业都落地再删目录（同 PlaySlotTests a38054b19f）：refresh 头一次读完游戏库会另起 Task 读总控台 / 建议更新，
+    //   不等就删，那一单晚到执行器时请求文件已没了，XCTUnwrap 记在下一个用例头上（12-26 门禁：testRefreshKeepsTheConsoleSelected
+    //   起的 phoneOverview 让 testRetryReplacesDirectoryPlaceholderWithExpandedSources 红）
+    override func tearDown() async throws {
+        for _ in 0..<1500 where model.loading || model.backgroundReads > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(!model.loading && model.backgroundReads == 0, "tearDown 时本用例不该还有在途作业（读游戏库中：\(model.loading)；附带刷新未落地：\(model.backgroundReads)）")
+        try? FileManager.default.removeItem(at: root)
+    }
 
     func testControlImportKeepsFailureAndDoesNotOpenImportSheet() async throws {
         let control = try S2ArmControl(model: model) { XCTFail($0) }
