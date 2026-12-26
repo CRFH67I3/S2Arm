@@ -35,12 +35,15 @@ Use this skill whenever editing SwiftUI views in `launchers/macos/frontend/Sourc
 - 名字很短的设置不要拉满整行：名字和它的控件紧挨着，两三个并排一行；先看旁边那一栏有没有空位能放。
 - 同一项的第二种填法跟在它的输入框同一行，不另起一个一样大的框，免得看成另一项设置。
 - 一行右边的按钮一律和标题同一行、靠右上，不掉到说明下面另起一行；标题带说明时，左边的图标对着整块文字上下居中。
+- 展开和收合用 `LauncherDisclosureArrow`，放在标题列最右，整列可点，不放「展开 / 收起」文字按钮。
 - 指到时亮的是真正能点的东西：整行就是一个按钮（展开、勾选）才整行亮；右边有下拉、按钮或开关的行，只亮那个控件。
 - 弹窗、面板、下拉、悬停提示、浮动提示的底都是同一片柔光（`LauncherWindowMaterial(raised: true)` / `launcherFloatingSurface()`），透出当前游戏的画面；不用一整块实色。压在封面上的非游戏卡片用半透明底。
 - 悬停提示只有一行时居中；折成两行以上就靠左、行距放开，各行差不多长，不剩一个孤字。
 - 置灰的按钮：游标换成「禁止」（共用控件已带），不要自己画底、不走 `controllerButtonStyle`。
 - 悬停提示只写按钮的名字，最多再加一句短的；说明长到要换两行，就该写在它打开的那一页里。
-- 滚动区的边缘旁边没有分隔线时，用 `launcherScrollFade()` 淡出，不把一行从中间切断；内容自己的上下留白要比淡出宽。
+- 滚动区一律用 `LauncherScroll`（弹窗正文用 `LauncherSheetScroll`），不直接写 `ScrollView`：哪一边还有内容，那一边渐变淡出，不把一行或一颗按钮从中间切断；滚到头恢复完整。
+- 小字（13 pt 以下）旁边的状态图标不用带圆框的（`checkmark.circle`、`xmark.circle`、`exclamationmark.circle`、`minus.circle`）：圆框占掉大小，里面的符号太小看不清。用 `checkmark`、`xmark`、`exclamationmark.triangle`、`minus`。例外：可以点的 ⓘ、？说明按钮，步骤圆圈和大图标。
+- 按钮文字只写动作，尽量 2～4 个字（「换密钥」，不写「换一个密钥文件」）；对象在标题或同一行已经写了，就不再重复。
 - 一组里不是标准行的内容（输入框、说明）也套 `launcherRow()`，不然会和标题、分隔线错开。
 - 下拉选单是「套用一组设置」这种动作时，按钮上写固定的名称（`LauncherDropdown(title:)`），补充说明放悬停提示；不要把名称塞成选单的第一项，还打着勾。
 - 会执行动作的按钮都有外框（行里用 `LauncherSecondaryButtonStyle(size: .compact)`），不只放文字；打开网页的链接才用带下划线的文字。
@@ -54,7 +57,8 @@ Use this skill whenever editing SwiftUI views in `launchers/macos/frontend/Sourc
 - 「指着」和「选中」是两件事，要能同时看出来：鼠标指到和手柄焦点是亮白框，选中是勾（并排的选项块再加浅底）。
 - 浮层和它下面那页是同一个色调，只亮一阶。页面偏蓝、浮层却是中性灰，看起来就像两套界面。
 - 标题、细线、文字、行尾按钮共用同一条左右缘。一直看得见的底色或框不要伸出这条缘：线从里面开始、底色从外面开始，就是没对齐；只有指到时才出现的框可以往外伸。
-- 琥珀色只说「要你处理」。正在进行是正常状态，用进度色。
+- 琥珀色只说「要你处理」。正在进行是正常状态：进度条用进度色，文字用平常的颜色加流动的亮光（`launcherProcessing()`）。
+- 标签、徽章和旁边会换行的长文字排在一起时，对齐第一行，不跟着整块文字居中。
 - 进度是一条直的细条，放在它说明的字下面；不绕着图标画圆环：圆环抢图标，也难看出走了多少。
 - 同一种东西在每页长得一样、宽度规则也一样：进度条都用 `LauncherProgressBar`，和同一栏的内容同宽。整页内容用 `Metrics.pageWidth` 限宽，大窗口里不拉成横跨全窗的一条。
 - 信息密度可以高，但视觉层级必须清晰。
@@ -79,6 +83,9 @@ Use this skill whenever editing SwiftUI views in `launchers/macos/frontend/Sourc
 - 能删掉 30% 的文案，就继续删。标题、行名、按钮不重复说同一件事；按钮只写动作。
 - 按钮文字只留「动作 + 必要的对象」，不带括号附注、原因、当前状态。补充信息要看它有多重要：可有可无的放 tooltip，不看就会选错的写在按钮旁边的正文，按钮已经说清楚的就不加 tooltip。
 - 改短按钮后，把引用这个按钮名的说明、报错、文档和各语言翻译一起改，用户按说明要找得到它。
+- 说明末尾不加句号；两句话换行，不用句号连着写。`BackendText.launcherText` 会把共用表里的「。」换成换行、去掉句尾的，所以两段文字相接时要自己补换行，不然会黏在一起。
+- 会打开文件选择窗口的按钮，名字后面加「…」。
+- 会删掉东西的按钮用危险色（`LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)`），确认的地方写清删什么、留什么。
 - 会造成数据丢失、影响隐私或要用户做决定的话不能删，只能写得更短更清楚。
 
 **产品**
@@ -104,6 +111,13 @@ Use this skill whenever editing SwiftUI views in `launchers/macos/frontend/Sourc
 | Busy, amount unknown | Ring | `16 pt` | `LauncherSpinner(size:color:)`; the system spinner is dark grey on this background |
 | Anything done in order | Number circle, thin line, indented content | `24 pt` mark | Form: `LauncherFormStep`; instructions: `LauncherGuideSteps`; otherwise `LauncherStep(_:state:last:gap:content:)` |
 | Extra detail nobody has to read | ⓘ beside the title | — | `LauncherInfoTip(text:id:)` |
+| Several groups of settings in one sheet | Group names in a left column, one line between groups | — | `LauncherGroups { CardGroup… }`; if the right column would be under 520 pt, put the name above the group |
+| Text that may wrap | — | — | `.launcherWrap()`: same number of lines, evened out, so the last line never holds one or two characters |
+| Text for work in progress | — | — | `.launcherProcessing()`: normal text colour with a slow sweep of light; only while it is really running |
+| A field for a code copied from elsewhere (diagnostic code, Team ID), not accounts, passwords or typed text | Icon inside the field, right-aligned, no fill or border | `28×28` | `LauncherPasteField(_:text:id:)`, so a gamepad can fill it |
+| Short state beside a title | Tag | — | `LauncherStateTag` |
+| Overall state or warning of a sheet | Bottom left of the footer | — | `LauncherSheetNote` or an icon + text line, not a banner in the content |
+| A warning about one item, with what to do next | 3 pt amber bar, two levels of text | — | `LauncherWarning(_:_:)`, beside that item |
 | Page and sheet background | — | — | `LauncherWindowMaterial()`, once per window |
 | Square icon button (forms / popovers / list rows) | `.rounded` | `36×36, r=10` or `28×28, r=10` | `LauncherIconButtonStyle(size:cornerRadius:)` |
 | Circular icon button (toolbar / Hero / sheet `×`) | Circle | `32` / `40` / `52` | `ConsoleIconButtonStyle(size:backgroundless:accent:)` |
