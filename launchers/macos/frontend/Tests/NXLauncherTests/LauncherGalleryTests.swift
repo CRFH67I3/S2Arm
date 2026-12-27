@@ -45,8 +45,10 @@ import S2ArmAppleAdapter
             UIStage.show(window)
             fixture.navigation.source.controllers = { [] }
             fixture.navigation.attach(window)
-            for _ in 0..<4 { try await settledUI(window, fixture.navigation, fixture.model.gamepad); try await Task.sleep(for: .milliseconds(30)) }
-            if let act { try await act(window); try await settledUI(window, fixture.navigation, fixture.model.gamepad); try await Task.sleep(for: .milliseconds(60)) }
+            // 按状态等一次（12-26 剖析：原先 4 轮落定各加 30 ms、动作后再加 60 ms，整套图库 760 秒里落定占 399 秒）：
+            //   读取都回来了、控件登记与位置连续两次一样，就量；出图逐张对照（整套 1521 张）只差临时目录名与当前时刻
+            try await quiet(window, fixture)
+            if let act { try await act(window); try await quiet(window, fixture) }
             let bounds = window.convertToScreen(host.bounds).insetBy(dx: -1, dy: -1)
             for target in fixture.navigation.controlTargets(in: window) + fixture.model.gamepad.controlTargets(in: window) {
                 XCTAssertTrue(bounds.minX <= target.frame.minX && target.frame.maxX <= bounds.maxX, "\(name)/\(language.code)：控件横向超出画面 \(target.id) \(target.frame) vs \(bounds)")
@@ -69,6 +71,20 @@ import S2ArmAppleAdapter
             fixture.navigation.detach()
             window.close()
         }
+    }
+
+    /// 量画面前：模型这边没有在读的（游戏库、附带刷新、环境检查）、替身执行器没有没回结局的作业，再等控件落定。
+    ///   12-26：原先靠 4 轮落定各加 30 ms 的固定等待碰巧够读取回来；改成一轮后，设置页头一种语言拍到了环境检查的转圈（出图逐张对照查出）
+    private func quiet(_ window: NSWindow, _ fixture: SettingsFixture) async throws {
+        let m = fixture.model
+        //   页面的读取从 .task 发出，机器忙时可能落定之后才到替身：落定前后收到的作业数一样才算发完
+        for _ in 0..<50 {
+            let sent = fixture.runner.received
+            try await waitForUI { !m.loading && m.backgroundReads == 0 && !m.checking && fixture.runner.idle }
+            try await settledUI(window, fixture.navigation, m.gamepad)
+            if fixture.runner.received == sent, fixture.runner.idle { return }
+        }
+        XCTFail("页面一直在发新的读取，落不定")
     }
 
     /// 指到或选中时的框（画法同 LauncherPadRing）不压到、不贴着别的内容。直接看画面：沿着框外侧 2 点那一圈取样，
@@ -156,7 +172,7 @@ import S2ArmAppleAdapter
         try await show("R01-07-home-narrow", fixture, size: narrow, page)
         // 安卓包已是最新（这一款出过包、没有要更新的）：按钮照样能按，按下开导出弹窗
         try await show("R01-X03-home-android", fixture, size: wide, act: { _ in
-            m.gamepad.focus("hero.android"); try await Task.sleep(for: .milliseconds(120)); m.gamepad.handle(.confirm)
+            m.gamepad.focus("hero.android"); try await waitForUI { m.gamepad.focusedID == "hero.android" }; m.gamepad.handle(.confirm)
             try await waitForUI { m.deviceExport == DeviceExportRequest(kind: .android, gameID: "fixture") }
             m.deviceExport = nil
         }, page)
@@ -608,17 +624,16 @@ import S2ArmAppleAdapter
             try await show(name, fixture, size: size, act: { window in   // 首页一出来焦点会回到游戏卡，出来后再选总控台
                 m.selectedID = S2ArmLauncherModel.consoleID
                 m.gamepad.focus("card." + S2ArmLauncherModel.consoleID)
-                try await Task.sleep(for: .milliseconds(120))
+                try await waitForUI { m.gamepad.focusedID == "card." + S2ArmLauncherModel.consoleID }
                 m.phoneOverview = overview; m.consoleSelection = picked; m.consoleAndroidSelection = picked; m.androidPhones = android
-                try await Task.sleep(for: .milliseconds(120))
                 XCTAssertTrue(m.consoleSelected)
                 // 手柄走得到：页顶切换手机和刷新（没连过手机的介绍页没有页顶）
                 try await settledUI(window, fixture.navigation, m.gamepad)
                 let reach = Set(m.gamepad.controlTargets(in: window).map(\.id))
                 if !overview.phones.isEmpty || !android.isEmpty { XCTAssertTrue(reach.isSuperset(of: ["console.phonePicker", "console.refresh"]), "\(name)：\(reach)") }
                 if open {
-                    m.gamepad.focus("console.phonePicker"); m.gamepad.handle(.confirm); try await Task.sleep(for: .milliseconds(200))
-                    XCTAssertTrue(m.gamepad.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") }, "\(name)：手柄按 A 打不开切换单")
+                    m.gamepad.focus("console.phonePicker"); m.gamepad.handle(.confirm)
+                    try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
                 }
             }, page)
         }
@@ -654,23 +669,26 @@ import S2ArmAppleAdapter
               lastSeen: nil, signMode: .appleId, games: [], installedBy: by, actions: [], needsChoice: false, candidates: [])
     }
 
-    func testExportPagesFitInEveryLanguage() async throws {
-        // 「出包时打入」勾着是缺省。别的用例会改它、几份测试同时跑时会串过来；这里只在本进程里当作勾着
+    /// 出包页两个用例共用的起点（12-26 从一个用例拆成两个：一个用例 138 张图、单独 52 秒，门禁按用例分进程并行时一个进程独长）。
+    ///   「出包时打入」勾着是缺省。别的用例会改它、几份测试同时跑时会串过来；这里只在本进程里当作勾着。返回的 done 在用例末尾调：还原、删夹具
+    private func exportFixture() async throws -> (SettingsFixture, done: () -> Void) {
         let defaults = UserDefaults.standard, arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         defaults.setVolatileDomain(arguments.merging(["S2ASGradeOff.fixture": false]) { $1 }, forName: UserDefaults.argumentDomain)
-        defer { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
         let fixture = try SettingsFixture()
-        defer { fixture.remove() }
-        let m = fixture.model, wide = CGSize(width: 1440, height: 900), narrow = CGSize(width: 800, height: 680)
-        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        let done = { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain); fixture.remove() }
         fixture.runner.overrides["patchMatch"] = ["build": "ABCD", "exact": ["fps": 1, "res": 1], "others": [], "ownWiden": false]
-        try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true])])
+        do { try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true])]) } catch { done(); throw error }
         fixture.runner.overrides["androidDevices"] = ["enabled": true, "devices": [["serial": "A1", "state": "device", "model": "Pixel 9"]]]
         fixture.runner.overrides["tvDevices"] = ["devices": [["id": "T1", "name": "客厅的 Apple TV", "online": true], ["id": "T2", "name": "卧室", "online": false]]]
-        let connect = {
-            m.androidPhones = [["serial": "A1", "state": "device", "model": "Pixel 9"]]
-            m.appleTVs = [["id": "T1", "name": "客厅的 Apple TV", "online": true], ["id": "T2", "name": "卧室", "online": false]]
-        }
+        return (fixture, done)
+    }
+
+    /// 出包页主体与签名方式弹窗
+    func testExportPagesFitInEveryLanguage() async throws {
+        let (fixture, done) = try await exportFixture()
+        defer { done() }
+        let m = fixture.model, wide = CGSize(width: 1440, height: 900), narrow = CGSize(width: 800, height: 680)
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
         func choose(_ ids: [String]) { for p in ExportPlatform.allCases where m.exportTargets.contains(p) != ids.contains(p.rawValue) { m.toggleExport(p) } }
         m.exportFor = "fixture"
         choose(["mac", "ios"])
@@ -696,6 +714,22 @@ import S2ArmAppleAdapter
         try await sheet("R03-06-sheet-selfsign", sign: "none", layout: "shell")
         m.exportPhones = []; m.appleAccount = AppleAccount()
         try await sheet("R03-X02-sheet-nodevice", sign: "appleId", layout: "shell")
+    }
+
+    /// 安卓 / Apple TV 出包弹窗与 Apple ID 登录：接着上一个用例末尾的状态（出包页没选平台、签名信息在、没登录、没手机）
+    func testDeviceExportAndLoginFitInEveryLanguage() async throws {
+        let (fixture, done) = try await exportFixture()
+        defer { done() }
+        let m = fixture.model
+        for p in ExportPlatform.allCases where m.exportTargets.contains(p) { m.toggleExport(p) }
+        fixture.runner.overrides["patchMatch"] = ["build": "", "exact": [:], "others": [["version": "1.1.0", "cats": ["fps", "gfx"]]], "ownWiden": false]
+        m.installMode = InstallModeInfo(result: ["mode": "device", "signMode": "appleId", "signChoice": "appleId", "layout": "standalone", "recommend": "standalone", "recommendWhy": "distribution",
+                                                 "standaloneHints": ["appleId": "appleId", "devCert": "explicit", "none": "external"]])
+        m.exportPhones = []; m.appleAccount = AppleAccount()
+        let connect = {
+            m.androidPhones = [["serial": "A1", "state": "device", "model": "Pixel 9"]]
+            m.appleTVs = [["id": "T1", "name": "客厅的 Apple TV", "online": true], ["id": "T2", "name": "卧室", "online": false]]
+        }
         connect()
         try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true, "androidReady": false])])
         try await show("R03-X03-android", fixture, act: { window in
@@ -863,7 +897,10 @@ import S2ArmAppleAdapter
         fixture.runner.overrides["community"] = community([])
         fixture.runner.overrides["communitySave"] = ["failCode": "disk_full", "message": "磁盘空间不足"]
         try await show("R06-X11-launch-unsaved", fixture, act: { window in   // 拨一个开关，没存成
-            let toggle = try XCTUnwrap(fixture.navigation.controlTargets(in: window).first { $0.frame.width < 50 && !$0.id.hasSuffix(".info") })
+            // 开关等设置读回来才有：机器忙时读取晚到（12-26 八进程并跑时红过一次），等它出现，不按画面落定猜
+            @MainActor func findToggle() -> LauncherPadTarget? { fixture.navigation.controlTargets(in: window).first { $0.frame.width < 50 && !$0.id.hasSuffix(".info") } }
+            try await waitForUI { findToggle() != nil }
+            let toggle = try XCTUnwrap(findToggle())
             fixture.navigation.focus(toggle.id); fixture.navigation.handle(.confirm)
             for _ in 0..<100 where m.hints["磁盘空间不足"] == nil { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertNotNil(m.hints["磁盘空间不足"], "存不成要走到失败那一步")
@@ -995,7 +1032,10 @@ import S2ArmAppleAdapter
             let pad = fixture.navigation
             @MainActor func ids(_ prefix: String) -> [String] { pad.controlTargets(in: window).map(\.id).filter { $0.hasPrefix(prefix) } }
             pad.focus("space.mode.overview"); pad.handle(.confirm)
-            try await waitForUI { !ids("space.game.").isEmpty }
+            try await waitForUI { m.overview != nil }
+            // 窗口高 592 点：有的语言总览上半截更高，三款都在画面下面、还没登记成控件（12-26 实测），原先干等 30 秒判红。
+            //   手柄往下推：下面没有控件时整页往下滚（实测推一下就滚出来），推到有一款登记为止
+            for _ in 0..<10 where ids("space.game.").isEmpty { pad.handle(.down); try await settledUI(window, pad) }
             pad.focus(try XCTUnwrap(ids("space.game.").first)); pad.handle(.down)   // 第二款在画面下面，往下推一格才滚出来
             try await waitForUI { pad.focusedID == "space.game.fixture-1" }
             pad.handle(.confirm)

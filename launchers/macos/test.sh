@@ -61,7 +61,24 @@ frontend_args=(--disable-sandbox --cache-path "$R/build/macos/spm-cache" --packa
 frontend_tests() {
   capped build/macos/tests/frontend-discovery.raw swift test "${frontend_args[@]}" list || return $?
   grep -aE '^[A-Za-z0-9_]+\.[^/[:space:]]+/[^[:space:]]+$' build/macos/tests/frontend-discovery.raw > build/macos/tests/frontend-discovery.log || :
-  capped build/macos/tests/frontend-execution.log swift test "${frontend_args[@]}"
+  # 界面图库（LauncherGalleryTests：每个画面 × 6 种语言量出界、手柄够不够得到、选中框压不压字）一个用例一个进程，S2A_GALLERY_PROCS 个（缺省 4）
+  #   同时跑、谁空了谁接下一个（xargs -P 按完成顺序派，不预先分组：最长的出包页一个用例就占整套的六分之一，按名字分组会一组独长）；
+  #   其余前端用例一个进程（12-26：图库整套单进程 760 秒，超启动器钩子 600 秒上限；先修掉固定等待与整页 2× 量框，再并行）。
+  #   每个进程只跑点到名的那一个用例，输出各进各的段文件，按发现顺序拼成同一份 frontend-execution.log，check_xctest.py 照旧核「发现的每个用例恰好跑完一次」
+  local gal=() n=${S2A_GALLERY_PROCS:-4} i pids=() rc=0 logs=(build/macos/tests/frontend-execution.rest.log)
+  while IFS= read -r t; do gal+=("$t"); done < <(grep -a '^NXLauncherTests\.LauncherGalleryTests/' build/macos/tests/frontend-discovery.log)
+  capped build/macos/tests/frontend-execution.rest.log swift test "${frontend_args[@]}" --skip-build --ignore-lock --skip 'LauncherGalleryTests' & pids+=($!)
+  if [ ${#gal[@]} -gt 0 ]; then
+    for i in "${!gal[@]}"; do logs+=("build/macos/tests/frontend-execution.gallery.$i.log"); done
+    export -f capped tree_cpu; export live
+    # xargs 每次给两个参数（序号 用例名），接在 frontend_args 后面
+    for i in "${!gal[@]}"; do printf '%s %s\n' "$i" "${gal[$i]}"; done | xargs -n 2 -P "$n" bash -c '
+      i=${@: -2:1} t=${@: -1}; set -- "${@:1:$(($# - 2))}"
+      capped "build/macos/tests/frontend-execution.gallery.$i.log" swift test "$@" --skip-build --ignore-lock --filter "^${t//./\\.}\$"' _ "${frontend_args[@]}" & pids+=($!)
+  fi
+  for i in "${pids[@]}"; do wait "$i" || rc=$?; done
+  cat "${logs[@]}" > build/macos/tests/frontend-execution.log   # 只拼这一趟起的段（上一趟留下的段文件不算）
+  return $rc
 }
 : > build/macos/tests/frontend-execution.log   # 上一趟留下的不算：下面按它非空判前端用例跑过没有
 frontend_tests & frontend_pid=$!

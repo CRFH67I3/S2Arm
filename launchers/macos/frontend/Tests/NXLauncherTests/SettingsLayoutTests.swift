@@ -2998,6 +2998,11 @@ final class SettingsRunner: JobProcessRunner {
     private var gameCount = 1
     private var needsPreparation = false
     private var answers: [String: [String: Any]] = [:]
+    private var pending = 0
+    /// 收到、还没回结局的作业数为 0（停在进度上不结束的那种不算：它本来就不回）。出图用例量画面前等它，不按固定毫秒等读取回来
+    var idle: Bool { lock.withLock { pending == 0 } }
+    /// 收到过的作业数：出图用例按「落定前后没有新作业进来」判读取已经发完
+    var received: Int { lock.withLock { captured.count } }
     /// 某个操作直接回这份结果（出图用例按画面给数据），没给的照下面的缺省
     var overrides: [String: [String: Any]] {
         get { lock.withLock { answers } }
@@ -3161,7 +3166,8 @@ final class SettingsRunner: JobProcessRunner {
                                   "message": failed ? result["message"] ?? "原创测试：引导项目暂不可用" : "", "code": failed ? code ?? "tool_missing" : "",
                                   "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? ""]] } ?? []]
         let data = try JSONSerialization.data(withJSONObject: event)
-        DispatchQueue.main.async { onLine(data); onExit(0) }
+        lock.withLock { pending += 1 }
+        DispatchQueue.main.async { onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
         return Handle()
     }
 }
