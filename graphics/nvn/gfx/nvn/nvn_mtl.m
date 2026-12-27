@@ -7903,7 +7903,7 @@ static uint64_t g_lazy_edge;   // 陷阱的整页会伸出池存储、改走主�
 static int lazy_try(uint64_t pool, uint8_t *mem, uint64_t sz, uint64_t lo, uint64_t hi, int tries, int wo) {   // 给 [lo, hi) 设陷阱，碰到的旧窗口并进来。1 = 已盖住 0 = 不行（旧窗口原样留着）。wo：只拦写；并进读陷阱就整段拦读写
     pool_t *p = (pool_t *)(uintptr_t)pool; uint64_t pg = nvn_dirty_page_size(), base = (uint64_t)(uintptr_t)mem, sw[16]; int n = 0, again;   // mem：调用方取好的池存储起点（不读 p，见 lazy_win）
     // 陷阱以宿主整页为单位。池存储只按 4 KB 对齐，整页会伸出存储，罩住紧挨着的客体内存（别的池对象等）：宿主读那里（落回线程 gpu_land_x 读池对象 flags）
-    //   算「自己碰到」、当场摘陷阱且不落回，这一窗口之后谁读都是 GPU 写之前的旧字节（#3574 奥德赛首页马里奥噪点）。伸出去的不设陷阱，照旧主动落
+    //   算「自己碰到」、当场摘陷阱且不落回，这一窗口之后谁读都是 GPU 写之前的旧字节（#3574 角色身上的噪点）。伸出去的不设陷阱，照旧主动落
     if (((base + lo) & ~(pg - 1)) < base || ((base + hi + pg - 1) & ~(pg - 1)) > base + sz) { g_lazy_edge++; return 0; }
     pthread_mutex_lock(&g_lzw_mu);
     do { again = 0; uint64_t pl = (base + lo) & ~(pg - 1), ph = (base + hi + pg - 1) & ~(pg - 1);   // 按整页算碰没碰到：陷阱以页为单位
