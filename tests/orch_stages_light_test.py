@@ -859,6 +859,36 @@ class WindowsBashTest(unittest.TestCase):
         S._MACHINE_CFG.clear()
 
 
+class CpatchPlanLogTest(unittest.TestCase):
+    def test_plan_reasons_survive_run_log(self):
+        # 12-27 D-JVW2：plan 自己往 <产物根>/cpatch_plan.log 逐条追加「收 / 不收」，出包结果页据此列没打上的条目；
+        #   编排原先把 run 的 log 也指向它，收尾整份覆盖写回工具输出 → 开关位用尽被舍掉的金手指在结果页静默消失。
+        #   假工具照 plan 的写法（追加两行、标准输出打一行）走真实的 stages.run，期望：两行原因都在、工具输出另存 cpatch_plan.out
+        from pack.orch import stages as S
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d) / 'w'; w.mkdir()
+            (w / 'cpatch_plan.log').write_text('不收\tcheat:old:1\tmain\t上一轮\t旧行\n', encoding='utf-8')   # 上一轮的：本轮要清掉
+            tool = Path(d) / 'fake_plan.py'
+            tool.write_text("import sys, pathlib\n"
+                            "root = pathlib.Path(sys.argv[2])\n"
+                            "with open(root / 'cpatch_plan.log', 'a', encoding='utf-8') as f:\n"
+                            "    f.write('收\\tcheat:aa:1\\tmain\\t物品 (Off)\\t位 -\\n')\n"
+                            "    f.write('不收\\tcheat:aa:2\\tmain\\t无限金币 (On)\\tmain 槽 2046 的 64 位用尽\\n')\n"
+                            "print('plan stdout')\n", encoding='utf-8')
+
+            class Deps:
+                def python(self, relative, *args, **kw):
+                    self.args = (relative, *args)
+                    return S.run([sys.executable, tool, *args], **kw)
+            deps = Deps()
+            S.cpatch_plan(deps, w, 'sel', ['d1', 'd2'])
+            self.assertEqual(deps.args, ('pack/cpatch.py', 'plan', w, 'sel', 'd1', 'd2'))
+            got = (w / 'cpatch_plan.log').read_text(encoding='utf-8').splitlines()
+            self.assertEqual(got, ['收\tcheat:aa:1\tmain\t物品 (Off)\t位 -',
+                                   '不收\tcheat:aa:2\tmain\t无限金币 (On)\tmain 槽 2046 的 64 位用尽'])
+            self.assertEqual((w / 'cpatch_plan.out').read_text(encoding='utf-8').strip(), 'plan stdout')
+
+
 class ToolCrashTest(unittest.TestCase):
     def test_python_tool_crash_reports_python_stack(self):
         # D-FVSY：阶段里的 Python 工具崩在原生代码，报红原先只有「退出 3221225477；末尾：（无输出）」。
