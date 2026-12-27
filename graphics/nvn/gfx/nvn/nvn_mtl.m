@@ -6125,6 +6125,8 @@ static int sparse_zero_on(void) {
     return on;
 }
 int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp); void nvn_sparse_protect(const void *pool, uint64_t a, uint64_t n); int nvn_sparse_mapped(const void *pool, uint64_t a, uint64_t n);
+// 换一张时要保留的用途（pkg_upload_ 的 keep）：旧那张的用途，原子用途按登记算（tex_atomic_usage：用途读回可能不带原子位）
+static MTLTextureUsage pkg_keep_usage(id<MTLTexture> old) { return old ? old.usage | (tex_atomic_usage(old) ? MTLTextureUsageShaderAtomic : 0) : 0; }
 static id<MTLTexture> pkg_upload_src(const tex_t *t, uint64_t *stamp, id<MTLTexture> reuse, uint64_t **ph, uint32_t *nph, int bg_hash, const uint8_t *src_override, int initial_clear, MTLTextureUsage keep) {
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
     id<MTLTexture> r = pkg_upload_(t, stamp, reuse, ph, nph, bg_hash, src_override, initial_clear, keep);
@@ -6332,11 +6334,14 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     if (!d) return nil;
     // keep（PKG_KEEP_USAGE，D-QKAF 12-18）：NvPkg 内容变了整张重传时，新的一张带上旧那张经 tex_upgrade 加过的兼容用途（同 g_alias_usage 学的三种）。
     //   原先按描述新建、丢了升级，下次用又升一次（新建 + 整张拷贝），D-67FG 诊断「预排布贴图（NvPkg）重传换了一张，没带上升级过的用途」
-    MTLTextureUsage kept = keep & (MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget) & ~d.usage;
+    //   D-6MW2（12-26）：先当 GPU 贴图用、升级过，再因 CPU 写入转成预排布贴图时新建的那张同样要带（调用方传旧那张的 pkg_keep_usage）；
+    //   原子用途也算（R32 整数格式，tex_upgrade 加的），原先不在掩码里，重传后又升一次「可写 + 原子」
+    MTLTextureUsage kept = keep & (MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget
+                                   | (pf_r32i(d.pixelFormat) ? MTLTextureUsageShaderAtomic : 0)) & ~d.usage;
     if (kept) {
         d.usage |= kept;
         static _Atomic uint64_t nkept; uint64_t k = ++nkept;
-        if (k <= 8 || !(k & (k - 1))) MLOG("预排布贴图整张重传带上升级过的用途 ser=%llu %ux%u 格式 %#x 用途 +%#lx（第 %llu 次）",
+        if (k <= 8 || !(k & (k - 1))) MLOG("预排布贴图新建 / 整张重传带上升级过的用途 ser=%llu %ux%u 格式 %#x 用途 +%#lx（第 %llu 次）",
                                           (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, (unsigned long)kept, (unsigned long long)k);
     }
     if (t->pool && nvn_sparse_pool(t->pool) && sp_eligible(t, d)) {   // NVN 稀疏贴图：Metal 稀疏贴图，只映射 / 上传游戏映射了的页（nvn_sparse_tex.inc）
@@ -6347,6 +6352,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     }
     id<MTLTexture> mt = pkg_alloc_texture(t, d, reuse, initial_clear);
     stl_add(STL_CREATE, stl0);
+    if (mt && (kept & MTLTextureUsageShaderAtomic)) tex_note_atomic(mt);   // 用途读回可能不带原子位（tex_atomic_usage 认登记）
     if (!mt) { RED_ONCE(2, "failed to create MTLTexture ser=%llu %ux%u format %#x target %d samples %d levels %u", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.target, t->d.samples, t->d.levels); return nil; }
     if (g_allocprof > 0) { static int n; if (n++ < 30 || n % 500 == 0) MLOG("new texture (%s) #%d ser=%llu %ux%ux%u format %#x target %d levels %u storage %p", __func__, n, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->d.target, t->d.levels, (void *)t->mem); }
     res_add(mt);   // Both first upload and re-upload register residency here (Metal 4 does not make resources resident automatically; a missed registration = GPU address page fault)
@@ -8833,7 +8839,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int initial_clear) {
             // Pool content changed (streamed assets written into the same storage, a movie frame): switch to another texture, as in-flight draws still read the old one. That is the spare
             // when the GPU is done with it (see NvPkg), else a new one; the old one becomes the spare (pkg_upload_ made nt resident)
             id<MTLTexture> reuse = nil;
-            if (pk->spare) { pthread_mutex_lock(&g_mu); uint64_t done = g_done; pthread_mutex_unlock(&g_mu); if (pk->spare_fence <= done && pk->spare.usage == pk->tex.usage) reuse = pk->spare; }
+            if (pk->spare) { pthread_mutex_lock(&g_mu); uint64_t done = g_done; pthread_mutex_unlock(&g_mu); if (pk->spare_fence <= done && pkg_keep_usage(pk->spare) == pkg_keep_usage(pk->tex)) reuse = pk->spare; }
             if (dirtycheck() && !pk->sparse) {   // DM_NVN_DIRTYCHECK diagnostic: a re-upload whose bytes equal the last upload's = dirty pages without a content change (S2Arm 10-25 Mario Kart 8: 72,234 re-uploads)
                 static uint64_t n, same, same_b; static uint32_t big_w, big_h; static uint64_t big_b, big_ser; n++;
                 if (full_hash(t->mem, tex_rd_size(t)) == pk->hash) { same++; same_b += t->L.size; if (t->L.size > big_b) { big_b = t->L.size; big_ser = t->serial; big_w = t->d.width; big_h = t->d.height; } }
@@ -8841,7 +8847,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int initial_clear) {
                                         (unsigned long long)n, (unsigned long long)same, same_b / 1048576.0, (unsigned long long)big_ser, big_w, big_h, big_b / 1048576.0);
             }
             gpu_land(t);   // as at the first upload
-            uint64_t st, vg = nvn_sparse_gen(), *nh = NULL; uint32_t nn = 0; id<MTLTexture> nt = pkg_upload(t, &st, reuse, &nh, &nn, 0, pk->tex.usage);   // 新的一张带上旧那张升级过的用途（PKG_KEEP_USAGE）
+            uint64_t st, vg = nvn_sparse_gen(), *nh = NULL; uint32_t nn = 0; id<MTLTexture> nt = pkg_upload(t, &st, reuse, &nh, &nn, 0, pkg_keep_usage(pk->tex));   // 新的一张带上旧那张升级过的用途（PKG_KEEP_USAGE）
             if (!nt) ph_free(nh, nn);   // the hashes stay those of the content still uploaded
             if (nt) { id<MTLTexture> old = pk->tex;
                 pthread_mutex_lock(&g_smu);
@@ -8867,8 +8873,10 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int initial_clear) {
         uint64_t *gr = NULL, gb = 0; int gn = 0; id<MTLTexture> gfrom = nil;   // turning packaged from a GPU-only texture: its texels a GPU write left stale in guest memory (carry_gpu)
         if (have && !pk->sparse && [have conformsToProtocol:@protocol(MTLTexture)]) { gfrom = have; gn = gpw_stale(t->mem, t->L.size, &gr, &gb); }
         tp_first_upload(t);   // upload ahead: this frame's first-use demand
+        // 先当 GPU 贴图解析过（have）、被 tex_upgrade 加过用途的，新建的这张带上（D-6MW2：原先传 0，转成预排布后同一贴图又升级两次）
+        MTLTextureUsage keep0 = [have conformsToProtocol:@protocol(MTLTexture)] ? pkg_keep_usage((id<MTLTexture>)have) : 0;
         if (!stex_pkg_new(pk, t)) pk->tex = pkg_upload_src(t, &pk->stamp, nil, &pk->ph, &pk->nph, 1, NULL,
-            initial_clear && !have && vpkg && !t->has_layout && !cpuw && !g_snap_ghost_pend.n, 0);   // 大稀疏贴图（Switch 2、Metal 4）：放置式块管理（nvn_stex.inc）
+            initial_clear && !have && vpkg && !t->has_layout && !cpuw && !g_snap_ghost_pend.n, keep0);   // 大稀疏贴图（Switch 2、Metal 4）：放置式块管理（nvn_stex.inc）
         if (!pk->tex) { free(gr); return nil; }
         pk->span = nvn_dirty_span(t->mem, t->L.size);
         pk->seen = nvn_dirty_now(); g_pkg_uploads++; if (dirtycheck() && !pk->sparse) pk->hash = full_hash(t->mem, tex_rd_size(t));
