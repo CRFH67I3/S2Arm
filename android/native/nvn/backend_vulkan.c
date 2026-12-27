@@ -75,6 +75,7 @@ void nvn_vk_pd_non_replay_submit(void) {
 #define NVK_NON_REPLAY_SUBMIT() nvn_vk_pd_non_replay_submit()
 #include "nvn_vk_vattr_probe.inc"
 #include "nvn_vk_float_blend_nan.h"
+#include "nvk_layer_wrap.h"        // 分层通道层号回绕（NVN 硬件语义）：VS 的 Layer 输出取模 D、FS 改读 VS 写的原层号
 #include "nvn_vk_late_depth_spv.h"
 #include "nvn_vk_subgroup64.h"
 #include "nvn_vk_shuffle_guard.h"
@@ -468,11 +469,17 @@ struct reflected_binding { VkFormat texel_format; enum sampler_usage sampling;
                            uint8_t dref_arr; };   // 本项被显式 LOD 0 的 2D 阵列深度比较采样（nvn_vk_dref_arr.h 的改写处）：绑定时记实绑采样器
 
 // 模块及其派生变体共用同一套描述符编号。原编号和阶段独立编号不能共用片元改写缓存。
+struct nvk_lw_variant { uint32_t depth, loc; uint8_t no_ps; VkShaderModule mod; struct nvk_lw_variant *next; };   // 层号回绕变体模块（nvk_layer_wrap.h），按层数 / 原层号位置号 / 去点大小区分
 struct shader_modules {
     VkShaderModule mod;
     VkShaderModule mod_no_ps;   // 鸿蒙顶点阶段：去掉 gl_PerVertex.PointSize 的同一模块（nvn_vk_point_size.h）；不画点的管线用它，安卓恒空
     struct nvn_vk_blend_shader *blend_guard;
     uint8_t spirv_digest[32];
+    uint32_t *lw_src; size_t lw_words;   // 写 / 读 BuiltIn Layer 的原始模块字（layer_wrap_module 按层数改写用）；其余阶段为 NULL
+    uint8_t lw_role, lw_mu_ok;           // nvk_layer_wrap_role：1 = VS 写 Layer，2 = FS 读 Layer
+    long lw_loc_end;                     // 顶点输出（角色 1）/ 片元输入（角色 2）已占位置号的上界（nvk_lw_next_location；-1 = 认不出）
+    pthread_mutex_t lw_mu;               // 护 lw_var（多个建管线线程按需建同一层数的变体）
+    struct nvk_lw_variant *lw_var;
 };
 
 struct shader_plain {
@@ -7817,6 +7824,14 @@ static int half_store_prepare(struct nvn_gpu_shader_s *sh, const uint32_t *sourc
 static void destroy_shader_modules(VkDevice dev, struct shader_modules *m) {
     if (m->mod) vkDestroyShaderModule(dev, m->mod, NULL);
     if (m->mod_no_ps) vkDestroyShaderModule(dev, m->mod_no_ps, NULL);
+    for (struct nvk_lw_variant *v = m->lw_var; v;) {
+        struct nvk_lw_variant *nx = v->next;
+        vkDestroyShaderModule(dev, v->mod, NULL);
+        free(v);
+        v = nx;
+    }
+    free(m->lw_src);
+    if (m->lw_mu_ok) pthread_mutex_destroy(&m->lw_mu);
     if (m->blend_guard) {
         struct nvn_vk_blend_shader *guard = m->blend_guard;
         if (guard->module) vkDestroyShaderModule(dev, guard->module, NULL);
@@ -8245,7 +8260,62 @@ static nvn_gpu_rc shader_modules_create(const struct nvn_gpu_shader_s *sh, VkSha
         s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
         s2a_sha256_final(&hash, m->spirv_digest);
     }
+    {   // 层号回绕的改写源：只对写 BuiltIn Layer 的模块（顶点阶段）/ 读它的模块（片元阶段）留一份字；其余阶段不留。
+        const size_t lw_n = ci.codeSize / sizeof(uint32_t);
+        const int lw_role = lw_n <= (1u << 22) ? nvk_layer_wrap_role(ci.pCode, lw_n) : 0;
+        if (lw_role) {
+            uint32_t *src = malloc(ci.codeSize);
+            if (src && pthread_mutex_init(&m->lw_mu, NULL) == 0) {
+                memcpy(src, ci.pCode, ci.codeSize);
+                m->lw_src = src; m->lw_words = lw_n; m->lw_role = (uint8_t)lw_role; m->lw_mu_ok = 1;
+                m->lw_loc_end = nvk_lw_next_location(src, lw_n, lw_role == 1 ? SpvStorageClassOutput : SpvStorageClassInput);
+            } else free(src);
+        }
+    }
     return rc(NVN_GPU_OK);
+}
+
+// 层号回绕变体模块（nvk_layer_wrap.h）：按附件层数 depth、原层号位置号 loc（NVK_LW_NO_LOC = 不传原值）把这份模块改写一次并缓存。
+//   no_ps：这条管线的顶点阶段本来用去掉点大小的模块（鸿蒙），改写后同样去掉点大小；去不掉就不换（照用 mod_no_ps）。
+//   没留源 / 形状不认 / 建模块失败 → NULL（调用方照旧用原模块，行为同改前）。
+static VkShaderModule layer_wrap_module(struct shader_modules *m, uint32_t depth, uint32_t loc, int no_ps) {
+    if (!m || !m->lw_src || depth < 2) return VK_NULL_HANDLE;
+    pthread_mutex_lock(&m->lw_mu);
+    VkShaderModule mod = VK_NULL_HANDLE;
+    for (struct nvk_lw_variant *v = m->lw_var; v; v = v->next) if (v->depth == depth && v->loc == loc && v->no_ps == !!no_ps) { mod = v->mod; break; }
+    if (!mod) {
+        uint32_t *words = NULL; size_t n = 0;
+        int r = nvk_layer_wrap_patch(m->lw_src, m->lw_words, depth, loc, &words, &n);
+        if (r == 1 && words && no_ps) {
+            uint32_t ps_words = 0; int ps_status = NVK_PS_UNCHANGED; const char *ps_why = "";
+            uint32_t *ps = nvn_vk_drop_point_size(words, (uint32_t)n, &ps_words, &ps_status, &ps_why);
+            free(words); words = ps; n = ps_words;
+            if (!ps) r = 0;
+        }
+        if (r == 1 && words) {
+            const VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .pCode = words, .codeSize = n * sizeof *words};
+            VkShaderModule made = VK_NULL_HANDLE;
+            const VkResult vr = vkCreateShaderModule(g.d, &ci, NULL, &made);
+            free(words);
+            if (vr == VK_SUCCESS) {
+                struct nvk_lw_variant *v = calloc(1, sizeof *v);
+                if (v) { v->depth = depth; v->loc = loc; v->no_ps = (uint8_t)!!no_ps; v->mod = made; v->next = m->lw_var; m->lw_var = v; mod = made; }
+                else vkDestroyShaderModule(g.d, made, NULL);
+            } else {
+                static _Atomic int said;
+                if (!atomic_exchange(&said, 1)) {
+                    char line[160]; snprintf(line, sizeof line, "层号回绕：改写后的模块建不出来（%d，阶段角色 %u），照旧用原模块", (int)vr, (unsigned)m->lw_role);
+                    nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", line);
+                }
+            }
+        } else if (r == -1) {
+            static _Atomic int said_oom;
+            if (!atomic_exchange(&said_oom, 1)) nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", "层号回绕：改写分配失败，照旧用原模块");
+        }
+    }
+    pthread_mutex_unlock(&m->lw_mu);
+    return mod;
 }
 
 nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out, nvn_gpu_err *err) {
@@ -10202,6 +10272,27 @@ static nvn_gpu_rc pipe_gpl_prepare_states(const nvn_gpu_pipe_desc *d, const stru
     memset(s, 0, sizeof *s);
     s->has_tcs = d->st[NVN_GPU_SH_TCS].sh != NULL;
     s->has_tes = d->st[NVN_GPU_SH_TES].sh != NULL;
+    // 层号回绕（nvk_layer_wrap.h）：管线描述带着保留特化常量 1027 = 分层所画 3D 附件的层数 D 时（replay_pipe_desc 只在程序写层号、
+    //   附件是层数 >1 的 3D 贴图时加），顶点阶段换成「Layer 输出取模 D」的变体模块。片元读层号时（真机读到的是写进去的原值），
+    //   顶点阶段另把原值写进一个新整型输出、片元改从它读：位置号取两边都没占用的下一个，超出设备阶段接口上限就不传。
+    //   只在顶点直连片元时传（有细分 / 几何阶段时顶点的输出不直达片元）；片元已有自己的改写变体（混合 NaN 保护 / 深度替换）时不传，
+    //   宁可片元读回绕后的值也不丢那两处改写。
+    uint32_t lw_depth = 0;
+    for (int st = 0; st < 5 && !lw_depth; st++)
+        for (uint32_t j = 0; j < d->st[st].nspec && j < NVN_GPU_SPEC_MAX; j++)
+            if (d->st[st].spec[j].id == NVN_GPU_SPEC_ID_LAYER_WRAP && d->st[st].spec[j].type == NVN_GPU_SPEC_UINT && d->st[st].spec[j].bits > 1) { lw_depth = d->st[st].spec[j].bits; break; }
+    uint32_t lw_loc = NVK_LW_NO_LOC;
+    if (lw_depth > 1) {
+        const struct shader_modules *vm = lay->modules[NVN_GPU_SH_VS], *fm = d->st[NVN_GPU_SH_FS].sh && !d->rast_discard ? lay->modules[NVN_GPU_SH_FS] : NULL;
+        if (vm && fm && vm->lw_role == 1 && fm->lw_role == 2 && !guard_slots && !late_fs && !s->has_tcs && !s->has_tes &&
+            !d->st[NVN_GPU_SH_GS].sh && vm->lw_loc_end >= 0 && fm->lw_loc_end >= 0 && g.dev) {
+            const long at = vm->lw_loc_end > fm->lw_loc_end ? vm->lw_loc_end : fm->lw_loc_end;
+            const VkPhysicalDeviceLimits *lim = &g.dev->properties.limits;
+            const uint32_t comps = lim->maxVertexOutputComponents < lim->maxFragmentInputComponents ? lim->maxVertexOutputComponents : lim->maxFragmentInputComponents;
+            if ((uint64_t)(at + 1) * 4u <= comps) lw_loc = (uint32_t)at;
+        }
+    }
+    int lw_vs = 0;
     for (int st = 0; st < 5; st++) {
         if (!d->st[st].sh) continue;
         // 丢弃光栅化时管线没有片元着色器状态，Vulkan 不许 pStages 带片元阶段（VUID-VkGraphicsPipelineCreateInfo-pStages-06894）。
@@ -10222,6 +10313,15 @@ static nvn_gpu_rc pipe_gpl_prepare_states(const nvn_gpu_pipe_desc *d, const stru
             s->stages[s->ns].pSpecializationInfo = blend_spec;
         }
         if (st == NVN_GPU_SH_FS && late_fs) s->stages[s->ns].module = late_fs;
+        if (lw_depth > 1 && st == NVN_GPU_SH_VS) {
+            const int no_ps = s->stages[s->ns].module == lay->modules[st]->mod_no_ps && lay->modules[st]->mod_no_ps;
+            const VkShaderModule wm = layer_wrap_module((struct shader_modules *)(uintptr_t)lay->modules[st], lw_depth, lw_loc, no_ps);
+            if (wm) { s->stages[s->ns].module = wm; lw_vs = 1; }
+        }
+        if (lw_loc != NVK_LW_NO_LOC && st == NVN_GPU_SH_FS && lw_vs) {
+            const VkShaderModule wm = layer_wrap_module((struct shader_modules *)(uintptr_t)lay->modules[st], lw_depth, lw_loc, 0);
+            if (wm) s->stages[s->ns].module = wm;
+        }
         s->ns++;
     }
 

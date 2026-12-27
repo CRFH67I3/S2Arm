@@ -3123,6 +3123,18 @@ static nvn_gpu_pipe_desc replay_pipe_desc(const struct rp_state *S, const struct
         pd.st[NVN_GPU_SH_FS].nspec = 1;
         pd.st[NVN_GPU_SH_FS].spec[0] = (nvn_gpu_spec){.id = 1026, .type = NVN_GPU_SPEC_UINT, .bits = layer};
     }
+    // 分层通道画 3D 颜色附件：附件层数 D 以保留特化常量 1027 进管线键，nvk 后端据此把顶点阶段写的越界层号回绕进 [0,D)
+    //   （NVN 硬件语义；Vulkan 分层通道把越界层丢掉，第 0 层没人写，见 nvk_layer_wrap.h）。只在程序写层号、附件里有层数 >1 的 3D 贴图时给。
+    if (pg->layer_out && !pg->layer_sel) {
+        for (int i = 0; i < rt->n && i < 8; i++) {
+            const tex_t *t = rt->color[i];
+            if (!t || !(colors >> i & 1) || t->d.target != NVN_TEXTURE_TARGET_3D || t->d.depth <= 1) continue;
+            nvn_gpu_stage_desc *vsd = &pd.st[NVN_GPU_SH_VS];
+            if (vsd->nspec < NVN_GPU_SPEC_MAX)
+                vsd->spec[vsd->nspec++] = (nvn_gpu_spec){.id = NVN_GPU_SPEC_ID_LAYER_WRAP, .type = NVN_GPU_SPEC_UINT, .bits = (uint32_t)t->d.depth};
+            break;
+        }
+    }
     for (int i = 0; i < rt->n && i < 8; i++) { pd.cfmt[i] = rt->color[i] && (colors >> i & 1) ? (uint32_t)(rt->has_cview[i] && rt->cview[i].set_format ? rt->cview[i].format : rt->color[i]->d.format) : 0; pd.lmap[i] = (uint8_t)i; }
     if (rt->depth && ds_att) {   // nvk_ds_none：通道没挂深度模板时管线也不带
         nvn_fmt_info fi; uint32_t f = (uint32_t)rt->depth->d.format; int ok = nvn_fmt_info_of(f, &fi); if (!ok || fi.depth) pd.dfmt = f; if (ok && fi.stencil) pd.sfmt = f; }

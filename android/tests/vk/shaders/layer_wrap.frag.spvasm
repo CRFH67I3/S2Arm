@@ -1,0 +1,31 @@
+; SPDX-License-Identifier: Apache-2.0
+; Copyright 2026 S2Arm contributors
+; 分层通道层号回绕用例的片元着色器（glslc 这一版不认片元读 gl_Layer 的扩展，手写汇编）：
+; 把从 BuiltIn Layer 输入读到的原值写进 R 通道（G/B=0，A=1）。回绕正确的第 0 层读到的是 32（写进去的原值），不是回绕后的 0。
+               OpCapability Shader
+               OpCapability Geometry
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %layer %out
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %layer BuiltIn Layer
+               OpDecorate %layer Flat
+               OpDecorate %out Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+         %v4 = OpTypeVector %float 4
+     %ptr_in = OpTypePointer Input %int
+      %layer = OpVariable %ptr_in Input
+    %ptr_out = OpTypePointer Output %v4
+        %out = OpVariable %ptr_out Output
+         %f0 = OpConstant %float 0
+         %f1 = OpConstant %float 1
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %l = OpLoad %int %layer
+         %fl = OpConvertSToF %float %l
+          %v = OpCompositeConstruct %v4 %fl %f0 %f0 %f1
+               OpStore %out %v
+               OpReturn
+               OpFunctionEnd
