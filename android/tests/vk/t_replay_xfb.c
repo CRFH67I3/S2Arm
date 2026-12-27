@@ -5,6 +5,7 @@
 //   段 1：Begin → 画顶点 0..2 → 结束通道 → 画 3..5（续写，不从头盖）→ 同一通道换程序画 0..2（续写）→ End → 再画（不捕获）
 //   段 2：Begin（从头写）→ 画 3..5 → Pause；段 3：Resume → 画 0..2（跨命令段从段 2 停下处接着写）
 //   段 4：End → DrawTransformFeedback（计数地址 = 控制缓冲槽 0，步长 16）：画 96 / 16 = 6 个点（xfb_points.vert：第 i 个点落在第 i 列）
+//   段 5：偏移没 32 对齐的捕获槽改绑 32 对齐暂存再拷回（驱动把捕获流写到 off & ~31：#3545）、对齐的槽直接绑；错位槽暂停 / 续上接着写
 #include "rp_exec.h"
 #include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
@@ -60,10 +61,13 @@ static uint64_t serial=1;static unsigned emitted;static int pass_open,expect_no_
 // 计数缓冲数组里不许有 VK_NULL_HANDLE：规范允许，但 Adreno 830 原厂驱动读空句柄崩在录制线程（12-03 真机）。lavapipe 照收空句柄、
 //   照常跑抓不住，所以截获驱动入口逐项核：backend 用 vkGetDeviceProcAddr 取 Begin/End 变换反馈，这里换成先核再转给真入口。
 static PFN_vkCmdBeginTransformFeedbackEXT real_begin_tf; static PFN_vkCmdEndTransformFeedbackEXT real_end_tf;
-// 计数范围里的槽都必须绑着捕获缓冲（Adreno 830 对范围里每个槽取已绑的捕获缓冲，没绑就崩）：截获绑定入口记下哪些槽绑过
+// 计数范围里的槽都必须绑着捕获缓冲（Adreno 830 对范围里每个槽取已绑的捕获缓冲，没绑就崩）：截获绑定入口记下哪些槽绑过；
+//   并记下最近一次 4 槽绑定的缓冲 / 起点 / 长度（#3545：偏移没 32 对齐的槽要改绑 32 对齐暂存，段 5 逐槽核）。
 static PFN_vkCmdBindTransformFeedbackBuffersEXT real_bind_tf; static unsigned tf_bound_mask, tf_ctr_unbound;
+static VkDeviceSize tf_bind_off[4], tf_bind_size[4]; static VkBuffer tf_bind_buf[4]; static unsigned tf_bind_calls;
 static VKAPI_ATTR void VKAPI_CALL chk_bind_tf(VkCommandBuffer cb,uint32_t f,uint32_t n,const VkBuffer *b,const VkDeviceSize *o,const VkDeviceSize *s){
  for(uint32_t i=0;i<n;i++) if(b[i]!=VK_NULL_HANDLE) tf_bound_mask|=1u<<(f+i);
+ if(f==0&&n==4&&o&&s){for(int i=0;i<4;i++){tf_bind_off[i]=o[i];tf_bind_size[i]=s[i];tf_bind_buf[i]=b?b[i]:VK_NULL_HANDLE;}tf_bind_calls++;}
  real_bind_tf(cb,f,n,b,o,s);}
 static unsigned tf_ctr_calls, tf_ctr_null;
 static void tf_ctr_check(uint32_t f,uint32_t n,const VkBuffer *b){tf_ctr_calls++;
@@ -96,7 +100,7 @@ nvn_gpu_cmd rp_xfer_cmd(uint64_t *last){rp_pass_flush(active);*last=serial;retur
 void rp_occl_draw(nvn_gpu_cmd c){(void)c;}
 // 回写登记走真 rp_buf（GPU 写排除：之后同一池页的 CPU 同步不盖捕获结果）；夹具不落回游戏内存，读回直接读镜像
 static unsigned tf_reg;
-int rp_post_gpu_write(uint64_t a,uint64_t n){uint64_t k;const int tf=a==(uint64_t)(uintptr_t)(guest+TF_OFF)&&n==TF_BYTES,ctl=a==(uint64_t)(uintptr_t)(guest+CTL_OFF)&&n==32;if(!tf&&!ctl)return 0;tf_reg+=tf;return rp_buf_gpu_write_note(a,n,&k)!=0;}
+int rp_post_gpu_write(uint64_t a,uint64_t n){uint64_t k;const uint64_t base=(uint64_t)(uintptr_t)guest;if(a<base||a-base>sizeof guest||n>sizeof guest-(a-base))return 0;const int tf=a==base+TF_OFF&&n==TF_BYTES;tf_reg+=tf;return rp_buf_gpu_write_note(a,n,&k)!=0;}
 int rp_pool_find(uint64_t a,uint64_t n,const uint8_t **m,uint64_t *s){uint64_t base=(uint64_t)(uintptr_t)guest;if(a<base||n>sizeof guest||a-base>sizeof guest-n)return 0;if(m)*m=guest;if(s)*s=sizeof guest;return 1;}
 // Deliberately untracked pool: every resolve resynchronizes CPU pages, so real
 // rp_buf pending-GPU-write exclusion must protect the poisoned parameter bytes.
@@ -154,6 +158,17 @@ static unsigned check(nvn_gpu_cmd c,const char *what,const float want[NE][2]){
   if(memcmp(q+4*i,w,sizeof w)){bad++;fprintf(stderr,"FAIL %s: entry %d = (%g,%g,%g,%g), want (%g,%g,%g,%g)\n",what,i,q[4*i],q[4*i+1],q[4*i+2],q[4*i+3],w[0],w[1],w[2],w[3]);}}
  return bad;
 }
+// 逐项核捕获结果（每项 16 字节：(first+i, 7, 0, 1)）；返回不符项数
+static unsigned chk_ent(const char *what,const uint8_t *p,unsigned n,float first){const float *q=(const float *)(const void *)p;unsigned bad=0;
+ for(unsigned i=0;i<n;i++){const float w[4]={first+(float)i,7,0,1};if(memcmp(q+4*i,w,sizeof w)){bad++;fprintf(stderr,"FAIL %s: entry %u = (%g,%g,%g,%g), want (%g,7,0,1)\n",what,i,q[4*i],q[4*i+1],q[4*i+2],q[4*i+3],w[0]);}}
+ return bad;}
+// 逐字节核预置图案（guest[a0..a0+n) 写的是 0xA5^((i*7)&0xff)）；返回不符处数（只报第一处）
+static unsigned chk_pat(const char *what,const uint8_t *p,uint32_t a0,uint32_t n){unsigned bad=0;
+ for(uint32_t i=0;i<n;i++){const unsigned char want=(unsigned char)(0xA5^(((a0-0x2400u+i)*7u)&0xffu));if(p[i]!=want){fprintf(stderr,"FAIL %s: byte %u = %02x, want %02x (must stay as before capture)\n",what,i,p[i],want);bad++;break;}}
+ return bad;}
+// 只绑槽 0（guest[off, off+size)），槽 1..3 解绑
+static void tf_bind_one(uint32_t off,uint64_t size){p_tf_bind nb={0,0,(uint64_t)(uintptr_t)(guest+off),size};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));
+ for(int i=1;i<4;i++){nb=(p_tf_bind){i,0,0,0};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));}}
 static nvn_gpu_cmd seg(void){GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;pass_open=0;return active;}
 int main(int argc,char **argv){
  if(argc!=2)return 2;
@@ -171,7 +186,7 @@ int main(int argc,char **argv){
  memset(guest,0,sizeof guest);
  float (*v)[8]=(float(*)[8])(void*)guest;const float xy[6][2]={{-1,-1},{1,-1},{-1,1},{-1,1},{1,-1},{1,1}};
  for(unsigned j=0;j<6;j++){v[j][0]=xy[j][0];v[j][1]=xy[j][1];v[j][3]=v[j][7]=1;}
- nvn_gpu_tex_desc td={0};td.d.target=NVN_TEXTURE_TARGET_2D;td.d.format=NVN_FORMAT_RGBA8;td.d.width=td.d.height=64;td.d.depth=td.d.levels=1;td.usage=NVN_GPU_TEX_RENDER;nvn_gpu_tex tex=NULL;GPU(nvn_gpu_tex_create(&td,&tex,&err));GPU(nvn_gpu_view_create(tex,NULL,&target_view,&err));rb=buffer(NE*16,NULL);
+ nvn_gpu_tex_desc td={0};td.d.target=NVN_TEXTURE_TARGET_2D;td.d.format=NVN_FORMAT_RGBA8;td.d.width=td.d.height=64;td.d.depth=td.d.levels=1;td.usage=NVN_GPU_TEX_RENDER;nvn_gpu_tex tex=NULL;GPU(nvn_gpu_tex_create(&td,&tex,&err));GPU(nvn_gpu_view_create(tex,NULL,&target_view,&err));rb=buffer(512,NULL);
  memset(&target_tex,0,sizeof target_tex);target_tex.d=td.d;target_tex.serial=1;memset(&target,0,sizeof target);target.n=1;target.color[0]=&target_tex;
  rp_state_reset();rp_draw_reset();nvn_unimpl_reset();rp_S.nattr=2;rp_S.nstream=1;rp_S.attr[0].fmt=rp_S.attr[1].fmt=NVN_FORMAT_RGBA32F;rp_S.attr[1].offset=16;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)guest;rp_S.vbuf[0].size=192;rp_S.color.logic_op=3;rp_S.chmask.mask=15;rp_S.poly.mode=NVN_POLYGON_MODE_FILL;
  p_tf_bind b={0,0,(uint64_t)(uintptr_t)(guest+TF_OFF),TF_BYTES};REQUIRE(rp_state_op(OP_TF_BIND,&b,sizeof b));
@@ -196,11 +211,93 @@ int main(int argc,char **argv){
   for(int i=0;i<64*64;i++)if(q[4*i]==255&&q[4*i+1]==0){red++;int x=i%64;if(x<lo)lo=x;if(x>hi)hi=x;}
   if(red!=6||lo!=0||hi!=5){first_bad=1;fprintf(stderr,"FAIL segment 4 (DrawTransformFeedback): %u red points in columns %d..%d, want 6 in 0..5\n",red,lo,hi);}
   bad+=first_bad;}
+ // 段 5（#3545）：绑定偏移没 32 对齐的槽，捕获改绑 32 对齐的暂存区段（开始前拷进游戏缓冲内容、暂停后拷回），
+ //   偏移本来 32 对齐的槽照旧直接绑游戏缓冲。驱动（Adreno 750 原厂，实测）把捕获流写到 off & ~31：整条流错位 off % 32 字节，
+ //   所以这里核的是「绑给驱动的偏移一律 32 的倍数、长度是游戏给的原值」以及捕获结果落回游戏地址的内容。期望值手算：
+ //   0x243c % 32 = 28、0x2524 % 32 = 4、0x2610 % 32 = 16 → 改绑暂存；0x2f80 % 32 = 0 → 直接绑游戏缓冲（偏移原值 0x2f80）。
+ //   着色器只往槽 0（xfb_buffer 0）写：槽 0 捕获 3 项落回 0x243c；槽 1 / 2 / 3 捕获没写到，整段保留开始前的预置字节。
+ c=seg();pass(c,1);use(&prog7);
+ rp_S.nattr=2;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)guest;rp_S.vbuf[0].size=192;   // 段 4 改过顶点流，恢复 prog7 的属性表
+ for(uint32_t i=0;i<0x400;i++) guest[0x2400+i]=(unsigned char)(0xA5^((i*7)&0xff));   // 预置 0x2400..0x2800：没被捕获写到的字节须原样保留
+ {p_tf_bind nb={0,0,(uint64_t)(uintptr_t)(guest+0x243c),48};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));
+  nb=(p_tf_bind){1,0,(uint64_t)(uintptr_t)(guest+0x2524),64};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));
+  nb=(p_tf_bind){2,0,(uint64_t)(uintptr_t)(guest+0x2610),48};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));
+  nb=(p_tf_bind){3,0,(uint64_t)(uintptr_t)(guest+0x2f80),48};REQUIRE(rp_state_op(OP_TF_BIND,&nb,sizeof nb));}
+ tf_state(0);
+ const unsigned bc0=tf_bind_calls;
+ draw(c,0);
+ rp_pass_flush(c);
+ {nvn_gpu_buf mb=NULL;uint64_t mo=0;
+  REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x243c),48,&mb,&mo)); nvn_gpu_copy_buf(c,mb,mo,rb,0,48);
+  REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2524),64,&mb,&mo)); nvn_gpu_copy_buf(c,mb,mo,rb,64,64);
+  REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2610),48,&mb,&mo)); nvn_gpu_copy_buf(c,mb,mo,rb,128,48);
+  REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2f80),48,&mb,&mo)); nvn_gpu_copy_buf(c,mb,mo,rb,192,48);
+  rc=nvn_gpu_cmd_commit(c,serial,done,NULL,&err);
+  if(!nvn_gpu_ok(rc)){fprintf(stderr,"FAIL segment 5 commit rc=%d why=%s\n",err.rc.code,err.why);bad++;}
+  else{GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+   // 绘制走后端延迟队列在录制线程上执行（xfb_resume 才在那里绑定），提交并等到栅栏后绑定计数与参数才是最终值
+   const VkDeviceSize want_size[4]={48,64,48,48};
+   if(tf_bind_calls!=bc0+1){fprintf(stderr,"FAIL segment 5: bind calls %u -> %u, want +1\n",bc0,tf_bind_calls);bad++;}
+   else{
+    for(int i=0;i<4;i++){
+     if(tf_bind_size[i]!=want_size[i]){fprintf(stderr,"FAIL segment 5: slot %d bound size %llu, want %llu\n",i,(unsigned long long)tf_bind_size[i],(unsigned long long)want_size[i]);bad++;}
+     if(tf_bind_off[i]&31u){fprintf(stderr,"FAIL segment 5: slot %d bound off %llu not 32-aligned\n",i,(unsigned long long)tf_bind_off[i]);bad++;}}
+    if(tf_bind_buf[0]==VK_NULL_HANDLE||tf_bind_buf[0]!=tf_bind_buf[1]||tf_bind_buf[0]!=tf_bind_buf[2]){fprintf(stderr,"FAIL segment 5: misaligned slots 0..2 should share one scratch buffer\n");bad++;}
+    if(tf_bind_buf[3]==tf_bind_buf[0]||tf_bind_off[3]!=0x2f80){fprintf(stderr,"FAIL segment 5: aligned slot 3 should bind the game buffer at 0x2f80 (buf %p off %llu)\n",(void*)tf_bind_buf[3],(unsigned long long)tf_bind_off[3]);bad++;}
+    for(int i=0;i<3;i++) for(int j=i+1;j<3;j++){const VkDeviceSize ai=tf_bind_off[i],ae=ai+want_size[i],bj=tf_bind_off[j],be=bj+want_size[j];if(ai<be&&bj<ae){fprintf(stderr,"FAIL segment 5: scratch regions %d/%d overlap\n",i,j);bad++;}}
+   }
+   const uint8_t *q=nvn_gpu_buf_cpu(rb);
+   bad+=chk_ent("segment 5 slot 0 (0x243c)",q+0,3,0);
+   bad+=chk_pat("segment 5 slot 1 (0x2524, no capture)",q+64,0x2524,64);
+   bad+=chk_pat("segment 5 slot 2 (0x2610, no capture)",q+128,0x2610,48);
+   for(uint32_t i=0;i<48;i++){if(q[192+i]){fprintf(stderr,"FAIL segment 5 slot 3 (0x2f80, direct, no capture): byte %u = %02x, want 00\n",i,q[192+i]);bad++;break;}}
+  }}
+ // 槽 0 单独绑在 0x2524（%32 = 4）长度 64，只画 3 个顶点：捕获写前 48 字节（3 项），尾部 16 字节保留开始前拷进来的预置内容
+ c=seg();pass(c,1);use(&prog7);
+ rp_S.nattr=2;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)guest;rp_S.vbuf[0].size=192;
+ tf_bind_one(0x2524,64);
+ tf_state(0);const unsigned bc_b=tf_bind_calls;draw(c,0);rp_pass_flush(c);
+ {nvn_gpu_buf mb=NULL;uint64_t mo=0;REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2524),64,&mb,&mo));nvn_gpu_copy_buf(c,mb,mo,rb,256,64);
+  rc=nvn_gpu_cmd_commit(c,serial,done,NULL,&err);
+  if(!nvn_gpu_ok(rc)){fprintf(stderr,"FAIL segment 5 tail commit rc=%d why=%s\n",err.rc.code,err.why);bad++;}
+  else{GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+   if(tf_bind_calls!=bc_b+1||(tf_bind_off[0]&31u)||tf_bind_size[0]!=64){fprintf(stderr,"FAIL segment 5 tail: bind calls %u -> %u, slot 0 off %llu size %llu (want +1, 32-aligned, 64)\n",bc_b,tf_bind_calls,(unsigned long long)tf_bind_off[0],(unsigned long long)tf_bind_size[0]);bad++;}
+   const uint8_t *q=nvn_gpu_buf_cpu(rb)+256;
+   bad+=chk_ent("segment 5 tail (0x2524, head 48B)",q,3,0);
+   bad+=chk_pat("segment 5 tail (0x2524, tail 16B)",q+48,0x2524+48,16);
+  }}
+ // 槽 0 单独绑在 0x2f80（%32 = 0，32 对齐）：直接绑游戏缓冲，不拷贝，捕获 3 项落在游戏地址
+ c=seg();pass(c,1);use(&prog7);
+ rp_S.nattr=2;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)guest;rp_S.vbuf[0].size=192;
+ tf_bind_one(0x2f80,48);
+ tf_state(0);const unsigned bc_c=tf_bind_calls;draw(c,0);rp_pass_flush(c);
+ {nvn_gpu_buf mb=NULL;uint64_t mo=0;REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2f80),48,&mb,&mo));nvn_gpu_copy_buf(c,mb,mo,rb,320,48);
+  rc=nvn_gpu_cmd_commit(c,serial,done,NULL,&err);
+  if(!nvn_gpu_ok(rc)){fprintf(stderr,"FAIL segment 5 aligned commit rc=%d why=%s\n",err.rc.code,err.why);bad++;}
+  else{GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+   if(tf_bind_calls!=bc_c+1||tf_bind_off[0]!=0x2f80||tf_bind_size[0]!=48){fprintf(stderr,"FAIL segment 5 aligned: bind calls %u -> %u, slot 0 off %llu size %llu (want +1, 0x2f80, 48)\n",bc_c,tf_bind_calls,(unsigned long long)tf_bind_off[0],(unsigned long long)tf_bind_size[0]);bad++;}
+   bad+=chk_ent("segment 5 aligned (0x2f80, direct)",nvn_gpu_buf_cpu(rb)+320,3,0);
+  }}
+ // 续写（错位槽 + 暂停 / 续上）：0x2714（%32=20）长度 96；开始画顶点 0..2（写前 48 字节），暂停，续上再画 3..5（从槽内偏移 48 接着写）→ 6 项
+ c=seg();pass(c,1);use(&prog7);
+ rp_S.nattr=2;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)guest;rp_S.vbuf[0].size=192;
+ tf_bind_one(0x2714,96);
+ tf_state(0);draw(c,0);tf_state(2);rp_pass_flush(c);
+ rc=nvn_gpu_cmd_commit(c,serial,done,NULL,&err);if(!nvn_gpu_ok(rc)){fprintf(stderr,"FAIL segment 5 resume: commit rc=%d why=%s\n",err.rc.code,err.why);bad++;}
+ else GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));   // 等第一段落地：录制线程录完它的绑定，再取绑定计数才没有竞争
+ const unsigned bc1=tf_bind_calls;
+ c=seg();tf_state(3);draw(c,3);
+ {rp_pass_flush(c);nvn_gpu_buf mb=NULL;uint64_t mo=0;REQUIRE(rp_buf_resolve(c,(uint64_t)(uintptr_t)(guest+0x2714),96,&mb,&mo));nvn_gpu_copy_buf(c,mb,mo,rb,384,96);
+  rc=nvn_gpu_cmd_commit(c,serial,done,NULL,&err);
+  if(!nvn_gpu_ok(rc)){fprintf(stderr,"FAIL segment 5 resume commit rc=%d why=%s\n",err.rc.code,err.why);bad++;}
+  else{GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+   if(tf_bind_calls!=bc1+1||(tf_bind_off[0]&31u)||tf_bind_size[0]!=96){fprintf(stderr,"FAIL segment 5 resume: bind calls %u -> %u, slot 0 off %llu size %llu (want +1, 32-aligned, 96)\n",bc1,tf_bind_calls,(unsigned long long)tf_bind_off[0],(unsigned long long)tf_bind_size[0]);bad++;}
+   bad+=chk_ent("segment 5 resume (0x2714)",nvn_gpu_buf_cpu(rb)+384,6,0);}}
  const unsigned tfc_skips=(unsigned)nvn_unimpl_count("draw","transform_feedback_count");
  if(tfc_skips){fprintf(stderr,"FAIL: transform_feedback_count skipped %u\n",tfc_skips);bad++;}
  const unsigned skipped=(unsigned)nvn_unimpl_count("draw","transform_feedback_active");
  if(!tf_ctr_calls||tf_ctr_null||tf_ctr_unbound){fprintf(stderr,"FAIL: Begin/End transform feedback calls %u (want > 0), VK_NULL_HANDLE counter buffers %u, counter slots without a bound transform feedback buffer %u (both want 0; Adreno 830 crashes)\n",tf_ctr_calls,tf_ctr_null,tf_ctr_unbound);bad++;}
- if(emitted!=8||skipped||tf_reg<3){fprintf(stderr,"FAIL: draws emitted %u (want 8), transform_feedback_active skips %u, writeback registrations %u (want >= 3)\n",emitted,skipped,tf_reg);bad++;}
+ if(emitted!=13||skipped||tf_reg<3){fprintf(stderr,"FAIL: draws emitted %u (want 13), transform_feedback_active skips %u, writeback registrations %u (want >= 3)\n",emitted,skipped,tf_reg);bad++;}
  rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prognx.sh[0]);nvn_gpu_shader_release(prog7.sh[0]);nvn_gpu_shader_release(prog9.sh[0]);nvn_gpu_shader_release(progp.sh[0]);nvn_gpu_buf_release(pb,NULL,NULL);nvn_gpu_shader_release(prog7.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);
  int t=atomic_load(&retired)+1;nvn_gpu_buf_release(rb,retirement,NULL);struct timespec pause={0,1000000};for(int i=0;i<5000&&atomic_load(&retired)<t;i++)nanosleep(&pause,NULL);
  GPU(nvn_gpu_close(S2A_TEST_FENCE_NS,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));

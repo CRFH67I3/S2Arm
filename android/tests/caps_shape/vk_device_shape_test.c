@@ -235,6 +235,13 @@ int main(int argc, char **argv) {
     snprintf(want, sizeof want, "\"shaderStorageImageReadWithoutFormat\":%s,\"transformFeedback\":%s}", s->features.shaderStorageImageReadWithoutFormat ? "true" : "false",
              d.transform_feedback_enabled ? "true" : "false");
     EXPECT(strstr(json, want) != NULL, "caps JSON 里没有 %s", want);
+    // 层输出（顶点/细分写 gl_Layer）：设备列出 VK_EXT_shader_viewport_index_layer 时 vk_device 启用它，caps 的 enabledExtensions
+    //   照实列出；编译器合成 profile 只认这里（DirectProfileCompose 据此开 supportsLayerVertexTessellation）。
+    const int layer_ext = cs_has_ext(s, "VK_EXT_shader_viewport_index_layer");
+    EXPECT(d.shader_viewport_index_layer_enabled == layer_ext, "shader_viewport_index_layer_enabled=%d，形态档列出扩展=%d",
+           d.shader_viewport_index_layer_enabled, layer_ext);
+    EXPECT((strstr(json, "\"VK_EXT_shader_viewport_index_layer\"") != NULL) == layer_ext,
+           "caps enabledExtensions 里 VK_EXT_shader_viewport_index_layer 应在=%d（形态档）", layer_ext);
     // 格式表覆盖：建设备与出 caps JSON 时查过的每个格式（device_caps.c 的查询在上面这步）、NVN 映射（本形态下的深度替换 / 16 位退回）出来的每个格式，都得在设备事实的格式表里
     for (uint32_t i = 0; i < cs_queried_fmt_count; i++)
         EXPECT(in_fact_table(cs_queried_fmt[i]), "建设备时查了格式 %d，设备事实的格式表（dev_facts.c S2A_FACT_FORMATS）里没有", (int)cs_queried_fmt[i]);

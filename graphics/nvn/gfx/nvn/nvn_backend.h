@@ -380,6 +380,10 @@ void nvn_gpu_shader_release(nvn_gpu_shader s);
 // ---------- 管线 ----------
 enum { NVN_GPU_SPEC_BOOL = 0, NVN_GPU_SPEC_INT = 1, NVN_GPU_SPEC_UINT = 2, NVN_GPU_SPEC_FLOAT = 3, NVN_GPU_SPEC_MAX = 48 };
 typedef struct { uint16_t id; uint8_t type, _rsv; uint32_t bits; } nvn_gpu_spec;   // 特化常量（function constant / VkSpecializationInfo）
+// 回放与 nvk 后端约定的保留特化常量号（进管线键当变体身份；后端不把它们交给 Vulkan，而是按值改写着色器模块）：
+//   1026 = 选层折叠（rp_draw.c layer_sel）这一遍画的层号；1027 = 分层通道所画 3D 颜色附件的层数 D（nvk_layer_wrap.h：
+//   顶点阶段写的越界层号回绕进 [0,D)、片元阶段读到的 0 还原成 D，模拟 NVN 硬件把越界层号回绕进第 0 层）。
+enum { NVN_GPU_SPEC_ID_LAYER_SEL = 1026, NVN_GPU_SPEC_ID_LAYER_WRAP = 1027 };
 typedef struct { nvn_gpu_shader sh; uint32_t nspec; nvn_gpu_spec spec[NVN_GPU_SPEC_MAX]; } nvn_gpu_stage_desc;   // sh = NULL：该阶段不用
 // 图形管线描述 = pso_key 去掉 Metal 痕迹（格式改 NVNformat、着色器改句柄）。核心负责规范化（同 pso_key_norm），后端按自己的键去重缓存。
 // 管线布局由后端按各阶段布局确定性合并（同 set / binding 的项类别与数量必须一致，否则 NVN_GPU_E_LAYOUT）。

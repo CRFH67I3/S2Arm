@@ -255,6 +255,14 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
     if (d->transform_feedback_enabled) {
         if (!first) PUT(",");
         if (put_text(out, cap, &used, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) return -1;
+        first = 0;
+    }
+    // 层输出（顶点/细分写 gl_Layer）：vk_device.c 在设备带这个扩展时启用它（预编库的层输出着色器走这条），
+    //   列进 enabledExtensions 后编译器合成 profile 才把 supportsLayerVertexTessellation 开成 true。
+    if (d->shader_viewport_index_layer_enabled) {
+        if (!first) PUT(",");
+        if (put_text(out, cap, &used, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)) return -1;
+        first = 0;
     }
     PUT("],\"subgroupSize\":%u}", sg.subgroupSize);
     if (len) *len = used;
