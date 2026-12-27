@@ -6,7 +6,7 @@
 #   键相同复用、nx_unpack 程序变了重做（键里带它的程序哈希）、S2A_NX_UNPACK 缺位 / ZBIC 数据损坏报红且不留产物。
 # 另核 pack/oneclick/oneclick.sh 认导出目录的那段（源包文件夹本身或下一层有 base/exefs/main.npdm）。
 set -u
-H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT   # ⑬ 红时留只读目录
 # 真 ZBIC 用例要真 nx_unpack（--nso-normalize）与真 ZBIC 样本；构建产物放 <仓库根>/build/ns2_dump_test
 OUT=$H/build/ns2_dump_test; mkdir -p "$OUT"
 export DOTNET_ROOT=${DOTNET_ROOT:-$HOME/.dotnet}; export PATH=$DOTNET_ROOT:$PATH
@@ -85,6 +85,19 @@ chk('① nacp 标题 16 份', all(n[i * 0x300:i * 0x300 + 4] == b'Game' for i in
 chk('① nacp 支持语言只声明美式英语（#401：留 0 = 一种都不支持，系统语言原样给游戏）', struct.unpack_from('<I', n, 0x302C)[0] == 1, hex(struct.unpack_from('<I', n, 0x302C)[0]))
 chk('① nacp 账号存档 128/64 MB', struct.unpack_from('<qq', n, 0x3080) == (0x08000000, 0x04000000))
 chk('① 没留 .tmp', not os.path.exists(o + '.tmp'))
+# ⑬ #3556 D-A7M8：上次停下留了 <out>.tmp，里面有删不动的项（Windows 是只读文件；这里用只读目录 + 只读文件模拟同一现象：unlink 被拒）。
+#   期望（手写）：去掉只读照样删掉重做 → 退出 0、产物在、不留 .tmp；真删不掉（锁定标志，chmod 解不开）→ 报红点名路径，不再冒出 FileExistsError
+import stat
+o13 = f'{T}/x13'; lk = f'{o13}.tmp/romfs/X'
+w(f'{lk}/locked.bin', b'old'); os.chmod(f'{lk}/locked.bin', 0o400); os.chmod(lk, 0o500)
+rc, out = run(d, o13)
+chk('⑬ 残留 .tmp 有只读项：退出 0', rc == 0, out)
+chk('⑬ 产物在、不留 .tmp', os.path.isfile(f'{o13}/unpack.tsv') and not os.path.exists(o13 + '.tmp'), out)
+if hasattr(os, 'chflags') and hasattr(stat, 'UF_IMMUTABLE'):
+    o13b = f'{T}/x13b'; lb = f'{o13b}.tmp/romfs/X/pinned.bin'; w(lb, b'old'); os.chflags(lb, stat.UF_IMMUTABLE)
+    rc, out = run(d, o13b)
+    chk('⑬ 真删不掉：退出非 0、红字点名残留路径、不报 FileExistsError', rc != 0 and 'x13b.tmp' in out and 'FileExistsError' not in out, out)
+    os.chflags(lb, 0)
 chk('① 没挂临时存储 / 本机存档 / 缓存存储就不声明', struct.unpack_from('<q', n, 0x3168)[0] == 0 and struct.unpack_from('<qq', n, 0x3090) == (0, 0) and struct.unpack_from('<q', n, 0x3170)[0] == 0)
 # ①b 游戏代码挂临时存储（塞尔达时之笛：合成件没声明 → OpenSaveDataFileSystem 2002-1002、游戏 Break）：按导入名声明；LZ4 压缩段也认
 import lz4.block

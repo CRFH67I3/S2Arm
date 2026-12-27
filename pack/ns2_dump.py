@@ -52,6 +52,19 @@ def red(msg):
     sys.exit(1)
 
 
+def clear_dir(path):
+    """删掉上次留下的目录（<out>.tmp / 旧 <out>），删不掉就报红点名，不吞（#3556 D-A7M8）。
+    Windows 上停下的出包留下只读文件时，shutil.rmtree(ignore_errors=True) 悄悄留下半棵目录，紧接着 os.makedirs 报 FileExistsError（WinError 183），
+    看不出是哪个文件、为什么删不掉。img.drop_tree 先去掉只读再删（同出包其他清理），还删不掉就照抛"""
+    from img import drop_tree
+    try:
+        if os.path.lexists(path) and not os.path.isdir(path):
+            os.unlink(path)
+        drop_tree(path)
+    except OSError as e:
+        red(f'删不掉上次留下的 {path}：{e}。完全退出 S2Arm 后再试一次；还删不掉就重启电脑后再试')
+
+
 def games_dir():   # 游戏版本表所在：graphics/nvn/games/<程序号>/game.tsv（发行引擎随包带 graphics/，bundle_engine.py INPUTS）；单测用 S2A_GAME_VERSIONS_DIR 指到造的表
     return os.environ.get('S2A_GAME_VERSIONS_DIR') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'graphics', 'nvn', 'games')
 
@@ -514,7 +527,7 @@ def convert(dump, out, name=None, base=None, consume=False):
         print(f'🟢 导出目录没变（键 {key}），复用 {out}')
         return 0
     tmp = out + '.tmp'
-    shutil.rmtree(tmp, ignore_errors=True)
+    clear_dir(tmp)
     os.makedirs(tmp)
 
     # exefs
@@ -618,7 +631,7 @@ def convert(dump, out, name=None, base=None, consume=False):
                 f'update\t{ups[-1] if ups else ""}\nbase\t0\nbuilds\t{" ".join(builds)}\naoc\t{",".join(map(str, aoc_idx))}\n')
     with open(os.path.join(tmp, '.ns2_dump_key'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(key + '\n')
-    shutil.rmtree(out, ignore_errors=True)
+    clear_dir(out)
     from orch.dirrename import rename_dir   # 刚写完整份解包，Windows 上杀软 / 索引扫描开着句柄时目录改名报 WinError 5：按 #361 同一套退避重试
     rename_dir(tmp, out)
     if sum(skipped):
