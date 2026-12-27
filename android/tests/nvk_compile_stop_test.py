@@ -20,6 +20,9 @@ sys.path.insert(0, str(ROOT / 'android/tests'))
 import host_link
 sys.path.insert(0, str(ROOT / 'android/core-link'))
 import link_symbols
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 def function(text, signature):
@@ -49,7 +52,7 @@ def main():
         stop_fn = stop_fn.replace(old, 'if (0 && ctx->activation_started) {')
     elif sys.argv[1:] == ['--withdraw-frame-dump']:
         hook = 'nvn_vk_frame_log_dump_retained();'
-        assert stop_fn.count(hook) == 1
+        need(stop_fn, hook, 'nvk_compile_stop_test.py')
         stop_fn = stop_fn.replace(hook, '(void)0;')
     header = '''#include <pthread.h>\n#include <stdatomic.h>\n#include <stdarg.h>\n#include "direct/vk_device.h"\n#include "nvn/nvn_vk_frame_log.h"\n'''+context_struct+'''
 static struct provider_context *g_active_context, *g_retained_context;
@@ -87,15 +90,15 @@ int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *c) {
     (out/'provider_stop.h').write_text(header)
     source = (ROOT/'android/tests/nvk_shader_pool_test.c').read_text()
     old_context = function(source, 'int s2a_direct_provider_compile_context(')
-    source = source.replace(old_context, '')
+    source = source.replace(need(source, old_context, 'nvk_compile_stop_test.py:93'), '')
     needle = '#include "direct/jv.h"\n'
-    assert source.count(needle) == 1
+    need(source, needle, 'nvk_compile_stop_test.py')
     source = source.replace(needle, needle+'#include "provider_stop.h"\n')
     needle = 'captured[req.bytes] = 0; compiler_calls++;'
-    assert source.count(needle) == 1
+    need(source, needle, 'nvk_compile_stop_test.py')
     source = source.replace(needle, needle+' stop_test_pause(1);')
-    assert source.count('int main(int argc, char **argv) {') == 1
-    source = source.replace('int main(int argc, char **argv) {', 'int unused_shader_pool_main(int argc, char **argv) {')
+    need(source, 'int main(int argc, char **argv) {', 'nvk_compile_stop_test.py')
+    source = source.replace(need(source, 'int main(int argc, char **argv) {', 'nvk_compile_stop_test.py:101'), 'int unused_shader_pool_main(int argc, char **argv) {')
     source += '\n#include "nvk_compile_stop_test.c"\n'
     variant = out/'fixture.c'; variant.write_text(source)
     inc = (out, include, ROOT/'android/tests', ROOT/'runtime/include', native, native/'nvn', native/'direct', gfx, gfx/'replay', gfx/'gfx/nvn', gfx/'gfx/nvn/include', ROOT/'android/tests/vkhost', native/'gfx_plat')
@@ -113,7 +116,7 @@ int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *c) {
     if sys.argv[1:] == ['--withdraw-stop']:
         src = test_shader.read_text()
         before = function(src, 'void nvk_shader_stop(void) {')
-        test_shader = out/'without-stop.c'; test_shader.write_text(src.replace(before, 'void nvk_shader_stop(void) {}', 1))
+        test_shader = out/'without-stop.c'; test_shader.write_text(src.replace(need(src, before, 'nvk_compile_stop_test.py:119'), 'void nvk_shader_stop(void) {}', 1))
     elif sys.argv[1:] == ['--withdraw-admit']:
         src = test_shader.read_text()
         # 停局挡编译有两道：准入（停局位）与三段式认领时的停局检查（#996 起，后者在更前面先拦住）。
@@ -121,7 +124,7 @@ int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *c) {
         for before, after in (('if (s & NVK_SHADER_STOP_BIT) return 0;', 'if (0 && (s & NVK_SHADER_STOP_BIT)) return 0;'),
                               ('if (shader_stopped() || (bg && g_warm_quiesced)) return -1;', 'if (bg && g_warm_quiesced) return -1;'),
                               ('if (claim < 0 && shader_stopped()) return -1;', 'if (0 && claim < 0) return -1;')):
-            assert src.count(before) == 1, before
+            need(src, before, before)
             src = src.replace(before, after)
         test_shader = out/'without-admit.c'; test_shader.write_text(src)
     elif sys.argv[1:] in (['--withdraw-activation'], ['--withdraw-frame-dump']):

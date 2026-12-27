@@ -15,6 +15,10 @@ import io
 import re
 import tarfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 ANDROID = HERE.parents[1]
@@ -75,7 +79,7 @@ class BuildTest(unittest.TestCase):
             content = AVC_SOURCE.content_digest(avc)
             build = codecs / 'build.sh'
             text = build.read_text().replace('avc_commit=d380d04a78c6c08702e36aca86d0fd4baee390f9', 'avc_commit=fixture')
-            text = text.replace('8901129497b2ba38ec2c52c2667d478626d9b554dd87603ffc5fd5be0a84651a', content)
+            text = text.replace(need(text, '8901129497b2ba38ec2c52c2667d478626d9b554dd87603ffc5fd5be0a84651a', 'build_test.py:78'), content)
             build.write_text(text)
             ndk = root / 'ndk'; ndk.mkdir()
             (ndk / 'source.properties').write_text('Pkg.Revision = 29.0.14206865\n')

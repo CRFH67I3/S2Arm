@@ -3,6 +3,8 @@
 正例 6 项 + 两个变异负对照（去掉对端身份检查 / 忽略请求偏移），变异必须红在对应断言。
 用法：python3 android/core-link/runtime-tests/logpull/run.py --out <仓库外新目录>"""
 import argparse, pathlib, platform, signal, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 ap = argparse.ArgumentParser(); ap.add_argument('--out', type=pathlib.Path, required=True); ap.add_argument('--cc', default='cc'); a = ap.parse_args()
 if platform.system() != 'Linux': sys.exit('logpull_test：只能 Linux（抽象套接字、SO_PEERCRED）')
@@ -24,7 +26,7 @@ mutants = [
     ('ignore-offset', 'unsigned long long off = strtoull(line, &end, 10);', 'unsigned long long off = strtoull(line, &end, 10); off = 0;', '从偏移 6 拉回尾巴'),
 ]
 for name, old, new, expect in mutants:
-    assert prod.count(old) == 1, (name, 'mutation anchor')
+    need(prod, old, (name, 'mutation anchor'))
     d = out/name; d.mkdir(exist_ok=True)
     (d/'logpull.c').write_text(prod.replace(old, new).replace('#include "../../runtime/src/native.h"', f'#include "{ROOT}/runtime/src/native.h"'))
     src = (d/'t.c'); src.write_text(test.read_text().replace('#include "../../../native/logpull.c"', f'#include "{d/"logpull.c"}"'))

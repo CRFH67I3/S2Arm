@@ -19,6 +19,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -261,7 +265,7 @@ class ReportDialogTest(unittest.TestCase):
                     text = path.read_text(encoding='utf-8')
                     for old, new in (mutate if isinstance(mutate, list) else [mutate]):   # 一条负对照可同时改几处（同一保证由几道机制共同提供时）
                         self.assertEqual(text.count(old), 1, old)
-                        text = text.replace(old, new)
+                        text = text.replace(need(text, old, 'report_dialog_test.py:264'), new)
                     path = base / 'DiagReport.java'
                     path.write_text(text, encoding='utf-8')
                 srcs.append(str(path))

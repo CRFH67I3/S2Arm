@@ -25,6 +25,9 @@ import sys
 import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent)); import host_link   # 链接清单按符号闭包推导（见 host_link.py）
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / 'android/native'
@@ -100,7 +103,7 @@ def main():
         source = REQUEST_SOURCE.read_text(encoding='utf-8')
 
         def mutate(name, old, new, expected):
-            assert source.count(old) == 1, f'{name}: 锚点不唯一'
+            need(source, old, f'{name}: 锚点不唯一')
             path = tmp / f'{name}.c'
             path.write_text(source.replace(old, new), encoding='utf-8')
             r = build_and_run(tmp, include, name, path)
@@ -116,7 +119,7 @@ def main():
         mutate('any-thread', '    int k = t_inflight;\n    if (k < 0',
                '    int k = 0; (void)t_inflight;\n    if (k < 0', 'FAIL: ⑤ 别的线程正在编的那份不由本线程落盘')
 
-        no_call = crash_text.replace('    if (s2a_compile_inflight_dump) s2a_compile_inflight_dump();', '', 1)
+        no_call = crash_text.replace(need(crash_text, '    if (s2a_compile_inflight_dump) s2a_compile_inflight_dump();', 'compile_inflight_test.py:122'), '', 1)
         assert no_call != crash_text, 'crash.c 负控锚点没找到'
         assert any('没调' in p for p in crash_hook_problems(no_call)), 'crash.c 去掉调用后源码核必须红'
         print('负控 crash-no-call: 源码核红')

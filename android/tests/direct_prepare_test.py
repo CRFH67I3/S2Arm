@@ -11,6 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 TOOL = Path(__file__).resolve().parents[1] / 'tools/direct_prepare.py'
 
@@ -650,7 +653,7 @@ class NativeIdentityTests(unittest.TestCase):
         android = TOOL.parents[1]
         source = (android / 'tests/direct_input_identity_test.c').read_text()
         binary_out = Path(self.tmp.name) / 'runtime.bin'
-        source = source.replace('return fails ? 1 : 0;',
+        source = source.replace(need(source, 'return fails ? 1 : 0;', 'direct_prepare_test.py:653'),
             'FILE *out=fopen("' + str(binary_out) + '","wb"); '
             'if(!out) return 2; fwrite(base,1,n,out); fclose(out); return fails ? 1 : 0;')
         fixture = Path(self.tmp.name) / 'runtime.c'
@@ -698,7 +701,7 @@ class NativeIdentityTests(unittest.TestCase):
         self.assertEqual(bytes.fromhex(output['canonical']), binary_out.read_bytes())
         self.assertEqual(output['identity'], hashlib.sha256(binary_out.read_bytes()).hexdigest())
         # Repeat parity with wide cbuf usage: paired policy remains v5, not v4.
-        wide_source = source.replace('in.ubo_use[0] = 0;', 'in.ubo_use[0] = 0x38u;')
+        wide_source = source.replace(need(source, 'in.ubo_use[0] = 0;', 'direct_prepare_test.py:701'), 'in.ubo_use[0] = 0x38u;')
         self.assertNotEqual(wide_source, source, 'wide fixture anchor must match')
         fixture.write_text(wide_source)
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',

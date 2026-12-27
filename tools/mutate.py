@@ -10,17 +10,21 @@
 （android/tests/vk/run.sh 开头）。检查器 python3 tools/mutate.py --lint [仓库根] 按 LINT_DIRS 查：已接入的目录里对源码的
 .replace( 都要先过 need()（tests/mutate_test.sh 跑）；新目录接入后加进 LINT_DIRS。
 """
+import re
 import sys
 
 UNAPPLIED = '变异未打入'
 
 
 def need(text, anchor, label='', times=1):
-    """anchor 在 text 里恰好出现 times 次（缺省 1），否则报「变异未打入」退出 3"""
+    """anchor 在 text 里恰好出现 times 次（缺省 1），否则报「变异未打入」退出 3。
+    times=None：至少 1 次——只给「同一个锚点要在多份文件里全替换、各份出现次数不一」的通用改写（如逐个 build.sh 改同一处），
+    次数固定的写死 times=N"""
     n = text.count(anchor)
-    if n != times:
+    if (n < 1) if times is None else (n != times):
         head = anchor if len(anchor) <= 100 else anchor[:100] + '…'
-        print(f'【红】{UNAPPLIED}：{label or "?"}：锚点出现 {n} 次（要 {times} 次）：{head!r}', file=sys.stderr, flush=True)
+        want = '至少 1' if times is None else times
+        print(f'【红】{UNAPPLIED}：{label or "?"}：锚点出现 {n} 次（要 {want} 次）：{head!r}', file=sys.stderr, flush=True)
         sys.exit(3)
     return anchor
 
@@ -36,7 +40,8 @@ def swap(text, pairs, label=''):
 # ---- 检查器：python3 tools/mutate.py --lint [仓库根]
 #   LINT_DIRS 里的 .py 与 .sh 里的 Python heredoc：对读进来的源码文本（read_text() / .read() 得到的变量，及由它 .replace 派生的变量）
 #   做 .replace(锚点, …)，同一块里前面必须有 need(同一变量, 同一锚点 …)，或走 swap()。没有 → 报红（锚点漂移会静默跑原码）。
-LINT_DIRS = ('android/tests/vk',)   # 已接入的目录（12-26 先 vk；其余目录各属主接入后加）
+TEST_PATH = re.compile(r'test|mutant|negative', re.I)   # 路径（目录或文件名）带这些词的才是单测 / 变异脚本
+LINT_DIRS = ('android',)   # 已接入的目录（整个 android/；其余目录各属主接入后加）
 
 
 def _blocks(path, text):
@@ -87,7 +92,8 @@ def lint(root):
     out = subprocess.run(['git', '-C', root, 'ls-files', *LINT_DIRS], capture_output=True, text=True).stdout.split()
     bad = []
     for f in out:
-        if not f.endswith(('.py', '.sh')):
+        # 只查单测 / 变异脚本（目录或文件名带 test、mutant、negative）；构建 / 抽取脚本里对文本的 .replace 是正常处理，不是变异
+        if not f.endswith(('.py', '.sh')) or not TEST_PATH.search(f):
             continue
         try:
             text = open(os.path.join(root, f), encoding='utf-8', errors='replace').read()
@@ -110,6 +116,9 @@ def lint(root):
                     if r.group(1) not in src:
                         continue
                     a, _ = _args(code, r.end() - 1)
+                    after = code[r.end():].strip() or (lines[k + 1].strip() if k + 1 < len(lines) else '')
+                    if after.startswith('need('):   # 内联写法 x.replace(need(x, 锚点, 说明), 新)：need 返回锚点（参数可另起一行）
+                        continue
                     if (recv, a) not in guarded:
                         bad.append(f'{f}:{base + k}: {recv}.replace({a[:60] if a else "?"}, …) 之前没有 need({recv}, {a[:40] if a else "?"}, …)')
                 if m and re.search(r'\b(' + '|'.join(map(re.escape, src)) + r')\b.*\.replace\(', m.group(2) or '') if src else False:

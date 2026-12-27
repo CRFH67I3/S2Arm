@@ -8,6 +8,10 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "android/native"
@@ -53,10 +57,10 @@ def main():
         if source.count(cs) != 1 or source.count(unknown) != 1:
             raise SystemExit("mutation anchors changed; review the controls")
         mutations = [
-            ("omit-alignment", source.replace("wflag(&w, in->compute_unaligned_ssbo);", "wflag(&w, 0);"), "FAIL: cs canonical bytes"),
-            ("reverted-cs", source.replace(cs, ""), "FAIL: cs canonical bytes"),
-            ("cs-fs-alias", source.replace(cs, cs.replace("= 2", "= 1")), "FAIL: cs canonical bytes"),
-            ("unknown-accepted", source.replace(unknown, "        else stage_idx = 0;\n"),
+            ("omit-alignment", source.replace(need(source, "wflag(&w, in->compute_unaligned_ssbo);", 'direct_compute_identity_test.py:56'), "wflag(&w, 0);"), "FAIL: cs canonical bytes"),
+            ("reverted-cs", source.replace(need(source, cs, 'direct_compute_identity_test.py:57'), ""), "FAIL: cs canonical bytes"),
+            ("cs-fs-alias", source.replace(need(source, cs, 'direct_compute_identity_test.py:58'), cs.replace("= 2", "= 1")), "FAIL: cs canonical bytes"),
+            ("unknown-accepted", source.replace(need(source, unknown, 'direct_compute_identity_test.py:59'), "        else stage_idx = 0;\n"),
              "FAIL: unknown stage rejected"),
         ]
         for name, mutated, failure in mutations:

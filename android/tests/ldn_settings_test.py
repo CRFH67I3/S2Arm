@@ -6,6 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 JAVA = ANDROID / 'app/src/main/java/org/s2arm/android'
@@ -38,8 +42,7 @@ class LdnSettingsTest(unittest.TestCase):
     def run_policy(self, mutation=None):
         source = (JAVA / 'LdnSettings.java').read_text(encoding='utf-8')
         if mutation:
-            self.assertIn(mutation[0], source)
-            source = source.replace(*mutation)
+            source = source.replace(need(source, mutation[0], mutation[0]), mutation[1])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             policy = root / 'LdnSettings.java'

@@ -6,6 +6,9 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 p = argparse.ArgumentParser()
 p.add_argument('--out', type=pathlib.Path, required=True)
@@ -95,7 +98,7 @@ if not all(x['passed'] for x in results):
 # 回归负控：删除真实 runtime 对 sink 的调用，原生产行为必须被同一个消费者测试拒绝。
 source = (root / 'android/native/runtime/runtime.c').read_text()
 old = 'int log_error = s2a_android_session_log_start(r->services.state_dir, r->services.session_id);'
-assert source.count(old) == 1
+need(source, old, 'run.py')
 mutant = out / 'runtime-no-log.c'
 mutant.write_text(source.replace(old, 'int log_error = 0;'))
 obj = out / 'runtime-no-log.o'
@@ -112,7 +115,7 @@ print('negative control PASS (omitted production sink rejected)')
 
 # 负对照 2：删掉「会话日志接上后补打先记下的行」，闭包不符那行必须从会话日志里消失（同一判据判红）
 old = 'if (g_prelog[0]) { fputs(g_prelog, stderr); fflush(stderr); g_prelog[0] = 0; }'
-assert source.count(old) == 1
+need(source, old, 'run.py')
 print('【负对照开始】', flush=True)
 mutant = out / 'runtime-no-prelog.c'
 mutant.write_text(source.replace(old, ''))

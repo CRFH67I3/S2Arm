@@ -11,6 +11,9 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'android/core-link'))
 import link_symbols
 import host_link
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 def main():
     args=sys.argv[1:]
@@ -41,11 +44,11 @@ def main():
     session=ROOT/rel
     if withdraw:
         text=(ROOT/rel).read_text(); old='while (nvk_shader_inflight()) {'; assert text.count(old)==1
-        session=out/'without-wait.c'; session.write_text(text.replace(old,'while (0 && nvk_shader_inflight()) {'))
+        session=out/'without-wait.c'; session.write_text(text.replace(need(text, old, 'nvk_session_budget_test.py:47'),'while (0 && nvk_shader_inflight()) {'))
     if withdraw_pool:
         text=(ROOT/rel).read_text()
         old='if (s2a_compile_worker_stop_bounded(remaining_ms, why, sizeof why)) {'
-        assert text.count(old)==1
+        need(text, old, 'nvk_session_budget_test.py')
         session=out/'without-pool-retire.c'
         session.write_text(text.replace(old, 'if (0 && s2a_compile_worker_stop_bounded(remaining_ms, why, sizeof why)) {'))
     paths=[inc,ROOT/'android/tests/hostvk',ROOT/'android/native',ROOT/'android/native/gfx_plat',ROOT/'graphics/nvn',ROOT/'graphics/nvn/replay',ROOT/'graphics/nvn/gfx/nvn',ROOT/'graphics/nvn/gfx/nvn/include',ROOT/'runtime/include']

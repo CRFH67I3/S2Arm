@@ -29,6 +29,7 @@
 #     M20 录制线程不认代拷、照拷             → C8a（被代拷的记录又拷一遍，把改过的来源带进暂存）
 #     M21 旁挂表复用槽前不先拷旧的那笔       → C8c（旧那笔被录制线程当成已代拷跳过，暂存没拷）
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 ulimit -c 0 2> /dev/null || true   # 变异用例可能崩溃（M1 常见）：不留 core 文件
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 if [ "$(uname -s)" != Linux ]; then   # 队列用 pthread 自旋锁，苹果系统没有；android/test.sh 只在 Linux 门禁里调本脚本
@@ -99,11 +100,11 @@ mutate() {   # $1 = 变异名，$2 = 原文，$3 = 改成，（可选）$4 = 第
     mkdir -p "$out/m_$1"
     python3 - "$inc_src" "$out/m_$1/nvn_vk_dq.inc" "${@:2}" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 src, dst, *rest = sys.argv[1:]
 s = pathlib.Path(src).read_text(encoding="utf-8")
 for a, b in zip(rest[0::2], rest[1::2]):
-    if s.count(a) != 1:
-        raise SystemExit('变异锚点变了（应恰好出现 1 次，实为 %d 次）：%s' % (s.count(a), a))
+    need(s, a, '变异锚点变了（应恰好出现 1 次，实为 %d 次）：%s' % (s.count(a), a))
     s = s.replace(a, b)
 pathlib.Path(dst).write_text(s, encoding="utf-8")
 PYMUT

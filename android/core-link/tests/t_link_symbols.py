@@ -20,6 +20,9 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = ROOT / "android/core-link/link_symbols.py"
@@ -267,7 +270,7 @@ class LinkSymbolTests(unittest.TestCase):
                 with self.subTest(symbol=symbol):
                     provider = touch if symbol.startswith("s2a_android_") else codec
                     original = provider.read_text()
-                    mutant = original.replace(symbol + "(", "removed_" + symbol + "(", 1)
+                    mutant = original.replace(need(original, symbol + "(", 't_link_symbols.py:270'), "removed_" + symbol + "(", 1)
                     self.assertNotEqual(mutant, original)
                     provider.write_text(mutant)
                     self.assertIn(symbol, {item["symbol"] for item in fixture.check([touch])["missing"]})

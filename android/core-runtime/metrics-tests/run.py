@@ -10,6 +10,9 @@ import os
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'tools'))
 import dotnet_timeout  # noqa: E402  # dotnet build-class time limits start once the same-tree C# lock is held
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -42,23 +45,23 @@ def main():
     acceptance = section(window_text, "        Result outer;\n", "        if (!_s2aFirstPresentLogged)")
     counter = next(line for line in surface.read_text().splitlines() if "public ulong QueuedGamePresents =>" in line)
     fixture = (HERE / "PresentWiring.cs.in").read_text().replace("RUNTIME_PRESENT_BODY", runtime_body)
-    fixture = fixture.replace("WINDOW_ADMISSION", window_admission).replace("WINDOW_ACCEPTANCE", acceptance).replace("SURFACE_COUNTER", counter)
+    fixture = fixture.replace(need(fixture, "WINDOW_ADMISSION", 'run.py:45'), window_admission).replace("WINDOW_ACCEPTANCE", acceptance).replace("SURFACE_COUNTER", counter)
     services_text = services.read_text()
     binding = next(line for line in services_text.splitlines() if "if (_metrics != null) _gpu.FramePresented = _metrics.Present;" in line)
     cleanup = section(services_text, "        private static void Cleanup()", "        private static RegionCode Region(")
-    fixture = fixture.replace("SERVICE_BINDING", binding).replace("SERVICE_CLEANUP", cleanup)
+    fixture = fixture.replace(need(fixture, "SERVICE_BINDING", 'run.py:49'), binding).replace("SERVICE_CLEANUP", cleanup)
     paths = [runtime, window, surface, ledger, producer, services, HERE / "Program.cs", HERE / "PresentWiring.cs.in", Path(__file__).resolve()]
     (out / "sources.json").write_text(json.dumps({str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}, indent=2) + "\n")
     results = []
     cases = (("producer", (HERE / "Program.cs").read_text(), None),
              ("old-close-order", (HERE / "Program.cs").read_text(), "interval close must wait for in-flight callback clock"),
              ("wiring", fixture, None),
-             ("missing-callback", fixture.replace("if (presents != previousPresents) sample(presents);", "if (false) sample(presents);"), "success/suboptimal callback must write four rows"),
-             ("wrong-acceptance", fixture.replace("if (!accepted)", "if (false)"), "empty or failed present must not write a row"),
+             ("missing-callback", fixture.replace(need(fixture, "if (presents != previousPresents) sample(presents);", 'run.py:56'), "if (false) sample(presents);"), "success/suboptimal callback must write four rows"),
+             ("wrong-acceptance", fixture.replace(need(fixture, "if (!accepted)", 'run.py:57'), "if (false)"), "empty or failed present must not write a row"),
              ("truncated-tail", fixture, "stop clock includes tail"),
-             ("missing-binding", fixture.replace(binding, ""), "success/suboptimal callback must write four rows"),
-             ("missing-stop-boundary", fixture.replace("StopGpu(); // If this cannot quiesce, keep HLE memory and owner alive.", "// negative: cleanup skips GPU stop"), "unproven GPU stop must reject cleanup"))
-    cases += (("missing-audio-stop", fixture.replace("Host.DisposeAudioForShutdown();", ""), "audio workers must stop before driver event disposal"),)
+             ("missing-binding", fixture.replace(need(fixture, binding, 'run.py:59'), ""), "success/suboptimal callback must write four rows"),
+             ("missing-stop-boundary", fixture.replace(need(fixture, "StopGpu(); // If this cannot quiesce, keep HLE memory and owner alive.", 'run.py:60'), "// negative: cleanup skips GPU stop"), "unproven GPU stop must reject cleanup"))
+    cases += (("missing-audio-stop", fixture.replace(need(fixture, "Host.DisposeAudioForShutdown();", 'run.py:61'), ""), "audio workers must stop before driver event disposal"),)
     for name, program, expected in cases:
         directory = out / name
         directory.mkdir()
@@ -70,7 +73,7 @@ def main():
             settle = text.index("                if (_interval >= 0)", begin)
             text = text[:begin] + "            if (_disposed) return;\n            _endUs = _clock();\n            _disposed = true;\n            lock (_intervalLock)\n            {\n" + text[settle:]
         if name == "truncated-tail":
-            text = text.replace("_endUs = _clock();", "_endUs = _lastUs;")
+            text = text.replace(need(text, "_endUs = _clock();", 'run.py:73'), "_endUs = _lastUs;")
         (directory / "AndroidRunMetrics.cs").write_text(text)
         if name not in ("producer", "old-close-order"): shutil.copyfile(ledger, directory / ledger.name)
         (directory / "Proof.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks><InvariantGlobalization>true</InvariantGlobalization><JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault></PropertyGroup></Project>')

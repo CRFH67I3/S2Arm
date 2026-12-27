@@ -2,6 +2,7 @@
 # 宿主单测 + 负对照：android/native/gfx_plat/flag_cache.h（nvn_plat_flag 的线程内读数缓存）。不需要 NDK / 设备 / 外部库。
 # 负对照：对头文件的临时副本各改坏一处（名字比较、缺省处理、过期判断、有无标记），用例必须变红并报出对应的 FAIL。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$repo/build/flag-cache-test"
 out=$(mktemp -d "$repo/build/flag-cache-test/run.XXXXXXXX")
@@ -20,9 +21,10 @@ mkdir -p "$out/mut"
 mutate() {   # <名字> <锚点> <替换> <期望出现的 FAIL 片段>
     python3 - "$repo/android/native/gfx_plat/flag_cache.h" "$out/mut/flag_cache.h" "$2" "$3" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')
 a, b = sys.argv[3], sys.argv[4]
-if s.count(a) != 1: raise SystemExit('负对照锚点不是恰好 1 处: ' + a)
+need(s, a, '负对照锚点不是恰好 1 处: ' + a)
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b), encoding='utf-8')
 PY
     cc "${cflags[@]}" -I "$out/mut" -I "$repo/android/native/gfx_plat" "$repo/android/tests/nvk_flag_cache_test.c" -o "$out/mutant"

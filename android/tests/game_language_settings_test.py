@@ -20,6 +20,10 @@ import re
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 JAVA = ANDROID / 'app/src/main/java/org/s2arm/android'
@@ -146,8 +150,7 @@ class GameLanguageSettingsTest(unittest.TestCase):
     def run_probe(self, mutation=None):
         source = (JAVA / 'GameLanguageSettings.java').read_text(encoding='utf-8')
         if mutation:
-            self.assertEqual(source.count(mutation[0]), 1, mutation[0])
-            source = source.replace(*mutation)
+            source = source.replace(need(source, mutation[0], mutation[0]), mutation[1])
         stubs = dict(STUBS)
         stubs['org/s2arm/android/R.java'] = r_stub()
         stubs['org/s2arm/android/GameLanguageSettings.java'] = source

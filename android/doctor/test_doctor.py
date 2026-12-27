@@ -16,6 +16,9 @@ import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 spec = importlib.util.spec_from_file_location('doctor', Path(__file__).with_name('doctor.py'))
 d = importlib.util.module_from_spec(spec)
@@ -365,7 +368,7 @@ class DoctorTest(unittest.TestCase):
         for name in ('openssl', 'codecs', 'cs'):
             p = self.repo / ('android/' + name + '/build.sh')
             original = p.read_text()
-            p.write_text(original.replace('$S2A_ANDROID_NDK', '30.0.1'))
+            p.write_text(original.replace(need(original, '$S2A_ANDROID_NDK', 'test_doctor.py:368 ' + name, times=None), '30.0.1'))
             with self.subTest(name=name), self.assertRaises(ValueError):
                 d.requirements(self.repo)
             p.write_text(original)
@@ -701,8 +704,7 @@ class LayoutTest(unittest.TestCase):
     def change(self, name, before, after):
         p = self.repo / 'android' / name
         text = p.read_text()
-        self.assertIn(before, text)
-        p.write_text(text.replace(before, after))
+        p.write_text(text.replace(need(text, before, 'test_doctor change ' + name, times=None), after))
 
     def roots(self, cs=False, ssl=False):
         if cs:
@@ -777,9 +779,9 @@ class LayoutTest(unittest.TestCase):
                          '$(choose_cache)', '$unknown', '/other'):
                 with self.subTest(name=name, expr=expr):
                     p.write_text(original.replace(
-                        var + '=${S2A_BUILD_CACHE:-$HOME/.cache/s2arm-build}', var + '=' + expr))
+                        need(original, var + '=${S2A_BUILD_CACHE:-$HOME/.cache/s2arm-build}', 'test_doctor 缓存根锚点'), var + '=' + expr))
                     with self.assertRaises(ValueError): d.requirements(self.repo)
-            p.write_text(original.replace(var + '=${S2A_BUILD_CACHE:-$HOME/.cache/s2arm-build}\n', ''))
+            p.write_text(original.replace(need(original, var + '=${S2A_BUILD_CACHE:-$HOME/.cache/s2arm-build}\n', 'test_doctor.py:782'), ''))
             with self.assertRaises(ValueError): d.requirements(self.repo)
             p.write_text(original)
 
@@ -810,7 +812,7 @@ class LayoutTest(unittest.TestCase):
             original = p.read_text()
             with self.subTest(expr=expr):
                 p.write_text(original.replace(
-                    'cache=$cache_root/openssl/$version-ndk$S2A_ANDROID_NDK-api$api-$recipe_sha',
+                    need(original, 'cache=$cache_root/openssl/$version-ndk$S2A_ANDROID_NDK-api$api-$recipe_sha', 'test_doctor openssl 缓存键锚点'),
                     'cache=' + expr))
                 with self.assertRaises(ValueError): d.requirements(self.repo)
             p.write_text(original)
@@ -831,7 +833,7 @@ class LayoutTest(unittest.TestCase):
     def test_unknown_ambiguous_or_missing_jdk_helper_rejected(self):
         p = self.repo / 'android/tools/jdk17.sh'
         original = p.read_text()
-        for text in (original.replace(r"grep -q ' 17\.'", 'check_jdk'),
+        for text in (original.replace(need(original, r"grep -q ' 17\.'", 'test_doctor.py:834'), 'check_jdk'),
                      original + "\ngrep -q ' 21\\.'\n", ''):
             p.write_text(text)
             with self.assertRaises(ValueError): d.requirements(self.repo)
@@ -841,7 +843,7 @@ class LayoutTest(unittest.TestCase):
     def test_unknown_or_ambiguous_jdk_dispatch_rejected(self):
         p = self.repo / 'android/host/hostenv.sh'
         original = p.read_text()
-        for text in (original.replace('bash "$hostenv_android_dir/tools/jdk17.sh"', 'bash "$other/tools/jdk17.sh"'),
+        for text in (original.replace(need(original, 'bash "$hostenv_android_dir/tools/jdk17.sh"', 'test_doctor.py:844'), 'bash "$other/tools/jdk17.sh"'),
                      original + '\nJAVAC=/other/javac\n',
                      original + '\ncase "$jv" in *" 17."*) ;; esac\n'):
             p.write_text(text)
@@ -860,9 +862,9 @@ class LayoutTest(unittest.TestCase):
     def test_darwin_backend_selection_drift_rejected(self):
         p = self.repo / 'pack/targets/android/package.py'
         original = p.read_text()
-        for text in (original.replace("machine != 'arm64'", "False"),
-                     original.replace('未验证', 'unvalidated'),
-                     original.replace("        return 'docker'", "        return 'host'")):
+        for text in (original.replace(need(original, "machine != 'arm64'", 'test_doctor.py:863'), "False"),
+                     original.replace(need(original, '未验证', 'test_doctor.py:864', times=2), 'unvalidated'),
+                     original.replace(need(original, "        return 'docker'", 'test_doctor.py:865'), "        return 'host'")):
             p.write_text(text)
             with self.assertRaises(ValueError): d.requirements(self.repo)
         p.write_text(original)

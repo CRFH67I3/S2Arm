@@ -7,6 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "android/native/nvn/backend_vulkan.c"
@@ -66,8 +69,7 @@ def main():
         src = SOURCE.read_text()
         print("【负对照开始】", flush=True)
         for name, old, new, expected in MUTANTS:
-            if src.count(old) != 1:
-                raise SystemExit(f"{name}: expected unique mutation anchor")
+            need(src, old, f"{name}: expected unique mutation anchor")
             (Path(tmp) / SOURCE.name).write_text(src.replace(old, new))
             build()
             result = subprocess.run([binary], text=True, stdout=subprocess.PIPE, timeout=30, cwd=ROOT)

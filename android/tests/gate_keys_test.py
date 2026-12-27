@@ -17,6 +17,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 os.chdir(ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'android', 'tools'))
 import gate_keys as g  # noqa: E402
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 bad = []
 # 门禁按键跑时会把这些导出给钩子（GATE_HOOK_ONLY=app 等），本测起的子进程不能继承：否则和本测自己设的键冲突，按键跑必红
@@ -92,10 +95,10 @@ ok(r.returncode == 0 and [x[0] for x in rows] == want_keys and all(x[1] == route
    f'GATE_HOOK_LIST=inputs：本平台有步的键各一行（{" ".join(want_keys)}）、replay 以外输入 = 钩子路由（{route.strip()[:80]}…）', r.stdout + r.stderr)
 # ④b replay 的声明
 rp = dict(rows).get('replay', '').split()
-need = ['graphics/nvn/tests/hot_cheap_mutation_test.py', 'android/tests/tbuf_replay_core_test.py', 'android/test.sh', 'android/gate.sh',
+need_paths = ['graphics/nvn/tests/hot_cheap_mutation_test.py', 'android/tests/tbuf_replay_core_test.py', 'android/test.sh', 'android/gate.sh',
         'android/tools/gate_step.sh', 'tools/_timeout.sh', 'android/tools/jdk17.sh', 'android/tools/ccdeps/cc',
         'docs/直连_Vulkan回放接线表.tsv', 'graphics/nvn/replay/rp_exec.c']   # 后两项：hot_cheap 脚本里字面量写出的测试程序读表与源文件
-miss = [x for x in need if x not in rp]
+miss = [x for x in need_paths if x not in rp]
 ok(not miss, 'replay 声明含子步脚本与脚手架（变异测试、test.sh、source / bash 调的脚本、ccdeps）', ' '.join(miss))
 leak = [x for x in ('android/app/src/main/java/org/s2arm/android/AudioFocusPolicy.java', 'android/core-link/provider-tests/run.sh', 'android/', 'graphics/') if x in rp]
 ok(not leak, 'replay 声明不含无关安卓文件、别的键的步脚本、整段路由前缀', ' '.join(leak))
@@ -108,7 +111,7 @@ with tempfile.TemporaryDirectory() as td:
     r = subprocess.run(['cc', '-O0', '-std=c11', '-D_DEFAULT_SOURCE', '-w', *inc, '-c', 'graphics/nvn/replay/rp_exec.c', '-o', obj], capture_output=True, text=True, env=env)
     deps = ' '.join(open(os.path.join(td, f)).read() for f in os.listdir(td) if f.endswith('.d'))
     ok(r.returncode == 0 and os.path.exists(obj), 'ccdeps 包装照原样编出目标文件', r.stderr[-300:])
-    ok(os.path.join(ROOT, 'graphics/nvn/replay/rp_exec.c') in deps and os.path.join(ROOT, 'graphics/nvn/replay/') in deps.replace('rp_exec.c', '')
+    ok(os.path.join(ROOT, 'graphics/nvn/replay/rp_exec.c') in deps and any(x.startswith(os.path.join(ROOT, 'graphics/nvn/replay/')) and not x.endswith('/rp_exec.c') for x in deps.split())
        and os.path.join(ROOT, 'graphics/nvn/gfx/nvn/') in deps, '.d 写到 S2A_CCDEPS_DIR、含 rp_exec.c 与它 include 的仓库头文件（绝对路径）', deps[:300])
 with tempfile.TemporaryDirectory() as td:
     env = dict(CLEAN, PATH=os.path.join(ROOT, 'android/tools/ccdeps') + os.pathsep + CLEAN.get('PATH', ''))
@@ -127,7 +130,7 @@ with tempfile.TemporaryDirectory() as td:
     src = open(g.TEST_SH, encoding='utf-8').read()
     blk = 'if [ "$(uname -s)" = Linux ]; then\n    s2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"\nfi\n'
     ok(src.count(blk) == 1, '反证锚点：test.sh 里 dq 步在 Linux 块')
-    alt = os.path.join(td, 'test.sh'); open(alt, 'w', encoding='utf-8').write(src.replace(blk, 's2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"\n'))
+    alt = os.path.join(td, 'test.sh'); open(alt, 'w', encoding='utf-8').write(src.replace(need(src, blk, 'gate_keys_test.py:130'), 's2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"\n'))
     have = {g.key_of(c, g.load_table())[0] for _, c, pl in g.steps_plat(alt) if pl is None or pl == 'Darwin'}
     ok('dq' in have, '反证：dq 步不在平台块时 Darwin 也列 dq', ' '.join(sorted(have)))
 print('【负对照结束】')

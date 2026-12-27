@@ -12,6 +12,10 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 FAULT = Path(__file__).resolve().parents[1]
@@ -81,7 +85,7 @@ def main():
             if original.count(old) != 1:
                 raise RuntimeError(f"mutation target no longer unique: {name}")
             mutant = out / (name + ".c")
-            mutant.write_text(original.replace(old, new))
+            mutant.write_text(original.replace(need(original, old, 'run.py:84'), new))
             exe = out / name
             run(flags + [str(mutant)] + [str(p) for p in sources[1:]] + ["-o", str(exe)], name + "-compile")
             run([str(exe), "real-only"], name, expected=1, contains=message)
@@ -90,7 +94,7 @@ def main():
         if original.count(old) != 1:
             raise RuntimeError("probe mutation target no longer unique")
         mutant = out / (name + ".c")
-        mutant.write_text(original.replace(old, "0 /* deliberately missing probe dispatch */"))
+        mutant.write_text(original.replace(need(original, old, 'run.py:93'), "0 /* deliberately missing probe dispatch */"))
         exe = out / name
         run(flags + [str(mutant)] + [str(p) for p in sources[1:]] + ["-o", str(exe)], name + "-compile")
         run([str(exe), "real-only"], name, expected=124)

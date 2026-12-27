@@ -18,6 +18,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -188,9 +191,9 @@ def main():
                 print(f'【红】变异锚点不唯一或缺失：{why}', file=sys.stderr)
                 return 1
             mut_exec = Path(td) / f'rp_exec_mut{i}.c'
-            mut_exec.write_text(exec_src.replace(old, new), encoding='utf-8')
+            mut_exec.write_text(exec_src.replace(need(exec_src, old, 'replay_exec_time_test.py:191'), new), encoding='utf-8')
             mut_test = Path(td) / f'replay_exec_time_mut{i}.c'
-            mut_test.write_text(test_src.replace(include, f'#include "{mut_exec}"'), encoding='utf-8')
+            mut_test.write_text(test_src.replace(need(test_src, include, 'replay_exec_time_test.py:193'), f'#include "{mut_exec}"'), encoding='utf-8')
             r = subprocess.run([str(build(td, f'mut{i}', mut_test))], text=True, capture_output=True, timeout=60)
             if r.returncode == 0 or SESS_RED not in r.stdout:
                 print(f'【红】负对照没红在两会话攒批：{why}（退出 {r.returncode}）\n{r.stdout[-1500:]}', file=sys.stderr)

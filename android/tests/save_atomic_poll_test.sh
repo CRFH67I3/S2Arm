@@ -3,6 +3,7 @@
 # 再跑一个负对照（缺出口改回答 0＝当成已确认安全，缺出口用例必须重新变红）。不证明设备、NativeAOT 或 Java 提示。
 # 用法：bash android/tests/save_atomic_poll_test.sh [输出目录]
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
 src=${S2A_SAVE_POLL_SRC:-$repo/runtime/src/direct_prompt.c}
 out=${1:-$(mktemp -d "${TMPDIR:-/tmp}/s2a-save-poll.XXXXXX")}; mkdir -p "$out"
@@ -25,9 +26,10 @@ build missing "$src"
 # 负对照：缺出口改回答 0（当成已确认安全），缺出口用例必须红
 python3 - "$src" "$out/mutant.c" <<'PY'
 import sys
+from mutate import need
 text = open(sys.argv[1], encoding='utf-8').read()
 old = '        return S2A_SAVE_ATOMIC_UNKNOWN;\n'
-assert text.count(old) == 1, '原文必须恰好出现一次'
+need(text, old, '原文必须恰好出现一次')
 open(sys.argv[2], 'w', encoding='utf-8').write(text.replace(old, '        return 0;\n'))
 PY
 build mutant "$out/mutant.c" -I "$repo/runtime/src"

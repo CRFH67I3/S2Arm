@@ -9,6 +9,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE = Path("android/app/src/main/java/org/s2arm/android")
@@ -70,7 +74,7 @@ def run(source_root, negative_controls):
             directory = root / name
             directory.mkdir()
             mutated = directory / "TouchLayout.java"
-            mutated.write_text(code.replace(old, new), encoding="utf-8")
+            mutated.write_text(code.replace(need(code, old, 'touch_layout_model_test.py:73'), new), encoding="utf-8")
             result = compile_run([sources[0], mutated, sources[2]], directory / "classes")
             if result.returncode == 0 or expected not in result.stderr:
                 raise RuntimeError("negative control did not fail at intended assertion: " + name

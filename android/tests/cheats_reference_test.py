@@ -17,6 +17,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -338,7 +342,7 @@ class CheatsReferenceTest(unittest.TestCase):
         ]:
             with self.subTest(mutant=new or old.strip()):
                 self.assertEqual(source.count(old), 1, old)
-                bad = check(source.replace(old, new))
+                bad = check(source.replace(need(source, old, 'cheats_reference_test.py:341'), new))
                 hit = [b for b in bad if want(b)]
                 self.assertTrue(hit, '%s: not red at the intended item; mismatches: %s' % (new or old.strip(), bad[:3]))
                 print('  %s → %s' % ((new or old).strip()[:60], hit[0][:180]), flush=True)

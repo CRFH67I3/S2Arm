@@ -3,6 +3,7 @@
 # Copyright 2026 S2Arm contributors
 # 回放层逐帧 GPU 时间（graphics/nvn/replay/rp_gpu_time.h，#48 P8）宿主单测 + 六个变异反证：每个变异只改一处判断，用例必须报红、且红在对应那一条。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$repo/build/rp-gpu-time"
 out=$(mktemp -d "$repo/build/rp-gpu-time/run.XXXXXXXX")
@@ -18,8 +19,9 @@ mut() {
     local header=${5:-graphics/nvn/replay/rp_gpu_time.h}
     python3 - "$repo/$header" "$out/$1/${header##*/}" "$2" "$3" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'); a, b = sys.argv[3], sys.argv[4]
-assert s.count(a) == 1, a
+need(s, a, a)
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b), encoding='utf-8')
 PY
     cc -std=c11 -O1 -g -Wall -Wextra -Werror -I "$out/$1" "${inc[@]}" "$repo/android/tests/rp_gpu_time_test.c" -o "$out/$1/test"
