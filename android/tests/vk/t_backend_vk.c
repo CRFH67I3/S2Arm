@@ -330,6 +330,8 @@ static int g_plc_strip_tail;
 #ifdef S2A_PIPE_CACHE_TAIL_TEST
 static _Atomic unsigned char g_plc_tail_byte = 0xA5;
 static atomic_int g_plc_hold_write, g_plc_write_entered, g_plc_release_write;
+// 放行后再拖这么多毫秒才真写（只作用于被拦下的那次写）：模拟慢盘 / 慢 runner 上写一次快照超过等待时限（C907 慢写盘一段）
+static atomic_int g_plc_write_delay_ms;
 static _Atomic size_t g_plc_first_size, g_plc_return_limit;
 // 部分快照的局中跳过（cache_partial_midrun_skip）：钉住驱动报的完整大小，数取大小 / 取数据各几次
 static _Atomic size_t g_plc_fixed_size;
@@ -340,6 +342,8 @@ int __wrap_nvk_driver_cache_write(const char *dir, const uint8_t uuid[16], const
     if (atomic_exchange(&g_plc_hold_write, 0)) {
         atomic_store(&g_plc_write_entered, 1);
         while (!atomic_load(&g_plc_release_write)) sched_yield();
+        int delay = atomic_load(&g_plc_write_delay_ms);
+        if (delay > 0) { struct timespec ts = {delay / 1000, (long)(delay % 1000) * 1000000L}; while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {} }
     }
     return __real_nvk_driver_cache_write(dir, uuid, data, size, partial, why, why_size);
 }
@@ -10804,7 +10808,10 @@ static void c907_retained_tail(const char *sdir) {
 }
 
 // 局中写放大负对照：未调用 Stop 时，写盘期间新建管线不触发立刻追写，沿用 nvk_plc_every_ms 节流；Stop 后才追写尾片。
-static void c907_midrun_no_amplify(const char *sdir) {
+// mid_wait_ms：放行写盘后等它写完的时限。delay_ms：被拦下的那次写放行后再拖多久（0 = 不拖）。
+//   mid_wait_ms < delay_ms 是负对照：照原先 1 秒时限、写盘 1.5 秒，等待一定先到点，读到的必须是「已开写、未写完」（saves +1 ok +0），
+//   即 12-27 runner 上的那组红；读到后等它真写完再接着核其余各条
+static void c907_midrun_no_amplify_ex(const char *sdir, int delay_ms, int mid_wait_ms) {
     char tmpl[512], file[900];
     const char *tmp = getenv("TMPDIR");
     snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-noamp.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
@@ -10815,6 +10822,7 @@ static void c907_midrun_no_amplify(const char *sdir) {
     atomic_store(&g_plc_tail_byte, 0xA5);
     atomic_store(&g_plc_write_entered, 0);
     atomic_store(&g_plc_release_write, 0);
+    atomic_store(&g_plc_write_delay_ms, delay_ms);
     atomic_store(&g_plc_hold_write, 1);
     CHECK(c89_open(dir, 3, 0, 60000), "C907 节流 open");
     struct c89_st baseline = c89_stats();
@@ -10824,7 +10832,17 @@ static void c907_midrun_no_amplify(const char *sdir) {
     atomic_store(&g_plc_tail_byte, 0xB6);
     c89_more_pipes(sdir, 1);
     atomic_store(&g_plc_release_write, 1);
-    struct c89_st after_mid = c89_wait_done(&baseline, 1, 1000);
+    // 等写盘线程收尾只是「等到为止」：写完立刻返回，时限只兜死锁。原先 1 秒，GitHub runner 上两级回放那遍写盘超过 1 秒，
+    //   读成「saves +1 ok +0」→ 后面两条连红（12-27 main-1of3 no_depth_clamp：Stop 后 ok +2，即那次写其实写完了，只是晚到）；与同组用例一样给 60 秒
+    struct c89_st after_mid = c89_wait_done(&baseline, 1, mid_wait_ms);
+    if (mid_wait_ms < delay_ms) {
+        CHECK(after_mid.saves == baseline.saves + 1 && after_mid.ok == baseline.ok,
+              "C907 慢写盘负对照：时限 %d ms < 写盘 %d ms 应读到已开写未写完 → saves +%llu ok +%llu", mid_wait_ms, delay_ms,
+              (unsigned long long)(after_mid.saves - baseline.saves), (unsigned long long)(after_mid.ok - baseline.ok));
+        printf("C907 慢写盘负对照：时限 %d ms 读到 saves +%llu ok +%llu（写盘 %d ms 还没完）\n", mid_wait_ms,
+               (unsigned long long)(after_mid.saves - baseline.saves), (unsigned long long)(after_mid.ok - baseline.ok), delay_ms);
+        after_mid = c89_wait_done(&baseline, 1, 60000);
+    }
     c89_sleep_ms(50);
     struct c89_st settled = c89_stats();
     CHECK(after_mid.ok == baseline.ok + 1 && settled.saves == baseline.saves + 1 && settled.ok == baseline.ok + 1,
@@ -10838,7 +10856,7 @@ static void c907_midrun_no_amplify(const char *sdir) {
     CHECK(tail1 == 0xA5, "C907 未 Stop 前盘上应仍是旧快照 a5 → 实得 %02x", tail1);
     free(data);
     c907_flush();
-    struct c89_st after_stop = c89_wait_done(&settled, 1, 1000);
+    struct c89_st after_stop = c89_wait_done(&settled, 1, 60000);
     CHECK(after_stop.ok == settled.ok + 1, "C907 Stop 后应补写尾片 → ok +%llu", (unsigned long long)(after_stop.ok - settled.ok));
     struct c89_dir d2 = c89_scan(dir);
     snprintf(file, sizeof file, "%s/%s", dir, d2.name);
@@ -10849,10 +10867,17 @@ static void c907_midrun_no_amplify(const char *sdir) {
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C907 节流 close：%s", e.why);
     atomic_store(&g_plc_hold_write, 0);
+    atomic_store(&g_plc_write_delay_ms, 0);
     atomic_store(&g_plc_tail_byte, 0xA5);
     g_plc_extra = 0;
     c89_rm_tree(dir);
-    printf("C907 局中节流不写放大：局中 %02x -> Stop %02x\n", tail1, tail2);
+    printf("C907 局中节流不写放大（写盘拖 %d ms、等待时限 %d ms）：局中 %02x -> Stop %02x\n", delay_ms, mid_wait_ms, tail1, tail2);
+}
+// 写一次快照的耗时不该决定判词：正常速度、写盘拖 1.5 秒各跑一遍，等待都给 60 秒（写完即返回）；再用原先的 1 秒时限跑慢写盘负对照
+static void c907_midrun_no_amplify(const char *sdir) {
+    c907_midrun_no_amplify_ex(sdir, 0, 60000);
+    c907_midrun_no_amplify_ex(sdir, 1500, 60000);
+    c907_midrun_no_amplify_ex(sdir, 1500, 1000);
 }
 
 // 回归验证：编译等待耗尽 Stop 700ms 预算（进入 flush 时 deadline 已过期）时，仍必须派发写盘，仅等待受时限约束。
