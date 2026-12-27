@@ -16,7 +16,7 @@ namespace S2A.Services
     // 金手指（11-09 B 方案）：玩家导入的 Atmosphere 格式 txt 放 $S2A_DOCS/cheats/（按游戏的文档根，多款容器 = Documents/games/<游戏号>），
     //   开关存同目录 enabled.txt（每行「文件名/条目名」），缺省全关；界面（ios/vpad_cheats.m）只改这两样，本线程每秒看一次改动时间就重载。
     // 指令编译与执行复用 Ryujinx 的 AtmosphereCompiler（完整 Atmosphere 指令集）；进程适配层换成 S2Arm 的游戏内存：
-    //   读 = 已映射才读，写 = 页权限可写才写（代码页在苹果上是签名只读页，硬写会崩，改代码类条目记「改代码，不支持」并停用该条）。
+    //   读 = 已映射才读，写 = 页权限可写才写（代码页运行时不可写：苹果是签名只读页，安卓同样不可写；硬写会崩，改代码类条目记「改代码，没编进包 / 不支持」并停用该条）。
     // 文件名是 16 位十六进制时按 Atmosphere 惯例当主程序构建号前 16 位，和本包主程序不符整份跳过（版本不对的地址写进去会把游戏写坏）。
     // 主代码（{…} 段）只在同文件有任一条开着时随之执行。每轮结果写 status.txt（「文件名/条目名<TAB>状态」）给界面显示。
     // 编进包的条目（11-12：出包时 pack/cpatch.py 把改代码的条目编成双路 + 槽，runtime/src/cpatch.c）：开关交原生层 s2a_cpatch_cheat，状态「生效中（编进游戏）」；
@@ -171,7 +171,9 @@ namespace S2A.Services
                 {
                     // #1321：随包带来、却没编进包的（槽 2046 位用尽 / 同点变体超 8 路等，原因在电脑出包完成页）与手机上自己导入的分开说
                     p.Off = true; p.Status = p.Shipped ? "改代码，没编进包" : "改代码，不支持"; changed = true;
-                    Console.Error.WriteLine($"金手指：{p.Entry.Key} 要改代码页（苹果上是签名只读页），已停用");
+                    Console.Error.WriteLine(p.Shipped
+                        ? $"金手指：{p.Entry.Key} 要改代码页，出包时没编进包（原因见出包完成页 / cpatch_plan.log，如开关位用尽），已停用"
+                        : $"金手指：{p.Entry.Key} 要改代码页，这份不是出包时随包带来的、编不进包，已停用");   // 运行时代码页不可写（苹果是签名只读页，安卓同样走到这里：D-JVW2），改代码只能出包时编进去
                 }
                 else if (p.Status == "地址未就绪") { p.Status = "生效中"; changed = true; }
             }
