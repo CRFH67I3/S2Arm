@@ -8,9 +8,11 @@
 typedef struct {
     uint64_t pass, program, last, generation;
     uint32_t levels;
+    uint16_t shared, local, args[16];
     nvn_grid_cone cones[2];
     unsigned cells;
-    int tile, level, parent, tile_arg, level_arg, parent_arg;
+    int tile, level, parent;
+    uint16_t tile_arg, level_arg, parent_arg;
     int camera;
     uint64_t projection;
     float x, z, first;
@@ -36,9 +38,7 @@ static int grid_uniform(int r, void *dst, unsigned n) {
 
 // Only vertex-private transforms are eligible. A shared projection is
 // required, and neither stage may write storage or use a feedback image.
-static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
-    int args[16];
-    for (int i=0;i<16;i++) args[i]=-1;
+static int grid_layout(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
     uint32_t mask[2]={0,0};
     for (int stage=0;stage<2;stage++) {
         __unsafe_unretained NvShader *sh=pr->sh[stage];
@@ -49,7 +49,7 @@ static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
             switch (b->kind) {
             case NVN_RB_CBUF:
                 if (b->reg>=16 || (mask[stage]&(1u<<b->reg))) return 0;
-                if (!stage) args[b->reg]=b->aid;
+                if (!stage) p->args[b->reg]=b->aid;
                 mask[stage]|=1u<<b->reg;
                 break;
             case NVN_RB_TEX: texture=1; break;
@@ -61,14 +61,29 @@ static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
         }
         if (!texture) return 0;
     }
-    unsigned proj=mask[0]&mask[1]&g_wd_had[0]&g_wd_had[1];
-    unsigned local=mask[0]&~mask[1]&g_wd_bound[0]&~g_wd_had[0];
-    if (!proj || (proj&(proj-1)) || __builtin_popcount(local)<3) return 0;
-    int camera=__builtin_ctz(proj);
+    // Cache only what the program proves. A later draw in the same
+    // pass may bind a different camera or supply a missing local buffer.
+    unsigned local=mask[0]&~mask[1];
+    if (!(mask[0]&mask[1]) || __builtin_popcount(local)<3) return 0;
+    __unsafe_unretained NvShader *vs=pr->sh[0];
+    int tile=0, pair=0;
+    for (unsigned m=local;m;m&=m-1) {
+        int r=__builtin_ctz(m);
+        uint64_t n=cb_want(vs,r);
+        if (n==sizeof(nvn_grid_tile)) tile=1;
+        if (n>=64 && (local&(2u<<r)) && cb_want(vs,r+1)==n) pair=1;
+    }
+    if (!tile || !pair) return 0;
+    p->local=local; p->shared=mask[0]&mask[1];
+    return 1;
+}
+
+static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p,int camera) {
+    unsigned local=p->local&g_wd_bound[0]&~g_wd_had[0];
+    if (__builtin_popcount(local)<3) return 0;
     p->camera=camera; p->projection=g_wd_gpu[0][camera];
     float view[28];
-    if (g_wd_b[0][camera].ptr!=g_wd_b[1][camera].ptr ||
-        !grid_uniform(camera,view,sizeof view) || !nvn_grid_eye(view,sizeof view,&p->x,&p->z)) return 0;
+    if (!grid_uniform(camera,view,sizeof view) || !nvn_grid_eye(view,sizeof view,&p->x,&p->z)) return 0;
     int tall=g_wd_taller;
     float ext=tall?(float)g_pass.th/R.rt.depth->d.height:(float)g_pass.tw/R.rt.depth->d.width;
     for (int i=0;i<2;i++) p->cones[i]=nvn_grid_band(view,tall,i,ext);
@@ -80,7 +95,7 @@ static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
             nvn_grid_tile t;
             if (grid_uniform(r,&t,sizeof t) && nvn_grid_patch(t)) {
                 if (p->tile>=0) return 0;
-                p->tile=r; p->tile_arg=args[r];
+                p->tile=r; p->tile_arg=p->args[r];
             }
         } else if (n>=64 && r<15 && (local&(2u<<r)) && g_wd_b[0][r+1].len==n) {
             nvn_grid_level a,b;
@@ -88,7 +103,7 @@ static int grid_binding(__unsafe_unretained NvProg *pr,nvn_grid_pass *p) {
                 nvn_grid_nested(a,b,p->x,p->z)) {
                 if (p->level>=0) return 0;
                 p->level=r; p->parent=r+1;
-                p->level_arg=args[r]; p->parent_arg=args[r+1];
+                p->level_arg=p->args[r]; p->parent_arg=p->args[r+1];
             }
         }
     }
@@ -154,12 +169,19 @@ static void grid_margins(id en,__unsafe_unretained NvProg *pr,const p_draw_idx *
         S.vp[0][2]!=w || S.vp[0][3]!=h) return;
     if (g_wd_taller ? (g_pass.th<=h+1 || g_pass.tw!=w) : (g_pass.tw<=w+1 || g_pass.th!=h)) return;
     nvn_grid_pass *p=&g_grid_pass;
-    if (p->pass!=g_pass.serial || p->program!=S.prog->serial || p->generation!=g_arena_gen ||
-        (p->tile>=0 && p->projection!=g_wd_gpu[0][p->camera])) {
-        *p=(nvn_grid_pass){.pass=g_pass.serial,.program=S.prog->serial,.generation=g_arena_gen};
-        if (!grid_binding(pr,p)) { p->tile=-1; return; }
+    if (p->pass!=g_pass.serial || p->program!=S.prog->serial || p->generation!=g_arena_gen) {
+        *p=(nvn_grid_pass){.pass=g_pass.serial,.program=S.prog->serial,.generation=g_arena_gen,.tile=-1};
+        if (!grid_layout(pr,p)) return;
     }
-    if (p->tile<0 || p->last==g_wd_b[0][p->level].ptr) return;
+    unsigned proj=p->shared&g_wd_had[0]&g_wd_had[1];
+    if (!proj || (proj&(proj-1))) return;
+    int camera=__builtin_ctz(proj);
+    if (g_wd_b[0][camera].ptr!=g_wd_b[1][camera].ptr) return;
+    if (p->tile<0 || p->camera!=camera || p->projection!=g_wd_gpu[0][camera]) {
+        if (!grid_binding(pr,p,camera)) { p->tile=-1; return; }
+        p->last=0; p->levels=p->cells=0;
+    }
+    if (p->last==g_wd_b[0][p->level].ptr) return;
     uint32_t patch=(1u<<p->tile)|(1u<<p->level)|(1u<<p->parent);
     if ((g_wd_bound[0]&patch)!=patch || (g_wd_had[0]&patch) ||
         g_wd_b[0][p->tile].len!=sizeof(nvn_grid_tile) ||

@@ -100,6 +100,147 @@ static void restart(void) {
     S.restart = (p_prim_restart){0, 0};
 }
 
+// 单个完整小块。保留生产分派和 Metal 缓冲，只记录最后发给编码器的命令。
+@interface BandEnc : FakeEnc {
+@public MTLScissorRect sc, band[6]; int nband, ns; unsigned long long ni;
+}
+@end
+@implementation BandEnc
+- (void)setScissorRect:(MTLScissorRect)r { sc=r; ns++; }
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)kind indexCount:(NSUInteger)count indexType:(MTLIndexType)it
+                  indexBuffer:(uint64_t)addr indexBufferLength:(NSUInteger)length instanceCount:(NSUInteger)ic
+                   baseVertex:(NSInteger)bv_ baseInstance:(NSUInteger)bi_ {
+    if (kind==MTLPrimitiveTypeTriangleStrip) {
+        REQUIRE(nband<6 && it==MTLIndexTypeUInt16 && count>=3 && count*2==length && ic==1 && !bv_ && !bi_);
+        const uint16_t *ids=(const uint16_t*)cpu_of(addr, length);
+        REQUIRE(ids);
+        for (NSUInteger i=0;i<count;i++) REQUIRE(ids[i]<81);
+        band[nband++]=sc; ni+=count;
+    }
+    [super drawIndexedPrimitives:kind indexCount:count indexType:it indexBuffer:addr indexBufferLength:length instanceCount:ic baseVertex:bv_ baseInstance:bi_];
+}
+@end
+
+enum edge_case {
+    EDGE_REGULAR, EDGE_BLEND, EDGE_IMAGE, EDGE_CLIPPED, EDGE_DIFFERENT_VIEW, EDGE_NO_DEPTH_WRITE,
+    EDGE_OLD_ARGS, EDGE_OFF, EDGE_FLIPPED, EDGE_UNBOUND_LEVEL, EDGE_SHORT_VERTEX, EDGE_PULL,
+    EDGE_CHANGE_VIEW, EDGE_RESTORE_VIEW, EDGE_NEXT_LEVEL, EDGE_LOST_SHARED, EDGE_LAST
+};
+
+static uint64_t grid_test_gpu(const void *v, unsigned bytes) {
+    void *buf;
+    uint64_t offset;
+    REQUIRE(nvn_be_addr((uintptr_t)v,bytes,&buf,&offset));
+    return ((__bridge id<MTLBuffer>)buf).gpuAddress+offset;
+}
+
+// 8 × 8 的两层网格。首层和父层各覆盖两条边。重复绘制不补，
+// 后继层只补父层的环带。关闭、绑定不明或有写副作用时只保留原绘制。
+static void grid_emit_case(int axis,enum edge_case guard) {
+    static prog_t program;
+    static tex_t depth;
+    state_reset();
+    memset(&R.rt,0,sizeof R.rt);
+    program.serial=1;
+    S.prog=&program; R.rt.depth=&depth; R.has_rt=1;
+    const unsigned w=320,h=180,pad=16;
+    depth.d.width=w; depth.d.height=h;
+    S.has_vp=1; S.vp[0][2]=w; S.vp[0][3]=h;
+    S.ds.dt=S.ds.dw=1; S.ds.st=0; S.color.blend_en=0;
+    S.nattr=1; S.attr[0]=(va_st){.fmt=0x16}; S.stream[0]=(vs_st){.stride=8};
+    uint16_t idx[6]={0,1,2,2,1,3}; float verts[8]={0,0,.5,0,0,.5,.5,.5};
+    memcpy(g_mem+8192,idx,sizeof idx); memcpy(g_mem+8448,verts,sizeof verts);
+    S.vbuf[0].address=(uintptr_t)(g_mem+8448); S.vbuf[0].size=sizeof verts;
+    p_draw_idx di={.prim=4,.itype=1,.count=6,.instances=1,.ibuf=(uintptr_t)(g_mem+8192)};
+    g_wd_taller=axis==1; g_wd_wider=axis==2; g_wd_mode=S2A_WIDEN_HOR;
+    g_pass.serial++; g_pass.tw=w+2*pad*g_wd_wider; g_pass.th=h+2*pad*g_wd_taller;
+    g_ed.ok=ED_SC|ED_VP; g_ed.sc=(MTLScissorRect){0,0,g_pass.tw,g_pass.th};
+    g_ed.vp=(MTLViewport){0,0,g_pass.tw,g_pass.th,0,1};
+    NvProg *pr=[NvProg new];NvShader *vs=[NvShader new],*fs=[NvShader new];
+    pr->sh[0]=vs; pr->sh[1]=fs;
+    vs->arg_len=64; vs->rf.abi=3; vs->ab_pass=g_pass.serial;
+    vs->ab_buf=[g_dev newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    vs->ab_gpu=vs->ab_buf.gpuAddress; vs->ab_off=0;
+    REQUIRE(vs->ab_gpu);
+    vs->rf.nb=5; fs->rf.nb=2;
+    vs->rf.b=calloc(6,sizeof *vs->rf.b); fs->rf.b=calloc(3,sizeof *fs->rf.b);
+    REQUIRE(vs->rf.b && fs->rf.b);
+    vs->rf.b[4]=fs->rf.b[1]=(nvn_rbind){.kind=NVN_RB_TEX,.aid=4};
+    static const float view[28]={1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,0,0,2,0,0,0,0,0,0,0,0,-1,0};
+    static const float tile[4]={.25,.25,0,0},child[16]={8,0,-4,-4},parent[16]={16,0,-8,-8};
+    const float *cb[4]={view,tile,child,parent};const int lens[4]={sizeof view,sizeof tile,sizeof child,sizeof parent};
+    uint64_t *live=vs->ab_buf.contents;
+    for (int i=0;i<4;i++) {
+        uint8_t *src=g_mem+12288+256*i;
+        memcpy(src,cb[i],lens[i]); live[i]=grid_test_gpu(src,lens[i]);
+        vs->rf.b[i]=(nvn_rbind){.kind=NVN_RB_CBUF,.reg=i,.aid=i}; vs->cb_ext[i]=lens[i];
+        S.ubo[0][i].addr=(uintptr_t)src; S.ubo[0][i].size=lens[i];
+        g_wd_b[0][i].ptr=(uintptr_t)src; g_wd_b[0][i].len=lens[i];
+    }
+    fs->rf.b[0]=vs->rf.b[0]; g_wd_b[1][0]=g_wd_b[0][0]; g_wd_bound[0]=15; g_wd_bound[1]=1;
+    memcpy((uint8_t*)live+64,view,sizeof view);
+    live[0]=vs->ab_gpu+64; g_wd_had[0]=g_wd_had[1]=1; g_wd_gpu[0][0]=g_wd_gpu[1][0]=live[0];
+    const int vb=VB_SLOT(0); uint64_t saved=grid_test_gpu(g_mem+8448,sizeof verts);
+    enc_r_vbuf(nil,vb,saved); enc_r_args(nil,MTLRenderStageVertex,vs->ab_gpu,vs->rf.abi);
+    if (guard==EDGE_BLEND) S.color.blend_en=1;
+    if (guard==EDGE_IMAGE) fs->rf.b[fs->rf.nb++]=(nvn_rbind){.kind=NVN_RB_IMG};
+    if (guard==EDGE_CLIPPED) g_ed.sc.height--;
+    if (guard==EDGE_DIFFERENT_VIEW || guard==EDGE_RESTORE_VIEW) g_wd_b[1][0].ptr+=256;
+    if (guard==EDGE_NO_DEPTH_WRITE) S.ds.dw=0;
+    if (guard==EDGE_OLD_ARGS) vs->ab_pass--;
+    if (guard==EDGE_OFF) g_wd_mode=0;
+    if (guard==EDGE_FLIPPED) g_ed.vp.height=-g_ed.vp.height;
+    if (guard==EDGE_UNBOUND_LEVEL) g_wd_bound[0]&=~4u;
+    if (guard==EDGE_SHORT_VERTEX) S.vbuf[0].size=8;
+    uint64_t before[4];memcpy(before,live,sizeof before);
+    BandEnc *e=[BandEnc new]; e->sc=g_ed.sc;
+    int pulling=guard==EDGE_PULL;
+    draw_emit(e,pr,MTLPrimitiveTypeTriangle,4,NULL,&di,0,pulling);
+    int want=axis && (guard==EDGE_REGULAR || guard==EDGE_FLIPPED || guard==EDGE_CHANGE_VIEW ||
+                      guard==EDGE_NEXT_LEVEL || guard==EDGE_LOST_SHARED);
+    int ok=e->nband==4*want && e->calls==1+4*want && e->ns==5*want &&
+           !memcmp(&e->sc,&g_ed.sc,sizeof e->sc) && !memcmp(live,before,sizeof before) &&
+           g_vt_addr[vb]==saved && g_vt_addr[vs->rf.abi]==vs->ab_gpu;
+    for (int j=0;j<e->nband;j++) {
+        MTLScissorRect band=e->band[j];
+        if (axis==1) ok &= !band.x && band.width==w && band.height==pad && band.y==((j&1)?h+pad:0);
+        if (axis==2) ok &= !band.y && band.height==h && band.width==pad && band.x==((j&1)?w+pad:0);
+    }
+    int first=e->calls;
+    draw_emit(e,pr,MTLPrimitiveTypeTriangle,4,NULL,&di,0,pulling);
+    int duplicate=e->calls-first-1;
+    ok &= duplicate==0;
+    if (guard>=EDGE_CHANGE_VIEW) {
+        int after=e->nband;
+        if (guard==EDGE_RESTORE_VIEW) {
+            g_wd_b[1][0]=g_wd_b[0][0];
+        } else {
+            // 下一层改用新的绑定，顶点投影相同，但片元的共享关系可能已经失效。
+            float coarser[16]={32,0,-16,-16};
+            memcpy(g_mem+12288+1024,coarser,sizeof coarser);
+            for (int k=2;k<=3;k++) {
+                g_wd_b[0][k].ptr=S.ubo[0][k].addr=(uintptr_t)(g_mem+12288+256*(k+1));
+                live[k]=grid_test_gpu(g_mem+12288+256*(k+1),sizeof coarser);
+            }
+            if (guard==EDGE_CHANGE_VIEW) g_wd_b[1][0].ptr+=256;
+            if (guard==EDGE_LOST_SHARED) g_wd_had[1]=2;
+        }
+        draw_emit(e,pr,MTLPrimitiveTypeTriangle,4,NULL,&di,0,pulling);
+        int need=guard==EDGE_NEXT_LEVEL?2:guard==EDGE_RESTORE_VIEW?4:0;
+        VERIFY(ok && e->nband-after==need,
+               "边带 轴=%d 条件=%d，首笔补绘期望 %d、实得 %d，重复项额外 %d，再绑定期望 %d、实得 %d",
+               axis,guard,4*want,after,duplicate,need,e->nband-after);
+        return;
+    }
+    VERIFY(ok,"边带 轴=%d 条件=%d，首笔补绘期望 %d、实得 %d，索引 %llu，重复项额外 %d",
+           axis,guard,4*want,e->nband,e->ni,duplicate);
+}
+
+static void grid_emission(void) {
+    grid_emit_case(0,EDGE_REGULAR);
+    for (int axis=1;axis<=2;axis++) for (int i=0;i<EDGE_LAST;i++) grid_emit_case(axis,i);
+}
+
 int main(void) {
     @autoreleasepool {
         alarm(120);
@@ -109,9 +250,10 @@ int main(void) {
         nvn_be_sub_begin();
         shared_ib();
         restart();
+        grid_emission();
         nvn_be_drain();
     }
     if (failures) { printf("✗ t_nvn_draw_emit：%u / %u 项不过\n", failures, checks); return 1; }
-    printf("✓ t_nvn_draw_emit：%u 项全过（共享索引缓冲覆盖、图元重启）\n", checks);
+    printf("✓ t_nvn_draw_emit：%u 项全过（共享索引缓冲覆盖、图元重启、扩展边带）\n", checks);
     return 0;
 }
