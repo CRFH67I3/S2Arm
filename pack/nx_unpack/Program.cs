@@ -59,10 +59,13 @@ static partial class P {
     internal static void SkipLine(string what, string ids, string place) => Console.WriteLine($"【校验跳过】{what}\t{ids}\t{place ?? ""}");
     static string FirstPlace(Exception e) => Chain(e).OfType<ReadPlace>().Select(r => r.Message).FirstOrDefault();
     // 这次失败能不能按内容降级再来一次：是数据哈希不符、且当前阶段有还没降级的内容 → 记下、打黄、返回 true；否则 false（交原有报红）
+    // 叠在自己上的子程序差分段（ProgramPick.Source，D-ZJ8R）：它的哈希不符不是「原件改版 / 个别坏块」，而是差分表引用了本体数据、本体不在——不降级，报缺本体
+    static string SelfPatchId; static int SelfPatchIndex; static bool SelfPatchMissing;
     static bool SkipAndRetry(Exception e) {
         if (HashFail(e) == null && !RomfsExtraction.IsDataHashFailure(e)) return false;
         var fresh = StageIds.Where(i => !LenientIds.Contains(i)).ToArray();
         if (fresh.Length == 0) return false;
+        if (SelfPatchId != null && fresh.Contains(SelfPatchId)) { SelfPatchMissing = true; return false; }
         foreach (var i in fresh) LenientIds.Add(i);
         string place = FirstPlace(e), ids = string.Join(",", fresh.Select(i => i[..8]));
         Console.Error.WriteLine($"🟡 原件有数据和原版对不上（{Stage}，内容 {ids}{(place == null ? "" : "，第一处坏块在" + place)}）：疑改版 / 整合版或个别块损坏，只对这份内容跳过完整性校验，其余照常核，继续解出");
@@ -97,6 +100,7 @@ static partial class P {
             }
         }
         catch (SourceError e) { Console.Error.WriteLine("🔴 " + e.Message); return 1; }
+        catch (Exception) when (SelfPatchMissing) { Console.Error.WriteLine("🔴 " + ProgramPick.MissingBase(SelfPatchIndex)); return 1; }
         catch (UsageError e) { Console.Error.WriteLine("🔴 " + e.Message); return 2; }
         catch (Exception e) when (HashFail(e) is HorizonResultException h) {   // 数据块哈希不对（10-26 生死格斗沙滩排球3 整合版：资源被改过、哈希没更新）
             Console.Error.WriteLine($"🔴 源文件数据哈希校验不过（{h.Message.Split('\n')[0]}）：文件被改过（如合进改版资源的整合版）或损坏，换一份原版完整的文件");
@@ -533,7 +537,9 @@ static partial class P {
         if (baseId == null && patId != null && !Where.ContainsKey(patId)) { Console.Error.WriteLine($"🔴 清单里的内容 {patId} 不在给的文件里（更新 / 基础分在别的文件？一起给）{BrokenNote()}"); return 1; }
         var (srcProg, srcPatch, srcErr) = ProgramPick.Source(baseId, patId, () => { var pn = new Nca(Ks, Where[patId]()); return pn.SectionExists(NcaSectionType.Data) && IsPatchData(pn); }, programIndex);
         if (srcErr != null) { Console.Error.WriteLine($"🔴 {srcErr}（共 {programs} 支，序号 0..{programs - 1}）{BrokenNote()}"); return 1; }
-        if (baseId == null) Console.WriteLine($"🟡 序号 {programIndex} 的程序是更新 v{pat.TitleVersion.Version} 新加的（本体里没有），单用更新里这份完整程序 {srcProg[..8]}");
+        if (baseId == null) Console.WriteLine(srcPatch == null ? $"🟡 序号 {programIndex} 的程序是更新 v{pat.TitleVersion.Version} 新加的（本体里没有），单用更新里这份完整程序 {srcProg[..8]}"
+            : $"🟡 序号 {programIndex} 的程序是更新 v{pat.TitleVersion.Version} 新加的（本体里没有），更新里这份是差分段：叠在它自己上解（只用得到更新自身的数据才解得出，数据哈希照常全核）{srcProg[..8]}");
+        if (baseId == null && srcPatch != null) { SelfPatchId = srcPatch; SelfPatchIndex = programIndex; }
         baseId = srcProg; patId = srcPatch;
         ulong pid = tid + (ulong)programIndex;   // 这支程序自己的程序号（本体清单的程序号 = 序号 0；DLC 仍按应用号 tid 认）
         // 多程序合集才多写两行（单程序款 unpack.tsv 逐字节不变）：programs = 支数、program_index = 本次解的序号
@@ -682,13 +688,16 @@ static partial class P {
             if (patId == null && IsSparseSection(new Nca(Ks, Where[baseId]()), NcaSectionType.Data))
                 throw new SourceError($"本体程序 {baseId[..8]} 的资源分区是稀疏本体段（已裁掉被更新覆盖的数据），请把对应的更新包一起提供");
             Stage = $"资源分区 RomFS（本体 {baseId[..8]}{(patId == null ? "" : " + 更新 " + patId[..8])}）";
+            // 叠在自己上的差分段（SelfPatchId）：RomfsExtraction 遇哈希不符会整分区降级重读，这里不许——哈希不符就是缺本体
+            Func<IntegrityCheckLevel, IStorage> romfsOpen = level => SelfPatchId != null && level == IntegrityCheckLevel.None
+                ? throw new SourceError(ProgramPick.MissingBase(SelfPatchIndex)) : RomfsOpener(level);
             if (romfsImage) {
-                try { romfsResult = RomfsExtraction.ExtractImage(RomfsOpener, romfsImagePath, patched: patId != null); }
+                try { romfsResult = RomfsExtraction.ExtractImage(romfsOpen, romfsImagePath, patched: patId != null); }
                 catch (InvalidDataException e) { throw new SourceError(e.Message); }
             }
             else if (patId == null) AddFs("romfs", () => RomfsOpener(LevelOf(baseId)), Path.Combine(D, "romfs"));
             else {
-                try { romfsResult = RomfsExtraction.Extract(RomfsOpener, Path.Combine(D, "romfs"), patched: true); }
+                try { romfsResult = RomfsExtraction.Extract(romfsOpen, Path.Combine(D, "romfs"), patched: true); }
                 catch (InvalidDataException e) { throw new SourceError(e.Message); }
             }
         }
