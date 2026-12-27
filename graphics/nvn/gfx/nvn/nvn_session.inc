@@ -190,6 +190,7 @@ static int nvn_be_shutdown_session_body(void) {
     defer_clear_all(); pend_reset(); state_reset(); memset(&R, 0, sizeof R);
     for (int i = 0; i < g_nfzs; i++) { free(g_fzs[i].S_); g_fzs[i].S_ = NULL; }
     g_nfzs = g_fzs_bad = g_fz_checking = 0; memset(g_fzs, 0, sizeof g_fzs); memset(&g_fz, 0, sizeof g_fz);
+    memset(&g_grid_pass, 0, sizeof g_grid_pass); memset(&g_grid_buffers, 0, sizeof g_grid_buffers);
     memset(&g_pass, 0, sizeof g_pass); g_rt_range_active = g_rt_range_pending = 0;
     g_exec_next = g_exec_cur = NULL; g_rest = NULL; g_nrest = g_ret_n = g_hoist_n = 0;
     memset(g_ret, 0, sizeof g_ret); memset(g_hoist_skip, 0, sizeof g_hoist_skip);

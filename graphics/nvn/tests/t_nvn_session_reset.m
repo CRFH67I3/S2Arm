@@ -52,6 +52,7 @@ int main(void) { @autoreleasepool {
     g_wd_cp[0][1] = 0x2000; g_wd_cn[0][1] = 64; g_wd_vsame[0] = 2;
     g_wd_ug[0][1] = 67; g_wd_us[0][1] = 5; g_wd_gpu[0][1] = 0x4000;
     g_wd_restore = 1;
+    g_grid_pass.levels = 3; g_grid_pass.projection = 17; g_grid_buffers.vb = 23;
     REQUIRE(!nvn_be_shutdown_session()); nvn_be_begin_session();
     CHECK(!g_wd_side_on && !g_wd_row_on && !g_wd_uvx && !g_wd_uvext,
           "下一局不能残留上一局的清边和采样方式");
@@ -63,6 +64,7 @@ int main(void) { @autoreleasepool {
     CHECK(!g_wd_gpu[0][1] && !g_wd_cp[0][1] && !g_wd_cn[0][1] &&
           !g_wd_vsame[0] && !g_wd_ug[0][1] && !g_wd_us[0][1],
           "上一局的常量副本及更新代号不再可用");
+    CHECK(!g_grid_pass.levels && !g_grid_pass.projection && !g_grid_buffers.vb, "不跨会话复用补绘的网格层级、投影和顶点地址");
     CHECK(!g_wd_restore, "下一局不再为旧贴图恢复尺寸");
     CHECK(!g_indirect_seen && !g_mdx_pre_n && !g_mdx_pre_rem, "② 新会话不沿用上一局的间接绘制前瞻");
     { double rs1 = rs_setting(); CHECK(rs0==2.0 && rs1==1.0,"③ 内部分辨率比例：上一局 %.2f，进程内重启改成 1 后 %.2f（期望 2、1；留着 2 就按旧比例画、内存翻倍）",rs0,rs1);
