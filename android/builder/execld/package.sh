@@ -18,7 +18,7 @@ api=${GLDBOOT_API:-34}   # 同 App 原生编译目标（app/build.gradle 的 AND
 #   S2A_GLD_SETSID=1 时跳入口前 setsid()（该变量只由 App 给顶层进程，跳板吃掉不往下传），让整棵 guest 树同一进程组、App 按组取消。
 # 去掉 .comment 后（下面链接后那步）：macOS 版与 Linux 版 NDK 29.0.14206865 产物逐字节相同；与上一钉值 c1504760… 相比
 #   加载内容只差 ELF 头的节表偏移 / 节数 / 节名表下标；vivo 上新旧两份 T9（起 bash rc=0）与 T14（ld.so 不存在 rc=127）一致。
-pin=83309a745042714751d66b9549c063c501e713bfe16a61fb18f9e40281e789bf
+pin=3250f48d680a7fdbb07cec72b2a01e5524166d94887c45102bb0e67819465d13
 cc=$(s2a_ndk_clang "$ndk" "$api") || { echo '【红】gldboot package：NDK clang 解析失败' >&2; exit 1; }
 out=${OUT:-build/package}
 mkdir -p "$out/arm64-v8a"
