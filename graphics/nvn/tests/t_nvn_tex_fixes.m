@@ -1087,6 +1087,36 @@ static void test_land_on_read(void) {
     game_code_on(0);
 }
 
+static void test_land_edge_pool_obj(void) {
+    // ⑳ 陷阱的整页伸出池存储（#3574）：Y 池存储 [0, 20 KB)（只按 4 KB 对齐），贴图 Y 占 [4 KB, 20 KB)，按 16 KB 整页设陷阱会罩到 [20 KB, 32 KB)；
+    //   Z 池的池对象正放在 20 KB + 64 处。有人读 Z → 落回线程落 Z 时先读 Z 的池对象（gpu_land_x 读 flags）→ 碰到 Y 的陷阱，算「自己碰到」摘掉、不落 Y。
+    //   之后游戏读 Y 必须是 GPU 写的 0x5A（修前读到旧的 0）。期望值手算：整张清成一个字节值，块线性只换顺序，存储里每个字节都是那个值
+    const uint64_t pg = nvn_dirty_page_size(); if (pg != 16384) { printf("⑳ 跳过：宿主页 %llu 不是 16 KB\n", (unsigned long long)pg); return; }
+    g_lazy_off = 0; g_eager_off = 0; game_code_on(1);
+    uint8_t *ar = NULL; REQUIRE(!posix_memalign((void **)&ar, 65536, 1u << 18)); memset(ar, 0, 1u << 18);
+    for (int arm = 0; arm < 2; arm++) {   // 臂 0：Z 的池对象在 Y 陷阱罩到的那页上（缺陷场景）；臂 1 负对照：池对象放在别处，修前修后都该对
+        uint8_t *a = ar + (size_t)arm * 0x20000; NVNmemoryPool *zp = arm ? (NVNmemoryPool *)(a + 0x10000 + 0x8000) : (NVNmemoryPool *)(a + 20480 + 64);
+        NVNmemoryPoolBuilder yb; API(nvnMemoryPoolBuilderSetDefaults)(&yb); API(nvnMemoryPoolBuilderSetDevice)(&yb, &device);
+        API(nvnMemoryPoolBuilderSetStorage)(&yb, a, 20480); API(nvnMemoryPoolBuilderSetFlags)(&yb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+        static NVNmemoryPool yps[2]; NVNmemoryPool *const ypp = &yps[arm]; memset(ypp, 0, sizeof *ypp); REQUIRE(API(nvnMemoryPoolInitialize)(ypp, &yb));   // 两臂各用一个池对象：
+        //   同地址重建的池会沿用上一臂的「读过 / 刚落过」记号（落回表按池指针 + 偏移 + 描述记，池收尾时不清），那是另一件事，不在这条测
+        NVNmemoryPoolBuilder zb = yb; API(nvnMemoryPoolBuilderSetStorage)(&zb, a + 0x10000, 16384); memset(zp, 0, sizeof *zp); REQUIRE(API(nvnMemoryPoolInitialize)(zp, &zb));
+        NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+        API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, 64, 64); API(nvnTextureBuilderSetLevels)(&b, 1);
+        API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8); API(nvnTextureBuilderSetStorage)(&b, ypp, 4096); REQUIRE(API(nvnTextureBuilderGetStorageSize)(&b) == 16384);
+        NVNtexture ty = {0}, tz = {0}; REQUIRE(API(nvnTextureInitialize)(&ty, &b)); API(nvnTextureBuilderSetStorage)(&b, zp, 0); REQUIRE(API(nvnTextureInitialize)(&tz, &b));
+        clear_rgba8(&ty, 64, 64, 0x5A, 6000 + 10 * (uint64_t)arm); clear_rgba8(&tz, 64, 64, 0x3C, 6001 + 10 * (uint64_t)arm); tick(6002 + 10 * (uint64_t)arm);
+        const int zheld = nvn_dirty_lw_hit(a + 0x10000, 16384);
+        const uint8_t gz = game_rd(a + 0x10000 + 100);   // 读 Z：落回线程落 Z，先读 Z 的池对象
+        const uint8_t gy = game_rd(a + 4096 + 100);       // 再读 Y
+        const size_t cy = count_of(a + 4096, 16384, 0x5A);
+        CHECK(zheld && gz == 0x3C && gy == 0x5A && cy == 16384, "⑳%s 臂 %d：Z 压着 %d（期望 1）、读 Z %#x（期望 0x3c）；之后读 Y %#x、Y 里 0x5A %zu 个（期望 0x5a / 16384）",
+              arm ? "b 负对照" : "a 池对象在伸出的那页上", arm, zheld, gz, gy, cy);
+        API(nvnTextureFinalize)(&ty); API(nvnTextureFinalize)(&tz); API(nvnMemoryPoolFinalize)(zp); API(nvnMemoryPoolFinalize)(ypp);
+    }
+    free(ar); g_lazy_off = 1; game_code_on(0);
+}
+
 void *flush_th(void *u) { (void)u; lazy_flush_all(); return NULL; }   // 即时存档在自己的线程上调
 static void test_alias_usage_remember(void) {
     // ⑭ 同一池+偏移+描述（alias_key）升级出 PixelFormatView 后即使被动态分辨率 / 同存储接管挤出 g_alias，
@@ -1330,6 +1360,7 @@ int main(void) { @autoreleasepool {
     test_eager_row_padding(255, 17 << 20);
     test_eager_row_padding(256, 19 << 20);
     test_land_on_read();
+    test_land_edge_pool_obj();
     test_alias_usage_remember();
     test_pool_cover_neighbor_texture();
     test_volume_once_per_check();

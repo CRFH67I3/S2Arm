@@ -137,7 +137,7 @@ static void test_lazy_pool_page_gone(void) {
     memset(&g_ta, 0, sizeof g_ta); REQUIRE(API(nvnTextureInitialize)(&g_ta, &b));
     clear_rgba8(&g_ta, 64, 64, 0x5A, 1501);   // GPU 写这张贴图：池登记进 g_alias_pool
     gpu_land_x(&(tex_t){.pool = (pool_t *)po, .off = 0, .mem = g_hp_storage, .L.size = 16384}, 2);   // 内容先落好：只拦写的窗口第一轮就该摘陷阱
-    REQUIRE(lazy_try((uint64_t)(uintptr_t)po, g_hp_storage, 0, 16384, 0, 1));
+    REQUIRE(lazy_try((uint64_t)(uintptr_t)po, g_hp_storage, HP_SIZE, 0, 16384, 0, 1));
     uint64_t id = 0; pthread_mutex_lock(&g_lzw_mu); for (uint32_t i = 0; i < g_lzw_n; i++) if (g_lzw[i].pool == (pool_t *)po) id = g_lzw[i].id; pthread_mutex_unlock(&g_lzw_mu);
     REQUIRE(id && nvn_dirty_lw_armed(id));
     REQUIRE(!mprotect(po, pg, PROT_NONE));   // 游戏放掉了池对象那页

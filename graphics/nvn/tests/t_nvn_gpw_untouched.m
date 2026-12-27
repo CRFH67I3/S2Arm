@@ -282,7 +282,7 @@ static void pending_window_test(void) {
     g_lazy_off = 0;
     REQUIRE(lazy_on());
     mark(p, n);
-    REQUIRE(lazy_try((uintptr_t)&pool, p, 0, n, 0, 1));   // 窗口自带存储地址（main 1fe770677a 起 lazy_try 多传 mem）
+    REQUIRE(lazy_try((uintptr_t)&pool, p, n, 0, n, 0, 1));   // 窗口自带存储地址与长度（main 1fe770677a 起多传 mem；#3574 起多传池存储长度）
     uint64_t before = g_gob_untouched;
     lazy_tick();
     uint64_t checked = g_gob_untouched - before;
