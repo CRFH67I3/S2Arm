@@ -146,7 +146,13 @@ int main(int argc,char **argv){
   for(uint32_t p=0;p<W*H;p++){const float got=q[(size_t)l*W*H*4+p*4];
    if(got!=want){if(bad<8)fprintf(stderr,"FAIL layer %u pixel %u = %g, want %g\n",l,p,got,want);bad++;break;}}
  }
+ const float l0=q[0],l1=q[(size_t)LAYER_BYTES/4],l31=q[(size_t)31*LAYER_BYTES/4];
+ // 退出前关后端：nvn_gpu_close 等后台线程（缺 BC 的设备上 BC 解码管线预热线程还在驱动里建计算管线）收完再拆设备。
+ //   原先直接 return，进程退出时预热线程仍在 vkCreateComputePipelines 里、设备已被拆：no_bc 模拟档偶发段错误 /「Invalid device」中止（12-27 CI 两次）
+ rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prog.sh[0]);nvn_gpu_shader_release(prog.sh[1]);nvn_gpu_buf_release(pb,NULL,NULL);
+ nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);
+ GPU(nvn_gpu_close(S2A_TEST_FENCE_NS,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));
  if(bad){fprintf(stderr,"FAIL layer wrap: %u of %u layers wrong\n",bad,L);return 1;}
- printf("PASS layer wrap: layer0=%g layer1=%g layer31=%g (32 instances gl_Layer=instance+%d into %u layers)\n",q[0],q[(size_t)LAYER_BYTES/4],q[(size_t)31*LAYER_BYTES/4],base,L);
+ printf("PASS layer wrap: layer0=%g layer1=%g layer31=%g (32 instances gl_Layer=instance+%d into %u layers)\n",l0,l1,l31,base,L);
  return 0;
 }
