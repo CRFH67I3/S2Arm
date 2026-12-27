@@ -3821,7 +3821,12 @@ def deliver_identity(c, ph, strict=False, force=False):
     try:
         src = _identity_source(c, ph)
         if not src:
-            if strict and hasattr(ph, "W"):   # Apple ID 方式、这台电脑上没有可交的证书：不为此新建（会顶掉玩家 AltStore / SideStore 的证书，11-19 实测），引导手机上导入证书
+            if strict and hasattr(ph, "W"):
+                if not ph.W.impactor.selected_team():   # 没登录 Apple ID（D-WE4X）：照实叫登录，同 phone_signing；原先落到下面「没有可交的证书」，把玩家带去 AltStore
+                    if os.name != "nt":
+                        raise Failure(APPLE_SIGN_IN, code="apple_not_signed_in")
+                    raise Failure("读不到 Impactor 里登录的 Apple ID：在 Impactor 里登录后再推到 iPhone。", code="apple_not_signed_in")
+                # 登录了、这台电脑上没有这个账号可交的证书：不为此新建（会顶掉玩家 AltStore / SideStore 的证书，11-19 实测），引导手机上导入证书
                 raise Failure(IDENTITY_NOT_HERE, code="identity_unavailable")
             if strict:
                 raise Failure(on_device("现在没在用你自己的开发者证书签名，没有要交给 {0} 的证书：先在设置里导入并选用你的证书。", device_of(c)), code="devcert_missing")
