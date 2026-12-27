@@ -346,6 +346,49 @@ class TwoPieceTests(unittest.TestCase):
         self.assertEqual(result["outputBytes"], (folder / (NAME + ".s2arm")).stat().st_size + (folder / (NAME + ".img")).stat().st_size)
         self.assertEqual(two_piece_problems(folder), [])
 
+    def test_dropped_cheats_reach_result_page(self):
+        """12-27 D-JVW2：开关位用尽被出包舍掉的金手指，安卓出包原先只在出包日志里一个总数、完成页一个字没有。现在 make_pack.keep_outcome 把
+        「收 / 不收」记录拷到 S2A_CPATCH_RESULT（经 package.py 子进程环境白名单），作业层记进 sgradeResult.android、完成页 boost 列「没打上」。
+        替身一键出包照 make_pack 社区补丁轮的样子造产物根（两轮 plan 追加 + 一份进了包），再调真 keep_outcome；期望值按记录原文手写"""
+        import importlib.util
+        import layout, cheats
+        spec = importlib.util.spec_from_file_location("make_pack_ko", ROOT / "android/tools/make_pack.py")
+        mp = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(ROOT / "android/tools"))
+        spec.loader.exec_module(mp)
+        self.assertIn("S2A_CPATCH_RESULT", self.package.BUILD_ENV_ALLOWED)
+        c = self.context()
+        inner = c.run
+        said = io.StringIO()
+
+        def run(cmd, log, env=None, cwd=None, on_line=None, ok_codes=(0,)):
+            work = self.base / "cpwork"
+            work.mkdir()
+            plan = ("收\tcheat:aa:1\tmain\t物品 (Off)\t不占位（只写填充 / 数据）\n"
+                    "不收\tcheat:aa:2\tmain\t无限金币 (On)\tmain 槽 2046 的 64 位用尽\n"
+                    "收\tfps:bb\tmain\t60 FPS\t位 0\n")
+            (work / "cpatch_plan.log").write_text(plan + plan, encoding="utf-8")   # 两轮 plan 各追加一遍
+            (work / "cpatch_excluded.tsv").write_text("", encoding="utf-8")
+            (work / "cpatch.tsv").write_text("编号\t模块\t位\t类别\t段名\nfps:bb\tmain\t0\tfps\t60 FPS\ncheat:aa:1\tmain\t-\tcheat\t物品 (Off)\n", encoding="utf-8")
+            (work / "cheat-src.x.txt").write_text("[无限金币 (On)]\n04000000 00000000 00000000\n", encoding="utf-8")
+            with contextlib.redirect_stdout(said):
+                got = mp.keep_outcome(str(work), env["S2A_CPATCH_RESULT"])
+            self.assertEqual(got, [("cheat:aa:2", "无限金币 (On)", "main 槽 2046 的 64 位用尽")])
+            return inner(cmd, log, env=env, cwd=cwd, on_line=on_line, ok_codes=ok_codes)
+        c.run = run
+        info = {}
+        with mock.patch.object(layout, "game_info", side_effect=lambda c_, gid: dict(info)), \
+             mock.patch.object(layout, "update_info", side_effect=lambda c_, gid, **kw: info.update(kw)), \
+             mock.patch.object(cheats, "listing", return_value={"items": []}), \
+             mock.patch.object(layout, "ios_kit", return_value=self.base / "no-ios-kit"):
+            result = self.build(c)
+        boost = result["boost"]
+        self.assertEqual(boost["failed"], [dict(id="cheat:aa:2", cat="cheat", name="无限金币 (On)", why="result.why.full",
+                                                detail="main 槽 2046 的 64 位用尽")])
+        self.assertEqual(boost["fps"], 1)
+        self.assertEqual([a["id"] for a in boost["applied"]], ["fps:bb"])
+        self.assertEqual(info["sgradeResult"]["android"]["failed"], boost["failed"])
+
     def test_on_line_reaches_oneclick(self):
         """作业层给的逐行认行器（milestones.OneclickLines）原样交给一键出包（c.run 的 on_line）：不交，整单进度从头到尾停在解包"""
         sink = lambda text: None

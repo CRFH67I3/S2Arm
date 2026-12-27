@@ -72,7 +72,7 @@ ROOT_HELPERS = ('pack/resource_input_key.py', 'pack/hdd_mode.py', 'tools/direct_
 ORCH = ('pack/orch/__init__.py', 'pack/orch/roots.py', 'pack/orch/stages.py', 'pack/orch/refresh.py')
 REWRITE_OUTPUTS = tuple(('*.code_patch.tsv *.patched.bin *.fixups.tsv *.gates.tsv '
     'degrade.rewrite.tsv *.sites.tsv *.gaps.tsv *.npdm *.widen.tsv widen_sites.tsv cpatch.tsv cpatch_rows.tsv '
-    'cpatch_plan.log cpatch_excluded.tsv cheat-src.*.txt fpslocker.json widen_enable*.tsv widen_verified.tsv fps.tsv '
+    'cpatch_plan.log cpatch_plan.out cpatch_excluded.tsv cheat-src.*.txt fpslocker.json widen_enable*.tsv widen_verified.tsv fps.tsv '
     'nro_modules.tsv nro_to_nso.log widen_full*.tsv addr_need.tsv addr_need.log nro_exports.tsv '
     'nro_exports.log gpu_drivers.tsv widen_scan.log fps_generic.log *.rewrite.log '
     '.stage_rewrite .stage_rewrite.deps').split())
@@ -335,6 +335,14 @@ def _machine_cfg_read(env, name):
         return ''
     out = r.stdout.strip()
     return out if r.returncode == 0 and '\0' not in out else ''
+
+
+def cpatch_plan(deps, w, selection, dirs):
+    """社区补丁 / 金手指出表（pack/cpatch.py plan）。cpatch_plan.log 是 plan 自己逐条追加的「收 / 不收」记录，出包结果页（pack/jobs/patches.py outcome）
+    据此列「没打上的和为什么」：每轮先清空、让 plan 自己写；工具的标准输出 / 错误另存 cpatch_plan.out。
+    12-27 D-JVW2：原先把 log 也指到 cpatch_plan.log，run 收尾整份覆盖写回工具输出，逐条原因全丢，开关位用尽被舍掉的金手指在结果页上静默消失"""
+    text(w / 'cpatch_plan.log', '')
+    return deps.python('pack/cpatch.py', 'plan', w, selection, *dirs, log=w / 'cpatch_plan.out')
 
 
 def community(env):
@@ -671,7 +679,7 @@ class Stages:
         if plan['community']:
             text(w / 'cpatch_excluded.tsv', '')
             for _ in range(6):
-                deps.python('pack/cpatch.py', 'plan', w, plan['selection'].removeprefix('none'), *plan['dirs'], log=w / 'cpatch_plan.log')
+                cpatch_plan(deps, w, plan['selection'].removeprefix('none'), plan['dirs'])
                 if not (w / 'cpatch_rows.tsv').is_file() or not (w / 'cpatch_rows.tsv').stat().st_size:
                     break
                 env['S2A_CPATCH_TSV'] = str(w / 'cpatch_rows.tsv')

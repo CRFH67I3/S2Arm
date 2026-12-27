@@ -132,6 +132,10 @@ def build(c, extra_env=None, on_line=None):
             env.update({k: v for k, v in (extra_env or {}).items() if k in ('S2A_ANDROID_ENGINE', 'S2A_ANDROID_BANNER')})
             # 写 game.img 时接走共用解包里的 RomFS 镜像（pack/img.py take_romfs）：盘上不同时有解包与 IMG 两份 RomFS；交付后 park 记指针，重出从 IMG 拷回
             env['S2A_IMG_TAKE_ROMFS'] = str(extraction)
+            # 社区补丁 / 金手指打入结果（12-27 D-JVW2：安卓出包原先不记，开关位用尽被舍掉的金手指在完成页上静默消失）：make_pack.keep_outcome 把
+            #   「收 / 不收」记录拷到这里，交付后同苹果（ipa.py / build.py）记进 game.json sgradeResult.android、完成页 boost 列「没打上」
+            cpatch_result = out / 'cpatch_result'
+            env['S2A_CPATCH_RESULT'] = str(cpatch_result)
             log = c.private / 'logs' / (c.task + '-android.log')
             # 多程序合集（#3254）：共用解包目录只有序号 0；其余序号由一键出包从原件解，原件一并交下去（同 iPhone 出包 ipa.py：
             #   Windows / Linux 跟在 oneclick_win 参数后、带 --title-id；Mac 软链进临时目录经 S2A_SUBPROGRAM_SOURCES，出包结束即清）。
@@ -179,7 +183,9 @@ def build(c, extra_env=None, on_line=None):
             c.begin('打包 .s2arm')   # 与 iPhone 导出同一阶段名（翻译表已有）
             s2arm, img = deliver(c, gid, game, out, program, pack)
             park(c, game, img, out / 'roots', extraction)
-            return direct_tool_error(c, result, dict(target='android', s2arm=str(s2arm), img=str(img), folder=str(out),
-                                                     outputBytes=s2arm.stat().st_size + img.stat().st_size))
+            done = dict(target='android', s2arm=str(s2arm), img=str(img), folder=str(out), outputBytes=s2arm.stat().st_size + img.stat().st_size)
+            if cpatch_result.is_dir():   # 没出过补丁表（没勾 S 级优化 / 这款一份没命中）= 没有这份记录：不记、不列（boost 找不到表会退去读 iPhone 程序件里的）
+                done['boost'] = patches.boost(c, game, cpatch_result, patches.record(c, gid, 'android', cpatch_result))
+            return direct_tool_error(c, result, done)
         except (OSError, KeyError, ValueError, ContractError) as error:
             raise Failure('安卓交付物校验失败，请查看任务日志。', code='artifact_invalid') from error
