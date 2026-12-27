@@ -35,6 +35,20 @@ class MetadataTests(unittest.TestCase):
             )
             self.assertEqual(helper.programs_of(root), 2)
 
+    def test_failed_step_reports_red_line_not_only_reason_code(self):
+        # 读取器失败：先红行、末行是分类码。报错要带红行（真因），不能只剩「【原因 internal】」
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "unpack_p1.log"
+            script = "import sys; sys.stdout.buffer.write('程序号 x\\n🔴 序号 1 这支程序缺本体\\n【原因 internal】\\n\\n'.encode()); sys.exit(1)"
+            with self.assertRaises(helper.BuildError) as caught:
+                helper.run_logged([sys.executable, "-c", script], log, dict(os.environ), "解包子程序序号 1")
+            self.assertIn("🔴 序号 1 这支程序缺本体【原因 internal】", str(caught.exception))
+            log.write_text("普通一行\n最后一行\n", encoding="utf-8")
+            self.assertEqual(helper._cause(log), "最后一行")
+            log.write_text("", encoding="utf-8")
+            self.assertEqual(helper._cause(log), "空日志")
+
 
 class SyntheticBuildTests(unittest.TestCase):
     def setUp(self):
