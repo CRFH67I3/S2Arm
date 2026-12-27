@@ -94,6 +94,10 @@ int main(int argc, char **argv) {
     nvn_dirty_protect(m, page_size);
     prepare_and_check(m + 4, 1, m + 4, "writable overlap must not become a cached miss");
 
+    // Keep the first two cases on the small-table path, then exercise the
+    // index under reuse, partial overlaps, aliases and cross-thread updates.
+    unsigned char *extra = map(8 * page_size);
+    for (int i = 0; i < 8; ++i) nvn_dirty_add_range(extra + i * page_size, page_size);
     nvn_dirty_remove_range(m);
     dm_guest_write_prepare(m + 4, 1); dm_guest_write_prepare(m + 4, 1);
     nvn_dirty_add_range(m, page_size); nvn_dirty_protect(m, page_size);
@@ -144,6 +148,7 @@ int main(int argc, char **argv) {
     CK(faults == 0, "kernel writes needed no signal-handler fallback");
     CK(preps >= (same_session ? 1007u : 1008u), "real pre-write unprotects counted");
     nvn_dirty_reset_session(); munmap(m, 8 * page_size); munmap(initial, page_size);
+    munmap(extra, 8 * page_size);
     printf("%s t_dirty_prewrite: %d checks, %d failures (real mmap/mprotect/kernel copies; 1000 cross-thread publications; %s)\n",
            failed ? "✗" : "✓", checks, failed, same_session ? "same-session only" : "including session reset");
     return failed != 0;

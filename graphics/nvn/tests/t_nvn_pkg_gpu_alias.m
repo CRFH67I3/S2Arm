@@ -128,6 +128,32 @@ int main(void) {
         CHECK(gone5, "⑤ 另一张贴图写过重叠存储后接管：A2 的共享表项退掉");
         CHECK(res5, "⑤ A2 自己的贴图仍在驻留集（只放共享表的引用）");
         CHECK(tex_mtl(&A2) == m5 && !((NvPkg *)tex_get(A2.serial))->tex_shared, "⑤ A2 再解析仍是同一张贴图，不再记为共享（日后由它自己出驻留集）");
+        // ⑥ 清理内存池的共享表时，仍可按序号使用的随包纹理要接回驻留责任。
+        // 只检查资源登记与所有权。在断言之前不提交引用该纹理的绘制。
+        static tex_t A3;
+        id<MTLTexture> m6;
+        {
+            make260(&A3, 4 << 20, NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT, 1, 1);
+            m6 = tex_mtl(&A3);
+            REQUIRE(m6 && [tex_get(A3.serial) isKindOfClass:[NvPkg class]]);
+            gpw_mark(&A3, 0, 0, 1, 0, 0, 0, 0);
+            alias_key k6; alias_key_of(&k6, &A3);
+            pthread_mutex_lock(&g_smu); int in6 = hm_get_id(&g_alias, &k6) == m6; pthread_mutex_unlock(&g_smu);
+            REQUIRE(in6 && ((NvPkg *)tex_get(A3.serial))->tex_shared);
+            nvn_be_alias_drop_pool(A3.pool);
+            settle();
+            pthread_mutex_lock(&g_smu); int gone6 = hm_get_id(&g_alias, &k6) == nil; pthread_mutex_unlock(&g_smu);
+            pthread_mutex_lock(&g_res_mu); int res6 = [g_res_objects containsObject:m6]; pthread_mutex_unlock(&g_res_mu);
+            CHECK(gone6, "⑥ 清理后共享表移除旧池的纹理");
+            CHECK(res6, "⑥ 随包纹理的序号仍存活，纹理保持驻留");
+            NvPkg *pkg6 = tex_get(A3.serial);
+            CHECK(pkg6 && pkg6->tex == m6 && !pkg6->tex_shared, "⑥ 持有原图的随包对象接回驻留责任");
+            serial_del(A3.serial);
+        }
+        settle();
+        pthread_mutex_lock(&g_res_mu); int after6 = [g_res_objects containsObject:m6]; pthread_mutex_unlock(&g_res_mu);
+        CHECK(!after6, "⑥ 最后一个持有者退役后解除驻留");
+
 #if !TARGET_OS_IPHONE
         CHECK(g_orph_lv == NULL, "④ macOS 上 alias_orphan_pass 不把私有显存贴图挂进低区账本");
 #endif

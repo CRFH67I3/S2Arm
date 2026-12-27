@@ -503,8 +503,11 @@ void nvn_gva_restore(const uint64_t *t, int n) {
 static void pool_mark_addressed(const pool_t *o) {
     if (!o || !o->mem) return;
     // 只记后端已经登记成功的长度。相同起点的新池可能更大，扩表失败后也必须能重试。
-    static _Thread_local struct { const uint8_t *mem; uint64_t size; } recent[32];
-    unsigned slot = (unsigned)((((uintptr_t)o->mem >> 12) * UINT64_C(0x9e3779b97f4a7c15)) >> 59);
+    // 多个录制线程反复查询不同的池。索引冲突时仍须交后端核对完整区间。
+    // 64 位平台每线程 4 KiB，热命中仍只比一组起点和长度。
+    enum { POOL_RECENT_BITS = 8 };
+    static _Thread_local struct { const uint8_t *mem; uint64_t size; } recent[1u << POOL_RECENT_BITS];
+    unsigned slot = (unsigned)((((uintptr_t)o->mem >> 12) * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - POOL_RECENT_BITS));
     if (recent[slot].mem == o->mem && recent[slot].size >= o->size) return;
     if (nvn_be_pool_addressed(o->mem, o->size)) {
         recent[slot].mem = o->mem;

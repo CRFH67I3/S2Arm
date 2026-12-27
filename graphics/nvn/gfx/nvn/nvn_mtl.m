@@ -14,6 +14,9 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <sys/sysctl.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <objc/runtime.h>   // objc_*AssociatedObject: the integer storage an RGBA8 atomic image is a view of (tex_upgrade, defer_drain)
 #include <mach/mach_time.h>
 #include <mach/mach.h>
@@ -1935,6 +1938,9 @@ static vis_list *vis_snapshot(void) {
 // A write anywhere is left for a list that cannot grow (no memory) and a full wide list. Ported from nxnative 6d5ed7184 (MIT)
 enum { PEND_HB_BITS = 13, PEND_HB = 1 << PEND_HB_BITS, PEND_SPAN = 8, PEND_WIDE = 256 };
 static uint64_t *g_pend_lo, *g_pend_hi; static int g_npend, g_pend_over, g_pend_cap; static uint8_t *g_pend_kind; static uint32_t *g_pend_upd;   // kind: 1 inline update, 2 copy, 3 fill
+// 每次提交只扩大写入的外边界。完全在边界之外的查询无需查页表、宽写或零长写。
+// 端点按 pend_last 的严格相交条件比较，零长写在查询内部仍可命中。
+static uint64_t g_pend_min = UINT64_MAX, g_pend_max;
 static int32_t g_pend_head[PEND_HB]; static uint32_t g_pend_hgen[PEND_HB], g_pend_gen = 1;   // a bucket's chain is valid when its generation is this submission's
 typedef struct { int32_t e, next; } pend_node;
 static pend_node *g_pend_node; static int g_npnode, g_pnode_cap;
@@ -2082,7 +2088,7 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
 static int sbw_hits(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_nsbw_wide; i++) if (lo < g_sbw_wide[i].hi && g_sbw_wide[i].lo < hi) return 1;
     if (!g_nsbw) return 0; for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) { int k = sbw_slot(pg, 0); if (k >= 0 && (g_sbwp[k].src & SBW_GPU)) return 1; } return 0; }
 static inline unsigned pend_bucket(uint64_t page) { return (unsigned)((page * 0x9E3779B97F4A7C15ull) >> (64 - PEND_HB_BITS)); }
-static void pend_reset(void) { g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_sbw_over = g_nsbw_wide = g_npseg = g_pseg_over = g_npzero = 0; if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }
+static void pend_reset(void) { g_pend_min = UINT64_MAX; g_pend_max = 0; g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_sbw_over = g_nsbw_wide = g_npseg = g_pseg_over = g_npzero = 0; if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }
 static void vc_gpu_write(uint64_t dst, uint64_t n);   // kept index ranges under the written range are not trusted again (ix_range)
 static void gpw_clear(uint64_t lo, uint64_t n);   // guest bytes the GPU wrote into memory itself are current again (see gpw_mark)
 static int pend_add(uint64_t dst, uint64_t n, int kind) {
@@ -2099,11 +2105,12 @@ static int pend_add(uint64_t dst, uint64_t n, int kind) {
         for (uint64_t pg = p0; pg <= p1 && n && !g_pseg_over; pg++) { uint64_t a0 = pg << 12; pseg_put(pg, (unsigned)((dst > a0 ? dst : a0) - a0), (unsigned)((end < a0 + 4096 ? end : a0 + 4096) - a0), e); } }
     else if (g_nwide < PEND_WIDE) g_pend_wide[g_nwide++] = e;
     else { g_pend_over = 1; return -1; }
+    if (dst < g_pend_min) g_pend_min = dst;
+    if (dst + n > g_pend_max) g_pend_max = dst + n;
     g_pend_lo[e] = dst; g_pend_hi[e] = dst + n; g_pend_kind[e] = (uint8_t)kind; g_pend_upd[e] = 0; return g_npend++;
 }
 // The newest queued write overlapping [a, a+n): its index, -1 for none, -2 when it cannot be told (overflow)
-static int pend_last(uint64_t a, uint64_t n) {
-    if (g_pend_over) return -2;
+static int pend_index(uint64_t a, uint64_t n) {
     int best = -1; uint64_t p0 = a >> 12, p1 = (a + (n ? n : 1) - 1) >> 12;
     for (int i = 0; i < g_nwide; i++) { int e = g_pend_wide[i]; if (e > best && a < g_pend_hi[e] && a + n > g_pend_lo[e]) best = e; }
     if (p1 - p0 >= PEND_SPAN) { for (int e = g_npend - 1; e > best; e--) if (a < g_pend_hi[e] && a + n > g_pend_lo[e]) return e; return best; }
@@ -2119,6 +2126,11 @@ static int pend_last(uint64_t a, uint64_t n) {
     for (uint64_t pg = p0; pg <= p1; pg++) { unsigned b = pend_bucket(pg); if (g_pend_hgen[b] != g_pend_gen) continue;
         for (int k = g_pend_head[b]; k >= 0 && g_pend_node[k].e > best; k = g_pend_node[k].next) { int e = g_pend_node[k].e; if (a < g_pend_hi[e] && a + n > g_pend_lo[e]) { best = e; break; } } }
     return best;
+}
+static inline int pend_last(uint64_t a, uint64_t n) {
+    if (g_pend_over) return -2;
+    if (a >= g_pend_max || a + n <= g_pend_min) return -1;
+    return pend_index(a, n);
 }
 static int pend_hits(uint64_t a, uint64_t n) { return pend_last(a, n) != -1; }
 // The n bytes at a as the last write queued in this submission leaves them, when that write is an inline update covering them all → 1; otherwise → 0 and *kind = what wrote them (0 = too many writes to tell)
@@ -4119,6 +4131,7 @@ static void *alias_del_locked(const alias_key *k) {
 // Engage frees pools on scene changes and rebuilds on new ones, so the old pools' render targets and other private textures stayed in the table forever (about 0.8 GB more GPU memory over 850 s of the title demo), and linear textures built directly on a pool also kept the whole pool buffer alive.
 // Also, when a pool object's address is reused, old entries would hand a texture on the old storage to the new pool's texture at the same offset and description. Evicted textures go through deferred release; if the serial table still holds one, that is just one more reference
 static void treg_drop_pool_views(const void *pool);
+static void alias_release_locked(id o);
 static void pool_dirty(int samp, int id_);   // a registration changed what the ID names: a pool table entry is looked up again (pool_gpu)
 static void pool_gpuw_drop(const void *pool);   // with tex_cpu_content
 static void bcal_drop_pool(const void *pool);   // g_bcal (below, with gpw_mark)
@@ -4161,7 +4174,7 @@ void nvn_be_alias_drop_pool(const void *pool) {
             nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
             id o = CFBridgingRelease(old);
             if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
-            defer_obj_release(o);
+            alias_release_locked(o);
             n++;
         }
         alias_pool_free_cb(pl);
@@ -4298,6 +4311,16 @@ static int serial_holds(nvn_hmap *m, id o) {
     if (m == &g_alias) return alias_has(o);
     void *tp = rev_tex_key(o);
     return tp && nvn_hm_get(&g_rev[rev_tbl(m)], &tp) != NULL;
+}
+// Called under g_smu after detaching the alias. A live name can still
+// sample this texture after the pool's shared entry goes away. Return
+// ownership to its package before testing the remaining serials.
+static void alias_release_locked(id o) {
+    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) ||
+        serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o))
+        defer_obj_unref(o);
+    else
+        defer_obj_release(o);
 }
 // Storage written over by another texture (Switch / Ryujinx semantics: textures over the same memory share its bytes; once another texture's GPU write lands there, the
 //   earlier one's content is gone, and Ryujinx's texture cache drops the overlapped host texture). 11-05 Ocarina of Time on Switch 2: its shadow map changes size nearly
@@ -6727,6 +6750,21 @@ static inline int gob_zero_page(gob_win *w, const uint8_t *h, uint64_t g, uint64
     }
     return !(w->v[(p - w->a) / pg] & (MINCORE_INCORE | MINCORE_PAGED_OUT));
 }
+// Only for an already readable 512-byte block. Inspect both ends first so
+// ordinary data exits early. Reuse the zero result only after testing every byte.
+static inline uint64_t gob_readable_hash(const uint8_t *p) {
+#if defined(__aarch64__)
+    uint8x16_t a = vld1q_u8(p), b = vld1q_u8(p + 496);
+    if (!vmaxvq_u8(vorrq_u8(a, b))) {
+        for (unsigned j = 16; j < 496; j += 32) {
+            a = vorrq_u8(a, vld1q_u8(p + j));
+            b = vorrq_u8(b, vld1q_u8(p + j + 16));
+        }
+        if (!vmaxvq_u8(vorrq_u8(a, b))) return gob_zero_hash();
+    }
+#endif
+    return gob_bytes_hash(p);
+}
 static uint64_t gob_hash_w(gob_win *w, uint64_t g, uint64_t ge) {   // = gob_hash(g)；ge：调用方这一趟走到哪个 GOB 为止（决定往前查多少页）
     const uint8_t *h = gob_host((const uint8_t *)(uintptr_t)(g << 9));
     if (gob_zero_page(w, h, g, ge)) { g_gob_untouched++; return gob_zero_hash(); }
@@ -6756,7 +6794,13 @@ static void gpw_add(void *u, uint64_t lo, uint64_t hi) {   // under g_gpw_mu; u 
                 g_gob_untouched += count;
                 for (unsigned j = 0; j < count; j++) b->h[i + j] = z;
             } else {
-                for (unsigned j = 0; j < count; j++) b->h[i + j] = gob_bytes_hash(h + j * 512);
+                // The previous value is only a hint. Even on a hit, read
+                // every current byte before accepting the all-zero case.
+                uint64_t z = gob_zero_hash();
+                for (unsigned j = 0; j < count; j++) {
+                    const uint8_t *data = h + j * 512;
+                    b->h[i + j] = b->h[i + j] == z ? gob_readable_hash(data) : gob_bytes_hash(data);
+                }
             }
             for (unsigned j = 0; j < count; j++) b->st[i + j] = st;
             g += count;
@@ -7103,7 +7147,7 @@ static id<MTLTexture> vpkg_gpu_written(const tex_t *t) {   // → the table's te
     if (ex != mt) {
         if (ex) {
             id o = CFBridgingRelease(alias_del_locked(&ak));
-            if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
+            alias_release_locked(o);
         }
         alias_take_over(&ak);
         alias_put_locked(&ak, mt);
@@ -8894,8 +8938,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct, int initial_clear) {
                 void *ao = alias_del_locked(&ak);
                 if (ao) {
                     id o = CFBridgingRelease(ao);
-                    if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o);
-                    else defer_obj_release(o);
+                    alias_release_locked(o);
                 }
                 g_ser_gen++;
             }
@@ -12766,46 +12809,79 @@ static void tex_idle_reclaim_run(uint64_t av, uint64_t lo, uint64_t held, uint64
     uint32_t n = 0, cap = 0; cand_t *c = NULL; uint64_t scanned = 0, exact = 0, no_proxy = 0, pinned = 0, on[3] = {0}, ob[3] = {0};
     uint64_t l0 = cost_now();
     rmu_lock(); pthread_mutex_lock(&g_smu);
-    for (uint32_t i = 0; i < g_by_serial.cap; i++) {   // what the host textures hold
+    // Keep the full accounting check independent of the incremental ledger. Both
+    // it and candidate selection use this same locked snapshot of the live table.
+    int collect = want != 0;
+    const Class program = [NvProg class], package = [NvPkg class];
+    Class direct = Nil;
+    for (uint32_t i = 0; i < g_by_serial.cap; i++) {
         void *v = nvn_hm_val_at(&g_by_serial, i); if (!v) continue;
-        __unsafe_unretained id o = (__bridge id)v; id<MTLTexture> tx = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : [o conformsToProtocol:@protocol(MTLTexture)] ? (id<MTLTexture>)o : nil;
+        // g_by_serial contains NvProg, NvPkg or a Metal texture. The live table
+        // and package keep the texture alive under g_smu until we retain a candidate.
+        __unsafe_unretained id o = (__bridge id)v;
+        const Class cls = object_getClass(o);
+        if (cls == program) continue;
+        if (cls != package && cls != direct) {
+            // Only cache classes that declare conformance. Forwarders can answer per object.
+            if (![o conformsToProtocol:@protocol(MTLTexture)]) continue;
+            for (Class c = cls; c; c = class_getSuperclass(c))
+                if (class_conformsToProtocol(c, @protocol(MTLTexture))) { direct = cls; break; }
+        }
+        __unsafe_unretained id<MTLTexture> tx = cls == package ? ((NvPkg *)o)->tex : (id<MTLTexture>)o;
         if (!tx || tx.buffer) continue;
-        scanned += tx.allocatedSize;
-        uint64_t ser; memcpy(&ser, nvn_hm_key_at_c(&g_by_serial, i), sizeof ser);   // 不归回收管的按原因记（与下面候选扫描的前三条同口径）
+        const uint64_t bytes = tx.allocatedSize;
+        scanned += bytes;
+        uint64_t ser; memcpy(&ser, nvn_hm_key_at_c(&g_by_serial, i), sizeof ser);
         const int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &ser); const tex_t *t = h ? &g_treg[h - 1].t : NULL;
         const int why = !h ? 1 : !t->mem || !t->L.size ? 2 : (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) ? 3 : 0;
-        if (why) { on[why - 1]++; ob[why - 1] += tx.allocatedSize; }
+        if (why) { on[why - 1]++; ob[why - 1] += bytes; continue; }
+        if (!collect) continue;
+
+        // All registered views share the serial. A single recent use excludes
+        // the whole texture, without taking the pin lock or reading table masks.
+        uint64_t last = 0;
+        int link = h;
+        for (; link; link = g_treg[link - 1].ser_next) {
+            const treg_t *r = &g_treg[link - 1];
+            const uint64_t used = fence_ns(r->used);
+            last = MAX(last, MAX(used, r->rd_ns));
+            if (!nvn_reclaim_idle_ns(now, last, g_tex_idle_ms)) break;
+        }
+        if (link) continue;
+        uint32_t pb = 0;
+        if (tex_pinned((__bridge void *)tx)) {
+            int rw = 0, ex = 0, far = 1;
+            pb = nvn_reclaim_proxy_base((uint32_t)tx.width, (uint32_t)tx.height,
+                    tx.textureType == MTLTextureType3D ? (uint32_t)tx.depth : 1,
+                    (uint32_t)tx.mipmapLevelCount, NVN_RECLAIM_PROXY_EDGE);
+            for (int k = h; k; k = g_treg[k - 1].ser_next) {
+                const treg_t *r = &g_treg[k - 1];
+                rw |= pool_rw_covers(k - 1); ex |= pool_exact(k - 1);
+                if (r->view) {
+                    id<MTLTexture> rv = (__bridge id<MTLTexture>)r->view;
+                    NSUInteger first = rv.parentTexture ? rv.parentRelativeLevel : 0;
+                    far &= swap_root(r->view) == tx && first + rv.mipmapLevelCount > pb;
+                }
+            }
+            if (rw) { pinned++; continue; }
+            if (ex) { exact++; continue; }
+            if (!pb || !far || tx.sampleCount > 1) { no_proxy++; continue; }
+        }
+        if (n == cap) {
+            uint32_t next = cap ? cap * 2 : 256;
+            cand_t *g = next > cap ? realloc(c, next * sizeof *c) : NULL;
+            // As before, keep the collected prefix on allocation failure.
+            // Accounting must still cover the rest of the live table.
+            if (!g) { collect = 0; continue; }
+            c = g; cap = next;
+        }
+        c[n++] = (cand_t){{last, ser, bytes, v}, t->mem, t->L.size, t->d.width, t->d.height, t->d.depth, t->d.levels, (uint32_t)t->d.target, (uint32_t)t->d.format, (uint32_t)t->d.flags, pb, (void *)CFBridgingRetain(tx)};
     }
     nvn_reclaim_other(&g_rcs, (const char *const[]){"没登记编号", "没有游戏内存", "显示 / 视频解码"}, on, ob, 3);
     g_held_scan_bytes = scanned;
     if (scanned != g_held_bytes && g_held_mismatch++ < 8)   // 增量账与全扫对不上：哪条进出活表的路没经 rev_add / del_ptr_locked
         MLOG("【红】texture ledger: incremental %llu bytes, a full scan of the live table %llu bytes (%lld apart); held by the ledger serials %u, live serials %u",
              (unsigned long long)g_held_bytes, (unsigned long long)scanned, (long long)(g_held_bytes - scanned), g_held_ser.n, g_by_serial.n);
-    for (uint32_t i = 0; want && i < g_by_serial.cap; i++) {   // over the budget / short of headroom: the candidates
-        void *v = nvn_hm_val_at(&g_by_serial, i); if (!v) continue;
-        __unsafe_unretained id o = (__bridge id)v; id<MTLTexture> tx = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : [o conformsToProtocol:@protocol(MTLTexture)] ? (id<MTLTexture>)o : nil;
-        if (!tx || tx.buffer) continue;
-        uint64_t ser; memcpy(&ser, nvn_hm_key_at_c(&g_by_serial, i), sizeof ser);
-        int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &ser); if (!h) continue;   // no registered ID: nothing tells when it was used
-        const tex_t *t = &g_treg[h - 1].t;
-        if (!t->mem || !t->L.size || (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE))) continue;
-        const int pin = tex_pinned((__bridge void *)tx);
-        uint64_t last = 0; int rw = 0, ex = 0, far = 1;
-        uint32_t pb = pin ? nvn_reclaim_proxy_base((uint32_t)tx.width, (uint32_t)tx.height, tx.textureType == MTLTextureType3D ? (uint32_t)tx.depth : 1, (uint32_t)tx.mipmapLevelCount, NVN_RECLAIM_PROXY_EDGE) : 0;
-        for (int k = h; k; k = g_treg[k - 1].ser_next) {
-            const treg_t *r = &g_treg[k - 1]; last = MAX(last, MAX(fence_ns(r->used), r->rd_ns));
-            if (!pin) continue;
-            rw |= pool_rw_covers(k - 1); ex |= pool_exact(k - 1);
-            if (r->view) { id<MTLTexture> rv = (__bridge id<MTLTexture>)r->view; NSUInteger l0 = rv.parentTexture ? rv.parentRelativeLevel : 0;   // its entries must reach the stand-in's levels
-                far &= swap_root(r->view) == tx && l0 + rv.mipmapLevelCount > pb; }
-        }
-        if (!nvn_reclaim_idle_ns(now, last, g_tex_idle_ms)) continue;
-        if (pin && rw) { pinned++; continue; }   // an image table names it: shaders may write it
-        if (pin && ex) { exact++; continue; }    // read at its own size: a stand-in would read other texels
-        if (pin && (!pb || !far || tx.sampleCount > 1)) { no_proxy++; continue; }
-        if (n == cap) { cap = cap ? cap * 2 : 256; cand_t *g = realloc(c, cap * sizeof *c); if (!g) break; c = g; }
-        c[n++] = (cand_t){{last, ser, tx.allocatedSize, v}, t->mem, t->L.size, t->d.width, t->d.height, t->d.depth, t->d.levels, (uint32_t)t->d.target, (uint32_t)t->d.format, (uint32_t)t->d.flags, pin ? pb : 0, (void *)CFBridgingRetain(tx)};
-    }
     pthread_mutex_unlock(&g_smu); rmu_unlock();
     *lock_ns += cost_now() - l0;
     uint32_t m = 0;

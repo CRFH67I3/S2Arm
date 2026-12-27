@@ -353,6 +353,7 @@ static void t_random(void) {
     reset_world();
     pool_t pools[LIVE_MAX]; memset(pools, 0, sizeof pools);
     unsigned mism = 0, ops = 0, queries = 0, nonnull = 0, nulls = 0;
+    unsigned overlap_mismatches = 0, gaps = 0, partial = 0;
     for (int step = 0; step < 5000; step++) {
         unsigned op = rnd() % 16;
         int i = (int)(rnd() % LIVE_MAX);
@@ -370,12 +371,23 @@ static void t_random(void) {
         for (int q = 0; q < 16; q++) {
             uintptr_t a; size_t len; rand_query(pools, &a, &len);
             range_t *want = find_span_scan(a, len), *got = find_span(a, len);
+            int intersects = 0;
+            for (int j = 0; j < LIVE_MAX; ++j)
+                if (pools[j].live && pools[j].base < a + len && pools[j].end > a) { intersects = 1; break; }
+            uint32_t slot = prep_candidate(a, a+len);
+            if (slot == SPAN_NONE) overlap_mismatches += intersects;
+            else if (!intersects || slot >= (unsigned)atomic_load(&g_nr) || !live_at((int)slot) ||
+                     rg((int)slot)->base >= a+len || rg((int)slot)->end <= a) overlap_mismatches++;
+            gaps += !intersects;
+            partial += intersects && !want;
             if (got != want) mism++;
             queries++; if (want) nonnull++; else nulls++;
         }
     }
     char msg[140]; snprintf(msg, sizeof msg, "随机增删 %u 次、共 %u 问：答案与线性扫不一致 %u 次", ops, queries, mism);
     CK(mism == 0, msg);
+    CK(!overlap_mismatches, "写入范围与所有已登记范围的交集逐项核对");
+    CK(gaps && partial, "随机样本覆盖空档、部分相交和跨池写入");
     CK(ops > 1500, "前提：随机序列里真的有足够多的表变动");
     CK(nonnull > queries / 10 && nulls > queries / 10, "前提：问到的答案「有」「没有」都足够多（否则错了也看不出）");
 }
@@ -487,11 +499,52 @@ static void bench_writer(int npools) {
            npools, (double)(t1 - t0) / 1e6, (double)(t1 - t0) / 1e3 / npools, npools, (double)(t2 - t1) / 1e3 / OPS);
     free(perm);
 }
+static int gap_queries;
+static void count_gap(void) { gap_queries++; }
+static void fill_gap(void) { g_after_query = NULL; add(7, 0, PG); }
+static void t_prewrite_gap(void) {
+    reset_world();
+    add(1, 0, 3*PG);
+    add(12, 0, PG);
+    for (int i = 0; i < 6; i++) add(16+2*i, 0, PG);
+    g_after_query = count_gap;
+    gap_queries = 0;
+    prep_write((void *)fake(4,0), 8*PG);
+    CK(gap_queries == 1, "写入刚好止于下一池起点，先用索引证明空档");
+    prep_write((void *)fake(4,0), 8*PG);
+    CK(gap_queries == 1, "同址同长再次写入沿用已核准的空档");
+    prep_write((void *)fake(4,0), 8*PG+1);
+    prep_write((void *)fake(3,PG-1), 8*PG);
+    prep_write((void *)fake(0,0), 14*PG);
+    CK(gap_queries == 4, "左、右各重叠一个字节或整池落在写入内，各查一次索引");
+    CK(prep_candidate(fake(4,0), fake(12,1)) == 1 && prep_candidate(fake(3,PG-1), fake(11,0)) == 0,
+       "一个字节也算相交");
+    g_after_query = fill_gap;
+    uintptr_t p = fake(6,0);
+    const size_t len = 3*PG;
+    uint64_t before = ep();
+    prep_write((void *)p,len);
+    CK(!g_after_query && before != ep(), "空档查询中途登记新池");
+    g_after_query = NULL;
+    prep_miss m = g_prep_miss[((p>>2)^(p>>11)^len)&63];
+    CK(m.addr != p || m.len != len || (m.epoch != before && m.epoch != ep()), "表已变动，不把空档结果交给下一次写入");
+    gap_queries = 0;
+    g_after_query = count_gap;
+    table_write_begin();
+    prep_write((void *)fake(1,7), 13);
+    table_write_end();
+    CK(!gap_queries, "表变更中不走快速查询");
+    prep_write((void *)fake(1,7), 13);
+    CK(gap_queries == 1, "表稳定后走索引");
+    g_after_query = NULL;
+    reset_world();
+}
 int main(void) {
     PG = (uintptr_t)getpagesize();
     void *arena = mmap(NULL, (size_t)ARENA_PAGES * PG, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
     if (arena == MAP_FAILED) { perror("mmap"); return 2; }
     ARENA = (uintptr_t)arena;
+    t_prewrite_gap();
     t_basic();
     t_overlap();
     t_invalidate();

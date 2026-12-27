@@ -49,6 +49,21 @@ int main(void) { @autoreleasepool {
         for (int q = 0; q < 2000; q++) { uint64_t a = pick_addr(), n = 1 + rnd() % 300; VERIFY(pend_last(a, n) == naive(a, n), "④ %d 条后查 %#llx", big, (unsigned long long)a); }
         printf("%s ④ 一次提交 %d 条写入：没溢出、查找等于定义\n", fails ? "FAIL" : "PASS", big);
     }
+    // ⑤ 两端各扩一次，端点相接仍不算相交。零长写位于查询内部时要命中。
+    pend_reset();
+    VERIFY(pend_add(BASE + 128, 0, 1) == 0, "⑤ 零长写");
+    VERIFY(pend_last(BASE + 127, 2) == 0 && pend_last(BASE + 128, 1) == -1 &&
+           pend_last(BASE + 127, 1) == -1, "⑤ 零长写应只被严格包围的查询命中");
+    VERIFY(pend_add(BASE + 256, 32, 1) == 1 && pend_add(BASE + 16, 32, 1) == 2,
+           "⑤ 扩大两端");
+    VERIFY(pend_last(BASE, 16) == -1 && pend_last(BASE + 288, 24) == -1 &&
+           pend_last(BASE + 16, 1) == 2 && pend_last(BASE + 287, 1) == 1,
+           "⑤ 两端的相交及不相交");
+    VERIFY(pend_last(BASE + 257, 0) == 1 && pend_last(BASE + 256, 0) == -1 &&
+           pend_last(BASE + 48, 80) == -1 && pend_last(BASE, 512) == 2,
+           "⑤ 内部零长查询、空隙及最新序号");
+    g_pend_over = 1;
+    VERIFY(pend_last(BASE + 512, 4) == -2, "⑤ 写表溢出时，范围外也不能排除");
     // ③ 复位后旧写不可见
     pend_reset(); VERIFY(pend_last(BASE, 4096 * 6) == -1, "③ 复位后应查不到");
     printf("%s t_nvn_pendseg：%u 项，%u 项失败\n", fails ? "✗" : "✓", checks, fails);

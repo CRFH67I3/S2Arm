@@ -1474,18 +1474,41 @@ int nvn_dirty_test_can_remove(void) {
 }
 #endif
 // 调用方须已准入，或持槽表锁。选页到解防期间槽不能复用。
+// A write can clip a pool or span several. find_span tests containment,
+// not intersection. In the sorted index, once the root starts before e,
+// the maximum end on its left decides whether that side contains a hit.
+// Follow one path. A hit is only a candidate until the epoch is checked.
+static uint32_t prep_candidate(uintptr_t a, uintptr_t e) {
+    int lo = 0, hi = atomic_load_explicit(&g_span_n, memory_order_acquire);
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        const span_ent *r = span_at(mid);
+        if (atomic_load_explicit(&r->sm, memory_order_relaxed) <= a) break;
+        if (span_base(r) >= e) { hi = mid; continue; }
+        if (span_end(r) > a) return span_slot(r);
+        if (lo < mid && atomic_load_explicit(&span_at((lo + mid) >> 1)->sm, memory_order_relaxed) > a)
+            hi = mid;
+        else lo = mid + 1;
+    }
+    return SPAN_NONE;
+}
+
+static void prep_write_part(range_t *r, uintptr_t a, uintptr_t e) {
+    uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
+    uintptr_t first = (lo - r->base) >> g_shift, last = (hi - 1 - r->base) >> g_shift;
+#ifdef S2A_TEST_DIRTY_LOG
+    nvn_dirty_test_prep_selected();
+#endif
+    release_pages(r, first, last, &g_preps);
+}
+
 static int prep_write_walk(uintptr_t a, uintptr_t e, unsigned bit) {
     int n = atomic_load(&g_nr), overlap = 0;
     for (int i = 0; i < n; i++) {
         range_t *r = rg(i);
         if (!(atomic_load(&r->fault_mask) & bit) || e <= r->base || a >= r->end) continue;
         overlap = 1;
-        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
-        uintptr_t first = (lo - r->base) >> g_shift, last = (hi - 1 - r->base) >> g_shift;
-#ifdef S2A_TEST_DIRTY_LOG
-        nvn_dirty_test_prep_selected();
-#endif
-        release_pages(r, first, last, &g_preps);
+        prep_write_part(r, a, e);
     }
     return overlap;
 }
@@ -1499,7 +1522,30 @@ static void prep_write(void *addr, size_t len) {
     prep_miss *miss = &g_prep_miss[((a >> 2) ^ (a >> 11) ^ len) & 63];
     if (!(epoch & 1) && miss->epoch == epoch && miss->addr == a && miss->len == len &&
         atomic_load(&g_table_epoch) == epoch) return;
+    uint32_t slot = SPAN_NONE;
+    // For a handful of slots the simple scan is cheaper on a hit.
+    if (atomic_load_explicit(&g_nr, memory_order_relaxed) >= 8 && e > a &&
+        !(epoch & 1) && !atomic_load_explicit(&g_span_off, memory_order_relaxed)) {
+        slot = prep_candidate(a, e);
+        NVN_DIRTY_SPAN_AFTER_QUERY();
+        atomic_thread_fence(memory_order_acquire);
+        if (slot == SPAN_NONE && atomic_load(&g_table_epoch) == epoch) {
+            *miss = (prep_miss){a, len, epoch};
+            return;
+        }
+    }
+    // Join the existing reader phase before validating a candidate so that
+    // its slot cannot be retired or reused until the page operation finishes.
+    // A shared range or a partial overlap still needs all slots in order.
     unsigned bit = fault_phase_bit(atomic_fetch_add(&g_fault_walks, 1));
+    if (slot != SPAN_NONE && atomic_load(&g_table_epoch) == epoch) {
+        range_t *r = rg((int)slot);
+        if ((atomic_load(&r->fault_mask) & bit) && a >= r->base && e <= r->end && !atomic_load(&r->aliases)) {
+            prep_write_part(r, a, e);
+            atomic_fetch_sub(&g_fault_walks, 1);
+            return;
+        }
+    }
     int overlap = prep_write_walk(a, e, bit);
     atomic_fetch_sub(&g_fault_walks, 1);
     // 只缓存同一稳定代际内的未命中，不能用变更后的代际标记旧表的结果。

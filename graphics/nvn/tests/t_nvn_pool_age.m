@@ -102,6 +102,21 @@ int main(void) {
         CHECK(reg1960 == 1 && ent(A).reg == 0 && ent(A).rout == 2, "⑨ 翻倍：1960 帧 A reg %llu（期望 1：1199 ≤ 1200），2020 帧 reg %d、请出次数 %d（期望 0、2）", (unsigned long long)reg1960, ent(A).reg, ent(A).rout);
         CHECK(g_rchk_bad - bad0 == 1, "⑧ 整局检查报的只有 ⑦ 那 1 条：%llu", (unsigned long long)(g_rchk_bad - bad0));
         xq_buf_hold_del((__bridge void *)ent(F).buf);
+
+        // 同一 4 KiB 内的不同起点一定落在同一槽。交替取址、扩长后仍不能漏登记，
+        // 也不能把两个不相交的范围之间的字节当作已经给过地址。
+        static _Alignas(4096) uint8_t same_page[4096];
+        NVNmemoryPool left = {0}, right = {0};
+        *(pool_t *)&left = (pool_t){.mem = same_page, .size = 64};
+        *(pool_t *)&right = (pool_t){.mem = same_page + 2048, .size = 64};
+        uintptr_t page = (uintptr_t)same_page;
+        REQUIRE(get_addr(&left) == page && get_addr(&right) == page + 2048);
+        CHECK(addr_meets(page + 63, page + 64) && addr_meets(page + 2048, page + 2049) &&
+              !addr_meets(page + 64, page + 2048), "⑫ 同槽不同起点保留两个独立区间");
+        ((pool_t *)&left)->size = 1024;
+        REQUIRE(get_addr(&left) == page && get_addr(&right) == page + 2048);
+        CHECK(addr_meets(page + 1023, page + 1024) && !addr_meets(page + 1024, page + 2048),
+              "⑫ 同槽换回较大池只补记新增区间");
         unlink(map);
     }
     printf("%s t_nvn_pool_age：%u 项，%u 项失败\n", failures ? "✗" : "✓", checks, failures);

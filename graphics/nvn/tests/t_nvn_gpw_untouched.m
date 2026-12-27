@@ -179,6 +179,45 @@ static void pending_page_test(size_t pg) {
     REQUIRE(!munmap(p, len));
 }
 
+static void mark_cost(uint8_t *p, size_t n, const char *kind) {
+    uint64_t a = instructions();
+    for (int i = 0; i < 8; i++) mark(p, n);
+    uint64_t b = instructions();
+    if (a && b >= a) printf("记账 %s %.3f 条指令/GOB（只报数）\n", kind, (b - a) / (double)(8 * n / 512));
+}
+
+// A page can be resident and still contain nothing but zeros. Exercise both
+// the fast case and one nonzero byte in the last GOB of a page or short mark.
+static void written_zeros(uint8_t *p, size_t n, size_t pg) {
+    uint8_t scratch[513] = {0};
+    for (unsigned i = 1; i <= 512; i++) {
+        scratch[i] = (uint8_t)(1u << (i & 7));
+        REQUIRE(gob_readable_hash(scratch + 1) == span_hash(scratch + 1, 512));
+        scratch[i] = 0;
+    }
+    CHECK(gob_readable_hash(scratch + 1) == span_hash(scratch + 1, 512),
+          "all 512 single-byte positions and the empty block match the original fingerprint");
+    memset(p, 0, n);
+    for (size_t j = 0; j < n; j += pg) ((volatile uint8_t *)p)[j] = 0;
+    mark(p, n);
+    mark_cost(p, n, "已写入全零");
+    CHECK(stale_bytes(p, n) == n, "resident zero pages: every GOB marked");
+    p[pg - 1] = 1; p[pg] = 2; p[3 * pg - 513] = 4;
+    CHECK(stale_bytes(p, n) == n - 3 * 512, "three single-byte changes across a page boundary");
+    mark(p + 511, 3 * pg - 1023);
+    CHECK(stale_bytes(p, n) == n, "partial first and last pages include all changed bytes");
+    p[pg - 1] = p[pg] = p[3 * pg - 513] = 0;
+    CHECK(stale_bytes(p, n) == n - 3 * 512, "returning the three bytes to zero still counts as a change");
+    mark(p, n);
+    p[271] = 19;
+    mark(p, 512);
+    CHECK(stale_bytes(p, 512) == 512, "rewriting a zero block keeps changed middle bytes");
+    p[271] = 0;
+    CHECK(stale_bytes(p, n) == n - 512, "the prior zero hint cannot hide a change in the middle");
+    mark(p, 512);
+    CHECK(stale_bytes(p, n) == n, "rewriting a nonzero block back to zero rechecks the data");
+    gpw_clear((uintptr_t)p, n);
+}
 static void pending_notify_test(void) {
     const size_t n = 1u << 20;
     uint8_t *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -323,6 +362,7 @@ int main(void) {
         check_gob_hash();
         mixed_pages(a + (8u << 20), pg);
         pending_page_test(pg);
+        written_zeros(b, M, pg);
         printf("%s t_nvn_gpw_untouched: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
         return failures != 0;
     }
