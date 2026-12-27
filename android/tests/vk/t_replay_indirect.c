@@ -32,7 +32,10 @@ int nvn_plat_window_size(void *w,uint32_t *x,uint32_t *y){(void)w;(void)x;(void)
 void nvn_plat_safepoint(void){}
 static int hz_flag=2;
 static int land_noresync_flag=-1;
-int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_land_noresync"))return land_noresync_flag<0?d:land_noresync_flag;if(!strcmp(n,"nvk_binst_hoist"))return hz_flag;return !strcmp(n,"nvk_dq")?!!getenv("S2A_REPLAY_INDIRECT_DQ"):d;}
+// 落地保护档：-1 = 产品缺省。run_land_noresync 钉 0：它在登记后把整页标成游戏写过，只为走「不重同步」那条路，期望 GPU 结果照落；
+//   缺省开的按页保护会正确地跳过这一页（游戏的新数据优先），按页保护由 t_nvn_replay 的 t_land_page_guard / t_land_chain_guard 管。
+static int land_check_flag=-1;
+int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_land_check"))return land_check_flag<0?d:land_check_flag;if(!strcmp(n,"nvk_land_noresync"))return land_noresync_flag<0?d:land_noresync_flag;if(!strcmp(n,"nvk_binst_hoist"))return hz_flag;return !strcmp(n,"nvk_dq")?!!getenv("S2A_REPLAY_INDIRECT_DQ"):d;}
 #include "../s2a_test_log.h"   // 一行一次 write：长行不被别的线程劈开（12-18 main android-vk 偶发红）
 void nvn_plat_log(int l,const char *c,const char *s){(void)l;s2a_test_logf("[%s] %s\n",c?c:"",s?s:"");}
 static void done(void *u,const nvn_gpu_done *d){(void)u;(void)d;}
@@ -410,7 +413,7 @@ static void run_land_noresync(struct s2a_vk_device *d, const char *dir, int enab
  const uint64_t base=(uint64_t)(uintptr_t)guest;
  rp_S.vbuf[0].address=base; rp_S.vbuf[0].size=sizeof vertices;
  rp_S.color.logic_op=3; rp_S.chmask.mask=15; rp_S.poly.mode=NVN_POLYGON_MODE_FILL;
- g_track=1; land_noresync_flag=enabled;
+ g_track=1; land_noresync_flag=enabled; land_check_flag=0;
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err)); serial++;
  nvn_gpu_buf mirror=NULL; uint64_t off=0, key=0;
  REQUIRE(rp_buf_resolve(active,base,sizeof gpu_page,&mirror,&off));
@@ -431,7 +434,7 @@ static void run_land_noresync(struct s2a_vk_device *d, const char *dir, int enab
  const int landed=!memcmp(guest,gpu_page,sizeof gpu_page);
  printf("land-noresync Vulkan enabled=%d cuts=%u expected=%d wrong-pixels=%u landed=%d\n",enabled,cuts,!enabled,bad,landed);
  if (bad || cuts!=(unsigned)!enabled || !landed || nvn_unimpl_kinds()) failures++;
- g_track=0; land_noresync_flag=-1; rp_draw_reset(); rp_buf_reset();
+ g_track=0; land_noresync_flag=-1; rp_draw_reset(); rp_buf_reset(); land_check_flag=-1;
  nvn_gpu_shader_release(prog.sh[0]); nvn_gpu_shader_release(prog.sh[1]);
  nvn_gpu_view_release(target_view); nvn_gpu_tex_release(tex); nvn_gpu_buf_release(rb,NULL,NULL);
  GPU(nvn_gpu_close(S2A_TEST_FENCE_NS,&err));

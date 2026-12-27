@@ -320,6 +320,10 @@ static void test_gpu_covered_page_in_coalesced_run(void) {
     uint64_t key = 0;
     const uint64_t gw_id = rp_buf_gpu_write_note((uintptr_t)(g_pool + 64u * PAGE), PAGE, &key);
     check(gw_id != 0, "登记页 64 GPU 写成功");
+    // 落地保护（RM-22，缺省开）：登记那刻给登记段加写保护、取代号，好在落地前认出「登记后游戏自己写过的页」。
+    //   登记段恰是页 64 → 恰好 1 次保护、正是 [64]；先核这一次，再清计数，下面只数解析时的同步
+    check(g_nprot == 1 && g_prot[0].off == 64u * PAGE && g_prot[0].len == PAGE, "登记 GPU 写时落地保护只保护登记的页 64");
+    reset_rec();
     g_armed_watch_page = 64;
     g_unarmed_page = 64;   // 若 resolve_log_flush_run 误用 run_hi>>6 看到页 128 的 bit 0 为 1，就会误查页 64 并触发 ep_bump！
     const uint64_t ep0 = rp_buf_epoch();
@@ -343,6 +347,8 @@ static void test_mixed_armed_runs(void) {
         uint64_t key = 0, off = 0;
         const uint64_t id = rp_buf_gpu_write_note((uintptr_t)(g_pool + 64 * PAGE), PAGE, &key);
         check(id != 0, "混合分段登记页 64 GPU 写成功");
+        check(g_nprot == 1 && g_prot[0].off == 64u * PAGE && g_prot[0].len == PAGE, "混合分段登记时落地保护只保护登记的页 64");
+        reset_rec();   // 同上：核过登记时那 1 次保护后清计数，下面只数解析时的同步
         nvn_gpu_buf buf = NULL;
         const uintptr_t start = (uintptr_t)(g_pool + 62 * PAGE);
         check(rp_buf_resolve(NULL, start, 5 * PAGE, &buf, &off), "混合分段首次解析成功");

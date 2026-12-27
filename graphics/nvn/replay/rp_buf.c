@@ -24,6 +24,7 @@
 #include "nvn_mtl.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,7 +59,8 @@ struct mirror { nvn_gpu_buf buf; struct buf_limbo *lnode; /* 放 buf 时进待�
                 uint64_t rd_clean_ser, rd_clean_map; uint8_t rd_clean_ok;
                 uint64_t xs_ser;   // 从游戏内存同步进这份镜像的次数（sync_cpu_run 加一）：跨对象拷贝的备忘按它判「拷过之后又被同步盖过没有」   // 成功读日志之前取到的已发布序号 / 映射代号
                 struct read_set reads; struct mirror_exact *exact; };
-// 每个池最多两份镜像。正常只建第 0 份。小池第一次绑定时，若要改写上一提交仍在用的已初始化页，才换到空闲的另一份。
+// 每个池最多两份镜像。正常只建第 0 份。绑定时若要改写上一提交仍在用的已初始化页（已初始化页 CPU 改脏 + 当前份在途），
+// 才按需建并换到空闲的另一份——任意大小的池都这样：静态池和大池不冲突就永远只有一份。
 // 两份各记各的页代号。一个提交内用同一份，GPU 写的登记从录制一直留到落地完成。
 // landing：正在锁外把 GPU 写回的内容拷进游戏内存（拷贝是 13 MB/帧量级，压在全局锁里会把提交线程挡住 11–21 毫秒/帧）。
 // 池销毁时须等拷贝完成再返回：调用方可能在返回后立即解除游戏内存的映射。
@@ -80,7 +82,9 @@ struct shadow { const uint8_t *mem; uint64_t size; struct mirror m[2]; uint64_t 
                 uint64_t *gpu_gen, last_gpu_gen;   // 每页最后一次 GPU 登记或撤销未写回字节的缓冲代号
                 uint32_t lgen; };   // 这个池开始落地的次数（nvk_land_check 用来区分「游戏写的」和「别的回写盖的」）
 static int g_mirror_cur;   // 兼容档按帧交替的下标；提交锁内改（Finish 与提交互斥）
-static int g_mirror2_cap = -1;   // 会话第一次取镜像时读；0 = 显式使用旧交替策略
+// 双镜像档位（debug.s2a.nvk_mirror2_max_mb，会话第一次取镜像时读）：-2 = 还没读；-1 = 缺省，按写冲突按需扩建、不限池大小；
+//   0 = 显式使用旧按帧交替策略；> 0 = 池大小上限（MiB），只为显存紧张时手动把扩建限制在小池。
+static int g_mirror2_cap = -2;
 static pthread_mutex_t g_bmu = PTHREAD_MUTEX_INITIALIZER;
 static void buf_lock(void) {
     pthread_mutex_lock(&g_bmu);
@@ -238,9 +242,11 @@ static uint64_t g_exact_gap_fence;   // 区间记不全的提交（没开精确�
 static uint64_t g_exact_last_fence, g_exact_last_pool, g_exact_last_mapping;   // 上一次提交收尾时的栅栏值上界与池代号 / 映射代号（代号变了，之前记的区间按旧映射，作废）
 static uint64_t g_exact_mapping, g_exact_pool;
 static int g_gw_merge_on = -1; static unsigned g_gw_merge_k;   // 开关 nvk_land_merge 的缓存与读取计数（见 rp_buf_gpu_write_note2）
-// 诊断（debug.s2a.nvk_land_check，缺省 0）：GPU 写回落地前查「登记之后游戏有没有写过这一段」——有就是回写盖掉了游戏的新数据（RM-22）。
-//   开着时登记那刻给这一段加写保护、取代号（游戏之后写必然缺页记脏），落地前 nvn_dirty_since；会多出缺页和镜像同步，只做测量。
-//   =2 另加保护（RM-22 试验档）：命中的段按页落，游戏在登记后写过的页不落（游戏的新数据优先，同真机「GPU 先写完、游戏后写」的先后）。
+// GPU 写回落地保护（RM-22，缺省开，debug.s2a.nvk_land_check 只作调试覆盖，见 shadow_make）：
+//   GPU 写回落地（gpu_write_land）整段拷回游戏内存时，登记之后游戏自己写过的页会被盖回旧内容。登记那刻给这一段加写保护、取代号
+//   （游戏之后写必然缺页记脏），落地前 nvn_dirty_since 核对；命中的段按页落：游戏在登记后写过的整页不落（游戏的新数据优先，
+//   同真机「GPU 先写完、游戏后写」的先后），其余照落。
+//   档位：缺省 2 = 按页保护；1 = 只核对不保护（诊断）；0 = 全关（旧行为）。
 //   g_lc[]：0 查过 1 不在跟踪里 2 命中 3 命中且登记后本池没有别的落地（确定是游戏写的）4 命中且是晚落地（放行之后才落）5 晚落地且确定 6 按页落的段 7 跳过的页 8 段内整页被写过 9 其中确定 10 确定且晚落地
 static int g_land_chk = -1; static uint64_t g_lc[11];
 uint64_t rp_buf_land_check_stat(int i) { return i >= 0 && i < 11 ? __atomic_load_n(&g_lc[i], __ATOMIC_RELAXED) : 0; }
@@ -483,7 +489,8 @@ static __attribute__((noinline)) struct shadow *shadow_make(const uint8_t *mem, 
     struct shadow *s = calloc(1, sizeof *s);
     if (!s) { nvn_unimpl("gpu", "pool_mirror_alloc_failed", mem); return NULL; }
     s->mem = mem; s->size = size;
-    if (g_land_chk < 0) g_land_chk = nvn_plat_flag("nvk_land_check", 0);   // 在建池镜像时读（不在上屏路径上第一次读新开关，见测试方法坑 4）
+    // 缺省 2（按页保护，见文件上方 RM-22 注释）：只跳过「登记后游戏写过的整页」，其余照落；=1 只查不保护，=0 旧行为。
+    if (g_land_chk < 0) g_land_chk = nvn_plat_flag("nvk_land_check", 2);   // 在建池镜像时读（不在上屏路径上第一次读新开关，见测试方法坑 4）
     // 页表和 page0 在这份镜像的整个生命期内使用相同的宿主页粒度（2 的幂）。
     s->page_shift = (uint8_t)__builtin_ctzll(ps);
     s->page0 = (uintptr_t)mem & ~(uintptr_t)(ps - 1);
@@ -516,9 +523,9 @@ static __attribute__((noinline)) struct shadow *shadow_get(const uint8_t *mem, u
 // 锁内：GPU 写登记（含合并）和解析使用同一份。默认档在未落地写存在时
 // 不改变 chosen，禁止让两份镜像各持有还未落地的区间。
 static int mirror_slot(const struct shadow *s, uint64_t off, uint64_t len) {
-    if (g_mirror2_cap < 0) {
-        g_mirror2_cap = nvn_plat_flag("nvk_mirror2_max_mb", 1);
-        if (g_mirror2_cap < 0) g_mirror2_cap = 1;
+    if (g_mirror2_cap < -1) {
+        g_mirror2_cap = nvn_plat_flag("nvk_mirror2_max_mb", -1);
+        if (g_mirror2_cap < -1) g_mirror2_cap = -1;
     }
     if (g_mirror2_cap) return s->chosen;
     const struct gpu_write *hit = NULL;   // 两份镜像都有在途写时，最近登记的那份才是新内容
@@ -542,19 +549,20 @@ static int mirror_dirty_initialized(const struct shadow *s, const struct mirror 
     const size_t ps = nvn_dirty_page_size();
     const uint64_t p = ((uintptr_t)addr - s->page0) / ps;
     const uint64_t q = ((uintptr_t)addr + len - 1 - s->page0) / ps;
-    uint64_t gens[257];   // 缺省 1 MiB 与未对齐池首；更宽的显式覆盖可先短范围绑定
-    const uint64_t n = q - p + 1;
-    if (n > sizeof gens / sizeof gens[0]) return 0;
     int initialized = 0;
     for (uint64_t i = p; i <= q; i++) if (m->synced[i]) { initialized = 1; break; }
     if (!initialized) return 0;
+    const uint64_t n = q - p + 1;   // 范围按绑定段来，大池的整段绑定可以一次几百上千页：小范围走栈，大的另配
+    if (n > SIZE_MAX / sizeof(uint64_t)) return 0;
+    uint64_t small[64], *gens = n <= sizeof small / sizeof small[0] ? small : malloc((size_t)n * sizeof *gens);
+    if (!gens) return 0;
     const uint64_t map = nvn_dirty_mapping_generation();
-    if (nvn_dirty_page_gens(nvn_dirty_span(addr, (size_t)len), addr, (size_t)len,
-                            gens, sizeof gens / sizeof gens[0]) != (long)n ||
-        map != nvn_dirty_mapping_generation() || nvn_dirty_tracking_unreliable()) return 0;
-    for (uint64_t i = p; i <= q; i++)
-        if (m->synced[i] && gens[i - p] > m->synced[i]) return 1;
-    return 0;
+    const int ok = nvn_dirty_page_gens(nvn_dirty_span(addr, (size_t)len), addr, (size_t)len, gens, (size_t)n) == (long)n;
+    int dirty = 0;
+    if (ok && map == nvn_dirty_mapping_generation() && !nvn_dirty_tracking_unreliable())
+        for (uint64_t i = p; i <= q; i++) if (m->synced[i] && gens[i - p] > m->synced[i]) { dirty = 1; break; }
+    if (gens != small) free(gens);
+    return dirty;
 }
 
 static int mirror_has_alias(const struct shadow *s);
@@ -567,7 +575,8 @@ static struct mirror *mirror_pick(struct shadow *s, uint64_t off, uint64_t len, 
     } else if (s->chosen_sub != sub) {
         const int other = i ^ 1;
         // 必须先于本提交交出缓冲句柄。登记不能再次择份；内存不足时沿用原份和有序传输。
-        if (resolve_may_switch && s->size <= ((uint64_t)g_mirror2_cap << 20) &&
+        // 缺省（g_mirror2_cap < 0）不限池大小：只有在确实撞上冲突时才建第二份，静态池与大池不冲突就永远只有一份。
+        if (resolve_may_switch && (g_mirror2_cap < 0 || s->size <= ((uint64_t)g_mirror2_cap << 20)) &&
             !s->ngw && !s->landing && !rp_fence_done(s->m[i].use_fence) &&
             rp_fence_done(s->m[other].use_fence) && !mirror_has_alias(s) && mirror_dirty_initialized(s, &s->m[i], off, len) &&
             (s->m[other].buf || mirror_make(s, other, NULL))) {
@@ -1112,7 +1121,7 @@ static int land_check(const uint8_t *mem, uint64_t off, uint64_t len, uint64_t s
         (unsigned long long)off, (unsigned long long)len, inner, certain ? "登记后本池没有别的落地" : "期间本池有别的落地", late > 0 ? "晚落地" : late == 0 ? "按时落地" : "未知"); nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); }
     return 1;
 }
-// nvk_land_check=2：段内被写过的整页不落，其余照落（首尾部分页照落：那里被写的多半是同页别的数据）。返回 1 = 已按页落完，调用方不再整段拷；0 = 位图取不到，整段落（原行为）。
+// 按页保护（缺省开，见文件上方 RM-22 注释）：段内被写过的整页不落，其余照落（首尾部分页照落：那里被写的多半是同页别的数据）。返回 1 = 已按页落完，调用方不再整段拷；0 = 位图取不到，整段落（原行为）。
 static int land_guarded(uint8_t *dst, const uint8_t *src, uint64_t len, uint64_t st) {
     const size_t ps = nvn_dirty_page_size(); const uintptr_t a = (uintptr_t)dst, pa = a & ~(uintptr_t)(ps - 1);
     uint64_t sb[64], *bits = NULL; const long np = written_bits(dst, len, st, sb, &bits);
@@ -1204,10 +1213,16 @@ static void gpu_write_land(uint64_t pool_key, uint64_t id, int ok, const uint8_t
         s->landing++;
         if (s->nwatch) ep_bump();   // 已发过号的片不能在锁外落地期间走整槽早退
         if (s->nlr < 16) s->lr[s->nlr++] = (struct land_rng){off, len};   // 锁外拷贝期间要避开的区间
+        // 落地保护：这次落地要写游戏内存，脏页层会把这些页记成「被写过」（缺页或别名写都推代号）。和它相交、还没落地的
+        //   别的登记，之后核对时分不清是游戏写的还是这次落地写的；按页跳过会把它们的 GPU 结果丢掉。代号清零 = 整段落（旧行为）
+        for (int k = 0; k < s->ngw; k++) {
+            struct gpu_write *g = &s->gw[k];
+            if (k != i && !g->landing && g->st && g->off < off + copy_len && off < g->off + g->copy_len) g->st = 0;
+        }
         break; }
     buf_unlock();
     if (!found) return;
-    // nvk_land_check：核对整段（诊断）；=2 时逐个回写区间按页保护（跳过登记后游戏写过的整页）
+    // 落地保护（见文件上方 RM-22 注释）：核对整段；命中的按页落，跳过登记后游戏写过的整页（=1 只核对，=0 全关）
     const int guard = g_land_chk > 0 && src && land_check(mem, off, copy_len, st, certain, late) && g_land_chk == 2;
     uint64_t cursor = 0, begin, end, copied = 0;
     while (src && nvn_gpu_readback_next(mask, copy_len, &cursor, &begin, &end)) {
@@ -2092,7 +2107,8 @@ void rp_buf_reset(void) {
     gm_old_stop(); free(g_gm_old.log.v); g_gm_old.log = (struct rp_gm_spans){0};
     free(g_shadow.slots); nvn_hm_init(&g_shadow, 8); g_mirror_cur = 0;
     g_land_noresync = -1;
-    g_mirror2_cap = -1;
+    g_land_chk = -1;
+    g_mirror2_cap = -2;
     buf_unlock();
 }
 void rp_buf_stats(uint64_t *bytes, uint64_t *runs) { buf_lock(); if (bytes) *bytes = g_sync_bytes; if (runs) *runs = g_sync_runs; buf_unlock(); }
