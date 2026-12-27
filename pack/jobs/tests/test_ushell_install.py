@@ -376,10 +376,6 @@ class InstallShellTests(JobCase):
         self.assertNotIn("legacy", r); self.assertNotIn("legacyElsewhere", r)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PushSignChoice(JobCase):
     """11-21 导出确认页「这次用什么签」：推到设备也认请求 sign（appleId / devCert），只管这一次、不改设置。期望手写"""
 
@@ -401,3 +397,7 @@ class PushSignChoice(JobCase):
         self.assertEqual(self.run_sign(None, False), "appleId", "没带：按设置（Apple ID）")
         self.assertEqual(self.run_sign("appleId", True), "appleId", "这次选 Apple ID：设置里在用证书也按 Apple ID 签")
         self.assertEqual(self.run_sign("devCert", False), cert, "这次选证书：设置里没在用也按证书签")
+
+
+if __name__ == "__main__":
+    unittest.main()

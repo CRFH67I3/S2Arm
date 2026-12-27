@@ -441,10 +441,6 @@ class RewriteRefreshTests(unittest.TestCase):
         self.assertTrue(any("甲游戏" in e and "没补上 S 级优化" in e and "乙游戏" not in e for e in self.events), self.events)
         self.assertEqual(self.info["0100A"]["ios"]["sgradeMissing"], "k", "缺原件补不上：记下这一版记号，「更新 iPhone」不再因它重装（install.sgrade_pending）")
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def synthetic_nro(tag):
     """合成 NRO（同 tests/nro_to_nso_test.sh 夹具，按 switchbrew NRO 手写）：text / ro / data 各 0x1000、bss 0x1000，构建号末字节 = tag"""
     import struct
@@ -959,3 +955,7 @@ class OwnFrameTableTest(unittest.TestCase):
         self.assertFalse(rr.own_table(w))
         o = self.tmp / "widen_sites.tsv"; o.write_text("c main 0x100\n", encoding="utf-8")
         self.assertFalse(rr.own_table(o))
+
+
+if __name__ == "__main__":
+    unittest.main()

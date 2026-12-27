@@ -1120,10 +1120,6 @@ class WindowsRebuildTests(unittest.TestCase):
         kept = Path(self.c.logs) / "t" / "win-direct" / "direct_lib.log"
         self.assertIn("Unhandled exception. X", kept.read_text(encoding="utf-8"))
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WinDirectTemp(unittest.TestCase):
     """#2590 / D-N5HQ：Windows「更新这款」重编直连库（_rebuild_win 起的 WIN_DIRECT 脚本）编库临时文件要跟工作目录走，不落系统盘 %TEMP%。
     真跑 WIN_DIRECT（oneclick_win.direct 换成记下当时 TMP / TEMP / TMPDIR 的桩），期望手写：三者都 = <工作目录>/tmp，且目录已建；
@@ -1214,3 +1210,7 @@ class BackgroundRequestTest(unittest.TestCase):
             self.assertEqual(req["gameId"], "0100AAAA00000000")
             self.assertNotIn("operation", req, "作业自己的操作名不带进后台请求")
             self.assertTrue(po.called)
+
+
+if __name__ == "__main__":
+    unittest.main()

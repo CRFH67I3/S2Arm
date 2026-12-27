@@ -794,10 +794,6 @@ class PlatformTest(unittest.TestCase):
         self.assertTrue(m._defaults("tvos")[3].startswith("tvos") and m._defaults("tvos")[4].startswith("tvos"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class VirtualImgTvTest(TvCase):
     """12-09：iPhone 资源包是虚拟 game.img（只有描述 game.img.v，源文件在 .imgsrc/，pack/img.py VIRTUAL）。期望手写：
       clone_pack：电视这份带描述与 .imgsrc，源文件与 iPhone 那份同 inode（不拷字节），现拼字节与 iPhone 那份相同；
@@ -838,3 +834,7 @@ class VirtualImgTvTest(TvCase):
         for bad in (len(self.want) - 1, None):
             with self.assertRaises(Failure) as e: self.verify(bad)
             self.assertEqual(e.exception.code, "resource_transfer_failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

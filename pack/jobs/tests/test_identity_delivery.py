@@ -174,10 +174,6 @@ class DeliverIdentity(unittest.TestCase):
         self.assertEqual((calls, cl.ops), ([], []))   # 证书签名用户两端都交：见 test_devcert_identity
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IdentityTarget(unittest.TestCase):
     """11-19：交签名身份不只认启动器装的 App——AltStore / SideStore / ESign 装的 S2Arm 包名被改过，按手机上实际装着、团队对得上的那个交（期望手写）"""
     def setUp(self):
@@ -247,3 +243,7 @@ class FreeAccountGuide(unittest.TestCase):
         for want in ("导出签名证书", "不会为此新建", "安装 S2Arm"):
             self.assertIn(want, str(e.exception))
         self.assertEqual(created, [], "没调过取身份，更没新建")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -544,10 +544,6 @@ class VolumeNameTests(unittest.TestCase):
         self.assertEqual(library._volume(os.path.join(os.sep, "Volumes", "移动硬盘", "S2Arm")), "移动硬盘")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HealFolderNamesTests(JobCase):
     """还叫游戏号的文件夹（v0.2.0 及以前导入的中文名游戏：读取器不给英文名、拷封面时这款还没进 catalog）在导入 / 出包结束、后台商店查询后按英文名改名（剃刀 H3）。
     期望按规则手写：A 有 Mac 产物 NACP「Hollow Knight: Silksong」→ 「Hollow Knight Silksong」、catalog 记 englishName、索引跟着改；
@@ -924,3 +920,7 @@ class StdLinkBrokenTests(unittest.TestCase):
             self.assertIn("不在了", layout.std_link_broken(c, v))
             nore = Path(d) / "consume"; nore.mkdir(); os.symlink(str(Path(d) / "gone"), nore / "romfs.std")
             self.assertIn("断了的软链", layout.std_link_broken(c, nore), "没有身份记录（--consume）的断链也要认出来")
+
+
+if __name__ == "__main__":
+    unittest.main()

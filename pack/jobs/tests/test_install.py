@@ -2133,10 +2133,6 @@ class SignInstallBgTaskIds(unittest.TestCase):
             self.assertEqual(got["CFBundleExecutable"], "S2Arm")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ApplyFailureReasonTests(unittest.TestCase):
     """手机上解开失败（如 #569 目录 App 写不进）：tools/push_pack.py 按解包日志「解包失败：…」当场报原因，装机作业认这一句、原因原样上屏。
     两边原句对不上会红（期望手写）"""
@@ -2503,3 +2499,7 @@ class NacpTitleCompressedTest(unittest.TestCase):
         nacp[0:7] = b"English"
         self.assertEqual(self.dump().nacp_title(bytes(nacp), 0), "English")
         self.assertIsNone(self.dump().nacp_title(bytes(nacp), 14))
+
+
+if __name__ == "__main__":
+    unittest.main()
