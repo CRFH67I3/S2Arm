@@ -1282,6 +1282,11 @@ void main() {{
              'st == 2 ? "fs" : st == 3 ? "tcs"', 1, 'GS production request reaches compiler'),
             ('ubo-learn-reported-red', 'g_ubo_learned = 1;\n            else red1("compile_failed", oc.summary);',
              'g_ubo_learned = 1;\n            red1("compile_failed", oc.summary);', 1, 'a rejection that taught a coordinate is a learning step'),
+            # 分离贴图表空槽默认事实（方案A，空分离槽场景）：学习判据撤掉 / 分离表补事实撤掉，sep_empty_slot_learn_test 必红
+            ('sep-learn-c2-word-ignored', 'if (cbuf == 2 && handle >= 90 && handle <= 344 && !(handle & 1)) {',
+             'if (0) {', 1, 'empty separate slot learns its word and compiles in the same draw'),
+            ('sep-learned-fact-dropped', 'sep_learn_default = sep_slot_learned(S, st, (uint32_t)(90 + 2 * slot));',
+             'sep_learn_default = 0;', 1, 'empty separate slot learns its word and compiles in the same draw'),
             ('gs-wrong-stage', 'src.stage = (nvn_gpu_stage)st;',
              'src.stage = st == 2 ? NVN_GPU_SH_FS : (nvn_gpu_stage)st;', 1, 'result loads VS FS and GS'),
             ('gs-key-omitted', 'for (uint32_t active = stages; active; active &= active - 1) MIX(stage_keys[__builtin_ctz(active)]);',
