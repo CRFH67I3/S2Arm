@@ -8016,6 +8016,7 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 
 #include "nvn_vk_array_query.h"
 #include "nvn_vk_cs_exit_barrier.h"   // 计算着色器：barrier 前的提前 return 改成「标记退出、只走 barrier」（非一致控制流里的 barrier，有的驱动整卡重置）
+#include "nvn_vk_barrier_uniform.h"  // 「分支里的 barrier」提到包住它的最外层选择头之前 / 换成 OpNop（屏障不支配出口 = 非一致控制流里的 barrier；nvk_barrier_uniform=1/2 开）
 #include "nvn_vk_hmma_gather.h"
 #include "nvn_vk_sg_inline.h"
 // 数组采样层坐标改写（nvn_vk_array_query.h）的缺省值按设备定：规范要求驱动自己把层号夹到视图的层范围，合规驱动上这段改写结果不变、
@@ -8426,6 +8427,35 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
                 free(array_code);   // 链式改写：前面改写的结果已复制进 xb_code
                 array_code = xb_code;
                 ci.pCode = xb_code; ci.codeSize = (size_t)xb_words * 4;
+            }
+        }
+        // 「分支里的 barrier」改写（nvn_vk_barrier_uniform.h）：某条 OpControlBarrier 所在块不支配所有出口 = 工作组里一部分线程到不了它，
+        //   非一致控制流里的 barrier，Vulkan 下未定义行为；935 上派发永不退休 → 驱动 WQ 耗尽 → 整卡重置丢设备（例如部分场景中读档卡死的计算着色器：
+        //   条件来自按线程的 texelFetch，第三条 barrier 在它的真分支里）。nvk_barrier_uniform=1 把 barrier 提到包住它的最外层选择头之前（缺省开；=0 关；=2 原处 OpNop 定因对照）；
+        //   =2 原处换成 OpNop（只作定因对照）；=0 关。链式改写，接在前面的结果上；改写后的模块另存（变体 bu1 / bu2）。
+        if (s->stage == NVN_GPU_SH_CS && ci.codeSize / 4 <= UINT32_MAX && nvn_plat_flag("nvk_barrier_uniform", 1) > 0) {
+            const int bu_mode = nvn_plat_flag("nvk_barrier_uniform", 1) == 2 ? 2 : 1;
+            uint32_t bu_words = 0, bu_nfix = 0; const char *bu_why = "";
+            uint32_t *bu_code = nvn_vk_barrier_uniform(ci.pCode, (uint32_t)(ci.codeSize / 4), bu_mode, &bu_words, &bu_nfix, &bu_why);
+            static unsigned bu_logs;
+            if (bu_code) {
+                free(array_code);   // 链式改写：前面改写的结果已复制进 bu_code
+                array_code = bu_code;
+                ci.pCode = bu_code; ci.codeSize = (size_t)bu_words * 4;
+                nvk_spv_dump(sh->src_key, s->stage, bu_mode == 2 ? "bu2" : "bu1", ci.pCode, ci.codeSize);
+                if (__atomic_fetch_add(&bu_logs, 1, __ATOMIC_RELAXED) < 32) {
+                    char line[200];
+                    snprintf(line, sizeof line, "计算着色器 %02x%02x%02x%02x%02x%02x%02x%02x：非均匀 barrier %s（%u 字）",
+                             s->key[0], s->key[1], s->key[2], s->key[3], s->key[4], s->key[5], s->key[6], s->key[7],
+                             bu_mode == 2 ? "换成 OpNop" : "提到选择头之前", bu_words);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+                }
+            } else if (nvn_vk_barrier_uniform_audit(ci.pCode, (uint32_t)(ci.codeSize / 4)) > 0) {
+                static unsigned bu_said;
+                if (!__atomic_fetch_add(&bu_said, 1, __ATOMIC_RELAXED)) {
+                    char line[320]; snprintf(line, sizeof line, "【红】非均匀 barrier 改写不支持（%.200s）：原样交驱动", bu_why);
+                    nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
+                }
             }
         }
         // GS 单次写认领（nvn_vk_gs_claim.h，移植自 BananaNative/nxnative 的 vka_spv_gs_claim，MIT）：
