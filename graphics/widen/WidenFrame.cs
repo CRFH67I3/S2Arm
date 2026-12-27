@@ -727,10 +727,14 @@ namespace S2Arm.Gfx.Widen
         // 视野角连续变化时，同一帧的不同缓冲仍会送来逐字节相同的材质常量。
         // 只记既没有新增命中、也没有更新任何镜头的扫描结果。调用前仍须更新影子、删旧命中，
         // 调用后仍登记边缘；只省去重复的识别。对齐约束让每个矩阵窗口和系数对的相对位置相同。
-        // 散列只用于选槽。逐槽按需分配，容量向上取 2 的幂。超过 1024 字节的整段仅使用前 256 槽，最多多占 256 KiB；核对实际长度和全部字节。
+        // 散列只用于选槽；核对实际长度和全部字节。超过 1024 字节的整段只进前 256 槽，所以前 256 槽每槽 2048 字节、其余每槽 1024 字节，
+        // 整张表在第一次查表时一次建好（约 4.25 MiB，没碰过的页不占驻留内存），之后换长度、换内容都不再分配。
         const int MissSlots = 4096, MissBytes = 2048;
         const int DepthGroup = 1024, LargeSlots = 256;
-        byte[][] _missBytes;
+        byte[] _missArena;
+        ulong[] _missUsed;   // 槽是否存过字节（探查时把没用过的槽并进前 64 槽）
+        const int MissArenaBytes = LargeSlots * MissBytes + (MissSlots - LargeSlots) * DepthGroup;
+        static int MissOffset(int k) => k < LargeSlots ? k * MissBytes : LargeSlots * MissBytes + (k - LargeSlots) * DepthGroup;
         ulong[] _extendedDepth;   // 超过一组的绑定在前 LargeSlots 槽各存第二组候选窗口
         sbyte[] _pairCheck;   // 0 未查过，1 已排除系数对与射线，−1 仍需查
         (long Tick, int Size, ulong Runs, long Shape, long Camera, long Ortho, ulong Windows)[] _miss;
@@ -784,17 +788,16 @@ namespace S2Arm.Gfx.Widen
             if (cache)
             {
                 _miss ??= new (long, int, ulong, long, long, long, ulong)[MissSlots];
-                _missBytes ??= new byte[MissSlots][];
+                _missArena ??= GC.AllocateUninitializedArray<byte>(MissArenaBytes);
+                _missUsed ??= new ulong[MissSlots / 64];
                 _pairCheck ??= new sbyte[MissSlots];
                 // 单个区间也用整份内容选槽。同一边缘上的相同值不再反复挤掉不同材质。
                 k = MissSlot(src) ^ (int)((runs ^ (runs >> 16)) & (MissSlots - 1));
                 if (src.Length > DepthGroup) k &= LargeSlots - 1;
-                if (misses == MissInterval && _missBytes[k] == null) k &= MissInterval - 1;
+                if (misses == MissInterval && (_missUsed[k >> 6] & (1UL << k)) == 0) k &= MissInterval - 1;
                 var key = _miss[k];
-                byte[] entry = _missBytes[k];
-                if (entry == null || entry.Length < src.Length)
-                    _missBytes[k] = entry = GC.AllocateUninitializedArray<byte>((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)src.Length));
-                Span<byte> bytes = entry.AsSpan(0, src.Length);
+                _missUsed[k >> 6] |= 1UL << k;
+                Span<byte> bytes = _missArena.AsSpan(MissOffset(k), src.Length);
                 bool sameState = key.Tick == tick || key.Shape >= 0 && key.Camera == _rw.CameraVersion;
                 bool sameShape = key.Shape == _rw.MatrixVersion;
                 bool recheckDepth = key.Shape >= 0 && key.Ortho == _rw.OrthoVersion;

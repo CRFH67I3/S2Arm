@@ -423,6 +423,21 @@ static class T
                 f.Emit(7, 0, coefficients, dst) > 0 && MathF.Abs(BitConverter.ToSingle(dst) - P00 / K) < 1e-6f);
         }
 
+        // 未命中表稳态零分配：第一次查表时整张表建好，之后 128–2048 字节各种长度、各种内容反复上传都不再分配托管内存。
+        // 16 个缓冲各占一种长度，先各上传一次建好影子；量的那段每轮改一个字节，内容散列换槽、长度在槽里来回换。
+        {
+            var f = new WidenFrame(new WidenRewriter(A0));
+            var bufs = new byte[16][];
+            for (int i = 0; i < bufs.Length; i++) { bufs[i] = new byte[128 * (i + 1)]; f.OnGuestBound(500 + (ulong)i, 0, bufs[i]); }
+            long scan0 = f.ScanBytes;
+            long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+            for (int r = 1; r <= 64; r++)
+                for (int i = 0; i < bufs.Length; i++) { bufs[i][32] = (byte)r; f.OnGuestBound(500 + (ulong)i, 0, bufs[i]); }
+            long da = GC.GetAllocatedBytesForCurrentThread() - alloc0;   // 先取数：Check 的期望参数装箱也算分配
+            Check("未命中表：1024 笔 128–2048 字节上传确实走了扫描", true, f.ScanBytes > scan0);
+            Check("未命中表：建好之后换长度、换内容托管分配字节", 0L, da);
+        }
+
         // 缓存键包含全段内容和扫描区间。用不同缓冲复现同样的改变，避免同一地址未变提前返回。
         foreach (bool partial in new[] { false, true })
         {
