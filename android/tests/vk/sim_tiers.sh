@@ -84,7 +84,12 @@ if [ -z "$layer_dir" ]; then
     for t in git cmake ninja c++; do
         command -v "${t}" >/dev/null || env_missing "构建 profiles 层缺 ${t}（apt: git cmake ninja-build build-essential）"
     done
-    python3 -c 'import jsonschema, pyparsing' 2>/dev/null || env_missing "构建 profiles 层缺 Python 模块（apt: python3-jsonschema python3-pyparsing）"
+    # 建层用发行版的 python（/usr/bin/python3，apt 装的模块在它下面），不跟 PATH 走：重活分流的远端 PATH 把一个不带系统包的 venv 排在前面，
+    #   查模块和建层若各自按 PATH 找 python，就会查的是一个、用的是另一个。查和建用同一个解释器（下面 cmake 的 Python3_EXECUTABLE 也是它）。
+    #   S2A_VK_LAYER_PYTHON 只给单测换解释器（sim_tiers_python_test.sh）
+    layer_py=${S2A_VK_LAYER_PYTHON:-/usr/bin/python3}
+    [ -x "$layer_py" ] || env_missing "构建 profiles 层缺 ${layer_py}（apt: python3）"
+    "$layer_py" -c 'import jsonschema, pyparsing' 2>/dev/null || env_missing "构建 profiles 层缺 Python 模块：${layer_py} 里 import 不到 jsonschema / pyparsing（apt: python3-jsonschema python3-pyparsing）"
     [ -f /usr/include/json/json.h ] || [ -f /usr/include/jsoncpp/json/json.h ] || env_missing "构建 profiles 层缺 jsoncpp（apt: libjsoncpp-dev）"
     src=${S2A_VK_PROFILES_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/s2arm/vk-profiles-${profiles_sha:0:12}}
     # 两份 sim_tiers 同时首次构建同一缓存目录会互相踩：持锁构建，拿到锁再看一次（别人可能刚建好）
@@ -98,7 +103,7 @@ if [ -z "$layer_dir" ]; then
             { [ -d .git ] || git init -q; } &&
             git fetch -q --depth 1 "$profiles_url" "$profiles_sha" &&
             git checkout -q FETCH_HEAD &&
-            cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D BUILD_TESTS=OFF -D UPDATE_DEPS=ON >build.log 2>&1 &&
+            cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D BUILD_TESTS=OFF -D UPDATE_DEPS=ON -D Python3_EXECUTABLE="$layer_py" >build.log 2>&1 &&
             cmake --build build -j"$(nproc)" >>build.log 2>&1
         } || { tail -20 "$src/build.log" >&2 2>/dev/null || true; env_missing "profiles 层构建失败（见上面的构建日志尾部；常见原因：没网拉不到依赖）"; }
         cd "$repo"

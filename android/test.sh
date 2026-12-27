@@ -102,6 +102,8 @@ s2a_gate_step bash "$android_dir/tests/cf_dictionary_test.sh"
 s2a_gate_step bash "$android_dir/tests/vk/sim_tree_test.sh"
 # 模拟机型档各片合起来恰好是「基线 + 全部档」×「主套件 + 全部独立夹具」（不要 Vulkan）
 s2a_gate_step bash "$android_dir/tests/vk/sim_shard_test.sh"
+# 模拟机型档建 profiles 层：查模块和建层用同一个解释器 /usr/bin/python3，不跟 PATH 走（不要 Vulkan）
+s2a_gate_step bash "$android_dir/tests/vk/sim_tiers_python_test.sh"
 # Linux 专项验证真实亲和、继承及音频路径；macOS 由 Linux 门禁执行。
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step bash "$android_dir/tests/capacity/run_linux.sh" "$out/capacity"
