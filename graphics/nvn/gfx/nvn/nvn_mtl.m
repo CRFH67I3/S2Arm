@@ -12737,6 +12737,7 @@ static uint64_t g_fence_ns[FENCE_NS_RING];   // when each submission was committ
 static int g_pool_look;   // > 0 inside a pool table lookup: not a use (a table names the texture whether or not a shader reads it; rd_ns says when one did)
 static nvn_reclaim_stat g_rcs; static uint64_t g_px_live;   // the resident count line; IDs whose entries hold a stand-in now
 static uint64_t g_reclaim_n, g_reclaim_b, g_reclaim_runs, g_reclaim_next, g_reclaim_gpw_ever;   // g_reclaim_gpw_ever: let go though the GPU once wrote a whole level (audit)
+static uint64_t g_reclaim_gpu_kept;   // idle candidates kept because their content is the GPU's (nvn_be_tex_gpu_owned) while no write over their storage is on record: in total
 static int tex_pinned(void *o); static int pool_exact(int id_); static int pool_rw_covers(int id_);
 static uint64_t reclaim_now(void) { return g_reclaim_clock ? g_reclaim_clock : clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static uint64_t fence_ns(uint64_t f) {   // when submission f (a used stamp: the open one at the time) was committed; not yet: now; past the ring: long ago; 0: never
@@ -12885,8 +12886,12 @@ static void tex_idle_reclaim_run(uint64_t av, uint64_t lo, uint64_t held, uint64
     pthread_mutex_unlock(&g_smu); rmu_unlock();
     *lock_ns += cost_now() - l0;
     uint32_t m = 0;
-    for (uint32_t j = 0; j < n; j++) {   // outside the locks: the write ledger has its own
+    // Outside the locks: the write ledger has its own. A texture whose content is the GPU's is never let go: rebuilt from guest memory it would show older bytes.
+    //   Both counts: a GPU write over its storage that nothing rewrote since (gpw_stale), and the texture's own GPU content (nvn_be_tex_gpu_owned), which also covers
+    //   a write where the ledger keeps no GOBs (a virtual / sparse pool, no pool: gpw_own size 0): gpw_stale alone finds no write over such a texture's storage
+    for (uint32_t j = 0; j < n; j++) {
         uint64_t *runs = NULL, b = 0; int w = gpw_stale(c[j].mem, c[j].size, &runs, &b); free(runs);
+        if (!w && nvn_be_tex_gpu_owned(c[j].r.key)) { w = 1; g_reclaim_gpu_kept++; }
         if (w == 0) c[m++] = c[j]; else CFRelease(c[j].tx);
     }
     uint64_t freed = 0, cnt = 0, nproxy = 0;
@@ -12933,9 +12938,9 @@ static void tex_idle_reclaim_run(uint64_t av, uint64_t lo, uint64_t held, uint64
     g_rcs.win_full += cnt - nproxy; g_rcs.win_proxy += nproxy; g_rcs.win_bytes += freed;
     for (uint32_t j = 0; j < m; j++) CFRelease(c[j].tx);
     free(rc); free(c);
-    if (cnt) MLOG("idle textures let go: %llu (%llu as tail-mip stand-ins), %llu MB (held %llu MB over a budget of %llu MB, headroom %llu MB under %llu MB; %llu candidates); %llu, %llu MB in %llu runs so far; once GPU-written %llu",
+    if (cnt) MLOG("idle textures let go: %llu (%llu as tail-mip stand-ins), %llu MB (held %llu MB over a budget of %llu MB, headroom %llu MB under %llu MB; %llu candidates); %llu, %llu MB in %llu runs so far; once GPU-written %llu; kept as GPU content %llu",
                   (unsigned long long)cnt, (unsigned long long)nproxy, (unsigned long long)(freed >> 20), (unsigned long long)(held >> 20), (unsigned long long)(budget >> 20), (unsigned long long)(av >> 20), (unsigned long long)(lo >> 20), (unsigned long long)n,
-                  (unsigned long long)g_reclaim_n, (unsigned long long)(g_reclaim_b >> 20), (unsigned long long)g_reclaim_runs, (unsigned long long)g_reclaim_gpw_ever);
+                  (unsigned long long)g_reclaim_n, (unsigned long long)(g_reclaim_b >> 20), (unsigned long long)g_reclaim_runs, (unsigned long long)g_reclaim_gpw_ever, (unsigned long long)g_reclaim_gpu_kept);
 }
 static void tex_reclaim_commit(uint64_t fence) {   // submission fence committed now; every NVN_RECLAIM_LOG_EVERY the resident count line (nvn_reclaim_line, the Android replay layer prints the same)
     g_fence_ns[fence % FENCE_NS_RING] = reclaim_now();
