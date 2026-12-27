@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 root = Path(__file__).resolve().parents[2]
 out = root / 'build/libpack-reason-code'
@@ -50,7 +53,7 @@ mutants = (
      '(void)g_lp_why;', 'FAIL: spill WG>limit → reason code SHARED_LIMIT'),
 )
 for name, old, new, expected in mutants:
-    assert source.count(old) == 1, (name, 'mutation anchor', source.count(old))
+    need(source, old, (name, 'mutation anchor', source.count(old)))
     result = run(name, source.replace(old, new))
     if result.returncode == 0 or expected not in result.stdout:
         sys.exit(f'{name}: wrong negative control outcome rc={result.returncode}\n{result.stdout}\n{result.stderr}')

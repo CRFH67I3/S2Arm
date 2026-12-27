@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 here=$(cd "$(dirname "$0")" && pwd)
 [ "$(uname -s)" = Linux ] || { echo 'ENV_NOT_READY: Linux JNI host required'; exit 75; }
 : "${JAVA_HOME:?JAVA_HOME must point to JDK 17 or newer}"
@@ -19,8 +20,9 @@ compile "$here/../../native"
 # silently disappear at the shared C ABI boundary.
 python3 - "$here/../../native/save_transfer.h" "$out/save_transfer.h" <<'PY'
 import sys
+from mutate import need
 s=open(sys.argv[1]).read()
-s=s.replace('if (std::memchr(input.get(), 0, static_cast<size_t>(length)))', 'if (false)')
+s=s.replace(need(s, 'if (std::memchr(input.get(), 0, static_cast<size_t>(length)))', 'run.sh:23'), 'if (false)')
 open(sys.argv[2],'w').write(s)
 PY
 compile "$out"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 . "$repo/android/tools/ndk_toolchain.sh"
 ndk=$(s2a_ndk_resolve) || { echo 'NDK 29 missing' >&2; exit 2; }
@@ -18,10 +19,11 @@ cc -std=c11 -Wall -Wextra -Werror -I "$out/ndk" -I "$repo/android/native/nvn" "$
 # Negative control: discard the first partial response, exactly the bug under test.
 python3 - "$repo/android/native/nvn/backend_vulkan_timing.h" "$out/backend_vulkan_timing.h" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'for (uint32_t i = 0; i < n; i++) {'
 b = 'for (uint32_t i = (r == VK_INCOMPLETE ? n : 0); i < n; i++) {'
-assert s.count(a) == 1
+need(s, a, 'nvk_shown_timing_test.sh')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b))
 PY
 cc -std=c11 -Wall -Wextra -Werror -I "$out/ndk" -I "$out" "$repo/android/tests/nvk_shown_timing_test.c" -o "$out/mutant"
@@ -32,8 +34,9 @@ echo 'PASS: negative control detects discarded VK_INCOMPLETE records'
 mut() {   # $1 name, $2 from, $3 to, $4 expected FAIL text
   python3 - "$repo/android/native/nvn/backend_vulkan_timing.h" "$out/backend_vulkan_timing.h" "$2" "$3" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(); a, b = sys.argv[3], sys.argv[4]
-assert s.count(a) == 1, a
+need(s, a, a)
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b))
 PY
   cc -std=c11 -Wall -Wextra -Werror -I "$out/ndk" -I "$out" "$repo/android/tests/nvk_shown_timing_test.c" -o "$out/mutant"

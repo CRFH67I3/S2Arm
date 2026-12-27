@@ -20,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -168,14 +171,14 @@ class GameRumbleSettingsTest(unittest.TestCase):
         print('【负对照开始】')
         settings = (JAVA / 'GameRumbleSettings.java').read_text(encoding='utf-8')
         # 一：起局不交原生
-        broken = settings.replace('        NativeBridge.setRumbleLevel(level);\n', '')
+        broken = settings.replace(need(settings, '        NativeBridge.setRumbleLevel(level);\n', 'game_rumble_settings_test.py:171'), '')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'GameRumbleSettings.java': broken})
         self.assertNotEqual(rc, 0)
         self.assertIn('never set: native gets standard', out)
         print('负对照·预期：负对照一（起局不交原生）：红在「never set: native gets standard」')
         # 二：选同一档也交原生、也存
-        broken = settings.replace('                if (which != current) {', '                if (true) {')
+        broken = settings.replace(need(settings, '                if (which != current) {', 'game_rumble_settings_test.py:178'), '                if (true) {')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'GameRumbleSettings.java': broken})
         self.assertNotEqual(rc, 0)

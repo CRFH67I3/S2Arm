@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDES = ("android/tests/vkhost", "android/tests/hostvk", "android/native/nvn", "android/native/direct",
@@ -68,8 +71,7 @@ def main():
         src = (ROOT / "android/native/nvn/backend_vulkan.c").read_text()
         print("【负对照开始】", flush=True)
         for old, new, expected in MUTATIONS:
-            if src.count(old) != 1:
-                raise SystemExit(f"变异锚点不唯一: {old}")
+            need(src, old, f"变异锚点不唯一: {old}")
             run(src.replace(old, new), expected)
         print("【负对照结束】", flush=True)
 

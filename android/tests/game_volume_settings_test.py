@@ -18,6 +18,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -194,14 +197,14 @@ class GameVolumeSettingsTest(unittest.TestCase):
         print('【负对照开始】')
         settings = (JAVA / 'GameVolumeSettings.java').read_text(encoding='utf-8')
         # 一：起局 100 也设
-        broken = settings.replace('if (value == null) return;', 'if (value == null) value = "100";')
+        broken = settings.replace(need(settings, 'if (value == null) return;', 'game_volume_settings_test.py:197'), 'if (value == null) value = "100";')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'GameVolumeSettings.java': broken})
         self.assertNotEqual(rc, 0)
         self.assertIn('never set: no env', out)   # 没设过就是 100：第一项就红
         print('负对照一（起局 100 也设）：红在「never set: no env」')
         # 二：局内选了不调 JNI
-        broken = settings.replace('NativeBridge.setGameVolume(v);', '')
+        broken = settings.replace(need(settings, 'NativeBridge.setGameVolume(v);', 'game_volume_settings_test.py:204'), '')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'GameVolumeSettings.java': broken})
         self.assertNotEqual(rc, 0)

@@ -11,6 +11,10 @@ import os
 import shlex
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 compiler = shlex.split(os.environ.get('CC', 'cc'))
@@ -38,8 +42,7 @@ with tempfile.TemporaryDirectory(prefix='s2a-nvgr-guard-') as tmp:
     }
     print('【负对照开始】')
     for name, (before, after, expected) in mutations.items():
-        if original.count(before) != 1:
-            raise SystemExit(f'{name}: mutation anchor missing')
+        need(original, before, f'{name}: mutation anchor missing')
         variant = tmp / f'{name}.c'
         variant.write_text(original.replace(before, after, 1))
         result = run(name, variant)

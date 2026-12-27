@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Linux 真实 VM/tracker/内核事务；其余 core 与 thread安全点端点明确为合成。"""
 import argparse,json,pathlib,subprocess,re,sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 p=argparse.ArgumentParser();p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--cc',default='cc');p.add_argument('--case',action='append');p.add_argument('--svc-source',type=pathlib.Path);a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[4];out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 # 端点核对先跑：svc_*.c 新引用的 core 符号漏登记在这里红（mac 也拦），不等到链接报错。
@@ -67,7 +69,7 @@ if not a.svc_source and (not a.case or 'backing-merge-unmap-serial' in a.case):
     svc=(root/'runtime/src/svc_mem.c').read_text()
     for tag,old,new,want in [('neg-unmap-ref','        if (plat_backing_refs(first, cursor - first)) return 0;','        if (0) return 0;','referenced unmap: full=1 serial=1'),   # 准入不看引用 → 先只串行，被放锁窗口后的复查拦下、回滚重做（两道各自生效）
                              ('neg-unmap-window','            if (!mapping && g_phys_fast && plat_backing_refs(first, length)) {','            if (0) {','ref inside lock-drop window: serial=1 full=0')]:
-        if svc.count(old)!=1: raise SystemExit(tag+' FAIL: 负控锚点在 svc_mem.c 里不是恰好一处')
+        need(svc, old, tag+' FAIL: 负控锚点在 svc_mem.c 里不是恰好一处')
         src=out/(tag+'-svc_mem.c'); src.write_text(svc.replace(old,new))
         r=subprocess.run([str(build(str(src),tag+'-')),'backing-merge-unmap-serial'],capture_output=True,text=True,timeout=15)
         passed=r.returncode==1 and want in r.stderr

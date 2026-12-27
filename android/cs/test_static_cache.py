@@ -10,6 +10,8 @@ REPO = HERE.parents[1]
 SCRIPT = HERE / "static_cache.py"
 sys.path.insert(0, str(HERE))
 import static_cache as sc  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 def copy_closure(dst):
@@ -64,7 +66,7 @@ class KeyTests(unittest.TestCase):
     def test_unresolvable_fails_closed(self):
         p = self.b / "android/cs/aot/S2A.Android.Aot.csproj"
         old = p.read_text(encoding="utf-8")
-        p.write_text(old.replace("</Project>", '<ItemGroup><Compile Include="$(NoSuchProp)x.cs" /></ItemGroup></Project>'), encoding="utf-8")
+        p.write_text(old.replace(need(old, "</Project>", 'test_static_cache.py:67'), '<ItemGroup><Compile Include="$(NoSuchProp)x.cs" /></ItemGroup></Project>'), encoding="utf-8")
         self.addCleanup(p.write_text, old, encoding="utf-8")
         r = subprocess.run([sys.executable, str(SCRIPT), "key", "--repo", str(self.b)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 3, "⑥ 认不出的 $(…) → 算不出键、冷编")

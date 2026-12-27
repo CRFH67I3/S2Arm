@@ -14,6 +14,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -122,12 +125,12 @@ def main():
     }
     for name, (before, after, _) in callback_mutants.items():
         if asm_original.count(before) != 1: raise RuntimeError("callback mutation marker changed: " + name)
-        asm = out / (name + ".S"); asm.write_text(asm_original.replace(before, after))
+        asm = out / (name + ".S"); asm.write_text(asm_original.replace(need(asm_original, before, 'run.py:125'), after))
         allocator_compile(name, asm=asm)
     core_mutant = out / "callback-no-core.c"
     core_original = bridge.read_text(); marker = "if (blocking) host.block_end();"
     if core_original.count(marker) != 1: raise RuntimeError("callback core marker changed")
-    core_mutant.write_text(core_original.replace(marker, "/* negative control */"))
+    core_mutant.write_text(core_original.replace(need(core_original, marker, 'run.py:130'), "/* negative control */"))
     allocator_compile("callback-no-core", source=core_mutant)
     variants = {
         "no-wrap": ("return host.wrap(name, (void *)adapted);", "return (void *)adapted;"),
@@ -142,7 +145,7 @@ def main():
         if original.count(before) != 1:
             raise RuntimeError("mutation marker changed: " + name)
         source = out / (name + ".c")
-        source.write_text(original.replace(before, after))
+        source.write_text(original.replace(need(original, before, 'run.py:145'), after))
         compile(source, name, "bridge_test.c", [NATIVE / "wsi_lease.c", NATIVE / "direct_choice.c"])
     compile(out / "no-wrap.c", "xstack-no-wrap", "xstack_probe.c", xstack)
     if args.device_file:

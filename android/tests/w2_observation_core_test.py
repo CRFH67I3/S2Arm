@@ -9,6 +9,10 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECT = Path("android/native/direct")
@@ -119,8 +123,7 @@ def main():
          "test_repeat_seal"),
     ]
     for name, old, _, _ in controls:
-        if source.count(old) != 1:
-            raise SystemExit(name + ": mutation anchor changed; review the control")
+        need(source, old, name + ": mutation anchor changed; review the control")
     build=ROOT/"build/w2-observation-core";build.mkdir(parents=True,exist_ok=True);tempfile.tempdir=str(build)
     with tempfile.TemporaryDirectory(prefix="s2a-w2-core-") as directory:
         root = Path(directory)
@@ -158,8 +161,7 @@ def main():
                 raise SystemExit(name + ": did not fail the expected functional assertion")
 
         for name, old, new, expected in seal_controls:
-            if source.count(old) != 1:
-                raise SystemExit(name + ": mutation anchor changed; review the control")
+            need(source, old, name + ": mutation anchor changed; review the control")
             result = run(name, source.replace(old, new), ("repeat-seal",))
             if result.returncode != 1 or "FAIL " + expected not in result.stderr:
                 raise SystemExit(name + ": did not fail the expected repeat-seal assertion")
@@ -169,11 +171,11 @@ def main():
         guard = "if (!j.failed) result = writer(opaque, j.text, j.used);"
         if source.count(capacity) != 1 or source.count(guard) != 1:
             raise SystemExit("tiny export anchors changed; review the controls")
-        tiny = source.replace(capacity, "struct w2_json j = {NULL, 0, 32, 0};")
+        tiny = source.replace(need(source, capacity, 'w2_observation_core_test.py:174'), "struct w2_json j = {NULL, 0, 32, 0};")
         result = run("tiny-export-buffer", tiny, ("tiny-export",))
         if result.returncode:
             raise SystemExit("tiny exporter failed to reject without invoking its sink")
-        result = run("serialize-failure-ignored", tiny.replace(guard,
+        result = run("serialize-failure-ignored", tiny.replace(need(tiny, guard, 'w2_observation_core_test.py:178'),
                      "result = writer(opaque, j.text, j.used);"), ("tiny-export",))
         if result.returncode != 1 or "FAIL test_tiny_export" not in result.stderr:
             raise SystemExit("ignored serialization failure did not fail the expected assertion")

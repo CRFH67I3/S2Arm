@@ -18,6 +18,9 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import run as host  # noqa: E402  (只复用源清单/用例表/哈希，不执行宿主测试)
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = host.ROOT
 FAULT = host.FAULT
@@ -200,7 +203,7 @@ def main():
                 text = path.read_text()
                 if text.count(before) != 1:
                     raise RuntimeError("negative control target changed: " + label)
-                path.write_text(text.replace(before, after))
+                path.write_text(text.replace(need(text, before, 'run_android.py:203'), after))
                 mutant_obj = out / (label + ".o")
                 compile_source(private, Path("runtime/src/svc_mem.c"), mutant_obj)
                 mutant = link([*objects[:svc_index], mutant_obj, *objects[svc_index + 1:]], label)
@@ -217,7 +220,7 @@ def main():
             text = path.read_text()
             if text.count(before) != 1:
                 raise RuntimeError("negative admission control target changed")
-            path.write_text(text.replace(before, "    /* test-only: omit admission wait */"))
+            path.write_text(text.replace(need(text, before, 'run_android.py:220'), "    /* test-only: omit admission wait */"))
             mutant_obj = out / "negative-admission.o"
             compile_source(private, SOURCES[0], mutant_obj)
             mutant = link([mutant_obj, *objects[1:]], "negative-admission")

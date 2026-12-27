@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'app/src/main/java/org/s2arm/android'
@@ -66,11 +70,11 @@ class DialogTest(unittest.TestCase):
                                 socket.connect(new java.net.InetSocketAddress(target, port), timeout);
                             }'''
         self.assertEqual(source.count(connector), 1, 'production connector changed; review offline replacement')
-        source = source.replace(connector, 'throw new java.io.IOException("offline injected failure");')
+        source = source.replace(need(source, connector, 'ldn_dialog_test.py:69'), 'throw new java.io.IOException("offline injected failure");')
         if mutant:
             point = 'LdnSettings.AddressError error = settings.addressError();'
             self.assertEqual(source.count(point), 1)
-            source = source.replace(point, 'LdnSettings.AddressError error = null;')
+            source = source.replace(need(source, point, 'ldn_dialog_test.py:73'), 'LdnSettings.AddressError error = null;')
         import re
         ids = sorted(set(re.findall(r'R\.string\.(\w+)', source)))
         stubs = dict(STUBS)

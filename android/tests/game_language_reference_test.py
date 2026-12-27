@@ -17,6 +17,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -251,7 +255,7 @@ class GameLanguageReferenceTest(unittest.TestCase):
         ]:
             with self.subTest(mutant=new):
                 self.assertEqual(source.count(old), 1, old)
-                bad = check(source.replace(old, new))
+                bad = check(source.replace(need(source, old, 'game_language_reference_test.py:254'), new))
                 self.assertIn(want, bad, new)
                 print('  %s → %s' % (new, want), flush=True)
 

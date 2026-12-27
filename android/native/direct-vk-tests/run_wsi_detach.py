@@ -13,6 +13,9 @@ import platform
 import subprocess
 import sys
 import tempfile
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 if platform.system() != "Linux":
     print("未测：wsi_lease.c 只在 Linux / bionic 上编得过（当前 %s）" % platform.system())
@@ -54,8 +57,8 @@ with tempfile.TemporaryDirectory(prefix="s2a-wsi-detach-") as tmp:
             raise RuntimeError("%s 的 marker 变了：%s" % (name, marker.strip()))
         mutated_dir = tmp / name
         mutated_dir.mkdir()
-        (mutated_dir / "direct_vk.c").write_text(bridge.replace(marker, marker + inject))
-        (mutated_dir / "wsi_detach_test.c").write_text(test.replace(include, '#include "%s"' % (mutated_dir / "direct_vk.c")))
+        (mutated_dir / "direct_vk.c").write_text(bridge.replace(need(bridge, marker, 'run_wsi_detach.py:57'), marker + inject))
+        (mutated_dir / "wsi_detach_test.c").write_text(test.replace(need(test, include, 'run_wsi_detach.py:58'), '#include "%s"' % (mutated_dir / "direct_vk.c")))
         # direct_vk.c 里的相对 include（direct_wsi.inc 等）按 flags 里的 -I native 找到原目录
         mbin = tmp / ("wsi-detach-" + name)
         build(mutated_dir / "wsi_detach_test.c", mbin)

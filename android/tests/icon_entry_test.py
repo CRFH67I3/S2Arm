@@ -13,6 +13,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'app/src/main/java'
@@ -196,7 +200,7 @@ class IconEntryTest(unittest.TestCase):
                 text = source.read_text(encoding='utf-8')
                 original = 'gamePid != 0'
                 self.assertEqual(text.count(original), 1)
-                mutant.write_text(text.replace(original, 'false && gamePid != 0'), encoding='utf-8')
+                mutant.write_text(text.replace(need(text, original, 'icon_entry_test.py:199'), 'false && gamePid != 0'), encoding='utf-8')
                 source = mutant
             compiled = subprocess.run(
                 [str(JAVAC), '-encoding', 'UTF-8', '-d', str(base / 'classes'), str(source), *sources],
@@ -243,7 +247,7 @@ class IconEntryTest(unittest.TestCase):
                 text = activity.read_text(encoding='utf-8')
                 original = 'intent.getStringExtra(TITLE_EXTRA) == null && !sessionRunning'
                 self.assertEqual(text.count(original), 1)
-                mutant.write_text(text.replace(original, 'intent.getStringExtra(TITLE_EXTRA) == null'), encoding='utf-8')
+                mutant.write_text(text.replace(need(text, original, 'icon_entry_test.py:246'), 'intent.getStringExtra(TITLE_EXTRA) == null'), encoding='utf-8')
                 activity = mutant
             session = JAVA / 'org/s2arm/android/GameSession.java'
             compiled = subprocess.run(
