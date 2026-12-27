@@ -35,12 +35,6 @@ import TestPixels
         model.openBatch(["0100AAAA00000000", "0100BBBB00000000"])
         XCTAssertEqual(model.batchDraft.map(\.android), [true, true], "出包页勾了安卓：清单默认跟着勾")
         XCTAssertEqual(model.batchDraft.map(\.platforms), [["android"], ["android"]], "批次条目带 android")
-        model.batchToggleAll("android")
-        XCTAssertEqual(model.batchDraft.map(\.android), [false, false], "「全选 安卓」已全勾时全取消")
-        XCTAssertEqual(model.batchDraft.map(\.mac), [false, false], "「全选 安卓」不动 Mac")
-        model.batchToggleAll("android")
-        XCTAssertEqual(model.batchDraft.map(\.android), [true, true])
-
         model.batchAndroidSerial = nil
         XCTAssertEqual(model.batchPlan() as NSDictionary, ["source": "batch"] as NSDictionary, "没选手机：只出两个文件，计划不带手机")
         model.batchAndroidSerial = "R5CT00PROBE"
@@ -57,6 +51,46 @@ import TestPixels
             }
         }
         XCTAssertEqual(BackendText.launcherText("batch.android.serial", language: "zh-Hans").hasPrefix("选了手机，这批每一款的安卓包出好后都会推到这台手机"), true)
+    }
+
+    /// 清单页「出好后传到」的 iPhone：缺省挑连着的，选了就用选的（没连着也行），选「不传」就不传；
+    ///   出好一款排一款去装、同一款只排一次；没选手机的那批（控制口、「更新并重新出」）不自己装
+    func testBatchSendsFinishedGamesToPhone() async throws {
+        let ids = ["0100AAAA00000000", "0100BBBB00000000"]
+        let runner = AndroidShotRunner()
+        runner.games = [AndroidEntryShotTests.game(ids[0], "Alpha"), AndroidEntryShotTests.game(ids[1], "Beta")]
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "batch-phone"), runner: runner))
+        model.refresh()
+        for _ in 0..<300 where model.games.count != 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        func phone(_ id: String, _ online: String?) -> PhoneOverview.Phone {
+            .init(device: id, name: "Probe " + id, installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: nil, free: false,
+                  expiresAtEstimate: nil, online: .some(online), lastSeen: nil, signMode: .appleId, games: [])
+        }
+        model.exportPhones = [phone("AWAY", nil), phone("USB", "usb")]
+        XCTAssertEqual(model.batchPhoneTarget?.key, "USB", "没选过：用连着的那台")
+        model.batchPhoneChoice = "AWAY"
+        XCTAssertEqual(model.batchPhoneTarget?.key, "AWAY", "没连着的也能选，不换成别的")
+        model.batchPhoneChoice = ""
+        XCTAssertNil(model.batchPhoneTarget, "不传，只出文件")
+
+        func finish(_ states: [String]) {
+            model.batchState = ["batch": ["items": zip(ids, states).map { ["gameId": $0, "platforms": ["iphone"], "results": ["iphone": ["state": $1]]] as [String: Any] }]]
+            model.sendBatchPhones()
+        }
+        model.phoneSession = JobSession(kind: .install, gameID: "OTHER", name: "Other")   // 手机槽占着：只排队，看得到排了什么
+        finish(["completed", "running"])
+        XCTAssertEqual(model.installAfterQueue, [], "这一批没选手机：不装")
+        model.batchPhone = .init(key: "USB")
+        finish(["completed", "running"])
+        XCTAssertEqual(model.installAfterQueue, [ids[0]], "出好的先去排，没出好的不排")
+        XCTAssertEqual(model.exportAfterPack[ids[0]]?.devices.map(\.key), ["USB"], "装到选的那台")
+        XCTAssertEqual(model.batchPhoneState(ids[0]), .queued)
+        XCTAssertNil(model.batchPhoneState(ids[1]))
+        finish(["completed", "failed"])
+        XCTAssertEqual(model.installAfterQueue, [ids[0]], "同一款不重复排，失败的不排")
+        finish(["completed", "completed"])
+        XCTAssertEqual(model.installAfterQueue, ids, "重试出好后接着排")
     }
 
     /// 导出确认页「出安卓包」/ 总控台「推所选到这台安卓手机」（exportAndroidOnly）：每款一单只出安卓、计划带那台手机，一款接一款。
@@ -116,9 +150,10 @@ import TestPixels
         }
     }
 
-    /// Mac 欢迎页第 1 步：只差 Xcode / Metal（出 iPhone / Mac 包才用，安卓不用）不挡；别的「准备」项真缺照旧挡。
-    /// 负对照：welcomeEnvironmentReady 退回只看 environmentState（ready / readyMac）→ 第一例红
+    /// Mac 欢迎页第 1 步打不打勾（只管显示，不挡后面的步骤）：Apple 分页要 Xcode / Metal，Android 分页不用；别的「准备」项真缺两边都不打勾。
+    /// 负对照：macDone 不看分页 → 第二例红
     func testWelcomeNotGatedByAppleBuildTools() async throws {
+        func done(_ m: S2ArmLauncherModel, android: Bool) -> Bool { WelcomeView.macDone(m.checks, android: android) }
         func model(_ checks: [[String: Any]]) async -> S2ArmLauncherModel {
             let runner = AndroidShotRunner(); runner.checks = checks
             let m = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
@@ -129,11 +164,12 @@ import TestPixels
         }
         let only = await model(AndroidEntryShotTests.appleToolsMissing)
         XCTAssertEqual(only.environmentState, .missing, "夹具：Xcode / Metal 是「准备」项，旧判据算没准备好")
-        XCTAssertTrue(only.welcomeEnvironmentReady, "只差 Xcode / Metal：欢迎页第 1 步往下走")
+        XCTAssertFalse(done(only, android: false), "Apple 分页：还差 Xcode / Metal")
+        XCTAssertTrue(done(only, android: true), "Android 分页：不用 Xcode / Metal")
         let more = await model(AndroidEntryShotTests.appleToolsMissing + [["id": "engine", "name": "S2Arm 内置引擎", "ok": false, "requiredFor": ["prepare", "launch"]]])
-        XCTAssertFalse(more.welcomeEnvironmentReady, "别的准备项真缺：照旧挡")
+        XCTAssertFalse(done(more, android: true), "别的准备项真缺：Android 分页也不算好")
         let none = await model([])
-        XCTAssertFalse(none.welcomeEnvironmentReady, "还没查到任何项：不算准备好")
+        XCTAssertFalse(done(none, android: false), "还没查到任何项：不算准备好")
         XCTAssertEqual(BackendText.launcherText("welcome.tool.appleBuildOnly", language: "zh-Hans").hasPrefix("出 iPhone / iPad / Mac 包时需要"), true)
     }
 
@@ -152,14 +188,14 @@ import TestPixels
         XCTAssertEqual(model.androidPhones.first?["serial"] as? String, "R5CT00PROBE", "启动时就问过 adb（没点进出包页）")
         XCTAssertNil(model.phoneOverview, "夹具：phoneOverview 没回（结果里没有 phones）")
         XCTAssertTrue(model.consoleShown, "只有安卓手机：总控台照出")
-        XCTAssertTrue(model.consoleAndroidOnly, "没有 iPhone：整页给安卓")
+        XCTAssertTrue(model.consoleShowsAndroid, "没有 iPhone：整页给安卓")
         XCTAssertEqual(model.consoleAndroidPhone?["serial"] as? String, "R5CT00PROBE")
         XCTAssertEqual(runner.androidRequests.first?["games"] as? Bool, true, "总控台（启动时）问 adb 带 games: true（要每台装了哪些游戏）")
         XCTAssertNil(S2ArmLauncherModel.androidInstalled(model.consoleAndroidPhone), "旧作业层没回 games：不知道，不编")
-        model.selectedID = S2ArmLauncherModel.consoleID; model.consoleSelection = ["0100AAAA00000000"]
+        model.selectedID = S2ArmLauncherModel.consoleID; model.consoleAndroidSelection = ["0100AAAA00000000"]
         try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only", width: 1280, height: 1000)
         model.phoneOverview = PhoneOverview(phones: [])
-        XCTAssertTrue(model.consoleShown && model.consoleAndroidOnly, "总览回了空表（从没连过 iPhone）：同样整页给安卓")
+        XCTAssertTrue(model.consoleShown && model.consoleShowsAndroid, "总览回了空表（从没连过 iPhone）：同样整页给安卓")
         // 新作业层（androidDevices 带 games: true）的样子：每台 appInstalled / appVersion / games[{gameId, name, packedBy, matchesLibrary}]
         model.androidPhones = [["serial": "R5CT00PROBE", "state": "device", "model": "Pixel Probe", "appInstalled": true, "appVersion": "0.7.2",
                                 "games": [["gameId": "0100bbbb00000000", "name": "Beta Probe Game", "packedBy": ["packed_by_version": "v0.7.2", "packed_by_build": "abc1234"], "matchesLibrary": true],
@@ -170,6 +206,71 @@ import TestPixels
         try shot(AnyView(S2ArmAppleRootView(model: model, brand: "S2Arm")), "mac_console_android_only_installed", width: 1280, height: 1000)
         model.androidEnabled = false; model.phoneOverview = nil
         XCTAssertFalse(model.consoleShown, "安卓出包关着、也没有 iPhone 总览：不出")
+    }
+
+    /// 总控台给 iPhone 还是安卓：没切过时只连着安卓才给安卓（记住但没连的 iPhone 不算），页顶切过就照切的；两边勾选各管各的；
+    ///   推给页顶写着的那台，在出包页选过「不装」也不影响。负对照：consoleShowsAndroid 只看有没有 iPhone → 「只连安卓」红
+    func testConsoleFollowsConnectedPhoneAndSwitches() {
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-switch"), runner: AndroidShotRunner()))
+        func overview(_ online: String??) -> PhoneOverview {
+            PhoneOverview(phones: [.init(device: "U1", name: "Probe iPhone", installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: nil, free: false,
+                                         expiresAtEstimate: nil, online: online, lastSeen: nil, signMode: .appleId, games: [])])
+        }
+        let pixel: [String: Any] = ["serial": "A1", "state": "device", "model": "Pixel Probe"], locked: [String: Any] = ["serial": "A0", "state": "unauthorized", "model": "Locked Probe"]
+        model.phoneOverview = overview(.some(nil))
+        XCTAssertEqual(model.consoleCurrent, .iphone("U1"), "只有记住的 iPhone、没连安卓：iPhone 总控台")
+        model.androidPhones = [locked, pixel]
+        XCTAssertEqual(model.consoleCurrent, .android("A1"), "记住的 iPhone 没连、只连着安卓：安卓总控台，先给能用的那台")
+        model.phoneOverview = overview(nil)
+        XCTAssertEqual(model.consoleCurrent, .iphone("U1"), "还没问过 iPhone 连没连：不抢着换")
+        model.phoneOverview = overview(.some("usb"))
+        XCTAssertEqual(model.consoleCurrent, .iphone("U1"), "两边都连着：先给 iPhone")
+
+        model.consoleSelection = ["G1"]
+        model.switchConsole(to: .android("A1"))
+        XCTAssertEqual(model.consoleCurrent, .android("A1"), "页顶切到安卓")
+        XCTAssertEqual(model.consoleAndroidSelection, [], "iPhone 那边勾的不带过来")
+        model.androidPhoneChoice = ""
+        XCTAssertEqual(model.consoleAndroidSerial, "A1", "出包页选过「不装」：总控台照样推给页顶那台")
+        model.switchConsole(to: .android("A0"))
+        XCTAssertNil(model.consoleAndroidSerial, "还没允许调试：推不了")
+        model.switchConsole(to: .iphone("U1"))
+        XCTAssertEqual(model.consoleCurrent, .iphone("U1")); XCTAssertEqual(model.consoleSelection, ["G1"])
+        model.switchConsole(to: .android("A1")); model.androidPhones = []
+        XCTAssertEqual(model.consoleCurrent, .iphone("U1"), "安卓拔掉：回到 iPhone")
+
+        let installed: [S2ArmLauncherModel.AndroidInstalledGame] = [("G1", true), ("G2", false), ("G3", nil)].map { .init(gameId: $0.0, name: "", packedBy: "", matchesLibrary: $0.1) }
+        XCTAssertEqual(["g1", "G2", "G3", "G4"].map { S2ArmLauncherModel.androidGameState($0, installed: installed) }, [.same, .changed, .present, .notSent])
+        XCTAssertNil(S2ArmLauncherModel.androidGameState("G1", installed: nil), "读不到装了什么：不写状态")
+        XCTAssertTrue(S2ArmLauncherModel.androidWireless(["serial": "192.168.1.5:5555"])); XCTAssertFalse(S2ArmLauncherModel.androidWireless(pixel))
+    }
+
+    /// 数据线插上哪种手机，总控台就自动换到哪种；拔掉正在看的那种就回去。夹具：作业 androidDevices 回一台可用的 R5CT00PROBE。
+    ///   负对照：loadPhoneOverview 不接 settleArrival → 「插上安卓」红
+    func testConsoleSwitchesWhenPhoneIsPluggedIn() async throws {
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "android-cable"), runner: AndroidShotRunner()))
+        model.adbPresent = { false }   // 看到了安卓的接口：没有 adb 也问
+        let phone = PhoneOverview.Phone(device: "U1", name: "Probe iPhone", installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: nil, free: false,
+                                        expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])
+        model.phoneOverview = PhoneOverview(phones: [phone])
+        model.phoneCable(.android, attached: true, waits: [0])
+        XCTAssertNil(model.consoleArrivalTask, "没开着总控台：只记下来，不现查")
+        model.selectedID = S2ArmLauncherModel.consoleID
+        await model.loadPhoneOverview(probe: true)
+        XCTAssertTrue(model.consoleShowsAndroid, "点进总控台那次现查：换到刚插上的安卓")
+        XCTAssertNil(model.consoleArrived)
+        model.phoneOverview = PhoneOverview(phones: [phone])
+        model.switchConsole(to: .iphone("U1"))
+        model.phoneCable(.android, attached: true, waits: [0]); await model.consoleArrivalTask?.value
+        XCTAssertTrue(model.consoleShowsAndroid, "开着总控台时插上安卓：自动换过去")
+        model.phoneOverview = PhoneOverview(phones: [phone])
+        model.phoneCable(.android, attached: false, waits: [])
+        XCTAssertNil(model.consolePlatform, "拔掉正在看的那种：回到按连着谁判断")
+        XCTAssertTrue(PhoneUSBWatch.isAppleMobile("iPhone") && PhoneUSBWatch.isAppleMobile("iPad"))
+        XCTAssertFalse(PhoneUSBWatch.isAppleMobile("Magic Keyboard") || PhoneUSBWatch.isAppleMobile(nil))
+        XCTAssertTrue(PhoneUSBWatch().start { _, _ in }, "四条系统通知都登记得上")
     }
 
     /// 作业层缺件原句（library.requirement_errors，catalog 的 missing 原样不动）：出包阻断原因按界面语言翻。
@@ -196,7 +297,7 @@ import TestPixels
         // 界面字体 Manrope 在测试进程里不一定注册了：断行看的是字符类（中日文逐字可断、空格处可断），字宽差别由逐 4 点扫宽覆盖
         let font = NSFont(name: "Manrope-Regular", size: 16) ?? NSFont.systemFont(ofSize: 16)
         for lang in ["zh-Hans", "en", "es", "fr", "ja", "zh-Hant"] {
-            let lead = WelcomeView.keepTogether(BackendText.launcherText("welcome.lead", language: lang)) as NSString
+            let lead = WelcomeView.keepTogether(NS2LauncherController.text("s2arm.welcome.lead", lang == "zh-Hans" ? "zh" : lang)) as NSString
             let terms = WelcomeView.deviceTerms.map(WelcomeView.keepTogether) + ["iPhone", "iPad", "Android"]
             let ranges = terms.flatMap { term -> [NSRange] in
                 var out: [NSRange] = [], from = 0
@@ -254,7 +355,12 @@ import TestPixels
         await model.loadPhoneOverview(probe: true)   // 点进总控台的现查
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(runner.androidRequests.isEmpty, "没 adb：启动、总控台现查都不问 androidDevices（作业层会去下载 adb）：\(runner.androidRequests)")
-        XCTAssertFalse(model.consoleShown && model.consoleAndroidOnly, "没问 adb：总控台不整页给安卓")
+        XCTAssertFalse(model.consoleShown && model.consoleShowsAndroid, "没问 adb：总控台不整页给安卓")
+        model.refreshConsoleDevices()   // 总控台页顶「刷新」：玩家自己点的，没 adb 也问安卓
+        XCTAssertTrue(model.consoleRefreshing)
+        for _ in 0..<300 where model.consoleRefreshing { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(runner.androidRequests.count, 1); XCTAssertEqual(runner.androidRequests.last?["games"] as? Bool, true)
+        runner.androidRequests = []
         await model.refreshAndroidPhones()   // 出包页 / 批量页进来、点「刷新」
         XCTAssertEqual(runner.androidRequests.count, 1)
         XCTAssertNil(runner.androidRequests.last?["games"], "出包页 / 批量页刷新不带 games")

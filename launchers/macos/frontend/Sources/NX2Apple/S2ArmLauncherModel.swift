@@ -5,6 +5,7 @@ import Foundation
 import Combine
 import LauncherPadBridge
 import NXCore
+import NXLauncher
 import NXModel
 import S2ArmAppleAdapter
 import SaveSync
@@ -103,11 +104,16 @@ struct JobSession: Equatable {
     /// 开工 / 结束的时刻：手机作业结局页的「用时」
     var started = Date()
     var ended: Date?
+    /// 一局：进游戏的时刻（没进到游戏为 nil）和当时的累计游玩秒数；结束页的「这次玩了」「游玩时段」从这里算
+    var gameStarted: Date?
+    var playedBefore = 0
     /// 走过的阶段（阶段事件的作业层原句，按出现顺序、不重复）：手机作业进行中页的步骤列表
     var stages: [String] = []
     /// 手机作业（装到手机 / 续签、删除、装回、更新手机上的 S2Arm）：结局页统一用 PhoneJobPanel
     /// 手机槽里整页显示的那几单：更新 iPhone 上的 S2Arm；「更新所选」没走成（#1756：原先这单的失败哪里都不显示，玩家只看到进度条跑完——整页写原因、给「重试」）
     var wholePage: Bool { kind == .installUpdate || (kind == .pushSelected && phase == .finished(.failed)) }
+    /// 顶栏自己有一颗写着进度、点回弹窗的胶囊（装到手机、从手机删除、装回上一版）：总控台那颗不再说同一件事
+    var hasOwnPill: Bool { [.install, .installRemove, .installRestore].contains(kind) }
     var isPhoneJob: Bool { [.install, .installRemove, .installRestore, .installUpdate, .pushSelected, .phoneIdentity].contains(kind) }
 }
 
@@ -159,6 +165,8 @@ struct QueuedExport {
     var mode: String? = nil
     /// 安卓出好装到哪台（adb 序列号）：控制口显式给的；"" = 不装（控制口没给 serial）；nil = 界面上选的那台（androidPhone）
     var androidSerial: String? = nil
+    /// 安卓用哪个包：true = 沿用游戏库里现有的，false = 重新出，nil = 没变就沿用（作业层判）
+    var androidKeep: Bool? = nil
 }
 
 /// 这次出包要占多少、盘上还有多少（只取游戏库所在的卷）。
@@ -217,13 +225,16 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 这一局的界面语言（共享文案取词用；开局时记下）
     var playLanguage = "en"
     @Published var playSession: JobSession? {
-        didSet { if playSession?.started != oldValue?.started { playHidden = false } }
+        didSet {
+            if playSession?.started != oldValue?.started { playHidden = false }
+            if LauncherActivity.shared.gameRunning != playBusy { LauncherActivity.shared.gameRunning = playBusy }   // 游戏在跑：启动器不抢显卡
+        }
     }
     /// 一局的页面收起了（回游戏库 / 去看别的作业页；顶栏留入口）
     @Published var playHidden = false
     /// 按款作业槽（维护者 11-16：出包、装机这类互斥「纯属多余」，只按真冲突互斥）：主槽在出包 / 准备某一款时，别的款的删除、搬家不排队，
     ///   在这里同时跑（每个一条，各自进度、各自收尾，见 sideKinds / gameJobHeld）。主槽空着时这两样照旧进主槽
-    @Published private(set) var sideJobs: [SideJob] = []
+    @Published var sideJobs: [SideJob] = []
     struct SideJob: Identifiable, Equatable { let id = UUID(); var session: JobSession }
     private var sideWork: [UUID: Task<Void, Never>] = [:]
     /// 手机槽排着的作业（按点的先后）：gameID = 它要用的那款（更新 iPhone 为 nil）；手机槽空、且那款不被主槽占着时起
@@ -242,7 +253,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var previousSavePrompt: PreviousSavePrompt?
     /// 刚回到上一份存档的那一款：提示一次「可以随时换回来」
     @Published var previousSaveSwitched: String?
-    var downstreamPending: (platforms: [ExportPlatform]?, deviceTarget: [String: Any]?, spaceOverride: Bool, location: String?)?
+    var downstreamPending: (platforms: [ExportPlatform]?, deviceTarget: [String: Any]?, spaceOverride: Bool, location: String?, androidSerial: String?, androidKeep: Bool?)?
     /// 存放位置（游戏库结构 v3）：出包页下拉框的各项、上次用的位置号
     @Published var locations: [StorageLocation] = []
     @Published var lastLocation = ""
@@ -260,6 +271,16 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published private(set) var checks: [ToolCheck] = []
     @Published private(set) var checking = false
     @Published private(set) var environmentError: String?
+    /// 失败原因 → 作业层给的「怎么办」：界面显示原因时一起取
+    private(set) var hints: [String: String] = [:]
+    nonisolated static let libraryBusy = "library_busy"
+    /// 失败原因那一句；作业层给了「怎么办」就记下
+    func explain(_ error: Error) -> String {
+        let reason = error.localizedDescription
+        // 游戏库忙是最常碰到的：作业层那句说得笼统，只记错误码，界面写自己的说法
+        hints[reason] = (error as? JobFailure)?.code == Self.libraryBusy ? Self.libraryBusy : (error as? JobFailure)?.outcome.failureDiagnostic?["suggestion"] as? String
+        return reason
+    }
     @Published var showEnvironment = false
     /// 装到 iPhone 的方式（环境检查「装到 iPhone 的方式」卡，installMode 作业）与壳比本版旧的手机（catalog phoneUpdates，库页右上角按钮）
     @Published var installMode = InstallModeInfo()
@@ -271,6 +292,11 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var gameUpdates: [String: GameUpdateRun] = [:]
     /// 导出确认页开着哪一款（S2ArmLauncherModel+ExportSheet）；preselect = 续签时预勾的那一台
     @Published var exportSheet: ExportSheetRequest?
+    /// 「导出 Android 包」/「安装到 Apple TV」弹窗
+    @Published var deviceExport: DeviceExportRequest?
+    @Published var appleTVRun: AppleTVRun?
+    /// 安卓出好后再放一份到哪个文件夹（游戏号 → 路径）
+    var androidFolders: [String: String] = [:]
     /// 每款这次导出的进度：逐台导入的每台结果 / 导出到文件夹
     @Published var exportFlows: [String: ExportFlow] = [:]
     /// 导出确认页的设备列表（phoneOverview probe 现查）；nil = 还在查
@@ -281,6 +307,12 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var phoneOverview: PhoneOverview?
     @Published var consoleDevice: String?            // 总控台在管哪台（多台时顶部切换）；nil = 跟着默认那台
     @Published var consoleSelection: Set<String> = []   // ② 游戏同步里勾上的款（游戏号大写）
+    @Published var consolePlatform: ConsolePlatform?     // 页顶切到 iPhone 还是安卓；nil = 跟着连着的那台（consoleShowsAndroid）
+    @Published var consoleAndroidSelection: Set<String> = []   // 安卓总控台勾上的款，和 iPhone 那边各管各的
+    var phoneUSB: PhoneUSBWatch?                         // 看数据线插拔（App 起来后才开，单测不开）
+    var consoleArrived: ConsolePlatform?                 // 刚插上、还没读出来的是哪一种；读出来就换到它那一页
+    var consoleArrivalTask: Task<Void, Never>?
+    @Published var consoleRefreshing = false             // 页顶「刷新」正在读两边的手机
     var lastPushSelectedDevice: String?                   // 上一单「更新所选」推的那台（失败页「重试」续推它，#1756）
     @Published var consolePushing: String?               // 「更新所选」正在推的那款（作业 pushSelected 的 progress 事件 current）
     @Published var identityDelivered: Bool?              // 「把签名身份交给手机」最近一次成功的结果（作业 phoneIdentity 的 delivered）；nil = 还没成功过 / 又点了一次
@@ -290,7 +322,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var consoleRechoose = false               // 选过了、玩家点了「换一个 S2Arm」：重新列出候选
     @Published var pushChoice: PushChoice?               // 推送停在「装着不止一个 S2Arm、还没选」：失败页就地列的候选与选好后重推的那一次；nil = 没有
     @Published var dynamicDone = false    // 顶栏动态窗口：手机作业刚做完，闪一下 ✓（2 秒后回普通图标，S2ArmLauncherModel+PhoneConsole）
-    @Published var dynamicAlert = false   // 手机作业失败 / 停下：橙色「!」一直留着，直到玩家点开看过
+    @Published var dynamicFailed: JobSession?   // 没走成的手机作业：顶栏手机图标带红点，直到看过原因。自己停下的不算
     @Published var phoneUpdates: [PhoneUpdate] = []
     @Published var phoneDevices = 0   // catalog phoneDevices：这台电脑往几台手机装过游戏（更新弹窗按钮写「更新启动器和 iPhone App」）
     /// 点了更新、有要重新出包的款：三选一弹框；选「更新并重新出这几款」时更新完把它们排进批量出包（只出 iPhone），批次出完逐款装上
@@ -323,6 +355,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     }
     @Published var isCheckingForUpdates = false
     @Published var checkError: String?
+    /// 查过、确实没有更新的版本：设置页才写「已经是最新版本」
+    @Published var upToDate = false
     @Published var updateRestarting = false
     let updateDefaults: UserDefaults
     let updateSimulationEnabled: Bool
@@ -356,7 +390,19 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var showAddGames = false
     @Published var showKeys = false
     /// 选好了但缺密钥（作业层 keys_missing）：等放入密钥后接着导入。解包好的游戏不要密钥，不经过这里。
-    @Published private(set) var pendingImport: [URL] = []
+    @Published var pendingImport: [URL] = [] {
+        didSet {
+            guard pendingImport != oldValue else { return }
+            welcomePending = pendingImport.map { url in
+                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                return PendingGame(url: url, folder: folder, needsKeys: importSources.first { $0.path == url.path }?.needsKeys ?? (!folder && url.pathExtension.lowercased() != "nup"),
+                                   bytes: folder ? 0 : (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) ?? 0)
+            }
+        }
+    }
+    /// 选好了、还在等密钥的文件：欢迎页的游戏清单照着列（大小只在换清单时读一次）
+    struct PendingGame: Equatable { let url: URL, folder: Bool, needsKeys: Bool, bytes: Int64 }
+    @Published private(set) var welcomePending: [PendingGame] = []
     /// 留在原页显示的作业没成的原因（换作业、关弹窗时清掉）。
     @Published private(set) var inlineFailure: (kind: JobSession.Kind, message: String, suggestion: String)?
     /// 最近一次手机作业的结局事实（PhoneJobPanel 成功页用）；每个手机作业开工时清空
@@ -366,13 +412,18 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 单款装机 / 导出失败页的「重试」：上一次 install(...) 原样再来
     var lastInstallRetry: (() -> Void)?
     /// 最近一次结束的手机作业（装机页的结局区读它：作业结束后 session 可能已被别的作业替换）
-    @Published private(set) var lastPhoneSession: JobSession?
+    @Published var lastPhoneSession: JobSession?
     /// 欢迎页上排着队的一键下载（作业同一时刻只有一个）。
     @Published private(set) var repairQueue: [ToolCheck] = []
-    /// 新手流程刚导入的那款：欢迎页留着，可进入游戏库或接着一键出包。
-    @Published private(set) var welcomeGameID: String?
+    /// 新手流程这次选的几款：欢迎页留着，可以接着添加、拿掉，或一键出包。
+    @Published var welcomeGameIDs: [String] = []
+    /// 欢迎页「Apple / Android」那一页；记住上次选的，一键出包按它勾平台
+    @Published var welcomeAndroid = UserDefaults.standard.bool(forKey: S2ArmLauncherModel.welcomeAndroidKey) {
+        didSet { UserDefaults.standard.set(welcomeAndroid, forKey: Self.welcomeAndroidKey) }
+    }
+    static let welcomeAndroidKey = "S2AWelcomeAndroid"
     /// 这份密钥读不了选的游戏：放密钥弹窗提示换一份。
-    @Published private(set) var keysRejected = false
+    @Published var keysRejected = false
     /// 刚装好的那款（装机弹窗显示完成页）。
     @Published var installDone: String?
     /// 刚装完的那次是单一 IMG：成功页多写一句「打开 S2Arm 会自动完成安装」
@@ -384,7 +435,11 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var phoneResult: (gameID: String, name: String, ok: Bool)?
     /// 控制口 /show install：打开这款的装机窗（同点顶栏「查看结果」/ 游戏的「推到 iPhone」）；界面接到后清空
     @Published var showInstallFor: String?
-    static let phoneKinds: Set<JobSession.Kind> = [.install, .installRemove, .installRestore]
+    static let phoneKinds: Set<JobSession.Kind> = [.install, .installRemove]
+    @Published var phoneRestore: PhoneRestore?
+    /// iCloud 和这台 Mac 的存档都改过，等玩家选（CloudConflictSheet）；这台 Mac 那份的时间
+    @Published var cloudConflict: CloudConflict?
+    var cloudLocalSavedAt: Date?
     /// 连着的手机、可选机型（出包页用）；玩家选的机型（productType）。
     @Published private(set) var connectedDevices: [[String: Any]] = []
     @Published private(set) var targetModels: [[String: Any]] = []
@@ -404,6 +459,11 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var batchLocation = ""
     /// 这批安卓包出好推到哪台手机（adb 序列号，计划顶层 androidSerial）；启动器重开后为 nil（只出两个文件）
     var batchAndroidSerial: String?
+    /// 清单页「出好后传到」选的 iPhone / iPad（设备标识）：nil = 没动过，按缺省挑；"" = 不传
+    @Published var batchPhoneChoice: String?
+    /// 这一批的 iPhone 包出好装到哪台（开始那一刻定下，nil = 不装）；已经排去装过的款
+    var batchPhone: ExportPlan.Device?
+    var batchPhoneSent: Set<String> = []
     @Published var batchState: [String: Any]? { didSet { pumpQueuedDeletes() } }   // 这批里排队删的款出完了：接着删
     @Published var batchRunning = false { didSet { pumpQueuedDeletes() } }
     /// 正在跑的那个批量出包编排作业（取消 = 取消它，剃刀 H13）
@@ -416,17 +476,19 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var sessionHidden = false
     @Published private(set) var finishedExports: [String: JobSession] = [:]
     @Published var viewingResult: JobSession?
-    var showsWelcome: Bool { games.isEmpty || welcomeGameID != nil || welcomeHome }
+    var showsWelcome: Bool { (games.isEmpty && !emptyLibraryOpened) || !welcomeGameIDs.isEmpty || welcomeHome }
     /// 点了顶栏品牌名：游戏库页先显示欢迎页（社区贡献者补丁 #2；点「游戏库」回到列表）
     @Published var welcomeHome = false
+    /// 库还是空的，用户在欢迎页点了「进入游戏库」：照样进去，不弹回欢迎页（点品牌名可以回来）
+    @Published private(set) var emptyLibraryOpened = false
     /// 设置页「磁盘空间」：关掉设置、给这款打开磁盘空间面板（LauncherView 收到就开）
     @Published var spaceRequest: String?
     /// 控制口 /show page = launchSettings：打开这款的启动设置（同点游戏库齿轮），LauncherView 接住后清掉
     @Published var displayRequest: String?
-    var welcomeGame: GameSummary? { games.first { $0.id == welcomeGameID } }
+    var welcomeGames: [GameSummary] { welcomeGameIDs.compactMap { id in games.first { $0.id == id } } }
     // 装到 iPhone 前的清单
     @Published private(set) var installReadiness: InstallReadiness?
-    /// 开发者证书（v0.2.4，S2ArmLauncherModel+DevCert.swift）：现况与体检；导入弹窗开着没有
+    /// 开发者证书（v0.2.4，S2ArmLauncherModel+DevCert.swift）：现况与体检；证书的弹窗（导入、详情）开着没有，开着时不另弹「这台用哪张」
     @Published var devCert: DevCertStatus?
     var failingReads: Set<String> = []   // 被动刷新正在连续失败的那几类（reportFailure 只报头一次）
     @Published var showDevCertImport = false
@@ -437,6 +499,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var appleAccount: AppleAccount?
     @Published var appleLoginHost: String?
     @Published var appleLoginPhase: AppleLoginPhase = .idle
+    /// 登录没成的码（apple_id_wrong 时密码框标红）；和 .failed 一起写
+    var appleLoginFailureCode: String?
     /// 为什么开的登录面板：expired = 装机报 Apple ID 登录过期（apple_session_expired），面板说一句「过期了，重新登录」并带上原来的邮箱
     @Published var appleLoginReason: String?
     /// 苹果刚拒收过登录（5xx），作业层在等冷却：还要等几秒（作业层 appleLogin.wait 事件每秒报一次；nil = 没在等）
@@ -480,7 +544,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published private(set) var spaceFreed: Int64?
     private var spaceGameID: String?
     /// 游戏库页顶部一条操作提示（删除游戏 / 清除缓存）：点下就有「正在…」，结束换成「已…」或失败原因；有别的作业在跑时说清楚在等什么
-    struct LibraryNotice: Equatable { enum Kind { case running, done, failed, queued }; let kind: Kind; let key: String; let name: String; var detail: String = ""; var gameID: String? = nil }
+    struct LibraryNotice: Equatable { enum Kind { case running, done, failed, queued, waiting }; let kind: Kind; let key: String; let name: String; var detail: String = ""; var gameID: String? = nil; var action = "" }
     @Published var libraryNotice: LibraryNotice?
     /// 读不到设备列表的原因（targetDevice 的 connectedError / 探测出错）：出包页设备那一行显示它，而不是「把 iPhone 插上」
     @Published var deviceProbeError: String?
@@ -745,7 +809,9 @@ public final class S2ArmLauncherModel: ObservableObject {
                     //   只用 iPhone 的玩家一开启动器就下东西不行；等玩家进出包页 / 批量页的安卓再按原流程拿 adb
                     if self.adbPresent() { self.loadAndroidPhones(games: true) }
                 }
-                if self.selectedID == nil || !games.contains(where: { $0.id == self.selectedID }) { self.selectedID = games.first?.id }
+                if !self.consoleSelected, self.selectedID == nil || !games.contains(where: { $0.id == self.selectedID }) {   // 停在总控台时重读游戏库（传完、更新完都会）不跳走
+                    self.selectedID = games.first?.id
+                }
             case .failure(let error):
                 self.libraryError = error.message
                 if error.message == LibraryProvider.noLibraryMessage {   // 没配游戏库：回欢迎页
@@ -759,7 +825,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                         let path = self.provider.client.environment.library
                         self.games = self.games.map { g in var g = g; g.location.state = "offline"; if g.location.path.isEmpty { g.location.path = path }; g.location.folder = ""; return g }
                     }
-                    if self.selectedID == nil || !self.games.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.games.first?.id }
+                    if !self.consoleSelected, self.selectedID == nil || !self.games.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.games.first?.id }
                     self.showingSnapshot = !self.games.isEmpty
                     self.watchLibraryComesBack()
                 } else if error.code == "library_id_mismatch", !self.provider.client.environment.library.isEmpty {
@@ -787,14 +853,6 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     enum EnvironmentState { case unknown, ready, readyMac, missing }
     /// ready = 准备、启动、打 iPhone 包都齐；readyMac = Mac 上准备/启动齐了、但打 iPhone 包还缺（如 iOS 平台组件只挡 ipa）。
-    /// 欢迎页第 1 步能不能往下走：Mac 上准备 / 启动都齐（ready / readyMac），或者还没过的「准备」项只有 Xcode / Metal——
-    ///   它们只在出 iPhone / iPad / Mac 包时用（作业层 build.py 出 Mac 版开头硬核 xcrun macosx sdk 与 metal，缺了报 xcode_unavailable / metal_unavailable；
-    ///   在这台 Mac 上玩要先出 Mac 版，所以也算「出 Mac 包」），出安卓包不用（安卓目标只要 python3），不挡只出安卓的玩家（不许堵门）
-    var welcomeEnvironmentReady: Bool {
-        if environmentState == .ready || environmentState == .readyMac { return true }
-        let missing = checks.filter { !$0.ok && $0.required(for: "prepare") }
-        return !missing.isEmpty && missing.allSatisfy { Self.appleBuildTools.contains($0.id) }
-    }
     static let appleBuildTools: Set<String> = ["xcode", "metal"]
 
     var environmentState: EnvironmentState {
@@ -808,7 +866,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         checking = true; environmentError = nil
         Task {
             do { checks = try await provider.environment.check() }
-            catch { environmentError = error.localizedDescription }
+            catch { environmentError = explain(error) }
             checking = false
         }
     }
@@ -866,6 +924,13 @@ public final class S2ArmLauncherModel: ObservableObject {
         }
     }
 
+    /// 换库确认里按「取消」：什么都没换，不算失败，收起那张没完成的作业页、回到设置
+    func declineLibraryConfirm() {
+        libraryConfirm = nil
+        if let session, session.kind == .setupLibrary, isFinished(session) { self.session = nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.showEnvironment = true }   // 等提示框收完
+    }
+
     // ---- free space ----
 
     /// 读这款的占用（spaceSurvey）。换了一款先清掉上一款的。
@@ -892,7 +957,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                 let list = try await provider.space.survey(gameId: gameID)
                 if spaceGameID == gameID { space = list.first { $0.gameId == gameID } }
             } catch {
-                if spaceGameID == gameID { spaceError = error.localizedDescription }
+                if spaceGameID == gameID { spaceError = explain(error) }
             }
             spaceLoading = false
             if let want = spaceGameID, want != gameID { loadSpace(want) }
@@ -906,14 +971,14 @@ public final class S2ArmLauncherModel: ObservableObject {
         // 按作业层部件顺序交
         let ordered = (space?.parts.map(\.id) ?? []).filter { parts.contains($0) }
         Task {
+            var failed: String?
             do {
                 let freed = try await provider.space.free(gameId: gameID, parts: ordered, events: lockWaitSink())
                 if spaceGameID == gameID { spaceFreed = freed.freedBytes }
-            } catch {
-                if spaceGameID == gameID { spaceError = error.localizedDescription }
-            }
+            } catch { failed = explain(error) }
             spaceFreeing = false; lockWaitNote = nil
             loadSpace(gameID)
+            if let failed, spaceGameID == gameID { spaceError = failed }   // 重新读取会先清掉上一次的错误，没删成的原因留着
             refresh()   // 删了 Mac 运行版本，这款要重新准备
             if overview != nil { loadOverview() }
         }
@@ -923,8 +988,14 @@ public final class S2ArmLauncherModel: ObservableObject {
     // ---- import ----
 
     enum ImportPage { case selection, keys, results }
-    @Published private(set) var importPage: ImportPage?
-    @Published private(set) var importSources: [ImportSource] = []
+    @Published var importPage: ImportPage?
+    @Published var importSources: [ImportSource] = [] {
+        didSet { importChecks = (importSources.filter { !$0.succeeded } + importSources.filter(\.succeeded)).map { ImportCheck($0) } }   // 有问题的排最上面
+    }
+    /// 弹窗里的逐个文件清单：检查中跟着作业事件走，结束后照 importSources
+    @Published private(set) var importChecks: [ImportCheck] = []
+    /// 这次检查是放密钥引起的：结果留在「放入密钥」弹窗里
+    @Published var importFromKeys = false
     @Published private(set) var importBatchFailure: String?
     /// #797：刚添加的款只有更新 / DLC、缺本体（游戏名）：添加窗口不自动关，黄字说缺本体，玩家可以当场把本体拖进来
     @Published private(set) var importNoBase: [String] = []
@@ -937,9 +1008,12 @@ public final class S2ArmLauncherModel: ObservableObject {
     ///   文件夹与 catalog.json 条目；换游戏库（setup）、放密钥（keys 拿执行锁独占）同理
     func importGames(_ urls: [URL], partialResults: Bool) {
         guard !urls.isEmpty, !busy else { return }
+        var urls = urls
         if partialResults {
+            if !showKeys { urls = pendingImport.filter { !urls.contains($0) } + urls }   // 还在等密钥的几款跟新选的一起读，不丢掉
             importSources = []
             importPage = nil
+            importFromKeys = false
             pendingImport = []
             if !showKeys { showAddGames = true }
         }
@@ -948,6 +1022,7 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     private func submitImport(_ urls: [URL], partialResults: Bool) {
         guard let first = urls.first, !busy else { return }
+        if partialResults { importChecks = urls.map { ImportCheck(waiting: $0) } }
         importUsesResults = partialResults
         importBatchFailure = nil
         importNoBase = []
@@ -955,36 +1030,40 @@ public final class S2ArmLauncherModel: ObservableObject {
         inlineFailure = nil
         start(.importGames, game: nil, name: first.lastPathComponent + (urls.count > 1 ? " +\(urls.count - 1)" : "")) { [weak self] sink in
             guard let self else { return nil }
-            let wasEmpty = self.games.isEmpty
+            // 欢迎页上选的游戏留在欢迎页的清单里，按「一键出包」才往下走；出包页又放进游戏（batchSeed）不算
+            let forWelcome = self.games.isEmpty || (self.showsWelcome && self.exportFor == nil && self.batchSeed == nil && !self.batchShown)
             do {
                 let result = try await self.provider.importGames(GameInputs(paths: urls), partialResults: partialResults, events: sink)
                 try Task.checkCancellation()
                 if partialResults { self.mergeImportSources(result.sources, submitted: urls) }
                 self.importNoBase = result.missingBase.map { id in result.games.first { $0.titleId == id }?.name ?? id }
-                self.selectImportedGame(result.games.first, forWelcome: wasEmpty)
+                self.selectImportedGames(result.games, forWelcome: forWelcome)
                 // 批量出包（v0.2.4）：一次放进多款、或在出包页又放进游戏 → 识别完列成清单（出包页那款排第一）；认不出的也列上、写原因
                 let seed = self.batchSeed; self.batchSeed = nil
                 let ids = (seed.map { [$0] } ?? []) + result.games.map(\.titleId).filter { $0 != seed }
-                if ids.count > 1 { self.openBatch(ids, unrecognized: self.pendingSources) }
+                if ids.count > 1, !forWelcome {
+                    // 清单从游戏库里取名字和状态：刚放进来的几款要等游戏库重读完才有，不等就会漏掉
+                    if !ids.allSatisfy({ id in self.games.contains { $0.id == id } }) { await withCheckedContinuation { done in self.refresh { done.resume() } } }
+                    try Task.checkCancellation()
+                    self.openBatch(ids, unrecognized: self.pendingSources)
+                }
             } catch let failure as JobFailure where partialResults {
                 try Task.checkCancellation()
                 let rows = ImportSource.rows(in: failure.outcome.result)
                 self.mergeImportSources(rows, submitted: urls)
                 if failure.code == "keys_missing" {
-                    self.pendingImport = self.pendingSources.isEmpty ? urls : self.pendingImportURLs
-                    if wasEmpty && !self.showKeys && self.importedSourceCount == 0 {
-                        // The welcome flow shows the selection and offers its existing keys step.
-                        self.showAddGames = false
-                        self.importPage = nil
-                    } else {
-                        self.importPage = .keys
-                    }
+                    // 不用密钥的已经检查完、进了游戏库；要密钥的等着
+                    self.selectImportedGames(await self.provider.importedGames(in: failure.outcome.result), forWelcome: forWelcome)
+                    try Task.checkCancellation()
+                    let waiting = self.pendingSources.filter { $0.status == .unprocessed }.map { URL(fileURLWithPath: $0.path) }
+                    self.pendingImport = waiting.isEmpty ? urls : waiting
+                    self.importPage = self.showKeys ? .keys : .results   // 添加游戏：同一个弹窗里标出缺密钥的几款，当场选密钥
                     return nil
                 }
                 if let imports = failure.outcome.result["imports"] as? [[String: Any]], !imports.isEmpty {
                     let games = await self.provider.importedGames(in: failure.outcome.result)
                     try Task.checkCancellation()
-                    self.selectImportedGame(games.first, forWelcome: wasEmpty)
+                    self.selectImportedGames(games, forWelcome: forWelcome)
                 }
                 if !rows.contains(where: { $0.status == .failed && $0.code == failure.code }) {
                     self.importBatchFailure = failure.errorDescription
@@ -1000,10 +1079,22 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     private var pendingImportURLs: [URL] { pendingSources.map { URL(fileURLWithPath: $0.path) } }
 
-    private func selectImportedGame(_ game: GameInfo?, forWelcome: Bool) {
-        guard let game else { return }
-        selectedID = game.titleId
-        if forWelcome { welcomeGameID = game.titleId }
+    private func selectImportedGames(_ games: [GameInfo], forWelcome: Bool) {
+        guard let first = games.first else { return }
+        selectedID = first.titleId
+        if forWelcome { welcomeGameIDs += games.map(\.titleId).filter { !welcomeGameIDs.contains($0) } }
+    }
+
+    /// 欢迎页清单里的「×」：只是这次不出包，游戏留在游戏库，文件不动
+    func dropWelcomeGame(_ id: String) {
+        welcomeGameIDs.removeAll { $0 == id }
+        welcomeHome = true   // 全拿掉了也留在这页
+    }
+    func dropPendingGame(_ url: URL) {
+        guard !busy else { return }
+        pendingImport.removeAll { $0 == url }
+        importSources.removeAll { $0.path == url.path }
+        if pendingImport.isEmpty { keysRejected = false }
     }
 
     private func mergeImportSources(_ rows: [ImportSource], submitted: [URL]) {
@@ -1011,37 +1102,59 @@ public final class S2ArmLauncherModel: ObservableObject {
         // A failed folder scan may expand to child sources on retry.
         let submittedPaths = Set(submitted.map(\.path))
         let returnedIDs = Set(rows.map(\.id))
-        importSources.removeAll { !$0.succeeded && submittedPaths.contains($0.path) && !returnedIDs.contains($0.id) }
-        var positions = Dictionary(uniqueKeysWithValues: importSources.enumerated().map { ($0.element.id, $0.offset) })
+        var merged = importSources
+        merged.removeAll { !$0.succeeded && submittedPaths.contains($0.path) && !returnedIDs.contains($0.id) }
+        var positions = Dictionary(uniqueKeysWithValues: merged.enumerated().map { ($0.element.id, $0.offset) })
         for row in rows {
             if let index = positions[row.id] {
-                if !importSources[index].succeeded { importSources[index] = row }
+                if !merged[index].succeeded { merged[index] = row }
             } else {
-                positions[row.id] = importSources.count
-                importSources.append(row)
+                positions[row.id] = merged.count
+                merged.append(row)
             }
         }
+        importSources = merged
+        keysRejected = merged.contains { $0.code == "keys_outdated" }
         if !pendingSources.isEmpty { importPage = .results }
     }
 
     func retryImport() {
-        submitImport(pendingImportURLs, partialResults: true)
+        guard !busy else { return }
+        let urls = pendingImportURLs
+        pendingImport = []
+        submitImport(urls, partialResults: true)
     }
 
-    func backFromImportResults() {
+    /// 「换密钥」：有问题的几款等新密钥，已经收进游戏库的不再读
+    func waitForNewKeys() {
         guard !busy else { return }
-        if pendingSources.contains(where: \.needsKeys) {
-            pendingImport = pendingImportURLs
-            keysRejected = pendingSources.contains { $0.code == "keys_outdated" }
-            importPage = .keys
-        } else {
-            importPage = .selection
-        }
+        pendingImport = pendingImportURLs
+        importPage = .keys
+    }
+
+    /// 结果看完了（「完成」「稍后」）：有问题的不要了，读得了的已经在游戏库里；缺密钥的留着，之后放好密钥自动接着检查
+    func finishImport() {
+        guard !busy else { return }
+        let waiting = pendingImport
+        closeImport()
+        clearInlineFailure()
+        pendingImport = waiting
+    }
+
+    private func updateImportChecks(_ event: EngineEvent) {
+        guard let current = event.fields["importCurrent"] as? String else { return }
+        let rows = ImportSource.rows(in: ["sources": event.fields["importSources"] ?? []])
+        var list = event.fields["importAll"] as? Bool == true ? rows.map { ImportCheck($0) } : importChecks
+        for row in rows { if let i = list.firstIndex(where: { $0.id == row.id }) { list[i] = ImportCheck(row) } }
+        if let i = list.firstIndex(where: { $0.id == current }) { list[i].state = .checking }
+        importChecks = list
     }
 
     func cancelImport() {
         if let session, [.importGames, .keys].contains(session.kind) { stop() }
+        let waiting = pendingImport.isEmpty && importFromKeys ? pendingImportURLs : pendingImport, rejected = keysRejected
         closeImport()
+        if !waiting.isEmpty, showsWelcome || games.isEmpty { pendingImport = waiting; keysRejected = rejected }   // 关掉密钥弹窗不丢掉已经选好的游戏
         clearInlineFailure()
     }
 
@@ -1053,6 +1166,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         pendingImport = []
         importBatchFailure = nil
         importNoBase = []
+        importFromKeys = false
         keysRejected = false
     }
 
@@ -1077,7 +1191,9 @@ public final class S2ArmLauncherModel: ObservableObject {
         if game.needsKeys, provider.library.keysReady == false { return .keys }
         // 别的出包在跑可以排队（出包锁 .produce.lock 一次一个）；手机槽（装机等）在跑不挡出包。
         //   主槽 / 按款作业槽有非出包作业（删除 / 搬家 / 导入 / 清缓存…）在跑：不起，同 Windows 游戏库类作业对所有款都挡（JobSlots.Blocks）
-        if mainJobs.contains(where: { $0.export == nil }) { return .busy }
+        //   别的款在删 / 在搬（按款作业槽）只是等一下：照样能点，排队、做完自动接着出（pumpQueue）
+        if mainBusy, !mainQueueable || (session?.export == nil && mainHolds(game.id)) { return .busy }
+        if sideHolds(game.id) { return .busy }
         if playHolds(game.id) { return .busy }   // 正在玩这款：同一款不边玩边出包（玩别的款照出，游戏槽与主槽并行）
         return nil
     }
@@ -1087,20 +1203,21 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// platforms 不给 = 出包页勾的；本机控制口（AI 操作）按命令给一个平台，deviceTarget 只用于 iPhone 出包（提示地址窗口）。
     @discardableResult
     func export(_ game: GameSummary, platforms chosen: [ExportPlatform]? = nil, deviceTarget: [String: Any]? = nil, spaceOverride: Bool = false, location: String? = nil,
-                mode: String? = nil, androidSerial: String? = nil) -> ExportBlocker? {
+                mode: String? = nil, androidSerial: String? = nil, androidKeep: Bool? = nil) -> ExportBlocker? {
         if let blocker = exportBlocker(game, platforms: chosen), blocker.stopsStart { return blocker }
         // 这款有下游深度方案、玩家还没选过、这次要出 iPhone：先问一次（选完 chooseDownstream 接着导出）。选过就照选的走，作业层按记下的选择分流
-        if game.downstream != nil, game.downstream?.choice == nil,
+        // 明确沿用现有的包：不出包，不用问
+        if androidKeep != true, game.downstream != nil, game.downstream?.choice == nil,
            let d = game.downstream, (chosen ?? exportTargets).contains(where: { d.targets.contains($0.rawValue) }) {
-            downstreamPending = (chosen, deviceTarget, spaceOverride, location)
+            downstreamPending = (chosen, deviceTarget, spaceOverride, location, androidSerial, androidKeep)
             downstreamPromptFor = game.id
             return nil
         }
         let item = QueuedExport(game: game, platforms: chosen ?? exportTargets, target: deviceTarget ?? currentDeviceTarget, spaceOverride: spaceOverride, location: location, mode: mode,
-                                androidSerial: androidSerial)
+                                androidSerial: androidSerial, androidKeep: androidKeep)
         exportFor = nil
-        welcomeGameID = nil
-        if mainBusy || batchRunning || phoneHolds(game.id) {   // 正在出别的 / 一批正在出 / 这款正在装到手机（装机读它的程序件）：排队，出完 / 装完接着出（11-08 维护者：出好一个接着出下一个）
+        welcomeGameIDs = []
+        if mustQueue(game.id) {   // 正在出别的 / 一批正在出 / 这款正在装到手机（装机读它的程序件）：排队，出完 / 装完接着出（11-08 维护者：出好一个接着出下一个）
             if session?.gameID == game.id || exportQueue.contains(where: { $0.game.id == game.id }) { return .alreadyQueued }
             exportQueue.append(item)
             return nil
@@ -1109,6 +1226,9 @@ public final class S2ArmLauncherModel: ObservableObject {
         runExport(item)
         return nil
     }
+
+    /// 确认页点「取消」/ 按 Esc：不出包，也不留着刚才那一单（留着的话，之后在出包页改方案会接着把它出掉）
+    func cancelDownstream() { downstreamPromptFor = nil; downstreamPending = nil }
 
     /// 确认页选完：记下选择（scheme = 方案 id；"" = 仍用原版），读库后接着导出刚才那一单
     func chooseDownstream(_ gameID: String, scheme: String) {
@@ -1120,7 +1240,8 @@ public final class S2ArmLauncherModel: ObservableObject {
             catch { self.failAction(error.localizedDescription, game: gameID); return }
             self.refresh { [weak self] in
                 guard let self, let p = pending, let g = self.games.first(where: { $0.id == gameID }) else { return }
-                _ = self.export(g, platforms: p.platforms, deviceTarget: p.deviceTarget, spaceOverride: p.spaceOverride, location: p.location)
+                _ = self.export(g, platforms: p.platforms, deviceTarget: p.deviceTarget, spaceOverride: p.spaceOverride, location: p.location,
+                                androidSerial: p.androidSerial, androidKeep: p.androidKeep)
             }
         }
     }
@@ -1132,6 +1253,24 @@ public final class S2ArmLauncherModel: ObservableObject {
         guard !mainBusy, !sideBusy, !batchRunning, let i = exportQueue.firstIndex(where: { !phoneHolds($0.game.id) }) else { return }   // 按款作业槽在删 / 搬：做完再接（同 exportBlocker）
         let next = exportQueue.remove(at: i); session = nil; runExport(next)
     }
+    /// 现在点出包会排队而不是马上开始：正在出别的 / 一批正在出 / 别的款在删或在搬 / 这款正在装到手机
+    func mustQueue(_ gameID: String) -> Bool { mainBusy || sideBusy || batchRunning || phoneHolds(gameID) }
+    /// 主槽在做的事等得起：出包，或没有别的事时在主槽里删 / 搬某一款（同按款作业槽）——别的款照样能点出包，排队等它做完
+    var mainQueueable: Bool { session.map { $0.export != nil || Self.sideKinds.contains($0.kind) } ?? true }
+    /// 这款被按款作业槽占着（正在删它 / 搬它）
+    func sideHolds(_ gameID: String) -> Bool { sideJobs.contains { !isFinished($0.session) && $0.session.gameID == gameID } }
+    /// 这款在正出的这一批里、还没出完
+    func batchHolds(_ gameID: String) -> Bool { batchRunning && batchPendingIDs.contains(gameID) }
+    /// 这款排在单款出包队列里（批次有自己的页面，不算）
+    func exportQueued(_ gameID: String) -> Bool { exportQueue.contains { $0.game.id == gameID } }
+    /// 排在谁后面：队里前一款，没有就是正在做的那款；说不出名字为 nil
+    func exportQueueAhead(_ gameID: String) -> String? {
+        guard let i = exportQueue.firstIndex(where: { $0.game.id == gameID }) else { return nil }
+        let name = i > 0 ? exportQueue[i - 1].game.name : mainJobs.first?.name ?? (phoneBusy ? phoneSession?.name : nil)
+        return name?.isEmpty == false ? name : nil
+    }
+    /// 取消排队：还没开始，拿掉就好，不动正在出的那款
+    func cancelQueuedExport(_ gameID: String) { exportQueue.removeAll { $0.game.id == gameID } }
     /// 这款正在装到手机（手机槽作业用它的程序件）：对它的出包等装完
     func phoneHolds(_ gameID: String) -> Bool { phoneBusy && phoneSession?.gameID == gameID }
 
@@ -1153,6 +1292,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         if !sgradeOn(game.id) { plan["sgrade"] = false }   // 出包页取消「S 级优化（Beta）」：这次不带社区补丁与金手指（pack/jobs/patches.py prepare）
         // 出好接着装到这台安卓手机（export_plan → installSerial）：控制口给的 > 界面选的；"" = 明确不装
         if platforms.contains(.android), let serial = item.androidSerial ?? androidPhone, !serial.isEmpty { plan["androidSerial"] = serial }
+        if let keep = item.androidKeep { plan["androidPackage"] = keep ? "keep" : "rebuild" }
         start(session) { [weak self] sink in
             guard let self else { return nil }
             do { _ = try await self.provider.export(plan: plan, hasIPhone: platforms.contains(.ios), mode: item.mode, events: self.exportSink(sink)) }
@@ -1220,15 +1360,14 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 选过的设备此刻不在线（不在连着的列表里）：界面提示并让玩家改选
     var chosenDeviceOffline: Bool { chosenDevice != nil && selectedDevice == nil }
 
-    /// 这次实际装上的那台（装机结果的 deviceKind / deviceName）：完成页、顶部胶囊写「已装到 iPad「名字」」，不写死 iPhone
+    /// 这次实际装上的那台（装机结果的 deviceKind / deviceName）：完成页、顶部胶囊写「已装到 iPad 名字」，不写死 iPhone
     @Published var installedTo: String = ""
-    nonisolated static func deviceLabel(kind: String, name: String, language: String = Lang.initial().sharedCode) -> String {
-        named(kind.isEmpty ? "iPhone / iPad" : kind, name, language: language)
+    nonisolated static func deviceLabel(kind: String, name: String) -> String {
+        named(kind.isEmpty ? "iPhone / iPad" : kind, name)
     }
-    /// 类型 + 设备名，引号按界面语言：中文 / 日文「名字」紧跟类型，其余语言空一格加弯引号 “名字”（同英文文案里设备名的写法）
-    nonisolated static func named(_ kind: String, _ name: String, language: String) -> String {
-        if name.isEmpty { return kind }
-        return ["zh-Hans", "zh-Hant", "zh", "ja"].contains(language) ? "\(kind)「\(name)」" : "\(kind) “\(name)”"
+    /// 类型 + 设备名，中间空一格，不加引号；名字里已经写了类型（「我的 iPhone」）就只写名字
+    nonisolated static func named(_ kind: String, _ name: String) -> String {
+        name.isEmpty ? kind : name.localizedCaseInsensitiveContains(kind) ? name : "\(kind) \(name)"
     }
     /// 正在装 / 要装的那台的称呼（进度胶囊用）：选中且连着 → 类型 + 名字；否则「iPhone / iPad」
     var installTargetLabel: String {
@@ -1338,6 +1477,17 @@ public final class S2ArmLauncherModel: ObservableObject {
         run.outcomes[platform] = outcome
         session.export = run; session.progress.finish(succeeded: outcome.state == .completed)
         self.session = session
+        if platform == .android, let id = session.gameID, let folder = androidFolders.removeValue(forKey: id.uppercased()) {   // 导出 Android 包时选了文件夹：两个文件再放一份过去（推手机没成也照放，包是好的）
+            let files = [outcome.s2arm, outcome.img].compactMap { $0 }
+            Task { [weak self] in
+                let (moved, note) = await ExportFolder.hand(files, to: folder)
+                guard let self, var s = self.session, s.gameID == id, s.export?.started == run.started, var o = s.export?.outcomes[.android] else { return }
+                if moved?.isEmpty == false { o.folder = folder }
+                if let note { o.notes.append(note) }
+                s.export?.outcomes[.android] = o
+                self.session = s
+            }
+        }
     }
 
     /// 后端错误摘要（作业层 report）拿不到时复制的内容（剃刀 M19）：原先前端另拼一份格式不同的完整摘要，反馈时分不清贴的是哪份；
@@ -1401,7 +1551,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                 let readiness = try await provider.installReadiness(gameId: gameID, device: target)
                 if installGameID == gameID && installReadinessDevice == target { installReadiness = readiness; installError = nil }
             } catch {
-                if installGameID == gameID && installReadinessDevice == target { installError = error.localizedDescription }
+                if installGameID == gameID && installReadinessDevice == target { installError = explain(error) }
             }
             installChecking = false
             if let next = pendingInstallCheck { pendingInstallCheck = nil; checkInstall(next.game, device: next.device) }
@@ -1459,6 +1609,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     var adbPresent: () -> Bool = { S2ArmLauncherModel.localADB() }
     @Published var androidPhoneChoice: String?
     @Published var appleTVs: [[String: Any]] = []
+    @Published var appleTVsLoaded = false   // 读到过一次：空列表才能说是「没有配对过的电视」
     @Published var appleTVChoice: String?
     var tvBackupStarted = false
     func retryPhoneUpdate() {
@@ -1478,14 +1629,14 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// done：这一单真正结束后调（nil = 成了；否则是失败 / 取消的原因）：导出确认页逐台导入时按它记每台结果、接着下一台。
     ///   在作业槽收尾（finish）之后才调，接着起下一单不会被「这款已在推」挡掉
     func install(_ game: GameSummary, teamId: String? = nil, device: String? = nil, acceptDropped: Bool = false, accept: Set<String> = [], ask: Bool = true, export: Bool = false,
-                 sign: String? = nil, done: ((Error?) -> Void)? = nil) {
+                 sign: String? = nil, folder: String? = nil, done: ((Error?) -> Void)? = nil) {
         let accept = acceptDropped ? accept.union(["acceptDropped"]) : accept
         // 不在这里再核装机页清单（启动器剃刀 M1）：装机页按钮和控制口调用前各自核过；批量出完自动装的款从没打开过装机页，原先在这里被悄悄挡掉、队列停住
         // 出包等主槽作业照跑也能装（手机槽）；手机槽忙 / 这款正被主槽占着（正在出这款）→ 排队，那单结束接着装
         // 这一款已在推 / 已排上：不重复排（D-YXDW：点一下就给同一款再排一单，推完又推一遍）。排队那单出队后才执行、确认后的续推在前一单结束后才发，都不受影响
         if phonePushing(game.id) || phoneQueued(game.id) { return }
         guard !phoneBusy, !mainHolds(game.id) else {
-            phoneQueue.append((game.id, { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, done: done) })); return
+            phoneQueue.append((game.id, { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, folder: folder, done: done) })); return
         }
         let teamId = teamId ?? Self.enteredTeam
         failAction(nil, game: nil)
@@ -1495,20 +1646,28 @@ public final class S2ArmLauncherModel: ObservableObject {
         phoneOutcome = nil
         selfSigning = export
         // 失败页「重试」：同样的参数原样再来一次（0.6.4：单款装机 / 导出失败原先只有「改为导出」）
-        lastInstallRetry = { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, done: done) }
+        lastInstallRetry = { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, folder: folder, done: done) }
         phoneAppPartial = nil
         let report = { (e: Error?) in if let done { Task { @MainActor in done(e) } } }   // 排到这单收尾（finish）之后
         start(.install, game: game, name: game.name) { [weak self] sink in
             do {
                 do {
                     let r = try await self?.provider.install(gameId: game.id, teamId: teamId, device: device, accept: accept, mode: export ? "export" : nil, sign: sign, events: sink)
-                    if let r, let app = r.app {   // 独立 App（0.6.4）：成功页 A / B 自己有「在访达中显示」，不自动弹访达
+                    // 玩家选了文件夹：成品再放一份过去，完成页写那边的位置；放不进去只说一句，成品照旧在游戏库里
+                    let (moved, folderNote) = await ExportFolder.hand(export ? r?.exportFiles ?? [] : [], to: folder)
+                    if let r, var app = r.app {   // 独立 App（0.6.4）：成功页 A / B 自己有「在访达中显示」，不自动弹访达
+                        if let moved, let folder {
+                            let at = { (old: String) in moved.first { ($0 as NSString).lastPathComponent == (old as NSString).lastPathComponent } ?? old }
+                            app.gameFolder = folder; app.ipaPath = at(app.ipaPath); app.s2armPath = at(app.s2armPath); app.resourcePath = at(app.resourcePath)
+                        }
+                        if let folderNote { app.nextSteps.insert(folderNote, at: 0) }
                         self?.phoneOutcome = PhoneOutcome(device: Self.deviceLabel(kind: r.deviceKind, name: r.deviceName), packFiles: r.packFiles, packBytes: r.packBytes, app: app)
                         if !app.exported { self?.installedTo = Self.deviceLabel(kind: r.deviceKind, name: r.deviceName) }
                     } else if let r, !r.exportFolder.isEmpty {   // 导出模式：没装手机，打开放好的文件夹
-                        self?.phoneOutcome = PhoneOutcome(skipped: r.skipped, exportFolder: r.exportFolder, exportGames: r.exportGames, exportBytes: r.exportBytes,
-                                                         exportFresh: r.exportFresh, exportReused: r.exportReused, exportUnwritten: r.exportUnwritten, exportNotes: r.exportNotes)
-                        NSWorkspace.shared.open(URL(fileURLWithPath: r.exportFolder))
+                        let place = moved == nil ? r.exportFolder : folder ?? r.exportFolder
+                        self?.phoneOutcome = PhoneOutcome(skipped: r.skipped, exportFolder: place, exportGames: r.exportGames, exportBytes: r.exportBytes,
+                                                         exportFresh: r.exportFresh, exportReused: r.exportReused, exportUnwritten: r.exportUnwritten, exportNotes: r.exportNotes + [folderNote].compactMap { $0 })
+                        NSWorkspace.shared.open(URL(fileURLWithPath: place))
                     } else if let r {
                         self?.installedTo = Self.deviceLabel(kind: r.deviceKind, name: r.deviceName)
                         self?.phoneOutcome = PhoneOutcome(device: Self.deviceLabel(kind: r.deviceKind, name: r.deviceName), packFiles: r.packFiles, packBytes: r.packBytes)
@@ -1523,7 +1682,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                     throw f
                 }
                 catch let f as JobFailure {   // 装着不止一个 S2Arm、还没选：失败页就地列候选，选好重推这一款（同样的参数）
-                    self?.notePushChoice(f) { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, done: done) }
+                    self?.notePushChoice(f) { [weak self] in self?.install(game, teamId: teamId, device: device, accept: accept, ask: ask, export: export, sign: sign, folder: folder, done: done) }
                     // 独立 App 装上了、资源没推完（作业失败结果 appInstalled）：失败页写「App 已装上，资源没推完」，重试只推剩下的
                     self?.phoneAppPartial = (f.outcome.result["appInstalled"] as? [String: Any]).map { StandaloneApp($0) }
                     throw f
@@ -1555,17 +1714,31 @@ public final class S2ArmLauncherModel: ObservableObject {
         performInstallAction(alt.action, gameId: d.game?.id ?? "")
     }
 
-    /// 装回上一版手机 S2Arm（只换宿主后新宿主不好用时）。
-    func restorePhone(_ game: GameSummary, device: String? = nil) {
-        guard !phoneBusy, !mainHolds(game.id) else { phoneQueue.append((game.id, { [weak self] in self?.restorePhone(game, device: device) })); return }
+    /// 正在把手机上的 S2Arm 装回上一版（总控台点的，不属于哪一款游戏）：装哪台、哪一版，开始时记下——做完总览就换成新的了
+    struct PhoneRestore: Identifiable, Equatable {
+        let device: String, name: String, kind: String?
+        /// 「v0.8.5」；读不出为空
+        let version: String
+        /// 进度弹窗开着；收起后顶栏留入口
+        var shown = true
+        var id: String { device }
+    }
+
+    /// 装回上一版手机 S2Arm（换了新版不好用时）。`device` 不给 = 要装的那台
+    func restorePhone(device: String? = nil) {
+        guard !phoneBusy else { return }
         failAction(nil, game: nil)
-        let device = device ?? game.iphoneInstallDevice ?? installDeviceID   // 装回当初那台
+        let device = device ?? installDeviceID, phone = phoneOverview?.phones.first { $0.device == device }
         phoneOutcome = PhoneOutcome(device: installTargetLabel)
-        start(.installRestore, game: game, name: game.name) { [weak self] sink in
+        phoneRestore = PhoneRestore(device: device ?? "", name: phone?.name ?? "", kind: phone?.kind, version: S2ArmLauncherModel.versionLabel(phone?.previousVersion))
+        start(.installRestore, game: nil, name: "S2Arm") { [weak self] sink in
             try await self?.provider.restorePhone(device: device, events: sink)
             return nil
         }
     }
+    nonisolated static func versionLabel(_ version: String?) -> String { version.map { $0.isEmpty ? "" : "v" + $0 } ?? "" }
+    /// 装回的那个作业：在跑的，或刚结束的
+    var restoreSession: JobSession? { [phoneSession, lastPhoneSession].compactMap { $0 }.first { $0.kind == .installRestore } }
 
     /// accept：玩家确认过的参数（同 install：container_would_drop → acceptDropped、删前没能备份存档 save_backup_failed → acceptNoBackup），逐次累积
     func removeFromPhone(_ game: GameSummary, acceptDropped: Bool = false, ask: Bool = true, device: String? = nil, accept: Set<String> = []) {
@@ -1729,6 +1902,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         inlineFailure = nil
         keysRejected = false
         if !showAddGames { showKeys = true }
+        importChecks = pendingImport.map { ImportCheck(waiting: $0) }   // 有等着的游戏：放好密钥接着检查，清单先列出来
         start(.keys, game: nil, name: file.lastPathComponent) { [weak self] sink in
             _ = try await self?.provider.importKeys(file, events: sink)
             return nil
@@ -1782,7 +1956,7 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     /// 移动到其他位置（整个文件夹，存档跟着走）。
     func moveGame(_ game: GameSummary, to folder: URL) {
-        guard !gameJobHeld(game.id) else { return }   // 主槽在出别的款：照常搬（进按款作业槽）
+        guard !gameJobHeld(game.id) else { refuseNotice(then: "move"); return }   // 主槽在出别的款：照常搬（进按款作业槽）
         failAction(nil, game: nil)
         start(.moveGame, game: game, name: game.name) { [weak self] sink in
             try await self?.provider.moveGame(game.id, to: folder.path, events: sink)
@@ -1795,7 +1969,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 任何作业在跑都不起（整库口径，同 Windows PackHoldsAll）：后端 library.clean 拿执行锁独占（.execution.lock）+ 清单锁，
     ///   还清全体共用的编译缓存 cache/air、cache/pso（prune_build retain_compiler=False），别的款出包正读写它们
     func clearCache(_ game: GameSummary) {
-        guard !busy else { refuseNotice(game); return }
+        guard !busy else { refuseNotice(then: "clearCache"); return }
         failAction(nil, game: nil)
         libraryNotice = LibraryNotice(kind: .running, key: "s2arm.notice.clearCache", name: game.name)
         start(.clearCache, game: game, name: game.name) { [weak self] sink in
@@ -1899,17 +2073,22 @@ public final class S2ArmLauncherModel: ObservableObject {
         _ = runAlert(alert)
     }
 
+    /// 首页「＋」、空游戏库和首次使用页的「添加游戏」：有作业在跑也照样能点，点了说在等谁（导入是整库口径，importGames 同判据）
+    func openAddGames() {
+        if busy { refuseNotice(then: "addGames") } else { showAddGames = true }
+    }
+
     /// 删除 / 清缓存现在起不了：游戏库顶部那条说在等谁。那条正显示着进行中的删除 / 清缓存（如按款作业槽在删别的款）时不盖掉它——
     ///   否则那一单结束时找不到进行中的提示，结果就丢了
-    private func refuseNotice(_ game: GameSummary) {
+    func refuseNotice(then action: String) {
         if libraryNotice?.kind == .running { return }
-        libraryNotice = LibraryNotice(kind: .failed, key: "s2arm.notice.waitBusy", name: game.name, detail: busySession?.name ?? "")
+        libraryNotice = LibraryNotice(kind: .waiting, key: "s2arm.notice.waitBusy", name: busySession?.name ?? "", detail: busySession?.kind.rawValue ?? "", action: action)
     }
 
     /// 删这款（IPA / 资源包 / 中间产物 / 缓存；存档与原始游戏文件保留）。
     func deleteGame(_ game: GameSummary) {
         if packHolds(game.id) { queueDelete(game); return }
-        guard !gameJobHeld(game.id) else { refuseNotice(game); return }
+        guard !gameJobHeld(game.id) else { refuseNotice(then: "delete"); return }
         failAction(nil, game: nil)
         libraryNotice = LibraryNotice(kind: .running, key: "s2arm.notice.delete", name: game.name)
         start(.delete, game: game, name: game.name) { [weak self] sink in
@@ -2081,7 +2260,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         else if mainBusy, Self.sideKinds.contains(fresh.kind) { let side = SideJob(session: fresh); sideJobs.append(side); slot = .side(side.id) }
         else { slot = .main }
         setJob(slot, fresh)
-        if Self.phoneKinds.contains(fresh.kind) { phoneResult = nil }
+        if Self.phoneKinds.contains(fresh.kind) { phoneResult = nil; installDone = nil }
         if fresh.isPhoneJob { pushChoice = nil }   // 上一次「还没选」的失败页换成这一单了
         let sink = EventSink { [weak self] event in self?.ingest(event, slot: slot) }
         let task = Task { [weak self] in
@@ -2113,6 +2292,10 @@ public final class S2ArmLauncherModel: ObservableObject {
             if event.ev == "stage", session.stages.last != stage { session.stages.append(stage) }
             if session.kind == .play, event.fields["stageKey"] as? String == "game_running" {   // 后端固定机读名（build.py begin key），不认中文阶段名
                 if let id = session.gameID { home.recordPlay(id) }
+                if session.gameStarted == nil {
+                    session.gameStarted = Date()
+                    session.playedBefore = games.first { $0.id == session.gameID }?.playtime?.seconds ?? 0
+                }
                 controllerGameStarted = true
                 controller.gameDidStart()
             }
@@ -2124,6 +2307,7 @@ public final class S2ArmLauncherModel: ObservableObject {
             AddrShortBanner.show(title: BackendText.launcherText("play.addrShort.title", language: playLanguage),
                                  body: BackendText.launcherText("play.addrShort.body", language: playLanguage))
         }
+        if session.kind == .importGames { updateImportChecks(event) }
         session.progress.ingest(event)
         if !event.message.isEmpty {
             session.message = event.message
@@ -2159,7 +2343,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         session.progress.finish(succeeded: state == .completed)
         session.ended = Date()
         setJob(slot, session)
-        if session.isPhoneJob { lastPhoneSession = session; dynamicFinished(state) }
+        if session.isPhoneJob { lastPhoneSession = session; if !session.hasOwnPill { dynamicFinished(session, state) } }
         // 出包 / 推完 / 装完：game.json 的产物记录和设备记录才会变，建议更新和总控台再读一次（开关关着不读）
         if phoneOverview != nil, session.isPhoneJob || [.export, .prepare].contains(session.kind) { refreshUpdateHints(); refreshPhoneOverview() }
         switch slot { case .main: work = nil; case .phone: phoneWork = nil; case .game: running = nil; playWork = nil; case .side(let id): sideWork[id] = nil }
@@ -2173,13 +2357,14 @@ public final class S2ArmLauncherModel: ObservableObject {
             setJob(slot, nil)
             inlineFailure = (state == .failed || state == .interrupted) ? (session.kind, session.message, session.suggestion) : nil
         }
-        if state == .completed && session.kind == .install { installDone = session.gameID }
+        if state == .completed && Self.phoneKinds.contains(session.kind) { installDone = session.gameID }
+        if session.kind == .installRestore, state == .cancelled { phoneRestore = nil }
         if session.kind == .installUpdate { phoneUpdateEnded(completed: state == .completed) }
         // 导出确认页要先出包的款：出包没成（起不来 / 失败 / 取消）就没排进 installAfterQueue，计划清掉——
         //   否则这款以后正常出包会被接着导出、批量「更新并重新出」排进来的装机会误走导出
         if session.kind == .export, let gid = session.gameID, !installAfterQueue.contains(gid) { exportAfterPack[gid] = nil }
         if session.isPhoneJob || (session.kind == .export && !installAfterQueue.isEmpty) { Task { pumpQueue() } }   // 手机作业结束：排着的装机 / 等它的出包接上   // 导出模式出完包排了导出（runExport / exportSink）
-        if case .side = slot { Task { pumpQueue() } }   // 按款作业槽的删 / 搬做完：主槽那单出包结束时没接上的下一单（等它）接着出
+        if case .side = slot { Task { pumpQueue() } } else if slot == .main, Self.sideKinds.contains(session.kind) { Task { pumpQueue() } }   // 按款作业槽的删 / 搬做完：主槽那单出包结束时没接上的下一单（等它）接着出
         if [.delete, .clearCache].contains(session.kind), let n = libraryNotice, n.kind == .running {   // 删除 / 清缓存的结果写进游戏库页顶部那条提示
             libraryNotice = LibraryNotice(kind: state == .completed ? .done : .failed, key: n.key, name: n.name,
                                           detail: state == .completed ? "" : (session.message.isEmpty ? JobOutcome.interruptedMessage : session.message))
@@ -2213,8 +2398,13 @@ public final class S2ArmLauncherModel: ObservableObject {
             } else {
                 let urls = pendingImport
                 pendingImport = []
+                importFromKeys = true
                 submitImport(urls, partialResults: true)
             }
+        }
+        if state == .cancelled, session.kind == .importGames, importFromKeys, showKeys || showAddGames {   // 检查到一半取消：没读完的接着等密钥
+            pendingImport = importChecks.filter { $0.state != .ready }.map { URL(fileURLWithPath: $0.path) }
+            importPage = showKeys ? .keys : .results
         }
         if state == .completed && session.kind == .importGames && importUsesResults &&
             pendingImport.isEmpty && pendingSources.isEmpty && importNoBase.isEmpty {
@@ -2236,11 +2426,16 @@ public final class S2ArmLauncherModel: ObservableObject {
     }
 
     /// 欢迎页的「一键出包」：进和游戏库同一张出包页（维护者 11-11：首次出包缺设置项、选不了 iPhone / Mac），
-    ///   平台、存放位置、目标设备、安装方式都在那页由玩家定；同 Windows 欢迎页（StartOneClick → 出包页）。
+    ///   选了几款就进批量出包；平台按欢迎页那一页先勾好，存放位置、目标设备、安装方式都在那页由玩家定；同 Windows 欢迎页（StartOneClick → 出包页）。
     func oneClickExport() {
-        guard let game = welcomeGame else { return }
-        exportFor = game.id
-        welcomeGameID = nil
+        let ids = welcomeGames.map(\.id)
+        guard let first = ids.first else { return }
+        let apple = exportChoice.filter { $0 != ExportPlatform.android.rawValue }
+        exportChoice = welcomeAndroid && androidEnabled ? [ExportPlatform.android.rawValue] : apple.isEmpty ? [ExportPlatform.ios.rawValue] : apple
+        do { try provider.settings.setExportTargets(exportChoice) } catch { choiceError = error.localizedDescription }
+        if ids.count > 1 { openBatch(ids) } else { exportFor = first }
+        welcomeHome = false
+        welcomeGameIDs = []
     }
 
     func clearInlineFailure() { inlineFailure = nil }
@@ -2290,11 +2485,17 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 回库：只有作业结束了才能关掉作业页。
     /// 页面返回 / 欢迎页「进入游戏库」：出包还在跑就留在后台，游戏库上的进度条可以回去。
     func goToLibrary() {
-        exportFor = nil; viewingResult = nil; showEnvironment = false; welcomeHome = false; welcomeGameID = nil
+        exportFor = nil; viewingResult = nil; showEnvironment = false; welcomeHome = false; welcomeGameIDs = []
         if let phone = phoneSession, phone.kind == .installUpdate { if isFinished(phone) { phoneSession = nil } else { phoneHidden = true } }
         if let play = playSession { if isFinished(play) { playSession = nil } else { playHidden = true } }   // 一局同主槽：结束了就清、没结束就收起
         guard let current = session else { return }
         if isFinished(current) { session = nil } else { sessionHidden = true }
+    }
+
+    /// 欢迎页「进入游戏库」：没放密钥、还没有游戏也能进
+    func openLibrary() {
+        goToLibrary()
+        emptyLibraryOpened = games.isEmpty
     }
 
     func backToLibrary() {

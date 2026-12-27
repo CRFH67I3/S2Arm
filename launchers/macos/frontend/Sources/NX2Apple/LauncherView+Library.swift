@@ -27,7 +27,7 @@ extension LauncherView {
     var loadingLibrary: some View {
         VStack(spacing: 16) {
             LauncherSpinner(size: 32)
-            Text(loc.t("s2arm.library.loading")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
+            Text(loc.t("s2arm.library.loading")).font(LauncherTheme.TypeStyle.body).launcherProcessing()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -55,92 +55,53 @@ extension LauncherView {
             HStack(spacing: 12) {
                 ToastIcon("exclamationmark.arrow.triangle.2.circlepath", LauncherPalette.danger)
                 Text(txt("library.stale.failed").replacingOccurrences(of: "{0}", with: loc.backend(model.staleLibraryError ?? ""))).font(LauncherTheme.TypeStyle.section)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .launcherWrap()
                 Spacer(minLength: 12)
-                Button(txt("library.stale.retry")) { model.refresh() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.retry")
+                Button { model.refresh() } label: { Label(txt("library.stale.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.retry")
                 if model.libraryOffline {   // 游戏库离线：直接打开选库面板（同设置里「选择游戏库」），选了就换库、照常读新库
-                    Button(txt("library.stale.chooseFolder")) { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } }
+                    Button { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } } label: { Label(txt("library.stale.chooseFolder"), systemImage: "folder") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.chooseFolder")
                 }
             }
-            .toastCard(LauncherPalette.danger, fill: 0.10, border: 0.5)
+            .toastCard()
         }
     }
 
     func moreMenu(_ game: GameSummary) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(txt("library.sizes.title")).font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(.secondary)
-                GameSizesList(sizes: game.sizes)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            Divider().opacity(0.3).padding(.vertical, 4)
-            if model.finishedExports[game.id] != nil, !(model.mainBusy && model.session?.gameID == game.id) {   // 这款上次出包 / 装机 / 导出的结果页（原首页圆钮）
-                moreRow(txt("library.hero.results"), "checkmark.seal") { model.viewingResult = model.finishedExports[game.id] }
-            }
-            if game.playable || game.iphoneReady {   // 出包页（其它平台 / 重新出包）：首页那颗胶囊收进这里
-                moreRow(loc.t("s2arm.export.action"), "shippingbox") { model.exportFor = game.id }
-            }
-            if game.appleTvReady {   // #1429：出好 Apple TV 包的款，游戏库里也有「装到 Apple TV」（原先只在出包页 / 出包结果页，离开就找不到）
-                moreRow(BackendText.launcherText("export.installAppleTV", language: loc.lang.sharedCode), "appletv") { model.installAppleTV(game) }
-                    .disabled(model.busy)
-            }
-            moreRow(loc.t("s2arm.action.freeSpace"), "externaldrive") { spaceFor = game.id }
-            moreRow(txt("game.display"), "slider.horizontal.3") { displayFor = game.id }
-            moreRow(txt("game.saves"), "tray.full") { saveFor = game.id }
-            moreRow(txt("game.input"), "gamecontroller") { inputFor = game.id }
-            moreRow(txt("game.diag"), "paperplane") { model.diagUploadFor = game.id }   // 上传给开发者；上传没成在弹窗里退回导出
-            if !game.location.path.isEmpty {
-                moreRow(txt("library.menu.reveal"), "folder") { model.reveal(game) }
-            }
-            Divider().opacity(0.3).padding(.vertical, 4)
-            moreRow(txt("game.delete"), "trash", danger: true) { deleteFor = game }
-        }
-        .padding(8).frame(width: 220).font(LauncherTheme.TypeStyle.section).preferredColorScheme(.dark)
-        .controllerBackAction("home.more.close") { moreFor = nil }
+        MoreMenu(model: model, game: game) { moreFor = nil; menuAction($0, game) }
+            .controllerBackAction("home.more.close") { moreFor = nil }
     }
 
-    private func moreRow(_ title: String, _ symbol: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
-        let activate = { moreFor = nil; action() }
-        return Button(action: activate) {
-            MoreMenuRowLabel(title: title, symbol: symbol, danger: danger)
-        }
-        .buttonStyle(.plain)
-        .controllerControl(activate: activate)
-        .controllerRingRadius(LauncherTheme.Focus.rowRadius)
-    }
-
-    /// 游戏卡片右键菜单：项和灰的说明行都来自 model.cardMenuRows（0.7.3，离屏核对图 CardMenuPreview 用同一份），这里只接动作
+    /// 游戏卡片右键菜单：各项都来自 model.cardMenuRows（0.7.3，离屏核对图 CardMenuPreview 用同一份），这里只接动作
     @ViewBuilder func cardMenu(_ game: GameSummary) -> some View {
         ForEach(model.cardMenuRows(game)) { row in
             switch row.kind {
-            case .item(let enabled, let danger):
-                Button(role: danger ? .destructive : nil) { cardMenuAction(row.id, game) } label: { Label(cardMenuText(row.title), systemImage: row.symbol) }
-                    .disabled(!enabled)
-            case .note:
-                Text(cardMenuText(row.title))   // 不可点的一行：上面几项为什么灰
+            case .item(let danger):
+                Button(role: danger ? .destructive : nil) { menuAction(row.id, game) } label: { Label(row.title.text(loc), systemImage: row.symbol) }
             case .divider:
                 Divider()
             }
         }
     }
 
-    private func cardMenuText(_ title: CardMenuRow.Title) -> String {
-        switch title {
-        case .mac(let key): return loc.t(key)
-        case .shared(let key): return txt(key)
-        case .busy: return model.busyHint(loc) ?? ""
-        }
-    }
-
-    private func cardMenuAction(_ id: String, _ game: GameSummary) {
+    /// 右键菜单和「⋯」共用
+    private func menuAction(_ id: String, _ game: GameSummary) {
+        if model.menuMustWait(id, game) { return }   // 先说在等谁，不让玩家选完位置 / 确认完才知道做不了
         switch id {
+        case "relink": relinkGame(game)
         case "play": model.play(game, uiLanguage: uiLanguage)
         case "export": model.exportFor = game.id
         case "launchSettings": displayFor = game.id
+        case "saves": saveFor = game.id
+        case "input": inputFor = game.id
+        case "results": model.viewingResult = model.finishedExports[game.id]
+        case "appleTV": model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id)
+        case "freeSpace": spaceFor = game.id
+        case "diag": model.diagUploadFor = game.id   // 上传给开发者；上传没成在弹窗里退回导出
+        case "remove": removeFor = game
         case "reveal": model.reveal(game)
         case "move": moveGame(game)
-        case "clearCache": model.clearCache(game)
+        case "clearCache": clearFor = game
         case "delete": deleteFor = game
         default: break
         }
@@ -162,10 +123,13 @@ extension LauncherView {
 
     /// 卡片和大图上的可用状态。设备签名的到期时间在设备操作区显示。
     func statusLine(_ game: GameSummary) -> (text: String, color: Color) {
-        if model.playHolds(game.id) { return (loc.t("s2arm.library.running"), LauncherTheme.Colors.progress) }   // 「运行中」按游戏槽判
-        if model.queuedDeletes[game.id] != nil { return (loc.t("s2arm.notice.delete.queued"), LauncherTheme.Colors.progress) }   // 出包时点了删：等出完就删
-        if model.mainJobs.contains(where: { $0.gameID == game.id }) { return (loc.t("s2arm.job.running"), LauncherTheme.Colors.progress) }   // 主槽或按款作业槽在动它
-        if model.exportQueue.contains(where: { $0.game.id == game.id }) { return (txt("export.status.queued"), LauncherTheme.Colors.progress) }
+        if model.playHolds(game.id) { return (loc.t("s2arm.library.running"), LauncherTheme.Colors.text) }   // 「运行中」按游戏槽判
+        if model.queuedDeletes[game.id] != nil { return (loc.t("s2arm.notice.delete.queued"), LauncherTheme.Colors.text) }   // 出包时点了删：等出完就删
+        if model.mainJobs.contains(where: { $0.gameID == game.id }) { return (loc.t("s2arm.job.running"), LauncherTheme.Colors.text) }   // 主槽或按款作业槽在动它
+        if model.exportQueued(game.id) {   // 写清楚在等哪一款；说不出名字时只写「排队中」
+            guard let ahead = model.exportQueueAhead(game.id) else { return (txt("export.status.queued"), LauncherTheme.Colors.text) }
+            return (loc.t("home.queue.after").replacingOccurrences(of: "{0}", with: ahead), LauncherTheme.Colors.text)
+        }
         // 存放位置（游戏库结构 v3）：移动硬盘没插 → 灰色「未连接」，插回来自动恢复；文件夹没了 → 红字，点卡片重新指定或移除
         // 未连接给具体路径（同出包页下拉框）：卷名会重名（内置盘一律「系统盘」），看不出是哪个位置没连上
         if game.location.state == "offline" {
@@ -188,29 +152,43 @@ extension LauncherView {
         return (parts.joined(separator: " · "), LauncherPalette.ready)
     }
 
+    /// 状态前面的线条图标；nil = 正在进行，画转圈
+    private func statusSymbol(_ game: GameSummary) -> String? {
+        if model.playHolds(game.id) || model.mainJobs.contains(where: { $0.gameID == game.id }) { return nil }
+        if model.queuedDeletes[game.id] != nil || model.exportQueue.contains(where: { $0.game.id == game.id }) { return "clock" }
+        switch game.location.state {
+        case "offline": return "externaldrive"
+        case "missing": return "xmark"
+        default: return game.playable || game.iphoneReady ? "checkmark" : "circle.dashed"
+        }
+    }
+
     func status(_ game: GameSummary, prominent: Bool = false) -> some View {
         let (text, color) = statusLine(game)
         return VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 8) {
-            Circle().fill(color).frame(width: prominent ? 9 : 7, height: prominent ? 9 : 7)
+        HStack(spacing: 6) {
+            Group {
+                if let symbol = statusSymbol(game) { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(color) } else { LauncherSpinner() }
+            }
+            .frame(width: LauncherTheme.IconSize.button, height: LauncherTheme.IconSize.button).accessibilityHidden(true)
             Text(prominent ? text.uppercased() : text)
                 .font(prominent ? LauncherTheme.TypeStyle.captionStrong : LauncherTheme.TypeStyle.detail)
                 .tracking(prominent ? 1.3 : 0)
-                .foregroundStyle(color)
+                .modifier(StatusInk(color: color, moving: statusSymbol(game) == nil && !model.playHolds(game.id)))
             if !game.display.isEmpty {
                 Text("· " + game.display).font(prominent ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         // 导入时数据校验不过、照常导入的款（11-17）：选中时黄字说一句（卡片角标只有图标，手柄玩家看不到悬停说明）
         if game.integritySkipped {
-            Label(loc.backend(LauncherView.integritySkippedNote), systemImage: "exclamationmark.triangle.fill")
-                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).fixedSize(horizontal: false, vertical: true)
+            Label(loc.backend(LauncherView.integritySkippedNote), systemImage: "exclamationmark.triangle")
+                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
         }
         // S 级优化升级没做完（上次中途退出了启动器）：一行说明，点了打开「S 级优化升级」页接着升（11-18 维护者）
         if game.sgradeIncomplete && !model.sgradeUpgrading(game.id) {
             Button { model.sgradeUpgradeOpen = true } label: {
                 Label(txt("sgrade.upgrade.incomplete"), systemImage: "exclamationmark.arrow.circlepath")
-                    .font(LauncherTheme.TypeStyle.caption).foregroundStyle(SGradeCardView.gold).fixedSize(horizontal: false, vertical: true)
+                    .font(LauncherTheme.TypeStyle.caption).foregroundStyle(SGradeCardView.gold).launcherWrap()
             }
             .controllerButtonStyle(.plain).controllerID("sgrade.incomplete." + game.id)
         }
@@ -278,10 +256,22 @@ struct CoverFill: View {
         guard path.withCString({ fstatat(AT_FDCWD, $0, &metadata, 0) }) == 0 else { return Loaded(version: "", image: nil) }
         let version = String(metadata.st_mtimespec.tv_sec) + "." + String(metadata.st_mtimespec.tv_nsec)
         guard version != previous else { return Loaded(version: version, image: nil) }
-        // Read the bytes here: NSImage(contentsOfFile:) can defer file access until main-thread drawing.
-        let image = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap(NSImage.init(data:))
-        _ = image?.representations
+        // Read and decode here: NSImage(contentsOfFile:) defers both to main-thread drawing, which drops frames when a cover first fades in.
+        let data = try? Data(contentsOf: URL(fileURLWithPath: path))
+        let image = data.flatMap(Self.decoded) ?? data.flatMap(NSImage.init(data:))
         return Loaded(version: version, image: image, decoded: true)
+    }
+}
+
+private extension CoverCache {
+    nonisolated static func decoded(_ data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+              let size = NSImage(data: data)?.size,
+              let picture = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
+        let image = NSImage(size: size), bitmap = NSBitmapImageRep(cgImage: picture)
+        bitmap.size = size
+        image.addRepresentation(bitmap)
+        return image
     }
 }
 
@@ -305,16 +295,92 @@ struct CardDrop: ViewModifier {
     }
 }
 
-private struct MoreMenuRowLabel: View {
+/// 「⋯」选单的一行（首页的和单款游戏的共用）：鼠标指到整行亮起
+/// 首页「⋯」菜单：占用空间 + 这款能做的事。动作和右键菜单同一处分派（LauncherView.menuAction）
+struct MoreMenu: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    let game: GameSummary
+    let act: (String) -> Void
+    @EnvironmentObject var loc: Localizer
+
+    private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
+
+    var body: some View {
+        let reachable = S2ArmLauncherModel.reachable(game)
+        // 出包、启动设置、移动等和右键菜单同一处定（cardMenuRows）：用不了的两边都不放
+        let card = Dictionary(uniqueKeysWithValues: model.cardMenuRows(game).map { ($0.id, $0) })
+        VStack(alignment: .leading, spacing: 2) {
+            if game.sizes.measured {   // 没统计过就整块不放：全是「-」没有用
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: LauncherTheme.Space.small) {
+                        Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
+                        Spacer(minLength: LauncherTheme.Space.small)
+                        Text(loc.t("home.menu.total").replacingOccurrences(of: "{0}", with: FreeSpaceView.size(GameSizesList.total(game.sizes)))).monospacedDigit()
+                    }
+                    .font(LauncherTheme.TypeStyle.captionStrong)
+                    GameSizesList(sizes: game.sizes)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                menuLine
+            }
+            let results = model.finishedExports[game.id] != nil && !(model.mainBusy && model.session?.gameID == game.id)
+            cardRow(card["relink"])
+            if results {   // 这款上次出包 / 装机 / 导出的结果页（原首页圆钮）
+                row("results", txt("library.hero.results"), "list.bullet.rectangle")
+            }
+            // 出包页（其它平台 / 重新出包）：首页那颗胶囊收进这里。还没出过包的款也给：主按钮被别的事占着时，这里仍能进出包页
+            cardRow(card["export"])
+            if game.appleTvReady, reachable {   // #1429：出好 Apple TV 包的款，游戏库里也有「装到 Apple TV」（原先只在出包页 / 出包结果页，离开就找不到）
+                row("appleTV", loc.t("home.menu.appleTV"), "appletv")
+            }
+            if results || card["relink"] != nil || card["export"] != nil { menuLine }
+            cardRow(card["launchSettings"])
+            cardRow(card["saves"])
+            cardRow(card["input"])
+            menuLine
+            cardRow(card["reveal"])
+            cardRow(card["move"])
+            if reachable { row("freeSpace", loc.t("s2arm.action.freeSpace"), "externaldrive") }
+            cardRow(card["clearCache"])
+            row("diag", txt("game.diag"), "exclamationmark.bubble")
+            menuLine
+            if game.iphoneInstalledAt != nil {
+                row("remove", txt("install.remove"), "trash", danger: true).disabled(model.phoneQueued(game.id))
+            }
+            cardRow(card["delete"])
+        }
+        .padding(8).frame(width: 260).font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private func cardRow(_ r: CardMenuRow?) -> some View {
+        if let r, case .item(let danger) = r.kind { row(r.id, r.title.text(loc), r.symbol, danger: danger) }
+    }
+
+    private var menuLine: some View {
+        Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).padding(.vertical, LauncherTheme.Space.xSmall).accessibilityHidden(true)
+    }
+
+    private func row(_ id: String, _ title: String, _ symbol: String, danger: Bool = false) -> some View {
+        Button { act(id) } label: { MoreMenuRowLabel(title: title, symbol: symbol, danger: danger) }
+            .buttonStyle(.plain)
+            .controllerControl(activate: { act(id) })
+            .controllerRingRadius(LauncherTheme.Focus.rowRadius)
+    }
+}
+
+struct MoreMenuRowLabel: View {
     let title: String
     let symbol: String
-    let danger: Bool
+    var danger = false
     @State private var hovered = false
 
     var body: some View {
         // 图标放固定宽度的框里、和文字按中线对齐：Label 的图标宽度跟着符号走，各行文字起点会错开（11-09 维护者截图）
         HStack(alignment: .center, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).frame(width: 20, height: 20, alignment: .center)
+            Group {
+                if symbol == "appletv" { AppleTVGlyph(width: 20) } else { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)) }
+            }
+            .frame(width: 20, height: 20, alignment: .center)
             Text(title).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
@@ -346,25 +412,21 @@ struct HeroUpdateButton: View {
                 .overlay(alignment: .bottom) { SGradeUpgradeBar(progress: p).padding(.horizontal, 24).padding(.bottom, 6) }
                 .controllerID("hero.update").accessibilityIdentifier("hero.update.running")
             } else if model.rebuildInsteadOfUpdate(game) {   // 更新弄不完、只有整款重出有用：同一个位置换成「重新出包」，不并排放两颗
-                Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt("update.repackButton"), symbol: "shippingbox") }
-                    .controllerButtonStyle(ConsolePillButtonStyle()).updateDot().layoutPriority(1).accessibilityLabel(txt("update.repackButton"))
+                Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt("update.repackButton"), symbol: "shippingbox", dot: true) }
+                    .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(1).accessibilityLabel(txt("update.repackButton"))
                     .disabled(model.entryBlockKey(game) != nil)
                     .blockHint(model.entryBlockKey(game).map(txt))
                     .controllerID("hero.update").accessibilityIdentifier("update.repackButton." + game.id)
+                    .modifier(LauncherFocusTooltip(text: model.entryBlockKey(game) == nil ? HeroUpdateHint.reasons(model, game, txt) : "", id: "hero.update"))
             } else if case .update = state {
                 // 0.7.3：窄窗 / 长译文放不下整句收成图标（同「导出…」），不截成半句；让位优先于「导出…」（layoutPriority 1）
-                Button { model.updateGame(game) } label: { HeroFitLabel(title: txt("update.hint.button.short"), symbol: "arrow.triangle.2.circlepath") }
-                    .controllerButtonStyle(ConsolePillButtonStyle()).updateDot().layoutPriority(1).accessibilityLabel(txt("update.hint.button"))
+                Button { model.updateGame(game) } label: { HeroFitLabel(title: txt("update.hint.button.short"), symbol: "arrow.triangle.2.circlepath", dot: true) }
+                    .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(1).accessibilityLabel(txt("update.hint.button"))
                     .disabled(model.entryBlockKey(game) != nil)
                     .blockHint(model.entryBlockKey(game).map(txt))   // 0.7.3：灰时悬停说为什么（在玩 / 在出这款 / 在推这款）
                     .controllerID("hero.update").accessibilityIdentifier("hero.update")
-                    .launcherTooltip(txt("update.hint.button") + "\n" + txt("update.hint.button.help"), placement: .above)   // 按钮上是短名 / 图标，悬停先说全名
-            } else {
-                Button {} label: { HeroFitLabel(title: txt("update.hint.upToDate"), symbol: "checkmark.circle") }
-                    .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(1).disabled(true)
-                    .modifier(HeroIconTooltip(title: txt("update.hint.upToDate"))).accessibilityLabel(txt("update.hint.upToDate"))
-                    .controllerID("hero.update").accessibilityIdentifier("hero.update.upToDate")
-            }
+                    .modifier(LauncherFocusTooltip(text: model.entryBlockKey(game) == nil ? txt("update.hint.button") + "\n" + HeroUpdateHint.reasons(model, game, txt) : "", id: "hero.update"))   // 按钮上是短名 / 图标，先说全名再说原因
+            }   // 没有要更新的就不放按钮
         }
     }
 
@@ -385,19 +447,13 @@ struct HeroUpdateLines: View {
         if LauncherWindowPresenter.current.runPanel(panel) == .OK, let url = panel.url { model.relinkSource(game, source: url) }
     }
 
-    /// 不更新手机上就打不开的那一条
-    private static let breaking = "update.hint.reason.hostAbi"
-
     @ViewBuilder var body: some View {
-        let reasons = model.updateReasons(game).compactMap(S2ArmLauncherModel.updateReasonKey).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }   // libGen / shaderMiss 同着色器那句：只写一次
         let run = model.gameUpdate(game)
         let failure = run.flatMap { $0.running ? nil : $0.failure }
         // 更新只改电脑上这份：这款装到过设备的，做完说一句手机上那份要再导一次（不然玩家以为手机上已经是新的）
         let sendAgain = run.map { !$0.running && $0.failure == nil } == true && game.iphoneInstalledAt != nil
-        // #1961：要整款重新出包（宿主约定号变了、上一次更新回的就是要重出、或刚找回原件）→ 上面那颗换成「重新出包」，这里写一句原因，玩家点了才排
-        let repackNote = model.rebuildInsteadOfUpdate(game) && run?.running != true
         let incomplete = model.updateIncompleteLines(game)
-        if game.iphoneReady, !reasons.isEmpty || !incomplete.isEmpty || failure != nil || sendAgain || repackNote || run?.running == true {
+        if game.iphoneReady, !incomplete.isEmpty || failure != nil || sendAgain || run?.relinkSource == true || run?.relinked == true || run?.running == true {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 // 正在更新：当前这一段的计数、速度、还剩多久（重编着色器库一段可能几小时，只看整单百分比分不出卡没卡；11-21）
                 if let run, run.running, run.progress.total != nil {
@@ -410,25 +466,13 @@ struct HeroUpdateLines: View {
                     }
                     .accessibilityIdentifier("update.progress." + game.id)
                 }
-                if !repackNote { ForEach(reasons.sorted { $0 == Self.breaking && $1 != Self.breaking }, id: \.self) { key in   // 不更新就打不开的排最前、用橙色警示；改进类的只是说明
-                    let breaking = key == Self.breaking
-                    Label(LauncherCopy.note(txt(key)), systemImage: breaking ? "exclamationmark.triangle.fill" : "arrow.triangle.2.circlepath")
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(breaking ? AnyShapeStyle(LauncherPalette.warning) : AnyShapeStyle(LauncherTheme.Colors.secondary)).fixedSize(horizontal: false, vertical: true)
-                } }   // 要整款重出时只写下面那一句：重出一次，这几样都一起解决
                 ForEach(incomplete, id: \.self) { line in
-                    Label(LauncherCopy.note(loc.backend(line)), systemImage: "exclamationmark.triangle.fill")
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).fixedSize(horizontal: false, vertical: true)
+                    Label(LauncherCopy.note(loc.backend(line)), systemImage: "exclamationmark.triangle")
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
                 }
                 if let run, !run.running, run.relinked {
-                    Label(LauncherCopy.note(txt("update.relink.done")), systemImage: "checkmark.circle")
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                // #1961：建议重新出包（不自动排）：按真实原因说清为什么（repackNoteKey）、时间较长；玩家点「重新出包」才排进整款重出（repackWholeGame）
-                if repackNote {
-                    let key = model.repackNoteKey(game), must = key.hasSuffix("hostAbi")   // 不重出手机上就打不开的才用橙色
-                    Label(LauncherCopy.note(txt(key)), systemImage: must ? "exclamationmark.triangle.fill" : "info.circle")
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(must ? AnyShapeStyle(LauncherPalette.warning) : AnyShapeStyle(LauncherTheme.Colors.secondary)).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("update.repackNote." + game.id)
+                    Label(LauncherCopy.note(txt("update.relink.done")), systemImage: "checkmark")
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
                 // #1961：原料和原件都不在 → 就在黄字下补原件（选错了作业层拒、不改记录）；找回后给建议重新出包，不自动排
                 if let run, !run.running, run.relinkSource {
@@ -438,11 +482,11 @@ struct HeroUpdateLines: View {
                 }
                 if sendAgain {
                     Label(LauncherCopy.note(txt("update.hint.sendAgain")), systemImage: "iphone.and.arrow.forward")
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
                 if let failure {
                     Text(txt("update.hint.failed").replacingOccurrences(of: "{0}", with: loc.backend(failure)))
-                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
                 }
             }
             .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small))
@@ -457,6 +501,7 @@ struct HeroUpdateLines: View {
 struct HeroFitLabel: View {
     let title: String
     var symbol: String?   // nil = 安卓机器人（系统图标里没有）
+    var dot = false
     var body: some View {
         ViewThatFits(in: .horizontal) {
             Label { Text(title) } icon: { icon }.lineLimit(1).fixedSize()
@@ -468,6 +513,51 @@ struct HeroFitLabel: View {
         Group {
             if let symbol { Image(systemName: symbol) } else { AndroidGlyph() }
         }
+        .modifier(StatusDot(on: dot))
+    }
+}
+
+/// 状态点（黄 = 有更新，红 = 没走成，绿 = 做完）：在图标右上角，图标挖空一圈让按钮的底色透出来；按钮带字 / 只剩图标时位置都一样
+struct StatusDot: ViewModifier {
+    let on: Bool
+    var color = LauncherPalette.warning
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .overlay(alignment: .topTrailing) { Circle().frame(width: 10, height: 10).offset(x: 5, y: -5).blendMode(.destinationOut) }
+                .compositingGroup()
+                .overlay(alignment: .topTrailing) { Circle().fill(color).frame(width: 6, height: 6).offset(x: 3, y: -3).accessibilityHidden(true) }
+        } else { content }
+    }
+}
+
+/// 状态行后面的短提示：不更新手机上就打不开的用黄色三角，只是有改进的用次要色 ⓘ；完整原因停上去才看
+struct HeroUpdateHint: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    let game: GameSummary
+
+    /// 有几个原因写几行；要整款重出时只写那一句（重出一次，几样一起解决）
+    @MainActor static func reasons(_ model: S2ArmLauncherModel, _ game: GameSummary, _ txt: (String) -> String) -> String {
+        if model.rebuildInsteadOfUpdate(game) { return LauncherCopy.note(txt(model.repackNoteKey(game))) }
+        let keys = model.updateReasons(game).compactMap(S2ArmLauncherModel.updateReasonKey).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }   // libGen / shaderMiss 同着色器那句：只写一次
+        return keys.sorted { $0 == breaking && $1 != breaking }.map { LauncherCopy.note(txt($0)) }.joined(separator: "\n")
+    }
+    private static let breaking = "update.hint.reason.hostAbi"
+
+    var body: some View {
+        let rebuild = model.rebuildInsteadOfUpdate(game)
+        if case .update = model.updateButton(game), model.gameUpdate(game)?.running != true {
+            let must = rebuild ? model.repackNoteKey(game).hasSuffix("hostAbi") : model.updateReasons(game).contains("hostAbi")
+            HStack(spacing: LauncherTheme.Space.medium) {
+                Rectangle().fill(LauncherTheme.Colors.border).frame(width: 1, height: LauncherTheme.Space.medium).accessibilityHidden(true)
+                Label(loc.t("home.hint." + (rebuild ? "rebuild" : "update") + (must ? ".must" : "")), systemImage: must ? "exclamationmark.triangle" : "info.circle")
+                    .font(LauncherTheme.TypeStyle.detail).labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
+                    .foregroundStyle(must ? LauncherPalette.warning : LauncherTheme.Colors.secondary)
+                    .launcherTooltip(Self.reasons(model, game) { BackendText.launcherText($0, language: loc.lang.sharedCode) }, placement: .above, note: true)
+            }
+            .fixedSize().accessibilityElement(children: .combine).accessibilityIdentifier("hero.updateHint")
+        }
     }
 }
 
@@ -475,33 +565,7 @@ extension View {
     /// 收成图标时和旁边的圆钮同宽：胶囊两边各有留白，凑满一个正圆
     func heroIconOnly() -> some View {
         let spec = LauncherTheme.buttonSpec(.hero)
-        return frame(width: spec.height - spec.horizontalPadding * 2).preference(key: HeroIconOnly.self, value: true)
-    }
-}
-
-private struct HeroIconOnly: PreferenceKey {
-    static let defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
-}
-
-/// 悬停提示只在按钮收成图标时出名称：字都在按钮上时再说一遍是多余的
-struct HeroIconTooltip: ViewModifier {
-    let title: String
-    @State private var iconOnly = false
-    func body(content: Content) -> some View {
-        content.onPreferenceChange(HeroIconOnly.self) { iconOnly = $0 }
-            .launcherTooltip(iconOnly ? title : "", placement: .above)
-    }
-}
-
-private extension View {
-    /// 「有更新」橙点：压在胶囊右上角的圆弧上，按钮带字 / 只剩图标时位置都一样
-    func updateDot() -> some View {
-        overlay(alignment: .topTrailing) {
-            Circle().fill(LauncherPalette.warning).frame(width: 9, height: 9)
-                .padding(2).background(LauncherTheme.Colors.scrim, in: Circle())
-                .offset(x: -1, y: 1).allowsHitTesting(false).accessibilityHidden(true)
-        }
+        return frame(width: spec.height - spec.horizontalPadding * 2)
     }
 }
 
@@ -521,12 +585,13 @@ struct AndroidGlyph: View {
                 }
             }.stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         }
+        .offset(x: -1.5, y: -1.4)   // 图形画在 x 1…21、y 0.8…14，挪回外框正中
         .frame(width: 19, height: 12)
     }
 }
 
 /// 详情区安卓那一格（0.7.3，androidEntry）：和「导出…」同一排、固定一个位置，出过包前后只换文字和状态、不跳行；放不下只留安卓图标——
-///   没出过 → 「出安卓包」；出过、catalog android.update 有项 → 「安卓（Beta）」带橙点 + 下面橙色原因；空 → 灰「安卓（Beta）」；整句（更新这款 / 无需更新 · 安卓）在悬停和读屏里；
+///   没出过 → 「出安卓包」；出过、catalog android.update 有项 → 「Android」带橙点；空 → 「Android」；Beta 和整句状态在悬停和读屏里；
 ///   安卓出包关着 → 不出。点了都走 exportAndroid（点下时现读手机列表，连着唯一一台就接着推）；同款被占着时置灰，悬停说原因（entryBlockKey）
 struct HeroAndroidButton: View {
     @ObservedObject var model: S2ArmLauncherModel
@@ -534,51 +599,35 @@ struct HeroAndroidButton: View {
     let game: GameSummary
     private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
 
+    /// 三种状态都能点、都开导出弹窗：「已是最新」只说这台 Mac 上的包，手机可以再换一台传
     @ViewBuilder var body: some View {
-        let android = txt("batch.android")
-        let block = model.entryBlockKey(game, queue: true, androidCheck: true)
+        let android = "Android"
         switch model.androidEntry(game) {
         case .firstPack:
-            Button { Task { await model.exportAndroid(game.id) } } label: { HeroFitLabel(title: txt("exportgame.android.start")) }
-                .controllerButtonStyle(ConsolePillButtonStyle())
-                .disabled(block != nil).blockHint(block.map(txt)).modifier(HeroIconTooltip(title: txt("exportgame.android.start"))).accessibilityLabel(txt("exportgame.android.start"))
-                .controllerID("hero.android").accessibilityIdentifier("hero.androidFirstPack")
-        case .update:
-            Button { Task { await model.exportAndroid(game.id) } } label: { HeroFitLabel(title: android) }
-                .controllerButtonStyle(ConsolePillButtonStyle()).updateDot()
-                .disabled(block != nil).blockHint(block.map(txt)).launcherTooltip(txt("update.hint.button") + " · " + android, placement: .above).accessibilityLabel(txt("update.hint.button") + " · " + android)
-                .controllerID("hero.android").accessibilityIdentifier("hero.androidUpdate")
+            entry(txt("exportgame.android.start"), tip: loc.t("home.android.tip.new"), id: "hero.androidFirstPack")
+        case .update(let codes):
+            entry(android, tip: S2ArmLauncherModel.androidStaleCode(codes).map { loc.t("home.android.tip." + $0) } ?? txt("update.hint.button"), dot: true, id: "hero.androidUpdate")
         case .upToDate:
-            Button {} label: { HeroFitLabel(title: android) }
-                .controllerButtonStyle(ConsolePillButtonStyle()).disabled(true).launcherTooltip(txt("update.hint.upToDate") + " · " + android, placement: .above).accessibilityLabel(txt("update.hint.upToDate") + " · " + android)
-                .controllerID("hero.android").accessibilityIdentifier("hero.androidUpdate.upToDate")
+            entry(android, tip: loc.t("home.android.tip.latest"), id: "hero.androidUpdate.upToDate")
         case .hidden:
             EmptyView()
         }
     }
+
+    private func entry(_ title: String, tip state: String, dot: Bool = false, id: String) -> some View {
+        let tip = "Beta · " + state   // Beta 只写在提示里，按钮留短
+        let block = model.entryBlockKey(game, queue: true, androidCheck: true)
+        return Button { model.deviceExport = DeviceExportRequest(kind: .android, gameID: game.id) } label: { HeroFitLabel(title: title, dot: dot) }
+            .controllerButtonStyle(ConsolePillButtonStyle())
+            .disabled(block != nil).blockHint(block.map(txt)).modifier(LauncherFocusTooltip(text: block == nil ? tip : "", id: "hero.android")).accessibilityLabel(title + " · " + tip)
+            .controllerID("hero.android").accessibilityIdentifier(id)
+    }
 }
 
-/// 安卓「更新这款」下的橙色原因（同 HeroUpdateLines 的原因行）：android.update 有几样写几行，不认识的码不写
-struct HeroAndroidUpdateLines: View {
-    @ObservedObject var model: S2ArmLauncherModel
-    @EnvironmentObject var loc: Localizer
-    let game: GameSummary
-    private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
-
-    @ViewBuilder var body: some View {
-        if case .update(let codes) = model.androidUpdateButton(game) {
-            let keys = codes.compactMap(S2ArmLauncherModel.androidUpdateReasonKey)
-            if !keys.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(keys, id: \.self) { key in
-                        Label(LauncherCopy.note(txt(key)), systemImage: "arrow.triangle.2.circlepath")
-                            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small))
-                .launcherArtShadow()
-                .accessibilityElement(children: .contain).accessibilityIdentifier("android.update.lines." + game.id)
-            }
-        }
+/// 卡片状态的字：正在处理时是平常的文字颜色加流动的亮光，其余按状态上色
+private struct StatusInk: ViewModifier {
+    let color: Color, moving: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if moving { content.launcherProcessing() } else { content.foregroundStyle(color) }
     }
 }

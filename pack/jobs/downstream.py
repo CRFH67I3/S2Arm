@@ -722,7 +722,7 @@ def install_android(c, serial, record):
     if rc:
         if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in text or "signatures do not match" in text:
             raise Failure(f"手机上装着同一个包名、别的签名的 {record.get('name') or 'App'}，装不上。"
-                          f"先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新推到手机」。",
+                          f"先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新发送」。",
                           code="android_signature_conflict", internal=text[-600:],
                           facts=dict(reason="signature_conflict", serial=serial, package=pkg))
         fail(text)

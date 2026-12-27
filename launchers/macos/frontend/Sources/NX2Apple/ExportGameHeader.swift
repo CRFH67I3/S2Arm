@@ -29,7 +29,7 @@ struct ExportGameHeader: View {
                 VStack(alignment: .leading, spacing: 12) {
                     let version = String(format: loc.t("s2arm.export.version"), game.display.isEmpty ? (game.version("base") ?? "-") : game.display)
                     let subtitle = game.version("update") == nil && !game.id.isEmpty ? "\(version) · \(game.id)" : version
-                    LauncherHeadingLine {
+                    LauncherHeadingLine(spacing: editable ? LauncherTheme.Space.small : LauncherTheme.Space.xSmall) {
                         if editable {
                             ExportNameControl(name: game.name, custom: game.customName) { model.customize(game, name: $0) }
                                 .id(game.id).disabled(model.busy || model.customizing)
@@ -46,14 +46,14 @@ struct ExportGameHeader: View {
                             .disabled(model.busy || model.customizing).accessibilityIdentifier("export.cover.reset")
                     }
                     if editable, model.customizing, let note = model.lockWaitNote {
-                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                     }
                     if editable, let failed = model.customizeError {
-                        Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
                     }
                     HStack(spacing: 6) {
                         if let v = game.version("base") { chip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
-                        if let v = game.version("update") { chip(String(format: loc.t("s2arm.export.update"), v), "arrow.triangle.2.circlepath") }
+                        if let v = game.version("update") { chip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
                         chip(game.dlcCount > 0 ? String(format: loc.t("s2arm.export.dlc"), game.dlcCount) : loc.t("s2arm.export.noDlc"),
                              "puzzlepiece.extension", muted: game.dlcCount == 0)
                         if game.totalBytes > 0 {
@@ -82,8 +82,9 @@ struct ExportGameHeader: View {
     }
 
     private var editBadge: some View {
-        Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(.white)
-            .padding(8).background(LauncherTheme.Colors.scrim, in: Circle())
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous)
+        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherPalette.cream)
+            .frame(width: 28, height: 28).launcherGlass(in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong))
     }
 
     private func chooseCover(_ game: GameSummary) {

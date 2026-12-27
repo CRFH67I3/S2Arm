@@ -66,14 +66,19 @@ extension Font {
 
 /// 测试里截图时不等入场动画：带入场动画的图标直接从最终样子开始，图上不会少图标或停在一半
 package enum LauncherMotion {
-    package static let still = NSClassFromString("XCTestCase") != nil
+    nonisolated(unsafe) package static var still = NSClassFromString("XCTestCase") != nil
+}
+
+/// 有一局游戏在跑（S2ArmLauncherModel 开局、退出时改）：显卡让给游戏，启动器自己一直在动的东西都停
+@MainActor package final class LauncherActivity: ObservableObject {
+    package static let shared = LauncherActivity()
+    @Published package var gameRunning = false
 }
 
 /// 进度条：细的一条奶油色，全站同一个高度。没有百分比的那一步，一段柔光匀速往右走（只往一个方向，不来回弹）
 package struct LauncherProgressBar: View {
     package var value: Double?
     package var tint: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(value: Double?, tint: Color = LauncherTheme.Colors.progress) { self.value = value; self.tint = tint }
 
@@ -86,13 +91,7 @@ package struct LauncherProgressBar: View {
                     Capsule(style: .circular).fill(tint).frame(width: value <= 0 ? 0 : max(height, g.size.width * min(value, 1)))
                         .animation(.easeOut(duration: 0.3), value: value)
                 } else {
-                    TimelineView(.animation(paused: reduceMotion || LauncherMotion.still)) { context in
-                        let moving = !(reduceMotion || LauncherMotion.still)
-                        let t = moving ? context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8 : 0.5
-                        let band = g.size.width * 0.35
-                        LinearGradient(colors: [tint.opacity(0), tint, tint.opacity(0)], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: band).offset(x: -band + (g.size.width + band) * t)
-                    }
+                    LauncherLoop(image: LauncherLoop.band(tint), motion: .slide(band: 0.35, rests: true), period: 1.8, decorative: false)
                 }
             }
         }

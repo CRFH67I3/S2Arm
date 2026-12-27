@@ -11,8 +11,8 @@ package struct LauncherWindowChrome: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
-            window.backgroundColor = .clear
-            window.isOpaque = false
+            window.backgroundColor = NSColor(LauncherPalette.background)   // 最底下一定有底色：页面淡入淡出时不透出后面别的 App
+            window.isOpaque = true
             window.isMovableByWindowBackground = true
         }
     }
@@ -97,6 +97,7 @@ package struct LauncherControlSamples: PreferenceKey {
     package static func reduce(value: inout [LauncherControlSample], nextValue: () -> [LauncherControlSample]) { value += nextValue() }
 }
 
+private struct LauncherChoiceWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct MeasuresLauncherControlsKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
@@ -137,6 +138,11 @@ private struct LauncherControlWidthKey: EnvironmentKey { static let defaultValue
 
 extension EnvironmentValues {
     /// Set inside a setting row: every dropdown there is exactly this wide.
+    /// 这一页的下拉都用这个宽度，比整栏窄（LauncherDropdown.pageWidth 算）
+    package var launcherChoiceWidth: CGFloat? {
+        get { self[LauncherChoiceWidthKey.self] }
+        set { self[LauncherChoiceWidthKey.self] = newValue }
+    }
     package var launcherControlWidth: CGFloat? {
         get { self[LauncherControlWidthKey.self] }
         set { self[LauncherControlWidthKey.self] = newValue }
@@ -171,12 +177,14 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
         self.shape = shape ?? LauncherTheme.defaultShape(self.size, capsule: capsule)
     }
     /// Text and border in this colour (the build bar's Stop); plain white otherwise.
+    /// 奶油色：第二顺位的按钮（重试、释放空间），字用奶油色、底加一层很淡的奶油，一页最多一颗。边和普通按钮一样淡，亮边只给指到和手柄选中
     package var accent: Color? = nil
     package var fill = false
     package var size: LauncherTheme.ButtonSize = .regular
     package var shape: LauncherTheme.ButtonShape = .rounded
     package var prominent: Bool { size == .prominent }
     package var capsule: Bool { shape == .capsule }
+    private var soft: Bool { accent == LauncherPalette.cream }
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
     package func makeBody(configuration: Configuration) -> some View {
@@ -192,10 +200,10 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
             .frame(height: spec.height)
             .frame(minWidth: spec.minWidth)
             .frame(maxWidth: fill ? .infinity : nil)
-            .background(configuration.isPressed ? LauncherTheme.Colors.active : hovered ? LauncherTheme.Colors.hover : LauncherTheme.Colors.control,
-                        in: controlShape)
-            .overlay(controlShape.strokeBorder(hovered && enabled ? LauncherTheme.Colors.focus : accent?.opacity(0.75) ?? LauncherTheme.Colors.border,
-                                               lineWidth: hovered && enabled ? LauncherTheme.Focus.hoverWidth : 1))
+            .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : hovered ? LauncherTheme.Colors.hover
+                           : soft && enabled ? LauncherPalette.cream.opacity(0.14) : LauncherTheme.Colors.control, in: controlShape)
+            .overlay(controlShape.strokeBorder(soft ? LauncherTheme.Colors.border : accent?.opacity(0.75) ?? LauncherTheme.Colors.border))
+            .launcherHoverEdge(controlShape, on: hovered && enabled)
             .foregroundStyle(enabled ? (accent ?? LauncherTheme.Colors.text) : .gray)
             .opacity(enabled ? 1 : 0.55)
             .contentShape(controlShape)
@@ -208,20 +216,27 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
 /// 进行中的转圈：系统的小菊花在深色底上是暗灰的、改不了颜色，这里画亮色的一圈
 package struct LauncherSpinner: View {
     let size: CGFloat, color: Color
-    @State private var turning = false
     package init(size: CGFloat = 16, color: Color = LauncherTheme.Colors.progress) { self.size = size; self.color = color }
     package var body: some View {
         let line = max(1.5, size / 8)
         Circle().stroke(LauncherTheme.Colors.borderStrong, lineWidth: line)
-            .overlay {
-                Circle().trim(from: 0, to: 0.3).stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(turning ? 360 : 0))
-                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: turning)
-            }
             .padding(line / 2).frame(width: size, height: size)
-            .onAppear { turning = true }
+            .overlay { LauncherLoop(image: Self.arc(size, line, color), motion: .spin(from: 0), period: 0.9, decorative: false) }
             .accessibilityHidden(true)
     }
+    /// 会转的那一段弧。`LauncherLoop` 把图放大 1.5 倍铺，四周先留出这么多空
+    @MainActor private static func arc(_ size: CGFloat, _ line: CGFloat, _ color: Color) -> CGImage? {
+        let key = Arc(size: size, color: color)
+        if let made = arcs[key] { return made }
+        let renderer = ImageRenderer(content: Circle().trim(from: 0, to: 0.3).stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
+            .padding(line / 2).frame(width: size, height: size).frame(width: size * 1.5, height: size * 1.5))
+        renderer.scale = 3
+        let made = renderer.cgImage
+        arcs[key] = made
+        return made
+    }
+    private struct Arc: Hashable { let size: CGFloat, color: Color }
+    @MainActor private static var arcs: [Arc: CGImage] = [:]
 }
 
 package struct LauncherRadioRow<Label: View>: View {
@@ -240,30 +255,32 @@ package struct LauncherRadioRow<Label: View>: View {
                     .frame(width: 16, height: 16)
                     .foregroundStyle(selected ? LauncherPalette.cream : .secondary)
             }
-            .controllerButtonStyle(.plain)
+            .controllerButtonStyle(.launcherSteady)
             .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
             label
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
         .onTapGesture { if enabled { action() } }
+        .launcherHandCursor(enabled)
         .opacity(enabled ? 1 : 0.45)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
     }
 }
 
-/// 勾选框的方块：没勾是空心框，勾上才填奶油色。勾选框和平台卡共用。
+/// 勾选框的方块：没勾是空心框，勾上才填奶油色；「全选」只勾了一部分时画一横。勾选框和平台卡共用。
 package struct LauncherCheckmark: View {
     let on: Bool
+    let mixed: Bool
     let size: CGFloat
-    package init(_ on: Bool, size: CGFloat = 16) { self.on = on; self.size = size }
+    package init(_ on: Bool, mixed: Bool = false, size: CGFloat = 16) { self.on = on || mixed; self.mixed = mixed; self.size = size }
     package var body: some View {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Focus.checkboxRadius, style: .continuous)
         ZStack {
             shape.fill(on ? LauncherPalette.cream : LauncherTheme.Colors.control)
             shape.strokeBorder(on ? LauncherPalette.cream : LauncherTheme.Colors.tertiary)
-            if on { Image(systemName: "checkmark").font(.system(size: LauncherTheme.IconSize.tiny, weight: .heavy)).foregroundStyle(LauncherPalette.background) }
+            if on { Image(systemName: mixed ? "minus" : "checkmark").font(.system(size: LauncherTheme.IconSize.tiny, weight: .heavy)).foregroundStyle(LauncherPalette.background) }
         }.frame(width: size, height: size)
     }
 }
@@ -275,7 +292,7 @@ package struct LauncherCheckboxStyle: ToggleStyle {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: LauncherTheme.Space.small) { LauncherCheckmark(configuration.isOn); configuration.label }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.launcherSteady).launcherHandCursor()
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox) }
     }
 }
@@ -288,14 +305,14 @@ package struct LauncherSwitchStyle: ToggleStyle {
         Button { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { configuration.isOn.toggle() } } label: {
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                 Capsule(style: .circular).fill(configuration.isOn ? LauncherPalette.cream : LauncherTheme.Colors.active)
-                Circle().fill(configuration.isOn ? LauncherPalette.background : LauncherTheme.Colors.text)
+                Circle().fill(configuration.isOn ? LauncherPalette.floating : LauncherTheme.Colors.text)
                     .padding(3)
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
             }
             .frame(width: LauncherTheme.Metrics.switchWidth, height: LauncherTheme.Metrics.switchHeight)
-            .contentShape(Capsule(style: .circular))
+            .overlay { Color.clear.frame(width: LauncherTheme.Metrics.switchTapWidth, height: LauncherTheme.Metrics.switchTapHeight).contentShape(Rectangle()) }
         }
-        .controllerButtonStyle(.plain)
+        .controllerButtonStyle(.launcherSteady)
         .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.creamOutset)   // 胶囊开关：焦点框也是胶囊，画在外侧（开着时整条奶油色，贴边的框看不见）
         .opacity(enabled ? 1 : 0.45)
         .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
@@ -358,9 +375,15 @@ package struct LauncherSegmented: View {
     /// `idPrefix`: gives each choice the controller and accessibility id prefix + value. `symbols`: the SF Symbol before a
     /// choice's label. `dots`: a status dot after it.
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String? = nil, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], capsule: Bool = false, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots; self.choose = choose
+        radius = capsule ? LauncherControl.height / 2 : LauncherTheme.Metrics.controlRadius
+        curve = capsule ? .circular : .continuous
     }
+    /// 胶囊形的用在标题右边换一页内容（欢迎页 Apple / Android）
+    let radius: CGFloat
+    /// 连续曲率的圆角做不成胶囊：两端会多出一截直线，像毛边
+    private let curve: RoundedCornerStyle
     package let options: [(value: String, label: String)]
     package let selection: String
     let idPrefix: String?
@@ -385,11 +408,11 @@ package struct LauncherSegmented: View {
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                         .padding(.horizontal, 12).frame(height: LauncherControl.height - 6)
                         .frame(maxWidth: .infinity)
-                        .background(on ? LauncherTheme.Colors.active : .clear, in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius - 3))   // neutral: cream is only for the main button
-                        .contentShape(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius - 3))
+                        .background(on ? LauncherTheme.Colors.active : .clear, in: RoundedRectangle(cornerRadius: radius - 3, style: curve))   // neutral: cream is only for the main button
+                        .contentShape(RoundedRectangle(cornerRadius: radius - 3, style: curve))
                 }
-                .controllerButtonStyle(.plain)
-                .controllerRingRadius(LauncherTheme.Metrics.controlRadius - 3)
+                .controllerButtonStyle(.launcherSteady)
+                .controllerRingRadius(radius - 3)
                 .modifier(SegmentID(id: idPrefix.map { $0 + o.value }))
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }
@@ -397,8 +420,8 @@ package struct LauncherSegmented: View {
         }
         .padding(4)
         .frame(height: LauncherControl.height)
-        .background(LauncherTheme.Colors.control, in: RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius).strokeBorder(LauncherTheme.Colors.border))
+        .launcherGlass(in: RoundedRectangle(cornerRadius: radius, style: curve))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: curve).strokeBorder(LauncherTheme.Colors.border))
     }
 }
 
@@ -433,7 +456,7 @@ package struct LauncherSlider: View {
                     .offset(x: track * fraction)
             }
             .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 guard enabled else { return }
                 let raw = range.lowerBound + Double(min(max(drag.location.x - knob / 2, 0), track) / max(track, 1)) * span
@@ -441,10 +464,10 @@ package struct LauncherSlider: View {
                 change(min(max(snapped, range.lowerBound), range.upperBound))
             })
         }
-        .frame(height: LauncherControl.height)
+        .frame(height: 20)   // 选中框只圈滑杆，不碰这一行上下的线
         .focusable(enabled).focused($focused)
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
-            .strokeBorder(focused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).allowsHitTesting(false))
+            .strokeBorder(focused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
         .onMoveCommand { direction in
             if direction == .left { adjust(-1) } else if direction == .right { adjust(1) }
         }
@@ -452,22 +475,15 @@ package struct LauncherSlider: View {
             if step > 0 { Slider(value: Binding(get: { value }, set: change), in: range, step: step).labelsHidden() }
             else { Slider(value: Binding(get: { value }, set: change), in: range).labelsHidden() }
         }
-        .controllerControl(activate: { focused = true }, adjust: adjust)
-        .controllerRingRadius(LauncherTheme.Metrics.controlRadius)
+        .controllerControl(activate: { focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
+        .controllerRingRadius(LauncherTheme.Metrics.controlRadius, outset: LauncherTheme.Space.xSmall)
+        .frame(height: LauncherControl.height)
     }
 
     private func adjust(_ direction: Int) {
         guard enabled else { return }
         let increment = step > 0 ? step : (range.upperBound - range.lowerBound) / 100
         change(min(max(value + Double(direction) * increment, range.lowerBound), range.upperBound))
-    }
-}
-
-package extension View {
-    /// 奶油底的按钮指到时：同心的亮白框画在外面，和手柄焦点框同一个位置（贴边画在奶油底上看不见）
-    func launcherCreamHover<S: InsettableShape>(_ shape: S, on: Bool) -> some View {
-        overlay(shape.inset(by: -LauncherTheme.Focus.creamOutset)
-            .strokeBorder(on ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.hoverWidth).allowsHitTesting(false))
     }
 }
 

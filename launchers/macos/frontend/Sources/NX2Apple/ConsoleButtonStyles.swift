@@ -17,20 +17,19 @@ struct ConsoleIconButtonStyle: ButtonStyle {
         let activeTint = accent != nil
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: size > 44 ? 20 : 16, weight: .medium))
+            .font(.system(size: size > 44 ? 18 : 16, weight: .medium))
             .frame(width: size, height: size)
             .foregroundStyle((activeTint ? tint : .white).opacity(enabled ? 0.95 : 0.35))
             .opacity(backgroundless && configuration.isPressed ? 0.6 : 1)
             .background {
                 if !backgroundless {
-                    Circle()
-                        .fill(.thinMaterial)
-                        .overlay(Circle().fill(tint.opacity(configuration.isPressed ? (activeTint ? 0.24 : 0.12) : (hot ? (activeTint ? 0.16 : 0.06) : (activeTint ? 0.11 : 0)))))
+                    Color.clear.launcherGlass(tint.opacity(configuration.isPressed ? (activeTint ? 0.24 : 0.12) : (hot ? (activeTint ? 0.16 : 0.06) : (activeTint ? 0.11 : 0))), in: Circle(), overArt: true)
                 }
             }
             .overlay {
                 if !backgroundless { Circle().strokeBorder(tint.opacity(hot ? (activeTint ? 0.44 : 0.20) : (activeTint ? 0.30 : 0.12))) }
             }
+            .launcherHoverEdge(Circle(), on: hot && !backgroundless)
             .contentShape(Circle())
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }
@@ -38,7 +37,7 @@ struct ConsoleIconButtonStyle: ButtonStyle {
 }
 
 /// 首页主操作（开始游戏 / 出包 / 装到 iPhone / 查看当前任务）：奶油底胶囊，图标 + 文字（11-16 维护者：只有图标时只有 ▶ 看得懂）。
-///   高度与次要操作（ConsolePillButtonStyle）、圆钮（ConsoleIconButtonStyle size 52）同为 52，一行只差颜色不差形状
+///   高度与次要操作（ConsolePillButtonStyle）、圆钮（ConsoleIconButtonStyle）同为 `heroControlHeight`，一行只差颜色不差形状
 struct ConsolePlayButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
@@ -53,8 +52,9 @@ struct ConsolePlayButtonStyle: ButtonStyle {
             .padding(.horizontal, spec.horizontalPadding)
             .frame(minWidth: spec.minWidth, minHeight: spec.height, maxHeight: spec.height)
             .foregroundStyle(LauncherTheme.Colors.onAccent)
-            .background(LauncherPalette.cream.opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.4), in: Capsule(style: .circular))
+            .background { Color.clear.launcherCreamGlass(in: Capsule(style: .circular), hovered: hot, pressed: configuration.isPressed).opacity(enabled ? 1 : 0.4) }
             .launcherArtShadow()
+            .launcherHoverEdge(Capsule(style: .circular), on: hot, outset: LauncherTheme.Focus.creamOutset)
             .scaleEffect(enabled && configuration.isPressed ? 0.985 : (hot ? 1.03 : 1))
             .contentShape(Capsule(style: .circular))
             .animation(.easeOut(duration: 0.14), value: hovered)
@@ -77,12 +77,9 @@ struct ConsolePillButtonStyle: ButtonStyle {
             .padding(.horizontal, spec.horizontalPadding)
             .frame(minHeight: spec.height, maxHeight: spec.height)
             .foregroundStyle(enabled ? LauncherTheme.Colors.text : LauncherTheme.Colors.disabled)
-            .background {
-                Capsule(style: .circular)
-                    .fill(.thinMaterial)
-                    .overlay(Capsule(style: .circular).fill(configuration.isPressed ? LauncherTheme.Colors.active : (hot ? LauncherTheme.Colors.control : .clear)))
-            }
-            .overlay(Capsule(style: .circular).strokeBorder(hot ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border))
+            .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : (hot ? LauncherTheme.Colors.control : .clear), in: Capsule(style: .circular), overArt: true)
+            .overlay(Capsule(style: .circular).strokeBorder(LauncherTheme.Colors.border))
+            .launcherHoverEdge(Capsule(style: .circular), on: hot)
             .contentShape(Capsule(style: .circular))
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }

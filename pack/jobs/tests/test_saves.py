@@ -746,6 +746,7 @@ class SaveTests(unittest.TestCase):
         state = saves.status(self.context(operation="saveStatus"))
         self.assertEqual(state["recoveryFailed"], str(j))
         self.assertTrue(state["hasSave"])
+        self.assertAlmostEqual(state["savedAt"], max(p.stat().st_mtime for p in self.root.rglob("*") if p.is_file()), places=3)
         self.archive.unlink()
         self.assertGreater(self.backup()["fileCount"], 0)   # 当前存档照样能备份出去
         self.preview()
@@ -1078,6 +1079,7 @@ class ExternalImportTests(unittest.TestCase):
         preview = saves.inspect(self.context(operation="saveInspect", path=str(src)))
         self.assertEqual(preview["notice"], saves.SEED_NOTICE)
         self.assertEqual((preview["fileCount"], preview["totalBytes"]), (2, 15))
+        self.assertFalse(preview["allPlayers"], "别的工具的存档只换当前玩家的")
         c = self.context(operation="saveRestore", path=str(src), **preview)
         self.assertTrue(saves.restore(c)["committed"])
         pending = saves.pending_seed(c, GID)

@@ -116,6 +116,67 @@ class PhoneSaves(unittest.TestCase):
                 patch.object(install, "trace", lambda *a, **k: None):
             return install.restore_phone_save(self.c)
 
+    def test_player_backup(self):
+        """玩家点「备份」：留一份带记号的；没变给上一份；手机上没有存档给空串；拉不回照实报、不留半份"""
+        ph = FakePhone(self.c); ph.bid = "x.s2arm"; ph.info = {"deviceName": "示例 iPhone"}
+        self.c.r = dict(self.c.r, gameId=G)
+        self.c.catalog = lambda: {"games": [{"id": G, "name": "甲"}]}
+        run = lambda: install.backup_phone_save(self.c)
+        with patch.object(install, "phone_for", lambda c: ph):
+            self.assertEqual(run()["backup"], "")
+            ph.saves = {"a.dat": b"v1"}
+            first = run()["backup"]
+            self.assertEqual(run()["backup"], first, "内容没变：给上一份")
+            row = install.phone_saves(self.c)["games"][0]["backups"]
+            self.assertEqual([(r["id"], r["deviceName"], r["bytes"]) for r in row], [(first, "示例 iPhone", 2)])
+            ph.fail = "拉不回"
+            with self.assertRaises(Failure) as e:
+                run()
+        self.assertEqual(e.exception.code, "job_failed")
+        self.assertIn("没能备份", str(e.exception))
+        self.assertEqual(self.marked(), [first])
+
+    def test_index_kept_and_put_back_after_reinstall(self):
+        """删掉再装回来，手机上没有存档索引：备份里带着的放回去；手机上有就不动；都没有就照实说（indexed = False）"""
+        phone = {}
+        base = install.game_docs(G) + "/"
+
+        class Client(FakeClient):
+            def get(self, rel, to):
+                if rel not in phone:
+                    return False
+                Path(to).parent.mkdir(parents=True, exist_ok=True); Path(to).write_bytes(phone[rel]); return True
+
+            def ls(self, rel):
+                return [k for k in phone if k.startswith(rel + "/")]
+
+            def get_tree(self, rel, to):
+                for k in self.ls(rel):
+                    self.get(k, Path(to) / k[len(rel) + 1:])
+                return True, ""
+
+            def put(self, src, rel):
+                phone[rel] = Path(src).read_bytes()
+
+        ph = FakePhone(self.c); ph.cl = Client(); ph.saves = {"a.dat": b"v1"}
+        bare = self.snap(ph)[G]   # 推游戏时留的，没带索引
+        index, profile = base + install.SAVE_INDEX_REL + "/8000/0/x", base + install.SAVE_PROFILE_REL
+        phone.update({index: b"idx", profile: b"{}"})
+        with patch.object(install, "trace", lambda *a, **k: None):
+            name = install.backup_with_index(self.c, ph, G).name
+        self.assertEqual(name, bare, "存档没变：还是上一份，索引补进去")
+        phone.clear()
+        r = self.restore(ph, name)
+        self.assertEqual((r["indexed"], r["files"]), (True, 1))
+        self.assertEqual((phone[index], phone[profile]), (b"idx", b"{}"))
+        self.assertEqual(phone[f"{base}{install.SAVE_REL}/a.dat"], b"v1")
+        self.assertFalse([k for k in phone if install.PHONE_SAVE_INDEX in k], "索引不当成存档写进去")
+        phone[index] = b"mine"
+        self.restore(ph, name)
+        self.assertEqual(phone[index], b"mine", "手机上已有的不动")
+        phone.clear(); install.shutil.rmtree(self.bk() / name / install.PHONE_SAVE_INDEX)
+        self.assertFalse(self.restore(ph, name)["indexed"])
+
     def test_restore_writes_backup_and_removes_extra(self):
         ph = FakePhone(self.c); ph.saves = {"a.dat": b"old-a", "b.dat": b"old-b"}
         target = self.snap(ph)[G]
@@ -192,6 +253,23 @@ class PhoneSaves(unittest.TestCase):
             with self.assertRaises(Stop):
                 install.install_shell(self.c, ph)
             self.assertEqual(calls, [sorted([G, B])], "玩家路径照旧先备份手机存档")
+
+
+class SaveJobsWired(unittest.TestCase):
+    """Mac 启动器存档弹窗发的作业名（saveJob("…")）在作业入口 main.py 的 operations 表里都有、指到 install 里对的函数。
+    新加的作业（如「备份」按钮的 phoneSaveBackup）要是入口表漏登记，前端点了只会报未知作业，函数自己的单测照样全绿"""
+    def test_frontend_save_jobs_registered(self):
+        import ast, re
+        here = Path(__file__).resolve().parents[1]
+        ops = next(n.value for n in ast.walk(ast.parse((here / "main.py").read_text(encoding="utf-8")))
+                   if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "operations" for t in n.targets))
+        table = {k.value: ast.unparse(v) for k, v in zip(ops.keys, ops.values) if isinstance(k, ast.Constant)}
+        swift = here.parents[1] / "launchers/macos/frontend/Sources/NX2Apple"
+        sent = {m for f in swift.glob("*.swift") for m in re.findall(r'saveJob\("(\w+)"', f.read_text(encoding="utf-8"))}
+        self.assertTrue({"phoneSaves", "phoneSaveBackup", "phoneSaveRestore"} <= sent, sent)   # 扫到了前端真发的名字，判据没有空转
+        want = {"phoneSaves": "install.phone_saves", "phoneSaveBackup": "install.backup_phone_save", "phoneSaveRestore": "install.restore_phone_save"}
+        self.assertEqual({k: table.get(k) for k in want}, want)
+        self.assertFalse([k for k in sent if k not in table], "前端发了入口表里没有的作业")
 
 
 if __name__ == "__main__":

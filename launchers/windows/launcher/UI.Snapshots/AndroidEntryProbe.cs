@@ -462,12 +462,12 @@ static class AndroidEntryProbe
         foreach (var (name, game, codes) in new[] { ("三项", packed, new[] { "game", "launcher", "engine" }), ("游戏文件", packed with { AndroidUpdate = ["game"] }, new[] { "game" }),
                                                    ("新版启动器", packed with { AndroidUpdate = ["launcher"] }, new[] { "launcher" }), ("安卓引擎", packed with { AndroidUpdate = ["engine"] }, new[] { "engine" }) })
             foreach (var lang in name == "三项" ? new[] { "zh-Hans", "en", "fr" } : new[] { "zh-Hans" })
-                Case($"游戏页安卓「更新这款」·{name}·{lang}", w =>
+                Case($"游戏页安卓「更新游戏」·{name}·{lang}", w =>
                 {
                     Set(w, "language", lang);
                     Set(w, "catalog", new LibraryCatalog([game, fresh], true, "密钥已就绪"));
                     Set(w, "selectedGame", game.Id); Set(w, "page", "library"); Render(w);
-                    var button = Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.androidUpdate") ?? throw new InvalidOperationException("没有安卓「更新这款」");
+                    var button = Buttons(w).FirstOrDefault(b => Id(b) == "library.hero.androidUpdate") ?? throw new InvalidOperationException("没有安卓「更新游戏」");
                     var problems = new List<string>();
                     if (!button.IsEnabled || Text(button) != T(w, "update.hint.button") + " · " + T(w, "batch.android")) problems.Add($"按钮：{Text(button)}（可点 {button.IsEnabled}）");
                     var texts = Texts(w);
@@ -487,13 +487,13 @@ static class AndroidEntryProbe
             if (Texts(w).Any(t => t.StartsWith("↻ "))) problems.Add("不用更新还写了原因");
             Shot(w, "hero_android_upToDate_zh-Hans");
             Set(w, "selectedGame", fresh.Id); Render(w);
-            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新这款」");
+            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新游戏」");
             Set(w, "androidEnabled", false); Set(w, "selectedGame", packed.Id); Render(w);
-            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("安卓出包关着也出了安卓「更新这款」");
+            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("安卓出包关着也出了安卓「更新游戏」");
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));
         });
 
-        Case("游戏页安卓「更新这款」点了：只出安卓、带唯一一台安卓手机", w =>
+        Case("游戏页安卓「更新游戏」点了：只出安卓、带唯一一台安卓手机", w =>
         {
             Set(w, "catalog", new LibraryCatalog([packed, fresh], true, "密钥已就绪"));
             Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
@@ -525,7 +525,7 @@ static class AndroidEntryProbe
 
         // 刚打开启动器、手机列表还没读出来（开机那次带已装游戏的读取没回来 / 本机没 adb 开机没问）就点安卓「更新这款」：
         //   点下时现读，连着的那台照样推（12-05 实测曾只出不推）。负对照：按钮直接 StartAndroidExport(game, AndroidPhone) 不现读 → 推给谁是 null
-        Case("游戏页安卓「更新这款」点下时现读手机列表：列表没读出来也推", w =>
+        Case("游戏页安卓「更新游戏」点下时现读手机列表：列表没读出来也推", w =>
         {
             Set(w, "catalog", new LibraryCatalog([packed, fresh], true, "密钥已就绪"));
             Set(w, "androidPhones", new List<(string Serial, string State, string Model)>());   // 还没读出来
@@ -549,7 +549,7 @@ static class AndroidEntryProbe
         // 控制口 POST /android-update（同 Mac 控制口，0.7.2）：经真实入口 HandleControl。没这款 → 没有这款；无需更新 / 没出过 → 409、一单不起；
         //   该更新的款 → 200、和点按钮同一条路（只出安卓、带唯一一台手机）；GET /state 每款带 androidReady / androidUpdate
         // 负对照：去掉状态判断 → 无需更新那款也起了单；/state 不带字段 → 读不到 androidReady
-        Case("控制口 /android-update 同安卓「更新这款」按钮", w =>
+        Case("控制口 /android-update 同安卓「更新游戏」按钮", w =>
         {
             Set(w, "catalog", new LibraryCatalog([packed, packedFresh, fresh], true, "密钥已就绪"));
             Set(w, "androidPhones", new List<(string Serial, string State, string Model)> { ("R5CT00PROBE", "device", "Pixel Probe") });
@@ -604,11 +604,11 @@ static class AndroidEntryProbe
                 if (!button.IsEnabled || Text(button) != T(w, "exportgame.android.start")) problems.Add($"「出安卓包」：{Text(button)}（可点 {button.IsEnabled}）");
                 if (button.GetVisualParent() is not Control box || Id(box) != "android.update") problems.Add("「出安卓包」不在安卓那一格（android.update）");
             }
-            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新这款」");
+            if (Ids(w).Contains("library.hero.androidUpdate")) problems.Add("没出过安卓包也出了安卓「更新游戏」");
             Shot(w, "hero_android_firstpack_zh-Hans");
             Set(w, "selectedGame", packed.Id); Render(w);
             if (FirstPack(w) is not null) problems.Add("出过安卓包还出「出安卓包」");
-            if (!Ids(w).Contains("library.hero.androidUpdate")) problems.Add("出过安卓包：没有安卓「更新这款」");
+            if (!Ids(w).Contains("library.hero.androidUpdate")) problems.Add("出过安卓包：没有安卓「更新游戏」");
             Set(w, "androidEnabled", false); Set(w, "selectedGame", ready.Id); Render(w);
             if (FirstPack(w) is not null) problems.Add("安卓出包关着也出了「出安卓包」");
             if (problems.Count > 0) throw new InvalidOperationException(string.Join("；", problems));

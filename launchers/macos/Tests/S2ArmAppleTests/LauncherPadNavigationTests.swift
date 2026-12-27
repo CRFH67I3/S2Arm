@@ -164,15 +164,17 @@ final class LauncherPadInputTests: XCTestCase {
         disabled.frame = NSRect(x: 150, y: 120, width: 100, height: 40); disabled.isEnabled = false; disabled.setAccessibilityIdentifier("disabled")
         let next = NSButton(title: "Next", target: nil, action: nil)
         next.frame = NSRect(x: 280, y: 120, width: 100, height: 40); next.setAccessibilityIdentifier("next")
-        for button in [first, disabled, next] { content.addSubview(button) }
+        // 带下拉选单的原生窗口照样用方向键走；只有按钮的提示框每颗按钮各对应一个键，不走方向键
+        let menu = NSPopUpButton(frame: NSRect(x: 20, y: 30, width: 160, height: 30)); menu.addItem(withTitle: "Option")
+        for button in [first, disabled, next, menu] { content.addSubview(button) }
         window.contentView = content
         let navigation = LauncherPadNavigation()
         navigation.attach(window)
         defer { navigation.detach(); window.close() }
         let targets = navigation.targets(in: window)
-        XCTAssertEqual(targets.count, 2, "禁用的原生控件不能接收焦点")
-        let firstTarget = targets.first { $0.frame.minX < 200 }!
-        let nextTarget = targets.first { $0.frame.minX > 200 }!
+        XCTAssertEqual(targets.count, 3, "禁用的原生控件不能接收焦点")
+        let firstTarget = targets.first { $0.frame.minX < 200 && $0.role == "AXButton" }!
+        let nextTarget = targets.first { $0.frame.minX > 200 && $0.role == "AXButton" }!
         navigation.focus(firstTarget.id); navigation.handle(.right)
         XCTAssertEqual(navigation.focusedID, nextTarget.id)
     }

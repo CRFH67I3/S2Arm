@@ -34,6 +34,25 @@ import S2ArmAppleAdapter
         XCTAssertEqual(runner.setups[2]["acceptCloud"] as? Bool, true); XCTAssertEqual(runner.setups[2]["acceptForeign"] as? Bool, true)
         XCTAssertNil(model.libraryConfirm)
     }
+
+    /// 按「取消」：没换库，不留失败页，回到设置
+    func testDecliningReturnsToSettings() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-libdecline-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
+        let runner = SetupRunner(codes: ["library_in_cloud"], library: root.appendingPathComponent("新库").path)
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: runner))
+        model.changeLibrary(to: root.appendingPathComponent("新库"))
+        for _ in 0..<300 where model.busy || model.libraryConfirm == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(model.libraryConfirm); XCTAssertFalse(model.showEnvironment)
+        model.declineLibraryConfirm()
+        XCTAssertNil(model.libraryConfirm); XCTAssertNil(model.session)
+        for _ in 0..<100 where !model.showEnvironment { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.showEnvironment); XCTAssertEqual(runner.setups.count, 1)
+    }
 }
 
 /// 假作业进程：setup 请求按 codes 依次失败（每个码只在还没带对应参数时失败一次），之后成功；别的请求一律成功

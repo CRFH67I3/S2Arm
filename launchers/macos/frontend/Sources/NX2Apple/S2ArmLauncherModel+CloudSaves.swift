@@ -13,7 +13,16 @@ extension S2ArmLauncherModel {
 
     var cloudFolder: URL? { provider.settings.cloudSavesFolder.map { URL(fileURLWithPath: $0, isDirectory: true) } }
 
+    static let lastCloudFolderKey = "S2ASaveSync.lastFolder"
+    /// 关掉同步前用的文件夹：重新打开时沿用；文件夹已经不在了就当没选过
+    var lastCloudFolder: URL? {
+        guard let path = UserDefaults.standard.string(forKey: Self.lastCloudFolderKey) else { return nil }
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &folder) && folder.boolValue ? URL(fileURLWithPath: path, isDirectory: true) : nil
+    }
+
     func setCloudFolder(_ url: URL?) throws {
+        if let keep = url ?? cloudFolder { UserDefaults.standard.set(keep.path, forKey: Self.lastCloudFolderKey) }
         try provider.settings.setCloudSavesFolder(url?.path)
         objectWillChange.send()
     }
@@ -59,7 +68,9 @@ extension S2ArmLauncherModel {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("s2a-cloud-sync", isDirectory: true)
         let ports = SaveSyncPorts(
             export: { url in
-                guard try await self.saveStatus(gameID).hasSave else { return false }
+                let status = try await self.saveStatus(gameID)
+                await MainActor.run { self.cloudLocalSavedAt = status.savedAt }
+                guard status.hasSave else { return false }
                 _ = try await self.saveBackup(gameID, to: url); return true
             },
             inspect: { url in
@@ -78,7 +89,7 @@ extension S2ArmLauncherModel {
                                     deviceName: Host.current().localizedName ?? "Mac", platform: "mac", work: work, ports: ports,
                                     loadBase: { UserDefaults.standard.string(forKey: key) }, storeBase: { UserDefaults.standard.set($0, forKey: key) })
         do {
-            let outcome = try await engine.sync { choices in await MainActor.run { self.askCloudConflict(choices) } }
+            let outcome = try await engine.sync { choices in await self.askCloudConflict(gameID, choices) }
             NSLog("S2Arm 云存档：%@ %@", gameID, String(describing: outcome))
             return nil
         } catch {
@@ -87,21 +98,11 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 冲突：系统弹窗列出本机和各设备的版本，选一份；「先不处理」两边都不动
-    @MainActor func askCloudConflict(_ choices: [SaveSyncChoice]) -> SaveSyncChoice? {
-        let loc = Localizer()
-        let alert = NSAlert()
-        alert.messageText = loc.t("s2arm.cloud.conflict.title")
-        alert.informativeText = loc.t("s2arm.cloud.conflict.body")
-        let time = DateFormatter(); time.dateStyle = .short; time.timeStyle = .short
-        for c in choices.prefix(3) {
-            let size = ByteCountFormatter.string(fromByteCount: c.bytes, countStyle: .file)
-            alert.addButton(withTitle: c.isLocal ? loc.t("s2arm.cloud.conflict.local").replacingOccurrences(of: "{0}", with: size)
-                : loc.t("s2arm.cloud.conflict.remote").replacingOccurrences(of: "{0}", with: c.deviceName)
-                    .replacingOccurrences(of: "{1}", with: c.savedAt.map(time.string) ?? "").replacingOccurrences(of: "{2}", with: size))
+    /// 冲突：弹窗列出本机和各设备的版本（CloudConflictSheet），选一份；「稍后」两边都不动
+    @MainActor func askCloudConflict(_ gameID: String, _ choices: [SaveSyncChoice]) async -> SaveSyncChoice? {
+        cloudConflict?.answer(nil)   // 不该同时有两张；真撞上时前一张按「稍后」算，不让它一直等着
+        return await withCheckedContinuation { reply in
+            cloudConflict = CloudConflict(game: games.first { $0.id == gameID }?.name ?? "", choices: choices, localSavedAt: cloudLocalSavedAt, reply: reply)
         }
-        alert.addButton(withTitle: loc.t("s2arm.cloud.conflict.later"))
-        let index = LauncherWindowPresenter.current.runAlert(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        return index >= 0 && index < min(3, choices.count) ? choices[index] : nil
     }
 }

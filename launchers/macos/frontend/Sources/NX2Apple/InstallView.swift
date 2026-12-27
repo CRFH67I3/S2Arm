@@ -14,37 +14,54 @@ struct InstallView: View {
     @Environment(\.dismiss) private var dismiss
     let gameID: String
     var onOpenSettings: (() -> Void)? = nil
-    @State private var showRemoveConfirm = false
-    @State private var showRestoreConfirm = false
+
+    /// 从 iPhone 删除：没有装法要选，矮一点；进行中和做完一样高。清单还有事要做、没成、导出自签包时高一点；其余开始前、在装、装完都一样高
+    private var height: CGFloat {
+        if model.removeFailure(gameID).map({ !model.removeAsking($0) }) == true { return 320 }
+        if (installJob ?? (model.installDone == gameID ? model.lastPhoneSession : nil))?.kind == .installRemove { return 400 }
+        return exportJob != nil || model.inlineFailure != nil || model.installReadiness?.items.contains { !$0.ok } == true ? 550 : 500
+    }
 
     private var game: GameSummary? { model.games.first { $0.id == gameID } }
     private static let pollSeconds: UInt64 = 5
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack {
                 // 导出自签包时标题照导出写，不写「推到 iPhone」。
-                LauncherSheetHeading(exportJob != nil ? text("library.hero.selfSign") : loc.t(model.installKey("s2arm.install.title")), subtitle: game?.name ?? "")
-                if model.installChecking { LauncherSpinner() }
+                LauncherSheetHeading(removing ? text("install.remove") : exportJob != nil ? text("library.hero.selfSign") : loc.t(model.installKey("s2arm.install.title")), game: game?.name ?? "")
+                // 每隔几秒自动再查一次：上次没查成就一直写着，不和转圈换来换去
+                if let error = model.installError { LauncherSheetStatus(text: loc.t("sheet.status.check"), reason: error, hint: model.hints[error] ?? "", id: "install.status") }
+                else if model.installChecking { LauncherSpinner() }
             }
             .launcherSheetHeader()
-            if let error = model.installError {
-                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .launcherSheetBanner()
-            }
             if let job = exportJob {
                 // 导出自签包（11-15 维护者：1 下开始导出，进度 / 完成 / 失败都只在这一张卡上，不出现装机清单、Apple ID、数据线、装回、删除）
                 LauncherSheetScroll { PhoneJobPanel(model: model, session: job, showsOperation: false) }
             } else if model.installDone == gameID { doneContent } else if let job = installJob {
                     // 手机作业三态统一（PhoneJobPanel）：钥匙串提示只在后端标了 keychainPrompt 的阶段挂（#266），在组件里
-                    LauncherSheetScroll { PhoneJobPanel(model: model, session: job) }
+                    LauncherSheetScroll {
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
+                            TargetDeviceRow(model: model, locked: true)
+                            PhoneJobPanel(model: model, session: job, showsOperation: false)
+                        }
+                    }
+            } else if let failed = model.removeFailure(gameID) {
+                LauncherSheetScroll {
+                    if model.removeAsking(failed) { PhoneJobPanel(model: model, session: failed) }
+                    else {
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
+                            TargetDeviceRow(model: model)
+                            PhoneFailure(model: model, title: loc.t("install.remove.failed"), session: failed, host: "install")
+                        }
+                    }
+                }
             } else {
             ScrollViewReader { proxy in
             LauncherSheetScroll {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.section) {
                     // 上一次手机作业没成：同一个结局组件（原因 + 下一步 + 复制错误摘要 + 详细过程），下面照旧是清单，改好了直接再点
-                    if let failed = model.inlineFailure, [.install, .installRemove, .installRestore].contains(failed.kind),
+                    if let failed = model.inlineFailure, failed.kind == .install,
                        let last = model.lastPhoneSession, last.kind == failed.kind {
                         PhoneJobPanel(model: model, session: last)
                     }
@@ -54,10 +71,15 @@ struct InstallView: View {
                         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.focus, lineWidth: model.pickDeviceFocus ? 1.5 : 0))
                         .id(Self.deviceRowID)
                     // 这款推成通用 S2Arm 里的一款还是独立 App（0.6.3）：缺省跟随设置，单款可改
-                    if let game { InstallLayoutRow(model: model, gameId: game.id) }
-                    if let r = model.installReadiness {
-                        CardGroup(loc.t("s2arm.install.checklist"), footnote: footnote(r)) {
-                            ForEach(r.items) { item in
+                    if let game {
+                        VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                            InstallLayoutRow(model: model, gameId: game.id)
+                            if model.installMode.layout(for: game.id) == "shell" { LauncherNote(loc.t("install.container.title"), loc.t("install.container.note")) }
+                        }
+                    }
+                    if let pending = model.installReadiness?.items.filter({ !$0.ok }), !pending.isEmpty {   // 都准备好了就不占地方，只列还差的
+                        CardGroup(loc.t("s2arm.install.checklist")) {
+                            ForEach(pending) { item in
                                 CardRow(loc.backend(item.title), detail: loc.backend(item.detail), dot: dot(item)) {
                                     // 按钮只按作业层给的动作 / 官方网页画（落点表 install_landing），点了走同一个派发（控制口 /install-action 也走它）；
                                     //   只是去出包页 / 登录 / 看说明 / 开网页，别的作业在跑也不置灰
@@ -69,37 +91,9 @@ struct InstallView: View {
                                             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("install.url." + item.id)
                                     }
                                 }
-                                if item.id != r.items.last?.id { CardDivider() }
+                                if item.id != pending.last?.id { CardDivider() }
                             }
                         }
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(text("install.container_note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text(text("install.legacy_note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let game, game.iphoneRestorable {
-                        // 只换宿主后（手机上的 S2Arm 换了新版运行层）新版不好用：装回上一版
-                        Button(text("install.restore")) { showRestoreConfirm = true }
-                            .controllerButtonStyle(LauncherSecondaryButtonStyle())
-                            .disabled(queued)
-                            .confirmationDialog(text("install.restore_title"), isPresented: $showRestoreConfirm, titleVisibility: .visible) {
-                                Button(text("install.restore_confirm")) { model.restorePhone(game) }
-                                Button(loc.t("launch.done"), role: .cancel) {}
-                            } message: {
-                                Text(text("install.restore_body"))
-                            }
-                    }
-                    if let game {
-                        Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)   // 上面是怎么装，下面是删掉
-                        Button(text("install.remove")) { showRemoveConfirm = true }
-                            .controllerButtonStyle(LauncherSecondaryButtonStyle())
-                            .disabled(queued)
-                            .confirmationDialog(text("install.remove_title"), isPresented: $showRemoveConfirm, titleVisibility: .visible) {
-                                Button(text("install.remove_confirm"), role: .destructive) { model.removeFromPhone(game) }
-                                Button(loc.t("launch.done"), role: .cancel) {}
-                            } message: {
-                                Text(text("install.remove_body"))
-                            }
                     }
                 }
             }
@@ -112,16 +106,18 @@ struct InstallView: View {
                 LauncherSheetFooter {
                     Spacer()
                     if case .finished = job.phase {
-                        Button(loc.t("launch.done")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back)
+                        Button(loc.t("action.close")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back)
                     } else {   // 跑着才给「放到后台继续」，跑完只有「完成」
                         backgroundButton
                         Button(loc.t("s2arm.job.cancel")) { model.stopPhone() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(job.phase == .stopping).controllerShortcut(.back)
                     }
                 }
             } else if model.installDone == gameID {
-                LauncherSheetFooter { Spacer(); Button(text("install.close")) { model.installDone = nil; dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back) }
+                LauncherSheetFooter { Spacer(); Button(loc.t("action.close")) { model.installDone = nil; dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back) }
             } else if let job = installJob {
                 LauncherSheetFooter { Spacer(); backgroundButton; Button(loc.t("s2arm.job.cancel")) { model.stopPhone() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(job.phase == .stopping).controllerShortcut(.back) }
+            } else if let failed = model.removeFailure(gameID) {
+                PhoneFailedFooter(model: model, session: failed, close: { dismiss() }, retry: model.removeAsking(failed) ? nil : game.map { g in { model.removeFromPhone(g) } })
             } else {
             LauncherSheetFooter {
                 // 已排队（手机上一个作业没完 / 这款正在出包）：说一句，出完 / 前一个装完自动接着装
@@ -164,6 +160,7 @@ struct InstallView: View {
         .onDisappear {
             if model.installViewOpen == gameID { model.installViewOpen = nil }
             model.installHelp = nil; model.pickDeviceFocus = false
+            if model.removeFailure(gameID) != nil { model.dropConfirm = nil; model.clearInlineFailure() }   // 看过就收起，下次打开是装机页
             if model.appleLoginHost == "install" { model.closeAppleLogin() }
         }
         // 清单动作要离开装机窗（去出包页 / 去设置的证书一栏）：先关自己，再去；去设置的关掉后回到这里（同原先「去设置」）
@@ -178,7 +175,7 @@ struct InstallView: View {
             Button(text("install.help.ok")) { model.installHelp = nil }.keyboardShortcut(.defaultAction)
         } message: { Text(helpItem.map { loc.backend($0.detail) } ?? "") }
         .appleLoginSheet(model, host: "install")
-        .launcherSheet(.form, height: 600)
+        .launcherSheet(.form, height: height)
         .font(LauncherTheme.TypeStyle.detail)
         .preferredColorScheme(.dark)
         .tint(LauncherPalette.cream)
@@ -191,12 +188,16 @@ struct InstallView: View {
         if let s = model.lastPhoneSession, s.kind == .install, s.gameID == gameID { return s }
         return nil
     }
-    /// 这一款在手机槽里跑着的装机 / 删除 / 装回（别款的手机作业不画进这款的窗）
+    /// 这一款在手机槽里跑着的装机 / 删除（别款的手机作业不画进这款的窗）
     private var installJob: JobSession? {
-        guard let s = model.phoneSession, [.install, .installRemove, .installRestore].contains(s.kind), s.gameID == gameID else { return nil }
+        guard let s = model.phoneSession, S2ArmLauncherModel.phoneKinds.contains(s.kind), s.gameID == gameID else { return nil }
         return s
     }
     private var queued: Bool { model.phoneQueued(gameID) }
+    /// 这个窗正在说「从 iPhone 删除」：在删、删好、没删掉，标题都照它写
+    private var removing: Bool {
+        installJob?.kind == .installRemove || model.removeFailure(gameID) != nil || (model.installDone == gameID && model.lastPhoneSession?.kind == .installRemove)
+    }
     private static let deviceRowID = "install.deviceRow"
     /// 说明弹窗对应的清单项（trustHelp → trusted，developerModeHelp → developerMode）
     private var helpItem: InstallItem? { model.installReadiness?.items.first { $0.action != nil && $0.action == model.installHelp } }
@@ -219,7 +220,7 @@ struct InstallView: View {
 
     @ViewBuilder private var doneContent: some View {
         if let last = model.lastPhoneSession, last.phase == .finished(.completed), last.gameID == gameID {
-            LauncherSheetScroll { PhoneJobPanel(model: model, session: last, notes: doneNotes) }
+            LauncherSheetScroll { PhoneJobPanel(model: model, session: last, notes: doneNotes, showsOperation: false) }
         } else { legacyDone }
     }
 
@@ -247,11 +248,11 @@ struct InstallView: View {
             Text(text("install.done.title").replacingOccurrences(of: "{0}", with: model.installedTo.isEmpty ? "iPhone / iPad" : model.installedTo))
                 .font(LauncherTheme.TypeStyle.page).multilineTextAlignment(.center).accessibilityIdentifier("install.done.title")
             if model.installOpenToFinish {
-                Text(text("install.done.open")).font(LauncherTheme.TypeStyle.section).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(text("install.done.open")).font(LauncherTheme.TypeStyle.section).multilineTextAlignment(.center).launcherWrap()
             }
-            Text(trustNote).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Text(trustNote).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).multilineTextAlignment(.center).launcherWrap()
             if game?.iphoneFree == true {
-                Text(text("install.done.free")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(text("install.done.free")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center).launcherWrap()
             }
         }
         .padding(.horizontal, 48).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -259,12 +260,5 @@ struct InstallView: View {
 
     private func dot(_ item: InstallItem) -> Color {
         item.ok ? LauncherPalette.ready : (item.waiting ? LauncherPalette.unbuilt : LauncherPalette.warning)
-    }
-
-    private func footnote(_ r: InstallReadiness) -> String {
-        var parts: [String] = []
-        if !r.device.isEmpty { parts.append(String(format: loc.t("s2arm.install.device"), r.device)) }
-        if !r.account.isEmpty { parts.append(String(format: loc.t("s2arm.install.account"), r.account)) }
-        return parts.joined(separator: " · ")
     }
 }

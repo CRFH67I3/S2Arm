@@ -41,13 +41,14 @@ private final class TVRunner: JobProcessRunner {
         for _ in 0..<300 where model.games.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         let game = try XCTUnwrap(model.games.first)
         model.exportFor = game.id   // 在出包页上点
-        model.installAppleTV(game)
+        model.runAppleTV(game, install: true, export: false, folder: nil, device: "tv-1")
         for _ in 0..<300 where model.session.map({ if case .finished = $0.phase { return false }; return true }) ?? true { try? await Task.sleep(for: .milliseconds(10)) }
         print("tv-flow ops=\(runner.ops) kind=\(String(describing: model.session?.kind)) phase=\(String(describing: model.session?.phase)) hidden=\(model.sessionHidden) result=\(model.viewingResult != nil) exportFor=\(String(describing: model.exportFor)) msg=\(model.session?.message ?? "-") actionError=\(String(describing: model.actionError(for: game.id)))")
         let s = try XCTUnwrap(model.session, "失败的 Apple TV 装机要留在作业槽里，界面才画得出来")
         XCTAssertEqual(s.kind, .installTV)
         XCTAssertEqual(s.phase, .finished(.failed))
         XCTAssertFalse(model.sessionHidden, "不能藏到后台")
+        XCTAssertEqual(model.appleTVRun?.device, "tv-1", "重试要用同一台电视、同一组选项")
         XCTAssertTrue(s.message.contains("开发描述文件"), "失败原因要带到页面上：\(s.message)")
     }
 }

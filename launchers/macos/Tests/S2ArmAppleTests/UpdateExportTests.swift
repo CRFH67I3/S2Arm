@@ -50,7 +50,7 @@ import TestPixels
         model.updateHints = [:]
         XCTAssertEqual(model.updateButton(ready), .upToDate, "做过、没有原因：灰色「无需更新」")
         model.updateHints = ["0100A": ["shader", "hostAbi"]]
-        XCTAssertEqual(model.updateButton(ready), .update(["shader", "hostAbi"]), "有原因：「更新这款」+ 原因")
+        XCTAssertEqual(model.updateButton(ready), .update(["shader", "hostAbi"]), "有原因：「更新游戏」+ 原因")
         model.updateHints = ["0100B": ["shader"]]
         XCTAssertEqual(model.updateButton(never), .hidden, "没做过 iPhone 版：就算有提示也不出（作业层本就不判它）")
     }
@@ -60,7 +60,7 @@ import TestPixels
         model.updateHints = ["0100A": ["shader"]]
         // 形状照作业层实际输出（c.diagnostic → summary / suggestion / detail，没有 message 字段；#1961 旧假诊断手写 message 致漏读）
         runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "缺原件，这一项没更新：重新添加这款的游戏文件",
-                                     "suggestion": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。", "detail": ""]]
+                                     "suggestion": "按黄字里写的补上缺的那一项，再点一次「更新游戏」；其余部分这次已经更新好了。", "detail": ""]]
         model.updateGame(g)
         XCTAssertEqual(model.gameUpdate(g)?.running, true, "点了当场就是进度态，不二次确认")
         let reqs = await waitRequests("updateGame", count: 1)
@@ -222,13 +222,13 @@ import TestPixels
         XCTAssertEqual(model.gameUpdate(g)?.repack, true)
         XCTAssertTrue(model.repackNoteNeeded(g), "A 作业回 repack：下方写要整款重新出包")
         XCTAssertTrue(model.rebuildInsteadOfUpdate(g), "A 作业说原件在、只有重出有用：那颗按钮换成「重新出包」")
-        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "A reasons 非空 + repack：主色「更新这款」")
+        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "A reasons 非空 + repack：主色「更新游戏」")
         // B：reasons 空（夹具 / 读不到约定号时作业层不报 hostAbi）
         runner.hints = [:]; runner.updateLeft = []
         await runUpdate(g)
         XCTAssertTrue(model.repackNoteNeeded(g), "B 作业回 repack：下方写要整款重新出包")
         XCTAssertNotEqual(model.updateButton(g), .upToDate, "B reasons 空 + repack：按钮不许是灰色「无需更新」")
-        XCTAssertEqual(model.updateButton(g), .update([]), "B reasons 空 + repack：按「需要重新出包」算有事要做，主色「更新这款」")
+        XCTAssertEqual(model.updateButton(g), .update([]), "B reasons 空 + repack：按「需要重新出包」算有事要做，主色「更新游戏」")
     }
 
     // 建议句按真实原因出（期望手写：作业 facts.why → 共享文案键），不再一律说「提速」；六种语言都有、三句互不相同
@@ -304,18 +304,17 @@ import TestPixels
     // 导出 / 推送（作业层 refresh_local 不在游戏页）的黄字原句（pack/jobs/install.py *_ELSEWHERE，照抄）：导出页没有「重新出包」「重新添加原件…」按钮，
     //   六种语言的显示都不许叫玩家点这两颗按钮，改指去游戏页点「更新这款」；各语言都有自己的译文（不落回英文 / 简中原句）
     static let exportLines = [
-        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
-        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。"]
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。"]
 
     func testExportLinesNeverPointAtMissingButtons() {
         func quoted(_ label: String, _ lang: String) -> String {
-            switch lang {
+            switch lang {   // 译文里的按钮名不套引号（简中是作业层原句，显示时才去掉）
+            case "zh-Hans": return "「" + label + "」"
             case "en": return "\"" + label + "\""
-            case "es": return "«" + label + "»"
-            case "fr": return "« " + label + " »"
-            default: return "「" + label + "」"
+            default: return label
             }
         }
         for line in Self.exportLines {
@@ -323,10 +322,10 @@ import TestPixels
                 let shown = BackendText.translate(line, language: lang)
                 if lang != "zh-Hans" { XCTAssertNotEqual(shown, line, "\(lang) 缺译文：\(line)") }
                 if !["zh-Hans", "zh-Hant", "en"].contains(lang) { XCTAssertNotEqual(shown, BackendText.translate(line, language: "en"), "\(lang) 缺译文（落回英文）") }
-                for key in ["update.repackButton", "update.relink"] {
+                for key in ["update.repackButton", "update.relink"] where ["zh-Hans", "en"].contains(lang) {   // 不套引号的译文分不出按钮名和普通动词，不判
                     XCTAssertFalse(shown.contains(quoted(BackendText.launcherText(key, language: lang), lang)), "\(lang)：导出页没有「\(key)」按钮，不许叫玩家点它：\(shown)")
                 }
-                XCTAssertTrue(shown.contains(quoted(BackendText.launcherText("update.hint.button", language: lang), lang)), "\(lang)：指去游戏页点「更新这款」：\(shown)")
+                XCTAssertTrue(shown.contains(quoted(BackendText.launcherText("update.hint.button", language: lang), lang)), "\(lang)：指去游戏页点「更新游戏」：\(shown)")
             }
         }
     }

@@ -10,6 +10,7 @@ import S2ArmAppleAdapter
 
 struct JobSessionView: View {
     @ObservedObject var model: S2ArmLauncherModel
+    let covers: CoverCache
     @EnvironmentObject var loc: Localizer
     let session: JobSession
 
@@ -47,7 +48,7 @@ struct JobSessionView: View {
     }
 
     var body: some View {
-        if session.isPhoneJob { phonePage } else { generalPage }
+        if session.isPhoneJob { phonePage } else if session.kind == .installTV || session.kind == .exportTV { AppleTVJobPage(model: model, covers: covers, session: session) } else { generalPage }
     }
 
     /// 第一次装好 S2Arm：信任开发者那一步 + 接下来回游戏库点「导出…」（不然新手装完 App 不知道游戏怎么进去）
@@ -59,17 +60,24 @@ struct JobSessionView: View {
         return [trust, BackendText.launcherText("exportsheet.shell.next", language: lang)]
     }
 
+    private var jobTitle: String { Self.text(loc, "s2arm.job.title." + session.kind.rawValue, fallback: "s2arm.job.running") }
+    /// 对着什么做：游戏名；一键处理环境的作业是检查项名（作业层原句）。和标题一样就不再写
+    private var subject: String {
+        let name = [.downloadMetal, .downloadIosPlatform, .installDotnet].contains(session.kind) ? loc.backend(session.name) : session.name
+        return name == jobTitle ? "" : name
+    }
+
     /// 手机作业：统一的三态结局（PhoneJobPanel），下面一排按钮
     private var phonePage: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            LauncherScroll {
                 PhoneJobPanel(model: model, session: session, notes: shellNotes)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, LauncherTheme.Metrics.libraryInset)
                     .padding(.top, 32).padding(.bottom, 48)
             }
             Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1)
-            HStack(spacing: 12) {
+            HStack(spacing: LauncherTheme.Space.small) {
                 Spacer(minLength: 0)
                 if finished == nil {   // 手机作业在手机槽（出包等主槽作业可同时跑）：取消 / 返回只动手机槽
                     Button { model.stopPhone() } label: { Label(loc.t("s2arm.job.cancel"), systemImage: "stop.fill") }
@@ -77,7 +85,7 @@ struct JobSessionView: View {
                         .disabled(session.phase == .stopping)
                         .keyboardShortcut(".", modifiers: .command)
                 } else {
-                    let back = Button(loc.t("s2arm.play.back")) { model.backFromPhone() }
+                    let back = Button { model.backFromPhone() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
                     Group {   // 上面已有主按钮（登录 / 重试 / 继续 / 更新老款）时，返回是次要按钮
                         if finished == .cancelled || (finished == .completed && model.phoneOutcome?.legacy.isEmpty != false) { back.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }
                         else { back.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
@@ -86,61 +94,45 @@ struct JobSessionView: View {
                         .controllerShortcut(.rightTrigger, .back)
                 }
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 16)
+            .launcherPageFooter()
             .frame(maxWidth: .infinity)
         }
     }
 
     private var generalPage: some View {
         VStack(spacing: 0) {
+            LauncherScroll {
             VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {   // 状态和它的标题是一组
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Circle().fill(statusColor).frame(width: 9, height: 9)
-                    Text(statusText.uppercased()).font(LauncherTheme.TypeStyle.captionStrong).tracking(1.3).foregroundStyle(statusColor)
-                    if session.kind != .play {
-                        Group { Text("·"); Text(loc.t("s2arm.job.title." + session.kind.rawValue)) }.font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                // 先写在做什么，再写做到哪：和装到 iPhone、出包同一个顺序；结束后标题前面是结果图标
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    if finished == nil { Text(jobTitle).font(LauncherTheme.TypeStyle.title).accessibilityAddTraits(.isHeader) }
+                    else { SessionStatusLine(text: finished == .completed ? statusText : jobTitle + " · " + statusText, color: statusColor, finished: finished) }
+                    HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+                        if finished == nil {
+                            Circle().fill(statusColor).frame(width: 9, height: 9)
+                            Text(statusText).font(LauncherTheme.TypeStyle.section).foregroundStyle(statusColor)
+                        }
+                        if !subject.isEmpty { Text((finished == nil ? "· " : "") + subject).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary) }
                     }
-                }
-                .lineLimit(1)
-                LauncherHeadingLine {
-                    // 一键处理环境的作业以检查项名为题（作业层原句）；游戏名不过翻译
-                    Text([.downloadMetal, .downloadIosPlatform, .installDotnet].contains(session.kind) ? loc.backend(session.name) : session.name)
-                        .font(LauncherTheme.TypeStyle.page)
-                } subtitle: {
-                    if !session.stage.isEmpty, finished == nil {   // 结束了就不再挂最后一个阶段名（停了还写「游戏运行中」）
-                        Text(loc.backend(session.stage)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).lineLimit(1).help(loc.backend(session.stage))   // 阶段会换：固定一行，下面不跟着跳
+                    .lineLimit(1).padding(.leading, finished == nil ? 0 : ResultLayout.indent)
+                    if !session.stage.isEmpty, finished == nil {   // 结束了就不再挂最后一个阶段名；阶段会换：固定一行，下面不跟着跳
+                        Text(loc.backend(session.stage)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1).help(loc.backend(session.stage))
                     }
-                }
                 }
                 if finished == nil, session.kind != .play { progress }
                 if case .finished(let state) = session.phase, state == .failed || state == .interrupted {
                     CopyReportButton(model: model, gameID: session.gameID, operations: [], fallback: session.message)
                     ReportHint()
                 }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(Array(session.log.enumerated()), id: \.offset) { index, line in
-                                Text(loc.backendLine(line)).font(LauncherTheme.TypeStyle.log).foregroundStyle(.secondary)
-                                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).id(index)
-                            }
-                        }
-                        .padding(.vertical, LauncherTheme.Space.medium).launcherScrollContent()
-                    }
-                    .launcherScrollGutter()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .top) { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
-                    .onChange(of: session.log.count) { count in
-                        if count > 0 { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(count - 1, anchor: .bottom) } }
-                    }
-                }
+                Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)
+                JobDetails(session: session)
             }
             .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.top, 32).padding(.bottom, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
             Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1)
-            HStack(spacing: 12) {
+            HStack(spacing: LauncherTheme.Space.small) {
                 Spacer(minLength: 0)
                 if finished == nil {
                     Button { if session.kind == .play { model.stopPlay() } else { model.stop() } } label: {   // 一局在游戏槽，停它走 stopPlay
@@ -151,16 +143,16 @@ struct JobSessionView: View {
                     .keyboardShortcut(".", modifiers: .command)
                 } else {
                     if let reveal = session.reveal, finished == .completed {
-                        Button(loc.t("s2arm.job.reveal")) { revealInFinder(reveal) }
+                        Button { revealInFinder(reveal) } label: { Label(loc.t("s2arm.job.reveal"), systemImage: "folder") }
                             .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                     }
-                    Button(loc.t("s2arm.play.back")) { model.backToLibrary() }
+                    Button { model.backToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)
                     .controllerShortcut(.rightTrigger, .back)
                 }
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 16)
+            .launcherPageFooter()
             .frame(maxWidth: .infinity)
         }
     }
@@ -169,7 +161,7 @@ struct JobSessionView: View {
     @ViewBuilder private var progress: some View {
         let p = session.progress
         VStack(alignment: .leading, spacing: 8) {
-            if let fraction = p.fraction {
+            if let fraction = p.fraction ?? p.overall {
                 LauncherProgressBar(value: fraction)
             }
             TimelineView(.periodic(from: .now, by: 1)) { timeline in

@@ -93,6 +93,17 @@ struct InputConfig: Codable, Equatable {
         keyboard[target] = original.keyboard[target]; mouse[target] = original.mouse[target]; gamepad[target] = original.gamepad[target]
     }
 
+    /// 和另一套比改了几项：一个按键（键盘、鼠标、手柄合起来）、一条摇杆对应、一个开关或滑杆、一颗背键各算一项
+    func changes(from other: InputConfig) -> Int {
+        let keys = Self.targets.filter { keyboard[$0] != other.keyboard[$0] || mouse[$0] != other.mouse[$0] || gamepad[$0] != other.gamepad[$0] }.count
+        let sticks = Self.axisTargets.filter { axes[$0] != other.axes[$0] }.count
+        let back = ["GL", "GR"].filter { backButtons?[$0] != other.backButtons?[$0] }.count
+        let a = mouseOptions, b = other.mouseOptions
+        let options = [a.mode != b.mode, a.sensitivityX != b.sensitivityX, a.sensitivityY != b.sensitivityY, a.invertX != b.invertX, a.invertY != b.invertY,
+                       a.recenter != b.recenter, deadzone != other.deadzone].filter { $0 }.count
+        return keys + sticks + back + options
+    }
+
     /// 是不是同一套键位（#1987，同作业层 _same_input）：没有背键与空的背键一样；其余解码时已按宿主缺省补齐，按值比
     func same(_ other: InputConfig) -> Bool {
         var a = self, b = other

@@ -8,10 +8,10 @@ final class BackendTextTests: XCTestCase {
         let expected: [(String, [String])] = [
             ("update.menu.check", ["检查更新", "Check for Updates", "檢查更新", "アップデートを確認", "Buscar actualizaciones", "Rechercher des mises à jour"]),
             ("update.menu.checking", ["正在检查更新", "Checking for Updates", "正在檢查更新", "アップデートを確認中", "Buscando actualizaciones", "Recherche de mises à jour"]),
-            ("update.menu.available", ["有新版本可用（v{0}）", "Update Available (v{0})", "有新版本可用（v{0}）", "新しいバージョンがあります（v{0}）", "Actualización disponible (v{0})", "Mise à jour disponible (v{0})"]),
-            ("update.menu.downloading", ["正在下载更新（{0}%）", "Downloading Update ({0}%)", "正在下載更新（{0}%）", "アップデートをダウンロード中（{0}%）", "Descargando actualización ({0}%)", "Téléchargement de la mise à jour ({0}%)"]),
+            ("update.menu.available", ["有新版本可用 v{0}", "Update Available v{0}", "有新版本可用 v{0}", "新しいバージョンがあります v{0}", "Actualización disponible v{0}", "Mise à jour disponible v{0}"]),
+            ("update.menu.downloading", ["正在下载更新 {0}%", "Downloading Update {0}%", "正在下載更新 {0}%", "アップデートをダウンロード中 {0}%", "Descargando actualización {0}%", "Téléchargement de la mise à jour {0} %"]),
             ("update.menu.downloadingPlain", ["正在下载更新", "Downloading Update", "正在下載更新", "アップデートをダウンロード中", "Descargando actualización", "Téléchargement de la mise à jour"]),
-            ("update.menu.ready", ["更新已就绪（v{0}）", "Ready to Update (v{0})", "更新已就緒（v{0}）", "アップデートの準備完了（v{0}）", "Listo para actualizar (v{0})", "Prêt à mettre à jour (v{0})"]),
+            ("update.menu.ready", ["更新已就绪 v{0}", "Ready to Update v{0}", "更新已就緒 v{0}", "アップデートの準備完了 v{0}", "Listo para actualizar v{0}", "Prêt à mettre à jour v{0}"]),
             ("update.upToDate.title", ["已是最新版本", "You’re up to date", "已是最新版本", "最新バージョンです", "Tienes la versión más reciente", "Vous avez la dernière version"]),
             ("update.top.restart", ["重启以更新", "Restart to update", "重啟以更新", "再起動して更新", "Reiniciar para actualizar", "Redémarrer pour mettre à jour"]),
             ("update.checkFailed.title", ["无法检查更新", "Could not check for updates", "無法檢查更新", "アップデートを確認できませんでした", "No se pudo buscar actualizaciones", "Impossible de vérifier les mises à jour"]),

@@ -1462,11 +1462,11 @@ class AssembleTests(unittest.TestCase):
         return run
 
     @staticmethod
-    def _ipa(path, sid, games):
+    def _ipa(path, sid, games, version=None):
         """手机侧装机产物（真 zip，ipa_games 读 Payload/*.app/s2a_catalogue.json）"""
         path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(path, "w") as z:
-            z.writestr("Payload/S2Arm.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "io.s2arm.games", "CFBundleExecutable": "S2Arm"}))
+            z.writestr("Payload/S2Arm.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "io.s2arm.games", "CFBundleExecutable": "S2Arm", **({"CFBundleShortVersionString": version} if version else {})}))
             z.writestr("Payload/S2Arm.app/s2a_catalogue.json", json.dumps({"schema": 1, "shell_id": sid, "games": [{"title_id": g} for g in games]}))
         return path
 
@@ -1984,6 +1984,19 @@ class AssembleTests(unittest.TestCase):
         with um.patch.object(install, "phone_for", side_effect=AssertionError("不该找设备")):
             with self.assertRaises(Failure) as e: install.restore_previous(self.c)
         self.assertEqual(e.exception.code, "job_failed")
+
+    def test_restore_previous_universal_shell(self):
+        """通用壳的 ipa 不带游戏：照样装得回去，各款记录（程序包、资源包）原样留着，版本改成装回的那一版。期望手写"""
+        A, B = self.A, self.B
+        self._ipa(self.c.library / "S2Arm.ipa", "SID2", [], "0.8.6"); self._ipa(self.c.library / "S2Arm.previous.ipa", "SID1", [], "0.8.5")
+        games = {A: dict(program=dict(sha="s"), pack="pa"), B: dict(pack="pb")}
+        layout.save_device(self.c, "dev1", dict(games=games, shellId="SID2", bundleId="io.s2arm.games.team1", appVersion="0.8.6"))
+        ph, _, signed = self._phone()
+        with um.patch.object(install, "phone_for", return_value=ph):
+            r = install.restore_previous(self.c)
+        self.assertEqual(signed, [([], ([], "SID1"))])
+        rec = layout.load_device(self.c, "dev1")
+        self.assertEqual((rec["shellId"], rec["games"], rec["appVersion"], r["version"]), ("SID1", games, "0.8.5", "0.8.5"))
 
     def test_remove_from_phone_not_in_container(self):
         """预检清单 #35（11-13）：本机记录里没有这款，问手机——手机上也没有 → 不用删、照成功返回（alreadyAbsent），不装；

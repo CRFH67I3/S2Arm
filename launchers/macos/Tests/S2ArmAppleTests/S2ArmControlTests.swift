@@ -91,7 +91,7 @@ import AppKit
         launcher.phoneUpdates = [PhoneUpdate(catalog: phoneUpdate("OLD", game: "0100000000010000"))]
         launcher.selectedID = S2ArmLauncherModel.consoleID
 
-        await launcher.requestPhoneUpdate(language: "zh-Hans").value
+        await launcher.requestPhoneUpdate(device: "NEW", language: "zh-Hans").value
 
         XCTAssertEqual(launcher.phoneUpdate?.device, "NEW")
         XCTAssertEqual(launcher.updateConfirm?.stale.map(\.id), ["0100000000020000"])

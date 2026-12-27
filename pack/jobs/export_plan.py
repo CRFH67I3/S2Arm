@@ -48,8 +48,8 @@ CHILD_ENTRY = Path(__file__).resolve().with_name("main.py")
 # 子作业也是作业进程：作业层自己读的开关要原样传下去（c.env() 是给外部工具的环境，会清掉 S2A_*，从那里起的子作业永远读到缺省）
 CHILD_SWITCHES = ("S2A_ANDROID_EXPORT", "S2A_ANDROID_ENGINE")
 # 子作业自己的字段只认计划里的那一份（_run_step 从 plan 填）：放在 export 请求最外层的这几个会被丢掉
-MISPLACED_KEYS = {"installSerial": "plan.androidSerial", "target": "plan.deviceTarget"}
-CHILD_KEYS_DROPPED = ("plan", "taskId", "jobId", "operation", "gameId", "target", "followUp", "location", "spaceOverride", "parentPid", "installSerial")
+MISPLACED_KEYS = {"installSerial": "plan.androidSerial", "androidPackage": "plan.androidPackage", "target": "plan.deviceTarget"}
+CHILD_KEYS_DROPPED = ("plan", "taskId", "jobId", "operation", "gameId", "target", "followUp", "location", "spaceOverride", "parentPid", "installSerial", "androidPackage")
 
 
 def child_command(request_file):
@@ -177,6 +177,8 @@ def _run_step(c, child, gid, platform, plan, location, followUp):
         request["target"] = plan["deviceTarget"]
     if platform == "android" and plan.get("androidSerial"):   # 出好接着装到这台已连接的手机（adb 序列号，androidDevices 列出的）
         request["installSerial"] = plan["androidSerial"]
+    if platform == "android" and plan.get("androidPackage"):   # 导出弹窗选的：keep = 沿用现有的包，rebuild = 重新出包（android_export.build_job）
+        request["androidPackage"] = plan["androidPackage"]
     if platform == "android":   # 这款玩家选了下游深度方案就显式传下去（子作业也认记下的选择，这里只是让请求自明）
         import downstream
         scheme = downstream.chosen(c, gid)

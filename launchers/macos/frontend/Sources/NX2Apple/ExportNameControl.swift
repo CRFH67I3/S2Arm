@@ -42,10 +42,10 @@ struct ExportNameControl: View {
             Button { focused = true } label: {
                 Image(systemName: "pencil").font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).frame(width: 28, height: 28).contentShape(Rectangle())
                     .foregroundStyle(focused || hovered ? LauncherPalette.cream : .secondary)
-            }.buttonStyle(.plain).accessibilityLabel(loc.t("s2arm.custom.name.help"))
+            }.buttonStyle(.plain).launcherKeyboardFocus(radius: LauncherTheme.Radius.small).launcherHandCursor().accessibilityLabel(loc.t("s2arm.custom.name.help"))
         }
         .onHover { hovered = $0 }
-        .controllerControl(id: "export.name", activate: editFromController)
+        .controllerControl(id: "export.name", activate: editFromController, keyboardRing: false)
         .help(loc.t("s2arm.custom.name.help"))
         .contextMenu {
             if custom { Button(loc.t("s2arm.custom.name.reset")) { editing = false; focused = false; save("") } }

@@ -7,7 +7,7 @@ import XCTest
 
 /// 补丁打入结果（11-14）：解析作业层 applied / failed / error，三种情况离屏出图（S2A_SGRADE_SHOT=<目录> 存图看样子）
 @MainActor final class SGradeResultTests: XCTestCase {
-    static let texts = ["sgrade.result.title": "补丁打入结果", "sgrade.result.applied": "已打上：", "sgrade.result.failed": "没打上：{0}（{1}）——补丁打入失败，{2}",
+    static let texts = ["sgrade.result.title": "补丁打入结果", "sgrade.result.applied": "已打上：", "sgrade.result.failed": "没打上：{1} · {0}\n{2}",
                         "sgrade.result.error": "不匹配，补丁打入失败，这款先保留原来的程序（游戏照常能玩）。", "sgrade.result.note": "没打上的不影响游戏本身；补丁库更新后再出包或升级会重新尝试。",
                         "sgrade.result.why.mismatch": "和你这份游戏对不上", "sgrade.result.why.translate": "这一处暂时转译不了",
                         "export.sgrade.cat.widescreen": "满屏", "export.sgrade.hit.cheat": "金手指 {0} 条，打入后默认关，进游戏后可逐条打开", "export.sgrade.cat.fps": "帧率", "export.sgrade.cat.cheat": "金手指", "export.sgrade.cat.gfx": "画面"]

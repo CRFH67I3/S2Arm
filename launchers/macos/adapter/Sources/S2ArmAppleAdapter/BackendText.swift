@@ -88,7 +88,20 @@ public enum BackendText {
     /// 界面文案：叠加文件 → 文案表里这门语言的列 → 回落语言 → 英文；键本身不存在才显示 [键名]
     public static func launcherText(_ id: String, language: String) -> String {
         guard let item = launcherItems[id] else { return "[\(id)]" }
-        return overlay(language).launcher[id] ?? item[language] ?? item[fallback(language)] ?? item["en"] ?? "[\(id)]"
+        return sentences(overlay(language).launcher[id] ?? item[language] ?? item[fallback(language)] ?? item["en"] ?? "[\(id)]")
+    }
+
+    /// Mac 界面不写句号：一句一行，句末不带「。」。文案表两端共用，只在这一端显示时换，不改表里的原文
+    public static func sentences(_ text: String) -> String {
+        guard text.contains("。") else { return text }
+        var out = ""
+        let chars = Array(text)
+        for (i, c) in chars.enumerated() {
+            guard c == "。" else { out.append(c); continue }
+            guard i + 1 < chars.count else { break }
+            if !"\n」』）”。".contains(chars[i + 1]) { out.append("\n") }
+        }
+        return out
     }
 
     /// 装机前清单按钮落点的动作表（共享规格 install_landing.actions，Windows SharedText.InstallActionLabel 同一处）：动作名 → 按钮文案键；

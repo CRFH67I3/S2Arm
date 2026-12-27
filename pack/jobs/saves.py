@@ -735,6 +735,7 @@ def status(c):
                 users=manifest["users"],
                 fileCount=len(files),
                 totalBytes=sum(v[2] for v in files.values()),
+                savedAt=max(v[3] for v in files.values()) / 1e9,   # 最近一次写存档的时间（两边存档不同时给玩家比新旧）
             )
         else:
             result = dict(hasSave=False, fileCount=0, totalBytes=0)
@@ -1179,6 +1180,7 @@ def seed_preview(c, game, root, source):
         previewLibraryId=c.r["libraryId"],
         fileCount=len(files),
         totalBytes=total,
+        allPlayers=False,
         notice=SEED_NOTICE,
     )
 
@@ -1230,6 +1232,7 @@ def inspect(c):
             previewLibraryId=c.r["libraryId"],
             fileCount=len(manifest["files"]),
             totalBytes=sum(v["size"] for v in manifest["files"]),
+            allPlayers=own_backup(Path(c.r["path"]).expanduser()),   # 恢复范围：S2Arm 的备份换掉所有玩家的，别的工具的存档只换当前玩家的（external_archive）
             # 目录结构存疑时给玩家的一句话（空的就正常）；恢复不因它拒绝，界面只在确认前提示
             notice=notice,
         )

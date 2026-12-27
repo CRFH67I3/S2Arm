@@ -16,7 +16,7 @@ struct PreviousSavePromptHost: View {
         Color.clear.frame(width: 0, height: 0)
             .alert(t("save.previous.ask.title"),
                    isPresented: Binding(get: { model.previousSavePrompt != nil }, set: { if !$0, let p, model.previousSavePrompt?.id == p.id { model.answerPreviousSave(p, restore: false) } })) {
-                Button(t("save.previous.ask.restore")) { if let p { model.answerPreviousSave(p, restore: true) } }
+                Button(t("save.previous.ask.restore")) { if let p { model.answerPreviousSave(p, restore: true) } }.keyboardShortcut(.defaultAction)
                 Button(t("save.previous.ask.start"), role: .cancel) { if let p { model.answerPreviousSave(p, restore: false) } }
             } message: {
                 Text(t(p?.trouble == "guardRed" ? "save.previous.ask.guard" : "save.previous.ask.crash"))
@@ -30,33 +30,25 @@ struct PreviousSavePromptHost: View {
     }
 }
 
-/// 齿轮页的一行：有上一份才显示；点了就换（可逆，再点一次换回来），换完由 PreviousSavePromptHost 提示可以换回来
+/// 齿轮页的一行（有没有上一份由启动设置页先查，没有就不放这一组）：点了就换（可逆，再点一次换回来），换完由 PreviousSavePromptHost 提示可以换回来
 struct PreviousSaveRow: View {
     @ObservedObject var model: S2ArmLauncherModel
     let gameID: String
     let t: (String) -> String
-    @State private var has = false
     @State private var working = false
     @State private var failure: String?
     var body: some View {
-        Group {
-            if has {
-                CardGroup(t("save.previous.group")) {
-                    CardRow(t("save.previous.action"), detail: failure ?? t("save.previous.action.detail")) {
-                        Button(t("save.previous.action.button")) {
-                            working = true
-                            Task {
-                                failure = await model.switchPreviousSave(gameID)
-                                working = false
-                            }
-                        }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle())
-                        .disabled(working || model.busy)
-                        .controllerID("save.previous.switch")
-                    }
+        CardRow(t("save.previous.action"), detail: failure ?? t("save.previous.action.detail"), tone: failure == nil ? .secondary : LauncherPalette.warning) {
+            Button(t("save.previous.action.button")) {
+                working = true
+                Task {
+                    failure = await model.switchPreviousSave(gameID)
+                    working = false
                 }
             }
+            .controllerButtonStyle(LauncherSecondaryButtonStyle())
+            .disabled(working || model.busy)
+            .controllerID("save.previous.switch")
         }
-        .task { has = (try? await model.previousSave(gameID))?.has ?? false }
     }
 }

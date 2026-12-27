@@ -141,6 +141,8 @@ public struct InstallResult: Equatable {
     public var openToFinish: Bool = false
     /// 导出模式（装法选了「导出，自己签名安装」）：没连手机，S2Arm.ipa + 各款 .img + 说明放进的文件夹（作业结果 exported / outputPath）；一键装为空
     public var exportFolder: String = ""
+    /// 导出的成品文件（ipa / .s2arm / .img / 说明）：玩家另选了文件夹时照这份清单放过去
+    public var exportFiles: [String] = []
     /// 导出了几款、文件夹总字节数、没放进这次导出的款（要按新版重新出包，作业结果 skipped 是游戏名）
     public var exportGames: Int = 0
     public var exportBytes: Int64? = nil
@@ -246,6 +248,7 @@ public final class InstallService {
                              packFiles: (r["packFiles"] as? NSNumber)?.intValue, outputPath: r["outputPath"] as? String, packBytes: (r["packBytes"] as? NSNumber)?.int64Value,
                              openToFinish: r["openToFinish"] as? Bool ?? false,
                              exportFolder: r["exported"] as? Bool == true ? ((r["s2armPath"] as? String).map { ($0 as NSString).deletingLastPathComponent } ?? r["outputPath"] as? String ?? "") : "",
+                             exportFiles: r["exported"] as? Bool == true ? ["ipaPath", "shellIpa", "s2armPath", "resourcePath", "readmePath"].compactMap { r[$0] as? String }.filter { !$0.isEmpty } : [],
                              exportGames: r["s2armPath"] is String ? 1 : (r["games"] as? [Any])?.count ?? 0,
                              exportBytes: (r["s2armBytes"] as? NSNumber)?.int64Value ?? (r["exportBytes"] as? NSNumber)?.int64Value,
                              skipped: r["skipped"] as? [String] ?? [],

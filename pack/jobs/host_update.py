@@ -412,6 +412,8 @@ def phone_overview(c):
         known = {k for k, _ in rows}
         rows += [(u, {}) for u in online if u not in known]
     phones = []
+    older = layout.phone_ipa(c, previous=True)   # 换壳前留下的那一份（install.restore_previous 装的就是它）
+    older = packer.ipa_version(older) if packer.ipa_games(older)[1] else None
     for key, rec in rows:
         signed = rec.get("signed") or {}
         at = signed.get("at") if isinstance(signed.get("at"), (int, float)) else None
@@ -464,6 +466,14 @@ def phone_overview(c):
                      expiresAtEstimate=until, remainingDays=max(0, math.ceil((until - time.time()) / 86400)) if until else None, expiresKnown=known,
                      lastSeen=rec.get("at") if isinstance(rec.get("at"), (int, float)) else None, canSign=_can_sign(rec), games=games,
                      apps=_app_rows(rec, sid, c.__dict__.get("_bids_on", {}).get(key) if online and online.get(key) else None))
+        # 手机上 S2Arm 的版本：连着就用现查的，没连用装机时记下的；previousVersion 只在能装回时才有（读不出版本号给空串）
+        live = None
+        if online and online.get(key):
+            import install
+            live = install.app_version_on(c, key, phone["bundleId"])
+        phone["version"] = live or (rec.get("externalAppVersion") if external else rec.get("appVersion")) or ""
+        if older is not None and who == "launcher":
+            phone["previousVersion"] = older
         if external:   # 别的工具装的：给它自己的一套按钮，不出「安装 S2Arm」（会新建证书、顶掉玩家 AltStore 的证书）
             phone["actions"] = list(EXTERNAL_PHONE_ACTIONS)
             import install

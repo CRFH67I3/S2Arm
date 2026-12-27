@@ -80,6 +80,8 @@ struct JobProgress: Equatable {
     }
 
     /// 本阶段计数占比（没有总量为 nil）。
+    /// 整个作业做到几成（0~1）：作业层给的整体进度，没有就按第几步算
+    var whole: Double { overall ?? index.flatMap { i in count.map { Double(max(0, i - 1)) / Double(max(1, $0)) } } ?? 0 }
     var fraction: Double? { guard let done, let total, total > 0 else { return nil }; return min(1, done / total) }
 
     /// 「1.2 GB / 3.4 GB」「1,203 / 19,592」：字节按文件大小写，逐项计数只写数（单位「项」是作业层的中文，不上屏）。

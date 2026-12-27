@@ -76,7 +76,7 @@ enum SGradeStateText {
             // 维护者 11-15 定：写离玩家最近、且比它新的那个版本；全是旧版本写「只有旧版本 X 的」，不劝降级
             guard let p = pick(s.available, mine: s.mine) else { return nil }
             var text = p.newer ? f("sgrade.state.version.newer", p.version, s.mine) : f("sgrade.state.version.older", p.version)
-            if cat == "widescreen", s.port == "failed" { text += t("sgrade.state.version.port_failed") }
+            if cat == "widescreen", s.port == "failed" { text += "\n" + t("sgrade.state.version.port_failed") }
             return (text, nil)
         case "failed":   // 补丁库有、一份没打进去（11-15 #934）：如实写原因，不说成开着生效
             return (f("sgrade.state.failed", catName, s.failedWhy.isEmpty ? t("sgrade.result.why.mismatch") : t("sgrade." + s.failedWhy)), nil)

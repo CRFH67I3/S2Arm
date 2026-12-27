@@ -23,7 +23,6 @@ struct ExportSessionView: View {
     let freeSpace: (String) -> Void
     let uiLanguage: String
     @State private var logOpen = false
-    @State private var copied: ExportPlatform?
 
     private var finished: JobOutcome.State? {
         if case .finished(let state) = session.phase { return state }
@@ -36,7 +35,7 @@ struct ExportSessionView: View {
         case .stopping: return loc.t("s2arm.job.stopping")
         case .finished(.completed): return loc.t("s2arm.job.done.export")
         case .finished(.cancelled): return loc.t("s2arm.job.cancelled")
-        case .finished: return onlyPushFailed ? x("fail.android.title") : loc.t(run.outcomes.values.contains { $0.state == .completed } ? "s2arm.export.partial" : "s2arm.job.failed")
+        case .finished: return loc.t(onlyPushFailed ? "androidjob.sendFailed" : run.outcomes.values.contains { $0.state == .completed } ? "s2arm.export.partial" : "s2arm.export.failedTitle")
         }
     }
 
@@ -61,10 +60,12 @@ struct ExportSessionView: View {
     private var exportButtonTitle: String {
         BackendText.launcherText(followUpRunning ? "exportsheet.viewProgress" : "exportsheet.open", language: uiLanguage)
     }
-    private var afterBuildNote: String {
+    /// nil = 接着做的那一单已经做完（结果在顶栏胶囊里），不再写「正在接着…」
+    private var afterBuildNote: String? {
         let gid = session.gameID ?? ""
         // 出完已经接着做了（计划交给了 exportFlows）：按那一单；还在出：按记下的计划；都没有 = 单独出的包，告诉玩家下一步点「导出…」
         let flow = model.exportFlows[gid].flatMap { $0.started >= session.started ? $0 : nil }
+        if flow != nil, !followUpRunning { return nil }
         guard let folder = model.exportAfterPack[gid].map({ $0.devices.isEmpty }) ?? flow?.folder else {
             return BackendText.launcherText("exportsheet.afterBuild", language: uiLanguage)
         }
@@ -87,8 +88,11 @@ struct ExportSessionView: View {
                     } else {
                         results
                     }
-                    if let space = session.space { spaceCard(space) }
-                    log
+                    Group {
+                        if let space = session.space { spaceCard(space) }
+                        log
+                    }
+                    .padding(.leading, finished == nil ? 0 : ResultLayout.indent)   // 结束后和结果同一条左缘
                 }
                 .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
             }
@@ -144,7 +148,7 @@ struct ExportSessionView: View {
                 spaceFigure(x("space.free"), space.free)
             }
             if space.basis == "rule" {
-                Text(x("space.basis." + space.basis)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(x("space.basis." + space.basis)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
             }
         }
     }
@@ -164,9 +168,9 @@ struct ExportSessionView: View {
         let active = outcome == nil && k == run.index && finished == nil
         let (symbol, color): (String, Color) = {
             switch outcome?.state {
-            case .completed?: return ("checkmark.circle.fill", LauncherPalette.ready)
-            case .failed?, .interrupted?, .paused?: return ("exclamationmark.circle.fill", LauncherPalette.danger)   // paused：平台结局不会是它（作业层 stepEnded 只给 completed / failed / cancelled）
-            case .cancelled?: return ("minus.circle", LauncherPalette.unbuilt)
+            case .completed?: return ("checkmark", LauncherPalette.ready)
+            case .failed?, .interrupted?, .paused?: return ("exclamationmark.triangle", LauncherPalette.danger)   // paused：平台结局不会是它（作业层 stepEnded 只给 completed / failed / cancelled）
+            case .cancelled?: return ("minus", LauncherPalette.unbuilt)
             case nil: return (active ? "circle.dotted" : "circle", active ? LauncherTheme.Colors.progress : LauncherPalette.unbuilt)
             }
         }()
@@ -230,7 +234,7 @@ struct ExportSessionView: View {
                 Spacer(minLength: 0)
             }
             if e.remaining == nil && e.stepRemainingByRate == nil && !plan.isEmpty {
-                Text(loc.t("s2arm.export.noHistory")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(loc.t("s2arm.export.noHistory")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
             }
         }
     }
@@ -276,7 +280,7 @@ struct ExportSessionView: View {
             if track.plan.isEmpty {
                 HStack(spacing: 12) {
                     LauncherSpinner()
-                    Text(session.stage.isEmpty ? loc.t("s2arm.export.waiting") : loc.backend(session.stage)).font(LauncherTheme.TypeStyle.section)
+                    Text(session.stage.isEmpty ? loc.t("s2arm.export.waiting") : loc.backend(session.stage)).font(LauncherTheme.TypeStyle.section).launcherProcessing()
                 }
             }
             ForEach(Array(track.plan.enumerated()), id: \.element.id) { k, m in
@@ -294,10 +298,10 @@ struct ExportSessionView: View {
                 Group {
                     switch state {
                     case .done:
-                        Image(systemName: skipped ? "arrow.uturn.right.circle" : "checkmark.circle.fill")
-                            .font(.system(size: LauncherTheme.IconSize.row)).foregroundStyle(skipped ? LauncherPalette.unbuilt : LauncherPalette.ready)
+                        Image(systemName: skipped ? "arrow.uturn.right" : "checkmark")
+                            .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(skipped ? LauncherPalette.unbuilt : LauncherPalette.ready)
                             .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    case .running: PulseDot()
+                    case .running: LauncherSpinner()
                     default: Circle().strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1.5).frame(width: 14, height: 14)
                     }
                 }
@@ -306,8 +310,11 @@ struct ExportSessionView: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(loc.backend(m.label)).font(state == .running ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
-                        .foregroundStyle(state == .running ? .primary : .secondary)   // 只有正在做的这步是亮的
+                    if state == .running {   // 只有正在做的这步是亮的
+                        Text(loc.backend(m.label)).font(LauncherTheme.TypeStyle.section).launcherProcessing()
+                    } else {
+                        Text(loc.backend(m.label)).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
+                    }
                     if m.reuse == true {
                         Text(loc.t("s2arm.export.reuse")).font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(LauncherPalette.ready)
                             .padding(.horizontal, 8).padding(.vertical, 2)
@@ -317,7 +324,7 @@ struct ExportSessionView: View {
                     stepTime(k, m, state: state, e: e)
                 }
                 if !m.purpose.isEmpty {
-                    Text(loc.backend(m.purpose)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(loc.backend(m.purpose)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
                 if state == .running { stepProgress(k, m, e: e, now: now) }
             }
@@ -356,7 +363,9 @@ struct ExportSessionView: View {
             .padding(.top, 6)
             // 这两行随作业事件有无、长短在变：恒占一行、不换行（空时透明占位），下面的步骤和日志不跟着上下跳
             Text(detail.isEmpty ? " " : detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            let showMessage = !session.message.isEmpty && session.message != m.label && session.message != session.stage
+            // 「计数器名 5874/25022」：上一行已经写了同样的数，不重复显示（名字是作业层内部用语）
+            let countOnly = session.message.range(of: #" \d+/\d+$"#, options: .regularExpression) != nil
+            let showMessage = !session.message.isEmpty && session.message != m.label && session.message != session.stage && !countOnly
             Text(showMessage ? loc.backend(session.message) : " ").font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle)
                 .id(session.message).transition(.opacity).animation(.easeOut(duration: 0.25), value: session.message)
         }
@@ -378,7 +387,7 @@ struct ExportSessionView: View {
                 LauncherHeadingLine {
                     ResultTitle(text: finished == .completed ? x("done.title") : statusText) { SuccessSeal() }
                 } subtitle: {
-                    let subtitle = Self.subtitleID(succeeded).map(x) ?? androidSubtitle   // 只有安卓成了：按装没装上写（不落进 Mac「开玩」的写法）
+                    let subtitle = Self.subtitleID(succeeded).map { $0 == "done.tvos" ? loc.t("s2arm.export.done.tvos") : LauncherCopy.note(x($0)) } ?? androidSubtitle   // 只有安卓成了：按装没装上写（不落进 Mac「开玩」的写法）
                     Text(subtitle).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                 }
                 if let boost = succeeded.compactMap({ run.outcomes[$0]?.boost }).first(where: { $0.values.contains { $0 > 0 } }) {
@@ -414,9 +423,9 @@ struct ExportSessionView: View {
             }
             if !o.notes.isEmpty {   // 降级继续的玩家提示（作业层原句，按界面语言翻；#2408 繁体界面曾显示简体）：出成了照常给按钮，这里说清哪里用了兼容做法
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(x("done.notes"), systemImage: "exclamationmark.triangle.fill").font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.warning)
+                    Label(x("done.notes"), systemImage: "exclamationmark.triangle").font(LauncherTheme.TypeStyle.section).foregroundStyle(LauncherPalette.warning)
                     ForEach(o.notes, id: \.self) { note in
-                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                     }
                 }
                 .launcherNotice()
@@ -426,8 +435,8 @@ struct ExportSessionView: View {
                 successActions(platform).frame(maxWidth: .infinity, alignment: .trailing)
             }
             if platform == .android { androidNext(o) }   // 安卓：拿到的两个文件 + 推了说打开 S2Arm、没推说怎么装到手机三步（不是 iOS 的签名 / 导出那一套）
-            if platform == .ios {   // 出好 iPhone 版后下一步：导出确认页要接着做的写它接着做什么；单独出包的告诉玩家点「导出…」
-                Text(LauncherCopy.note(afterBuildNote)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if platform == .ios, let afterBuildNote {   // 出好 iPhone 版后下一步：导出确认页要接着做的写它接着做什么；单独出包的告诉玩家点「导出…」
+                Text(LauncherCopy.note(afterBuildNote)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
             }
         }
     }
@@ -439,11 +448,11 @@ struct ExportSessionView: View {
     @ViewBuilder private func androidNext(_ o: ExportRun.Outcome) -> some View {
         if let names = AndroidResult.fileNames(s2arm: o.s2arm, img: o.img) {
             Text(x("done.android.files").replacingOccurrences(of: "{0}", with: names.s2arm).replacingOccurrences(of: "{1}", with: names.img))
-                .font(LauncherTheme.TypeStyle.section).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                .font(LauncherTheme.TypeStyle.section).launcherWrap().textSelection(.enabled)
                 .accessibilityIdentifier("result.android.files")
         }
         if let serial = o.installedSerial, !serial.isEmpty {
-            Text(LauncherCopy.note(x("done.android.pushedNext"))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(LauncherCopy.note(x("done.android.pushedNext"))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
         } else {
             androidHowto
         }
@@ -452,8 +461,8 @@ struct ExportSessionView: View {
     /// 「怎么装到手机」三步（首次装一次通用 App → 两个文件拷进「放这里导入」→ 打开 S2Arm 自动导入）+「打开下载页」；成功页没推、推送失败页共用
     private var androidHowto: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(x("done.android.howto")).launcherLabel()
-            LauncherGuideSteps((1...3).map { LauncherCopy.note(x("done.android.howto.\($0)").trimmingCharacters(in: CharacterSet(charactersIn: "①②③ "))) },
+            Text(loc.t("androidjob.howto")).launcherLabel()
+            LauncherGuideSteps((1...3).map { loc.t("androidjob.howto.\($0)") },
                                link: (step: 1, title: x("done.android.download"), url: AndroidResult.downloadPage, id: "result.android.download")).textSelection(.enabled)
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("result.android.howto")
@@ -461,7 +470,7 @@ struct ExportSessionView: View {
 
     private func successActions(_ platform: ExportPlatform) -> some View {
         let outcome = run.outcomes[platform]
-        return HStack(spacing: 12) {
+        return HStack(spacing: LauncherTheme.Space.small) {
             if platform == .ios, let ipa = outcome?.ipa, !ipa.isEmpty {
                 finderButton(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) }
             }
@@ -480,8 +489,8 @@ struct ExportSessionView: View {
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
                 .controllerID("result.ios.install").controllerShortcut(.rightTrigger, focused: run.platforms.count > 1)
             case .installAppleTV:   // Apple TV：装到电视（tvInstall 作业）
-                Button { if let game { model.installAppleTV(game) } } label: {
-                    Label(x("installAppleTV"), systemImage: "appletv")
+                Button { if let game { model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id) } } label: {
+                    HStack(spacing: LauncherTheme.Space.small) { AppleTVGlyph(width: LauncherTheme.IconSize.status); Text(loc.t("export.tv.open")) }
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
                 .controllerID("result.tvos.install").controllerShortcut(.rightTrigger, focused: run.platforms.count > 1)
@@ -523,22 +532,22 @@ struct ExportSessionView: View {
             CardRow(name, detail: String(format: loc.t("s2arm.export.readyTook"), clock(outcome!.seconds)), dot: LauncherPalette.ready) {
                 HStack(spacing: 8) {
                     if platform == .mac {
-                        Button(loc.t("library.play")) { if let game { model.backToLibrary(); model.play(game, uiLanguage: uiLanguage) } }
+                        Button { if let game { model.backToLibrary(); model.play(game, uiLanguage: uiLanguage) } } label: { Label(loc.t("library.play"), systemImage: "play.fill") }
                             .disabled(game.map { !model.canPlay($0.id) } ?? true)
                             .controllerID("result.mac.play").controllerShortcut(.rightTrigger, focused: true)
-                        if let game { Button(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
+                        if let game { Button { model.reveal(game) } label: { Label(loc.t("s2arm.export.openGameFolder"), systemImage: "folder") } }
                     } else if platform == .android {
-                        Button(x("done.android.reveal")) { model.revealAndroidFiles(AndroidResult.folder(folder: outcome?.folder, s2arm: outcome?.s2arm)) }
+                        Button { model.revealAndroidFiles(AndroidResult.folder(folder: outcome?.folder, s2arm: outcome?.s2arm)) } label: { Label(x("done.android.reveal"), systemImage: "folder") }
                             .controllerID("result.android.reveal").controllerShortcut(.rightTrigger, focused: true)
                     } else if platform == .tvos {
-                        Button(x("installAppleTV")) { if let game { model.installAppleTV(game) } }
+                        Button { if let game { model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id) } } label: { Label(loc.t("export.tv.open"), systemImage: "appletv") }
                             .controllerID("result.tvos.install").controllerShortcut(.rightTrigger, focused: true)
-                        if let game { Button(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
+                        if let game { Button { model.reveal(game) } label: { Label(loc.t("s2arm.export.openGameFolder"), systemImage: "folder") } }
                     } else {
-                        Button(exportButtonTitle) { install(session.gameID ?? "") }
+                        Button { install(session.gameID ?? "") } label: { Label(exportButtonTitle, systemImage: "square.and.arrow.up") }
                             .controllerID("result.ios.install").controllerShortcut(.rightTrigger, focused: true)
-                        if let ipa = outcome?.ipa, !ipa.isEmpty { Button(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) } }
-                        if let game { Button(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
+                        if let ipa = outcome?.ipa, !ipa.isEmpty { Button { model.revealIpa(ipa) } label: { Label(loc.t("s2arm.export.revealIpa"), systemImage: "folder") } }
+                        if let game { Button { model.reveal(game) } label: { Label(loc.t("s2arm.export.openGameFolder"), systemImage: "folder") } }
                     }
                 }
                 .launcherRowControls()
@@ -550,8 +559,17 @@ struct ExportSessionView: View {
         }
     }
 
+    /// 内容里已有奶油色的「重试」：底栏「游戏库」退成次要。空间不够时内容里只有描边的「释放空间」，底栏照样是主按钮
+    private var hasRetry: Bool { run.platforms.contains { p in run.outcomes[p].map { ($0.state == .failed || $0.state == .interrupted) && $0.code != "disk_full" } ?? false } }
+
     /// 只出安卓、包也好了，只差推到手机：页标题直接写这件事，不写笼统的「失败」
     private var onlyPushFailed: Bool { run.platforms == [.android] && run.outcomes[.android]?.code == AndroidResult.pushFailedCode }
+
+    /// 包已经出好：沿用那份再推到同一台手机（facts.serial；没给就按出包页当前选的那台）
+    private func repushButton(_ outcome: ExportRun.Outcome) -> some View {
+        Button { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial, androidKeep: true) } } label: { Label(x("fail.android.repush"), systemImage: "arrow.clockwise") }
+            .controllerShortcut(.rightTrigger, focused: !onlyPushFailed).controllerID("result.android.repush")
+    }
 
     /// 没成：人话原因、下一步、能重试；错误摘要带齐电脑和游戏信息，告诉玩家发到哪。
     private func failureRow(_ platform: ExportPlatform, name: String, outcome: ExportRun.Outcome) -> some View {
@@ -563,50 +581,34 @@ struct ExportSessionView: View {
                 if run.platforms.count > 1 { Text(name).font(LauncherTheme.TypeStyle.section) }   // 只出一个平台时，平台名已经写在标题下面
                 if !onlyPushFailed {   // 只有这一件事时标题已经写了，不再重复
                     Text(pushFailed ? x("fail.android.title") : loc.backend(outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message))
-                        .font(run.platforms.count > 1 ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).fixedSize(horizontal: false, vertical: true)
+                        .font(run.platforms.count > 1 ? LauncherTheme.TypeStyle.body : LauncherTheme.TypeStyle.section).launcherWrap()
                 }
                 if pushFailed {
                     androidPushFailure(outcome, folder: folder)
                 } else if !outcome.suggestion.isEmpty {
-                    Text(LauncherCopy.note(loc.backend(outcome.suggestion))).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(LauncherCopy.note(loc.backend(outcome.suggestion))).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
             }
-            LauncherFlowRow(spacing: 12, rowSpacing: 8) {   // 主按钮在最左，和文字同一条左缘；放不下就折行
+            LauncherFlowRow(spacing: LauncherTheme.Space.small, rowSpacing: LauncherTheme.Space.small) {   // 主按钮在最左，和文字同一条左缘；放不下就折行。这一排每颗都带图标
                 if pushFailed {
-                    // 照原请求再出一次、推到同一台手机（facts.serial；没给就按出包页当前选的那台）
-                    Button(x("fail.android.repush")) { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial) } }
-                        .controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true).controllerID("result.android.repush")
+                    if !onlyPushFailed { repushButton(outcome).controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)) }   // 只有这一件事时在底栏最右
                 } else if full {
-                    Button(x("fix.space")) { freeSpace(session.gameID ?? "") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
-                    Button(x("fail.retry")) { if let game { model.export(game, platforms: [platform]) } }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
-                    Button(x("fix.continue")) { if let game { model.export(game, platforms: [platform], spaceOverride: true) } }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                    Button { freeSpace(session.gameID ?? "") } label: { Label(x("fix.space"), systemImage: "internaldrive") }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.cream, capsule: true)).controllerShortcut(.rightTrigger, focused: true)
+                    Button { if let game { model.export(game, platforms: [platform]) } } label: { Label(x("fail.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                    Button { if let game { model.export(game, platforms: [platform], spaceOverride: true) } } label: { Label(x("fix.continue"), systemImage: "arrow.right") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
                 } else {
-                    Button(x("fail.retry")) { if let game { model.export(game, platforms: [platform]) } }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
+                    Button { if let game { model.export(game, platforms: [platform]) } } label: { Label(x("fail.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherPrimaryButtonStyle(capsule: true)).controllerShortcut(.rightTrigger, focused: true)
                 }
                 if pushFailed, folder != nil { Button { model.revealAndroidFiles(folder) } label: { Label(x("done.android.reveal"), systemImage: "folder") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)) }
                 // 剃刀 M4：出包前不再按前端的环境检查结果挡人；作业因环境缺东西失败时（作业层错误码），这里给环境检查页的入口
                 if let code = outcome.code, S2ArmLauncherModel.environmentCodes.contains(code) {
-                    Button(loc.t("s2arm.env.title")) { model.showEnvironment = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                    Button { model.showEnvironment = true } label: { Label(loc.t("s2arm.env.title"), systemImage: "gearshape") }.controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
                 }
-                Button(copied == platform ? loc.t("s2arm.export.copied") : loc.t("s2arm.export.copyError")) {
-                    let fallback = S2ArmLauncherModel.reportUnavailable(loc.backend(outcome.message), code: outcome.code)
-                    Task {
-                        await model.copyErrorReport(platform: name, gameID: session.gameID, operations: [Self.reportOperation(platform)], fallback: fallback)
-                        copied = platform
-                        try? await Task.sleep(for: .seconds(2))
-                        if copied == platform { copied = nil }
-                    }
-                }
-                .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true))
+                CopyErrorButton(model: model, platform: name, gameID: session.gameID, operation: Self.reportOperation(platform),
+                                fallback: S2ArmLauncherModel.reportUnavailable(loc.backend(outcome.message), code: outcome.code))
             }
             if pushFailed { androidHowto.padding(.top, LauncherTheme.Space.small) }   // 先给「重新推」，自己拷的三步放后面
-            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)   // 找我们是最后一步，和这一页的事隔开
-            HStack(spacing: 8) {
-                Text(x("fail.feedback")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Link(x("fail.github"), destination: URL(string: "https://github.com/jhaizhou-ops/S2Arm/issues")!).font(LauncherTheme.TypeStyle.captionStrong).underline()
-                Text("·").foregroundStyle(.secondary)
-                Link(x("fail.x"), destination: URL(string: "https://x.com/happyjoejiang")!).font(LauncherTheme.TypeStyle.captionStrong).underline()
-            }
+            ContactLine()
         }
         .launcherRow(vertical: 0)   // 每行按内容宽度居中会让上下两个平台错开
     }
@@ -614,10 +616,14 @@ struct ExportSessionView: View {
     /// 安卓推到手机失败（android_install_failed）：两个文件已出好在哪（facts.folder / s2arm），按 facts.reason 给一句下一步（没给 facts 按 other），
     /// 下面照列「怎么装到手机」三步：任何原因都能手动拷过去
     @ViewBuilder private func androidPushFailure(_ outcome: ExportRun.Outcome, folder: String?) -> some View {
-        Text(LauncherCopy.note(x(AndroidResult.reasonKey(outcome.installReason)))).font(LauncherTheme.TypeStyle.body).fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("result.android.reason")
+        let reason = (outcome.installReason == "app_missing" ? loc.t("androidjob.noApp") : LauncherCopy.note(x(AndroidResult.reasonKey(outcome.installReason)))).replacingOccurrences(of: ". ", with: "\n").split(separator: "\n", maxSplits: 1).map(String.init)   // 第一句是什么事，后面是怎么办
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+            Text(reason.first ?? "").font(LauncherTheme.TypeStyle.section)
+            if reason.count > 1 { Text(reason[1]).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
+        }
+        .fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine).accessibilityIdentifier("result.android.reason")
         Text(folder.map { x("fail.android.files").replacingOccurrences(of: "{0}", with: ($0 as NSString).abbreviatingWithTildeInPath) } ?? x("fail.android.filesLibrary"))
-            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap().textSelection(.enabled)
     }
 
     // ---- log ----
@@ -628,12 +634,12 @@ struct ExportSessionView: View {
                 Button { withAnimation(.easeInOut(duration: 0.18)) { logOpen.toggle() } } label: {
                     HStack(spacing: 6) {
                         Text(loc.t("s2arm.export.log")).font(LauncherTheme.TypeStyle.section).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.system(size: LauncherTheme.IconSize.tiny, weight: .bold)).foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(logOpen ? 90 : 0))
+                        Spacer(minLength: 0)
+                        LauncherDisclosureArrow(open: logOpen)
                     }
-                    .padding(.leading, 2).contentShape(Rectangle())
+                    .launcherExpandRow()
                 }
-                .controllerButtonStyle(.plain)
+                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).launcherList()
                 if logOpen {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(session.log.suffix(80).enumerated()), id: \.offset) { _, line in
@@ -641,7 +647,6 @@ struct ExportSessionView: View {
                                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(.leading, 2)
                 }
             }
         }
@@ -650,9 +655,13 @@ struct ExportSessionView: View {
     // ---- action bar ----
 
     private var actionBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: LauncherTheme.Space.small) {
             if finished == nil {
-                Text(loc.t("s2arm.export.hint")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(loc.t("s2arm.export.hint")).foregroundStyle(.secondary).launcherWrap()
+                    Text(loc.t("s2arm.export.hint.batch")).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap()
+                }
+                .font(LauncherTheme.TypeStyle.caption).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
             if finished == nil {
@@ -661,23 +670,24 @@ struct ExportSessionView: View {
                     .keyboardShortcut(".", modifiers: .command)
                     .accessibilityLabel(loc.t("s2arm.job.cancel"))
                     .controllerID("export.session.cancel").controllerShortcut(.rightTrigger)
-                Button(x("running.back")) { model.sessionHidden = true }   // 出包照常在后台跑：离开是平常操作，取消才是少见的那个
+                Button { model.sessionHidden = true } label: { Label(x("running.back"), systemImage: "square.grid.2x2") }   // 出包照常在后台跑：离开是平常操作，取消才是少见的那个
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
                     .controllerID("export.session.background").controllerShortcut(.back)
                     .launcherTooltip(BackendText.launcherText("install.background", language: loc.lang.sharedCode), placement: .above)
             } else if run.platforms.count == 1, let platform = succeeded.first {
-                Button(loc.t("s2arm.play.back")) { model.backToLibrary() }
+                Button { model.backToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }   // 右边几颗都有图标
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                     .controllerID("export.session.back").controllerShortcut(.back)
                 successActions(platform)
             } else {
-                let back = Button(loc.t("s2arm.play.back")) { model.backToLibrary() }
+                let back = Button { model.backToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }
                 Group {   // 上面已有主按钮（重试、开玩、导出…）时，返回是次要按钮
-                    if finished == .cancelled && succeeded.isEmpty { back.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }
+                    if succeeded.isEmpty && !onlyPushFailed && !hasRetry { back.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }
                     else { back.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                 }
                     .accessibilityLabel(loc.t("s2arm.play.back"))
-                    .controllerID("export.session.back").controllerShortcut(.rightTrigger, .back, focused: !succeeded.isEmpty)
+                    .controllerID("export.session.back").controllerShortcut(.rightTrigger, .back, focused: !succeeded.isEmpty || onlyPushFailed)
+                if onlyPushFailed, let outcome = run.outcomes[.android] { repushButton(outcome).controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)) }
             }
         }
     }
@@ -762,7 +772,7 @@ struct BoostBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(text("export.boost.title")).font(LauncherTheme.TypeStyle.panelTitle).foregroundStyle(gold)
                 Text(parts.joined(separator: " · ")).font(LauncherTheme.TypeStyle.section)
-                Text(text("export.boost.hint")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(text("export.boost.hint")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
             }
             .opacity(shown ? 1 : 0).offset(x: shown ? 0 : -16)
             Spacer(minLength: 0)
@@ -775,6 +785,48 @@ struct BoostBanner: View {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.55).delay(0.35)) { shown = true }
             withAnimation(.easeOut(duration: 0.9).delay(0.45)) { burst = true }
             withAnimation(.easeInOut(duration: 0.9).delay(0.8)) { sweep = true }
+        }
+    }
+}
+
+/// 复制错误摘要：带齐电脑和游戏信息；复制好了在按钮上说一声
+struct CopyErrorButton: View {
+    @ObservedObject var model: S2ArmLauncherModel
+    @EnvironmentObject var loc: Localizer
+    let platform: String?
+    let gameID: String?
+    let operation: String
+    let fallback: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            Task {
+                await model.copyErrorReport(platform: platform, gameID: gameID, operations: [operation], fallback: fallback)
+                copied = true
+                try? await Task.sleep(for: .seconds(2))
+                copied = false
+            }
+        } label: {
+            Label(BackendText.launcherText(copied ? "export.fail.copied" : "export.fail.copy", language: loc.lang.sharedCode), systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("result.copyError." + operation)
+    }
+}
+
+/// 找我们是最后一步，和这一页的事隔开
+struct ContactLine: View {
+    @EnvironmentObject var loc: Localizer
+    private func x(_ id: String) -> String { BackendText.launcherText("export." + id, language: loc.lang.sharedCode) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
+            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1).accessibilityHidden(true)
+            LauncherFlowRow(spacing: LauncherTheme.Space.small, rowSpacing: LauncherTheme.Space.xSmall) {
+                Text(x("fail.feedback")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                LauncherWebLink(x("fail.github"), url: URL(string: "https://github.com/jhaizhou-ops/S2Arm/issues")!)
+                Text("·").font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                LauncherWebLink(x("fail.x"), url: URL(string: "https://x.com/happyjoejiang")!)
+            }
         }
     }
 }
