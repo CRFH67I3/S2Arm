@@ -160,3 +160,18 @@ double s2a_opp_s7_rem(const char *phase, double frac, double rate, long keys, do
     if (!strcmp(phase, "直连库·拉取库")) return rate > 0 ? (1 - frac) / rate : (1 - frac) * comp * S7_PULL_OF_COMP;
     return -1;
 }
+
+static NSString *rot_name(const char *prev, int k) { return k <= 1 ? @(prev) : [NSString stringWithFormat:@"%s%d", prev, k]; }
+int s2a_opp_rotate(const char *cur, const char *prev, int keep) {
+    if (!cur || !prev) return 0;
+    if (keep < 1) keep = 1;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:@(cur)]) {
+        [fm removeItemAtPath:rot_name(prev, keep) error:nil];
+        for (int k = keep - 1; k >= 1; k--) if ([fm fileExistsAtPath:rot_name(prev, k)]) [fm moveItemAtPath:rot_name(prev, k) toPath:rot_name(prev, k + 1) error:nil];
+        [fm moveItemAtPath:@(cur) toPath:@(prev) error:nil];
+    }
+    int n = 0;
+    for (int k = 1; k <= keep; k++) n += [fm fileExistsAtPath:rot_name(prev, k)];
+    return n;
+}

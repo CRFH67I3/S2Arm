@@ -219,7 +219,7 @@ class Stages:
             raise D.Red(why)
         j, out, tmp = self._paths(req)
         (out / "logs").mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+        D.clear_dir(tmp)
         tmp.mkdir()
         srcs = req["srcs"]
         for i, src in enumerate(srcs, 1):
@@ -256,13 +256,13 @@ class Stages:
         j, out, _ = self._paths(req)
         c = self._ctx(req)
         x = out / "extract"
-        shutil.rmtree(x.with_suffix(".tmp"), ignore_errors=True)
+        D.clear_dir(x.with_suffix(".tmp"))   # 删不掉就点名报红（D-T47B：续跑解包 0.2 秒报 io、子步日志又被挤掉，看不出是哪一步）
         self.sub("解包", 0.0, 1.0)   # 段内进度由 nx_unpack 写进度文件（解包·资源镜像（MB））
         rc = self.nat.nx_unpack([req["keys"], x.with_suffix(".tmp"), "--aoc-index", f"--title-id={c['tid']}", *(req["srcs"][i] for i in c["sel"])], out / "logs/unpack.log")
         if rc:
             raise D.Red(f"解包失败：{D.tail(out / 'logs/unpack.log')}")
         self.chk()
-        shutil.rmtree(x, ignore_errors=True)
+        D.clear_dir(x)
         os.replace(x.with_suffix(".tmp"), x)
         D.say("  " + D.tail(out / "logs/unpack.log"))
         return {"verdict": _v([("解出文件", _nfiles(x))], f"nx_unpack 退 0 但 extract 是空的（{D.tail(out / 'logs/unpack.log')}）", multi_program_flags(x))}
@@ -322,7 +322,7 @@ class Stages:
         self.sub("取件", 0.3, 1.0)
         sys.path.insert(0, str(R / "pack/jobs"))
         from library import kit_files
-        shutil.rmtree(kit, ignore_errors=True)
+        D.clear_dir(kit)
         files = list(kit_files(w))
         for i, (rel, p) in enumerate(files, 1):
             (kit / rel).parent.mkdir(parents=True, exist_ok=True)

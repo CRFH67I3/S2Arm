@@ -203,6 +203,11 @@ class _FakeD:
     Red = _Red
 
     @staticmethod
+    def clear_dir(p):   # 同 driver.clear_dir（D-T47B）：phone_pack 删掉上次留下的目录再复用都经它
+        import driver
+        driver.clear_dir(p)
+
+    @staticmethod
     def tail(p, n=1):
         return ""
 

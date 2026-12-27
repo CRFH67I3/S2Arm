@@ -383,8 +383,8 @@ static int ensure_python(char *why, size_t wn) {   // 编排线程调，g_mu 外
         snprintf(why, wn, "%s", S2AL(@"onphonePack.fail.python").UTF8String); return -1;
     }
     NSString *home = [bundle stringByAppendingPathComponent:@"onphone/python"], *pm = [bundle stringByAppendingPathComponent:@"onphone/s2a_py/pack/onphone/phone_pack.py"];
-    NSString *pylog = [@(G.work) stringByAppendingPathComponent:@"py.log"], *prev = [pylog stringByAppendingString:@".prev"];
-    [fm removeItemAtPath:prev error:nil]; [fm moveItemAtPath:pylog toPath:prev error:nil];
+    NSString *pylog = [@(G.work) stringByAppendingPathComponent:@"py.log"];
+    s2a_opp_rotate(pylog.fileSystemRepresentation, [pylog stringByAppendingString:@".prev"].fileSystemRepresentation, S2A_OPP_KEEP_PACKLOG);
     setenv("PYTHONHOME", home.fileSystemRepresentation, 1); unsetenv("PYTHONPATH");
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1); setenv("PYTHONUTF8", "1", 1); setenv("PYTHONUNBUFFERED", "1", 1); setenv("PYTHONNOUSERSITE", "1", 1);
     char exe[1024]; uint32_t n = sizeof exe; if (_NSGetExecutablePath(exe, &n)) snprintf(exe, sizeof exe, "%s/S2Arm", bundle.fileSystemRepresentation);   // 同探针：sys.executable 落在 App 包根
@@ -668,12 +668,12 @@ static int stage_prebuild(char *why, size_t wn) {
 // 出包结束（出好 / 失败 / 取消，G.active 已清）：起装完后台编。出好的那款排最前（段 7 留下的逐对清单，种子里的对先编；没编到的运行时用基础版本顶上），
 //   其余款（出包时让路停下的）接着编
 static void bg_after_pack(const char *gid) { s2a_pipelines_bg_kick(gid && strlen(gid) == 16 ? gid : NULL); }
-// 删工作目录前留下本单的子步日志（<工作目录>/logs.last，上一单的挪成 logs.prev）：段 7 出库的路数、各计数器用时只在 job 里的
+// 删工作目录前留下本单的子步日志（<工作目录>/logs.last，之前的依次挪成 logs.prev、logs.prev2 …，留 S2A_OPP_KEEP_JOBLOGS 代：s2a_opp_rotate）：段 7 出库的路数、各计数器用时只在 job 里的
 //   shader_build.log / 出库 build.log / progress.tsv（12-09 第 10 局冷态段 7 3214 秒，出好后 job 整个删掉，拆不了账）。只拷 .log 与 progress.tsv，按相对路径放
 static void keep_job_logs(NSString *job) {
     NSFileManager *fm = NSFileManager.defaultManager; NSString *work = job.stringByDeletingLastPathComponent;
     NSString *last = [work stringByAppendingPathComponent:@"logs.last"], *prev = [work stringByAppendingPathComponent:@"logs.prev"];
-    [fm removeItemAtPath:prev error:nil]; [fm moveItemAtPath:last toPath:prev error:nil];
+    s2a_opp_rotate(last.fileSystemRepresentation, prev.fileSystemRepresentation, S2A_OPP_KEEP_JOBLOGS);
     NSDirectoryEnumerator *en = [fm enumeratorAtPath:job]; NSString *rel; int n = 0;
     while ((rel = en.nextObject)) {
         if (![rel.pathExtension isEqualToString:@"log"] && ![rel.lastPathComponent isEqualToString:@"progress.tsv"]) continue;
@@ -682,7 +682,7 @@ static void keep_job_logs(NSString *job) {
         [fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         if ([fm copyItemAtPath:src toPath:dst error:nil]) n++;
     }
-    plog("子步日志 %d 份留在 %s（上一单的在 logs.prev）", n, last.UTF8String);
+    plog("子步日志 %d 份留在 %s（之前的在 logs.prev、logs.prev2 …）", n, last.UTF8String);
 }
 
 static void *runner(void *a) {
@@ -697,8 +697,12 @@ static void *runner(void *a) {
             if (bm.length) {
                 BOOL stale = NO; NSError *e = nil;
                 NSURL *u = [NSURL URLByResolvingBookmarkData:bm options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:&e];
-                if (u && [u startAccessingSecurityScopedResource]) { [scoped addObject:u]; path = u.path; }
-                plog("原件书签：%s%s", u ? u.path.UTF8String : e.localizedDescription.UTF8String, stale ? "（书签已旧，照常用）" : "");
+                const BOOL ok = u && [u startAccessingSecurityScopedResource];
+                if (ok) { [scoped addObject:u]; path = u.path; }
+                // 取不回访问权要单独一行（D-T47B：续跑解包 0.2 秒报 io，成败同一行「原件书签：路径」，看不出是不是这一步）
+                if (ok) plog("原件书签：%s%s", u.path.UTF8String, stale ? "（书签已旧，照常用）" : "");
+                else plog("【红】原件书签取不回访问权：%s（%s）；按原路径 %s 试读，读不了就要重新选这个文件", u ? u.path.UTF8String : "解析失败",
+                          u ? "startAccessingSecurityScopedResource 返回 NO" : e.localizedDescription.UTF8String, path.UTF8String);
             }
             [srcs addObject:@{@"src": path, @"bookmark": str_of(f[@"bookmark"])}];
         }
@@ -781,7 +785,7 @@ static void *runner(void *a) {
 
 static void open_log(const char *work, int fresh) {
     NSString *p = [@(work) stringByAppendingPathComponent:@"pack.log"];
-    if (fresh) { NSString *q = [p stringByAppendingString:@".prev"]; [NSFileManager.defaultManager removeItemAtPath:q error:nil]; [NSFileManager.defaultManager moveItemAtPath:p toPath:q error:nil]; }
+    if (fresh) s2a_opp_rotate(p.fileSystemRepresentation, [p stringByAppendingString:@".prev"].fileSystemRepresentation, S2A_OPP_KEEP_PACKLOG);
     if (g_log) fclose(g_log);
     g_log = fopen(p.fileSystemRepresentation, "a");
 }

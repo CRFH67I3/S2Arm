@@ -53,6 +53,13 @@ double s2a_opp_total_eta(int n, const double *prior, const int *done, int stage,
 //   state 取值以外 → 返回 -1、out 置空；成功返回写入字节数
 int s2a_opp_state_json(const char *run_id, const char *state, const char *gid, int stage, char *out, size_t cap);
 
+// 出包日志轮换（D-T47B）：cur（文件或目录）挪成 prev，原先的 prev → prev2 → … → prev<keep>，最老那代删掉。
+//   原先只留一代（pack.log.prev / logs.prev）：一单续跑失败三次、玩家放弃再开两单，失败那几次的日志就被挤掉了，诊断包里看不到。
+//   代名：prev、prev2、prev3 …（diagcollect 按同一规则收）。cur 不存在什么都不动；keep < 1 按 1。返回挪动后存在的旧代数
+int s2a_opp_rotate(const char *cur, const char *prev, int keep);
+// 出包日志各留几代旧的：pack.log / py.log 按单（每开一单轮一次），子步日志 logs.last 按「出好 / 失败 / 取消」各轮一次（同一单续跑失败几次就轮几次）
+enum { S2A_OPP_KEEP_PACKLOG = 4, S2A_OPP_KEEP_JOBLOGS = 8 };
+
 #ifdef __cplusplus
 }
 #endif
