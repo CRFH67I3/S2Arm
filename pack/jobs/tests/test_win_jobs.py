@@ -986,10 +986,6 @@ class PidAlive(unittest.TestCase):
         alive.assert_called_once_with(4321)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 @unittest.skipUnless(os.name == "nt", "Windows ACL 封存只在 Windows 上有")
 class SealedRomfsPrune(unittest.TestCase):
     def test_rmtree_removes_acl_sealed_store(self):
@@ -1021,3 +1017,7 @@ class SealedRomfsPrune(unittest.TestCase):
                 os.unlink(sub / "a.bin")
             library._rmtree(Path(d, "work"))
             self.assertFalse(Path(d, "work").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

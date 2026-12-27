@@ -1940,10 +1940,6 @@ class AdbShellQuoteTests(unittest.TestCase):
                          ["for", "d", "in", "/x/*/;", "do", "echo", "$d;", "done"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DownstreamRouteTests(unittest.TestCase):
     """玩家选了深度优化方案、方案登记了安卓：安卓这一单只走下游做包工具（downstream.build_android），不跑 adapter.build；
     没选方案 / 方案没登记安卓 → 照原版一键出包"""
@@ -2045,3 +2041,7 @@ class DownstreamRouteTests(unittest.TestCase):
              mock.patch("pack.targets.android.adapter.build", lambda c, **k: built.append(1) or dict(target="android", s2arm="/s.s2arm", img="/s.img", folder="/f", outputBytes=1)):
             android_export.build_job(c)
         self.assertEqual(built, [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

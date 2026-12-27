@@ -91,10 +91,6 @@ class SavePreviousTest(unittest.TestCase):
         self.assertFalse((self.save / ".s2a_guard").exists())
         self.assertEqual(status(), "")
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SavePreviousWindowsImportTest(unittest.TestCase):
     """Windows 上作业层一启动就导入 save_previous（main.py）：导入时不能碰 macOS 专有的 libc。
     合成 Windows：sys.platform = win32，ctypes.CDLL(None) 照 Windows 的行为抛 TypeError；重新导入 save_previous 与 main 不报错，
@@ -118,3 +114,7 @@ class SavePreviousWindowsImportTest(unittest.TestCase):
                 self.assertEqual(e.exception.errno, __import__("errno").ENOTSUP)
         finally:
             importlib.reload(save_previous)
+
+
+if __name__ == "__main__":
+    unittest.main()
