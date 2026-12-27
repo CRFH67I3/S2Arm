@@ -54,6 +54,7 @@ static NSDictionary *copy_text(NSString *src, NSString *dst, NSUInteger cap, NSS
 
 // 进文件名的款名：空白和路径 / 命令行不友好的字符换成下划线（显示名「空洞骑士 丝之歌」→「空洞骑士_丝之歌」；manifest 里仍写原名）
 #include "far_top.h"
+#include "onphone_verdict.h"   // S2A_OPP_KEEP_*：出包日志留几代（同 s2a_opp_rotate）
 enum { FAR_TOP = 200 };   // 诊断包带远端点表的前多少个点
 static NSString *far_sites_top(NSString *path, int top) { char *c = s2a_far_top(path.fileSystemRepresentation, top); if (!c) return nil; NSString *r = [NSString stringWithUTF8String:c]; free(c); return r; }
 static NSString *file_safe(NSString *s) {
@@ -100,14 +101,22 @@ BOOL s2a_diag_collect(NSString *D, NSString *W, NSUInteger cap, BOOL slim, NSStr
     }
     NSArray *extra = slim ? @[@"unpack.log"] : @[@"frames.tsv", @"threads.txt", @"unpack.log"];
     for (NSString *f in extra) { NSString *src = [D stringByAppendingPathComponent:f]; if ([fm fileExistsAtPath:src]) add(src, [@"logs/" stringByAppendingString:f], cap); }
-    // 手机出包的日志（12-12：原先一份不收，出包失败的诊断包里只有宿主日志那一行「退出码 1」）：本单 / 上一单的 pack.log、py.log，
-    //   与留下的子步日志 logs.last / logs.prev（ios/onphone_pack.m keep_job_logs：出好、取消、失败都留）。都是本机文本日志，同其他日志一样过脱敏
+    // 手机出包的日志（12-12：原先一份不收，出包失败的诊断包里只有宿主日志那一行「退出码 1」）：本单与之前几单的 pack.log、py.log，
+    //   与留下的子步日志 logs.last / logs.prev / logs.prev2 …（ios/onphone_pack.m keep_job_logs：出好、取消、失败都留）。都是本机文本日志，同其他日志一样过脱敏
     {   NSString *op = [[D.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Library/Application Support/S2Arm"] stringByAppendingPathComponent:@"onphone_pack"];
         [fm createDirectoryAtPath:[W stringByAppendingPathComponent:@"logs/onphone_pack"] withIntermediateDirectories:YES attributes:nil error:nil];
-        // 包内成员名都以 .log 结尾（收件契约 tools/diag_contract 按扩展名收：.prev 会整包被拒），上一单的改名 *.prev.log
-        for (NSArray *f in @[@[@"pack.log", @"pack.log"], @[@"pack.log.prev", @"pack.prev.log"], @[@"py.log", @"py.log"], @[@"py.log.prev", @"py.prev.log"]]) {
+        // 包内成员名都以 .log 结尾（收件契约 tools/diag_contract 按扩展名收：.prev 会整包被拒），之前各单的 *.log.prev<N> 改名 *.prev<N>.log。
+        //   代数同 s2a_opp_rotate（ios/onphone_verdict.h S2A_OPP_KEEP_*，D-T47B：原先只收一代，失败那单的日志被后两单挤掉）
+        NSMutableArray *gens = [NSMutableArray array];
+        for (NSString *b in @[@"pack", @"py"]) {
+            [gens addObject:@[[b stringByAppendingString:@".log"], [b stringByAppendingString:@".log"]]];
+            for (int k = 1; k <= S2A_OPP_KEEP_PACKLOG; k++) { NSString *g = k == 1 ? @"prev" : [NSString stringWithFormat:@"prev%d", k];
+                [gens addObject:@[[NSString stringWithFormat:@"%@.log.%@", b, g], [NSString stringWithFormat:@"%@.%@.log", b, g]]]; } }
+        for (NSArray *f in gens) {
             NSString *src = [op stringByAppendingPathComponent:f[0]]; if ([fm fileExistsAtPath:src]) add(src, [@"logs/onphone_pack/" stringByAppendingString:f[1]], cap); }
-        for (NSString *k in @[@"logs.last", @"logs.prev"]) {
+        NSMutableArray *dirs = [NSMutableArray arrayWithObject:@"logs.last"];
+        for (int k = 1; k <= S2A_OPP_KEEP_JOBLOGS; k++) [dirs addObject:k == 1 ? @"logs.prev" : [NSString stringWithFormat:@"logs.prev%d", k]];
+        for (NSString *k in dirs) {
             NSString *base = [op stringByAppendingPathComponent:k]; NSDirectoryEnumerator *en = [fm enumeratorAtPath:base]; NSString *rel;
             while ((rel = en.nextObject)) {
                 BOOL dir = NO; NSString *src = [base stringByAppendingPathComponent:rel];

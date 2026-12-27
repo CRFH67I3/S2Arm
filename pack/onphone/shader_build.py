@@ -406,7 +406,8 @@ def build_pipelines(out, osv, shader, log_path, capture_dir):
     #   装完由 App 后台逐对编（ios/onphone_pack_shader.m s2a_onphone_pipelines_bg_run：已有输出跳过、可续，种子里的对先编）。
     #   缺源码的对不进清单，计数报出（设备照旧首遇后台现建）
     bg = pdir / ".bg"
-    shutil.rmtree(bg, ignore_errors=True)
+    if bg.exists():
+        shutil.rmtree(bg)   # 删不掉照抛（异常带路径），不留半棵再往里写（D-T47B）
     (bg / "src").mkdir(parents=True)
     nosrc, plan, lack_n = set(), [], 0
     for fh, vh, v, f, entry, fname in rows:
@@ -574,8 +575,9 @@ def main(argv):
 
     cap = work / "msl"
     if shader is not None:
-        shutil.rmtree(cap, ignore_errors=True)
-        cap.mkdir(parents=True, exist_ok=True)
+        if cap.exists():
+            shutil.rmtree(cap)   # 同上：上次留下的源码存件删不掉就照抛，不往半棵旧目录里接着写
+        cap.mkdir(parents=True)
         if not shader.capture(cap):   # 存件目录交给 Metal 侧实现记着，dsh 出库开头从那里取（pack/onphone/nx_unpack_lib/DshApi.cs）
             say("🟡 这份 Metal 侧实现没有源码存件口：基础管线只能出预热对（设备首遇照旧后台现建）")
             cap = None

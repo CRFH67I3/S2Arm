@@ -101,10 +101,12 @@ for rel in ("host.log", "logs/host-20261116-120000.log", "logs/host-20261115-090
             f"games/{A}/wire/{A}/shader_miss/index.tsv", f"games/{A}/wire/{A}/shader_miss/0123456789abcdef.ctl", f"games/{A}/wire/{A}/shader_miss/0123456789abcdef.code",
             f"wire/{B}/shader_miss/index.tsv", f"wire/{B}/shader_miss/fedcba9876543210.ctl", f"wire/{B}/shader_miss/fedcba9876543210.code"):
     put(rel)
-# 手机出包日志（12-12，ios/diagcollect.m）：容器 Library/Application Support/S2Arm/onphone_pack 下本单 / 上一单的 pack.log、py.log 与子步日志 logs.last / logs.prev；
+# 手机出包日志（12-12，ios/diagcollect.m）：容器 Library/Application Support/S2Arm/onphone_pack 下本单与之前几单的 pack.log、py.log 与子步日志 logs.last / logs.prev / logs.prev2 …
+#   （D-T47B：留几代见 ios/onphone_verdict.h S2A_OPP_KEEP_*；这里摆 pack.log.prev3 与 logs.prev5，原先只收一代时收不到）；
 #   上一单的 *.log.prev 在包里改名 *.prev.log（契约按扩展名收），子步目录只收 .log / .tsv（.bin 不收）
 OP = T / "Library" / "Application Support" / "S2Arm" / "onphone_pack"
-for rel in ("pack.log", "pack.log.prev", "py.log", "py.log.prev", "logs.last/out/logs/shader_build.log", "logs.last/progress.tsv", "logs.last/out/x.bin", "logs.prev/out/logs/unpack.log"):
+for rel in ("pack.log", "pack.log.prev", "pack.log.prev3", "py.log", "py.log.prev", "logs.last/out/logs/shader_build.log", "logs.last/progress.tsv", "logs.last/out/x.bin", "logs.prev/out/logs/unpack.log",
+            "logs.prev5/out/logs/unpack.log"):
     q = OP / rel; q.parent.mkdir(parents=True, exist_ok=True); q.write_bytes(b"x\n")
 # 远端缺页点表（runtime/src/far.c 的格式）：Documents 根下一份（单款包）、多款容器每款文档根下一份（原先漏收）；包里各留前 200 个点
 FAR = "# 模块\t偏移\t次数\t类别\t代执行失败\nmain\t0x10\t5\t1\t0\n"
@@ -128,7 +130,8 @@ ios_want = ["manifest.json", "logs/host.log", "logs/host-20261116-120000.log", "
             f"logs/gpufault_{A}.txt", f"shaders/{A}_eeeeeeeeeeeeeeee_b.gpufault.json", f"shaders/{A}_ffffffffffffffff_b.gpufault.json",
             f"shaders/{A}_eeeeeeeeeeeeeeee.gpufault.ctl", f"shaders/{A}_eeeeeeeeeeeeeeee.gpufault.code",
             "logs/onphone_pack/pack.log", "logs/onphone_pack/pack.prev.log", "logs/onphone_pack/py.log", "logs/onphone_pack/py.prev.log",
-            "logs/onphone_pack/logs.last/out/logs/shader_build.log", "logs/onphone_pack/logs.last/progress.tsv", "logs/onphone_pack/logs.prev/out/logs/unpack.log"]
+            "logs/onphone_pack/logs.last/out/logs/shader_build.log", "logs/onphone_pack/logs.last/progress.tsv", "logs/onphone_pack/logs.prev/out/logs/unpack.log",
+            "logs/onphone_pack/pack.prev3.log", "logs/onphone_pack/logs.prev5/out/logs/unpack.log"]
 # 出问题那款的资源包索引（D-JZRD）：资源包根在 Documents 外（Library/Application Support/S2Arm/games/<号>/资源包），index.tsv 的行 = 路径 \t 字节 \t sha256。
 #   期望（手写）：包里 logs/index_<号>.tsv 与机上那份逐字节一致（哈希、路径都不被脱敏改掉）；同一资源包根下的存档目录不进包
 PK = T / "ios_lib" / "games" / A / "资源包"
