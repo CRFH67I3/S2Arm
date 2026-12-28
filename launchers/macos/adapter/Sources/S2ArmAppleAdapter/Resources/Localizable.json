@@ -11540,6 +11540,10 @@
   "en": "The selected base game file is incomplete (the game's main program is missing): the build can't read the game's program. This doesn't mean the game is unsupported."
  },
  {
+  "source": "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。",
+  "en": "This kind of game brings its own graphics driver instead of using the system graphics interface, and the current build process can't recognize it yet."
+ },
+ {
   "source": "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。",
   "en": "Export the complete base game again from your own console (usually several GB), check that the file size looks right, then import it again and build."
  },
