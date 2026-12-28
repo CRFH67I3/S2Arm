@@ -828,8 +828,8 @@ def install_record(c, gid):
     return out
 
 
-def devices(c):
-    """[(设备键, 记录)…]。访达往 exFAT 等非 APFS 盘搬库会给每个记录配一份 ._<名>.json 附属文件（4 KB 非 UTF-8 元数据），
+def devices(c, removed=False):
+    """[(设备键, 记录)…]，不含玩家从清单移除的（removedAt，signing.forget）；removed=True 连它们一起给。访达往 exFAT 等非 APFS 盘搬库会给每个记录配一份 ._<名>.json 附属文件（4 KB 非 UTF-8 元数据），
     按 os_junk 跳过（#911：读它抛 UnicodeDecodeError，整次刷新游戏库失败）；单个记录读不出只记一行、跳过这一台，不拖垮整个请求"""
     d = c.library / DEVICES
     out = []
@@ -837,7 +837,9 @@ def devices(c):
         if os_junk(p.name):
             continue
         try:
-            out.append((p.stem, read(p, {})))
+            rec = read(p, {})
+            if removed or not (isinstance(rec, dict) and rec.get("removedAt")):
+                out.append((p.stem, rec))
         except (OSError, ValueError) as e:   # UnicodeDecodeError / JSONDecodeError 都是 ValueError
             print(f"[s2a] 设备记录 {p.name} 读不出，跳过：{type(e).__name__}: {e}", file=sys.stderr)
     return out

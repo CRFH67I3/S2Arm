@@ -114,15 +114,6 @@ struct GameInfoPanel: View {
     }
 }
 
-/// 进行中的那段进度条上一道缓慢掠过的光：只在作业真的在跑时出现。
-struct ProgressSweep: View {
-    var body: some View {
-        LauncherLoop(image: LauncherLoop.band(.white.opacity(0.55)), motion: .slide(band: 0.35, least: 40), period: 1.7, decorative: false)
-            .clipped()
-            .allowsHitTesting(false)
-    }
-}
-
 /// 成功的标记：绿色线条勾，出现时轻轻弹一下；不垫底色、不发光
 struct SuccessSeal: View {
     @State private var shown = LauncherMotion.still

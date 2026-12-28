@@ -140,7 +140,7 @@ extension LauncherView {
                 // 安卓那一格（0.7.3）：「出安卓包」/ 安卓「更新这款」/「无需更新」同一个位置；放不下时最先收成安卓图标，这一排始终一行、不叠
                 HeroAndroidButton(model: model, game: game).layoutPriority(-1)
                 // 出包页（Mac / Apple TV / 安卓等其它平台）不再并排放在这里：游戏页只有「更新」「导出」两件事（维护者 11-21 定），
-                //   出包从「…」菜单和右键菜单进；还没准备的款主按钮「准备游戏」照旧去出包页
+                //   出包从「…」菜单和右键菜单进；还没准备的款主按钮「出包」照旧去出包页
                 // 只留两个人人认得的圆钮（…、♡）；「查看出包结果」「启动设置」收进「…」菜单（11-16 维护者：三条横杠看不出是启动设置，一行三种形状不统一）
                 Button { moreFor = game.id } label: { Image(systemName: "ellipsis") }
                     .controllerButtonStyle(ConsoleIconButtonStyle(size: LauncherTheme.Metrics.heroControlHeight)).controllerID("hero.more")
@@ -375,10 +375,10 @@ extension LauncherView {
             HStack(spacing: 8) {
                 Label(text, systemImage: S2ArmLauncherModel.deviceSymbol(game.iphoneInstallKind))
                     .font(LauncherTheme.TypeStyle.caption).labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.small, spacing: 6))
-                    .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 2 ? LauncherPalette.warning : .secondary)
+                    .foregroundStyle(days == 0 ? LauncherPalette.danger : days <= 3 ? LauncherPalette.warning : .secondary)
                     .accessibilityIdentifier("hero.deviceSigningStatus")
                 if days <= 1, Self.homePrimaryID(game) != "hero.renew" {
-                    Button(txt("library.hero.renew")) { openRenew(game) }
+                    Button(txt("library.hero.renew"), icon: "arrow.clockwise") { openRenew(game) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .controllerID("hero.deviceRenew")
                 }
@@ -387,14 +387,30 @@ extension LauncherView {
     }
 
     private var homeFooter: some View {
-        HStack(spacing: 20) {
-            Label(loc.t("home.navigate"), systemImage: "dpad").font(LauncherTheme.TypeStyle.caption)
-            Spacer(minLength: 8)
-            homeHint(.rightTrigger, homeSelected.map(homePrimaryTitle) ?? loc.t("home.select"))
+        HStack(spacing: LauncherTheme.Space.section) {
+            Spacer(minLength: 0)
+            if let title = homeConfirmHint { homeHint(.primary, title) }
             homeHint(.back, loc.t("home.back"))
-            homeHint(.tertiary, loc.t("home.details"))
-        }.foregroundStyle(.secondary).padding(.horizontal, LauncherTheme.Metrics.libraryInset).frame(height: 48)
+            homeHint(.secondary, loc.t("home.hint.search"))
+            if homeSelected != nil { homeHint(.tertiary, loc.t("home.hint.menu")) }   // 总控台没有游戏菜单
+        }.padding(.horizontal, LauncherTheme.Metrics.libraryInset).frame(height: 48)
             .accessibilityIdentifier("home.controller-hints").controllerConnectedOnly()
+    }
+    /// 停在游戏卡片上按确认等于按主按钮（下面 onAction），提示就写按下去会做的事；停在别处写「确认」。主按钮按不了时没有这条。
+    ///   焦点框还没出来时，第一下按键先落回选中的卡片，同样算停在卡片上
+    private var homeConfirmHint: String? {
+        guard let game = homeSelected, !navigation.visible || navigation.focusedID == "card." + game.id else { return loc.t("home.hint.confirm") }
+        let queued = model.exportQueued(game.id)
+        if !queued, homePrimaryBlocked(game) { return nil }
+        return loc.t(Self.homeConfirmHintKey(game, queued: queued, busy: homeReturnSlot(game) != nil))
+    }
+    /// 顺序同 homePrimaryButton、homePrimaryTitle，字更短
+    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, busy: Bool) -> String {
+        if queued { return "home.queue.cancel" }
+        if busy { return "console.game.open" }
+        if game.playable { return "library.play" }
+        if game.iphoneReady { return renews(game) ? "console.do.renew" : "exportsheet.go" }
+        return "home.prepare"
     }
     private func homeHint(_ shortcut: PadShortcut, _ title: String) -> some View {
         HomeControllerHint(presentation: navigation.presentation, shortcut: shortcut, title: title)
@@ -412,21 +428,27 @@ extension LauncherView {
     private func homeSideBlocked(_ game: GameSummary) -> Bool {
         homeReturnSlot(game) == nil && model.sideBusy && (model.sideHolds(game.id) || (game.playable && !model.canPlay(game.id)))
     }
+    private func homePrimaryBlocked(_ game: GameSummary) -> Bool {
+        model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+    }
     /// 主按钮：排着队的款是次要样式的「取消排队」，其余是奶油色主动作
     @ViewBuilder private func homePrimaryButton(_ game: GameSummary) -> some View {
         if model.exportQueued(game.id) {
             Button { model.cancelQueuedExport(game.id) } label: { Label(loc.t("home.queue.cancel"), systemImage: "xmark") }
                 .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(2)
-                .controllerID("hero.unqueue").controllerShortcut(.rightTrigger)
+                .controllerID("hero.unqueue").controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         } else {
-            Button { homePrimary(game) } label: { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
-                .controllerButtonStyle(ConsolePlayButtonStyle()).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
-                .disabled(model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game))
+            let working = model.sgradeUpgrading(game.id) && !model.sgradeQueued(game.id)
+            Button { homePrimary(game) } label: {
+                if working { HeroPercentLabel(title: homePrimaryTitle(game), widest: Self.sgradeUpgradingTitle(0.88, txt), symbol: homePrimarySymbol(game)) }
+                else { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
+            }
+                .controllerButtonStyle(ConsolePlayButtonStyle(working: working)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
+                .disabled(homePrimaryBlocked(game))
                 .busyHint(model, disabled: homeSideBlocked(game))
-                .overlay(alignment: .bottom) { if model.sgradeUpgrading(game.id) { SGradeUpgradeBar(progress: model.sgradeProgress(game.id)).padding(.horizontal, 16).padding(.bottom, 4) } }
                 .keyboardShortcut(.return, modifiers: [])
                 .accessibilityLabel(homePrimaryTitle(game))
-                .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger)
+                .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         }
     }
     private func homePrimarySymbol(_ game: GameSummary) -> String {
@@ -443,7 +465,7 @@ extension LauncherView {
         if game.iphoneReady { return txt(Self.renews(game) ? "library.hero.renew" : "exportsheet.open") }
         return loc.t("home.prepare")
     }
-    /// 主按钮的手柄 id：能玩 → 开始游戏；做过 iPhone 版 → 导出（免费账号装过的是续签）；都没有 → 准备（出包页）。
+    /// 主按钮的手柄 id：能玩 → 开始游戏；做过 iPhone 版 → 导出（免费账号装过的是续签）；都没有 → 出包（出包页）。
     ///   续签单独一个 id：主按钮是「续签」时旁边照样给「导出…」（续签只预勾原来那台，要装到另一台的玩家得有导出入口）
     static func homePrimaryID(_ game: GameSummary) -> String {
         game.playable ? "hero.play" : !game.iphoneReady ? "hero.export" : renews(game) ? "hero.renew" : "hero.exportSheet"
@@ -454,7 +476,7 @@ extension LauncherView {
     ///   不知道当初是哪台、或要先重做 iPhone 版：打开导出确认页，由玩家选
     func openRenew(_ game: GameSummary) {
         guard let device = Self.renewDevice(game) else { model.openExportSheet(game.id, preselect: Self.renews(game) ? game.iphoneInstallDevice : nil); return }
-        installFor = game.id; model.install(game, device: device)
+        model.install(game, device: device); model.openTasks(kind: .install, gameID: game.id)
     }
     static func renewDevice(_ game: GameSummary) -> String? {
         renews(game) && game.iphoneExportable ? game.iphoneInstallDevice.flatMap { $0.isEmpty ? nil : $0 } : nil
@@ -474,9 +496,8 @@ extension LauncherView {
         switch homeReturnSlot(game) {
         case .game?: model.playHidden = false; return
         case .main?, .phone?:
-            model.sessionHidden = false
-            if model.batchRunning { model.batchShown = true }
-            return
+            guard let busy = model.session else { return }
+            model.openTasks(kind: busy.kind, gameID: busy.gameID); return
         case .side?, nil: break
         }
         if game.location.state == "missing" { missingFor = game; return }
@@ -493,9 +514,8 @@ extension LauncherView {
         }
     }
     var showingHome: Bool {
-        if model.showsWelcome || model.batchShown || model.viewingResult != nil || model.exportFor != nil { return false }
+        if model.showsWelcome || model.batchShown || model.tasksOpen || model.exportFor != nil { return false }
         if model.playVisible { return false }
-        if let session = model.session, !model.sessionHidden, !model.isInline(session) { return false }
         return true
     }
     func configurePadNavigation() {
@@ -519,10 +539,10 @@ extension LauncherView {
                 navigation.focus("home.group." + home.group.rawValue)
                 return true
             case .details: if let game = homeSelected { moreFor = game.id }; return true
-            // 左右移动就是选中；焦点所在的卡片按 A = 主操作（同 ZR）。提示列确认键统一显示 A，单只 Joy-Con 没有 ZR
+            // 左右移动就是选中；焦点所在的卡片按 A = 主操作（同 ZR）
             case .confirm:
                 if let game = homeSelected, navigation.focusedID == "card." + game.id { navigation.handle(.submit); return true }
-            case .search:
+            case .search, .filter:
                 navigation.focus("home.search")
                 navigation.activateFocused(); return true
             case .back:
@@ -747,6 +767,7 @@ struct HomeMoreMenu: View {
             Item(id: "home.refresh", title: loc.t("s2arm.library.refresh"), symbol: "arrow.clockwise", disabled: model.loading) { [model] in model.refresh() },
             // 不连手机、不经总控台：组不带游戏的通用 S2Arm.ipa 放进「S2Arm 游戏包」（作业 installUpdate + mode export → export_shell_ipa），
             //   给 LiveContainer / SideStore / AltStore 自签（11-21 维护者；同总控台「别的工具装的」那台手机下的同名按钮）
+            Item(id: "home.batch", title: loc.t("task.batch"), symbol: "shippingbox", disabled: model.games.isEmpty) { [model] in model.openBatchSetup() },
             Item(id: "home.exportShellIpa", title: BackendText.launcherText("console.button.exportShellIpa", language: lang), symbol: "square.and.arrow.up",
                  disabled: false) { [model] in model.updatePhone(acceptStale: false, repack: [], language: lang, mode: "export") },
         ]

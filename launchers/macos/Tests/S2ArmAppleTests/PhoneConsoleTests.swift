@@ -100,30 +100,6 @@ import S2ArmAppleAdapter
         XCTAssertEqual(m.consoleSelection, ["0100B"], "新出现的建议更新款补勾")
     }
 
-    // 顶栏动态窗口：做完闪 ✓（2 秒后收起，一轮里还有排着的不闪），失败留红点直到点开，自己停下的不留；开关关着都不出。期望手写
-    func testDynamicWindowDoneAndAlert() async throws {
-        let m = try makeModel(), update = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm", phase: .finished(.failed))
-        m.dynamicFinished(update, .completed)
-        XCTAssertFalse(m.dynamicDone, "开关关着不出")
-        m.phoneOverview = PhoneOverview(phones: [phone()])
-        m.dynamicFinished(update, .completed)
-        XCTAssertTrue(m.dynamicDone, "做完闪一下")
-        for _ in 0..<300 where m.dynamicDone { try? await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(m.dynamicDone, "2 秒后回普通图标")
-        m.dynamicFinished(update, .cancelled)
-        XCTAssertNil(m.dynamicFailed, "自己停下的不提醒")
-        m.dynamicFinished(update, .failed); m.batchShown = true
-        XCTAssertEqual(m.dynamicFailed?.kind, .installUpdate, "失败留红点")
-        m.openPhoneFailure()
-        XCTAssertNil(m.dynamicFailed, "点开看过就收起")
-        XCTAssertEqual(m.phoneSession?.kind, .installUpdate, "点它看到失败页"); XCTAssertFalse(m.phoneHidden); XCTAssertFalse(m.batchShown)
-        m.backFromPhone()
-        m.dynamicFinished(JobSession(kind: .phoneIdentity, gameID: nil, name: "", phase: .finished(.failed)), .failed); m.openPhoneFailure()
-        XCTAssertNil(m.phoneSession); XCTAssertTrue(m.consoleSelected, "身份没传成的原因写在总控台")
-        m.dynamicFinished(update, .failed); m.dynamicFinished(update, .completed)
-        XCTAssertNil(m.dynamicFailed, "重试成了就不提醒")
-    }
-
     func testUpdateSelectedIsOneJobInOrderToThisPhoneAndStopCancelsIt() async throws {
         let runner = ConsoleRunner(holdPush: true)
         let m = try makeModel(runner)
@@ -308,18 +284,22 @@ import S2ArmAppleAdapter
         XCTAssertEqual(ps[3].candidates, [], "没有包名的候选丢掉")
     }
 
-    func testCandidateLabels() {
+    /// 四种来源：作业只说「这台电脑装的」，别的按包名认
+    func testCandidateSources() {
         typealias C = PhoneOverview.Candidate
-        let keys = S2ArmLauncherModel.candidateLabelKeys
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: nil)), ["console.choose.byOther"])
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMALT")), ["console.choose.byOther", "console.choose.certImported"],
-                       "导入的证书团队与 App 团队对得上：追加「已导入签名证书」")
-        XCTAssertEqual(keys(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMOTHER")), ["console.choose.byOther"], "团队对不上不算")
-        XCTAssertEqual(keys(C(bundleId: alt, team: "", byThisLauncher: false, identityTeam: nil)), ["console.choose.byOther"], "团队空、没导入不算")
-        XCTAssertEqual(keys(C(bundleId: launcherBid, team: "TEAMOWN", byThisLauncher: true, identityTeam: nil)), ["console.choose.byLauncher"])
-        XCTAssertEqual(BackendText.launcherText("console.choose.byLauncher", language: "zh-Hans"), "这台电脑的启动器装的")
-        XCTAssertEqual(BackendText.launcherText("console.choose.byOther", language: "zh-Hans"), "别的工具装的（AltStore / SideStore 等）")
-        XCTAssertEqual(BackendText.launcherText("console.choose.certImported", language: "zh-Hans"), "已导入签名证书")
+        func source(_ id: String, _ team: String, mine: Bool = false) -> PhoneOverview.Source { C(bundleId: id, team: team, byThisLauncher: mine, identityTeam: nil).source }
+        XCTAssertEqual(source(launcherBid, "TEAMOWN", mine: true), .here)
+        XCTAssertEqual(source("io.s2arm.games.abcde12345", "ABCDE12345"), .elsewhere)
+        XCTAssertEqual(source("io.s2arm.games.abcde12345", ""), .elsewhere, "团队读不到：只看包名")
+        XCTAssertEqual(source("io.s2arm.games.ABCDE12345", "ABCDE12345"), .tools, "侧载工具接的是大写团队号")
+        XCTAssertEqual(source("io.s2arm.games", ""), .tools)
+        XCTAssertEqual(source(alt, "TEAMALT"), .tools)
+        XCTAssertEqual(source("lc:0123456789abcdef01234567", ""), .liveContainer)
+        XCTAssertFalse(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMOTHER").certImported, "证书团队对不上不算")
+        XCTAssertTrue(C(bundleId: alt, team: "TEAMALT", byThisLauncher: false, identityTeam: "TEAMALT").certImported)
+        XCTAssertEqual([PhoneOverview.Source.here, .elsewhere, .tools, .liveContainer].map { S2ArmLauncherModel.installedKey($0, mode: .devCert) },
+                       ["sign.app.cert", "sign.app.elsewhere", "sign.app.tools", "sign.app.liveContainer"])
+        XCTAssertEqual(S2ArmLauncherModel.installedKey(.here, mode: .appleId), "sign.app.appleId")
     }
 
     func testNeedsChoiceOnlyChooseAndChosenGetsChange() throws {

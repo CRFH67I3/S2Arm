@@ -8,6 +8,25 @@ import NXModel
 import NXLauncher
 import S2ArmAppleAdapter
 
+/// 游戏包里有什么的小胶囊：出包页和任务页共用
+struct GameChip: View {
+    private let text: String, symbol: String, muted: Bool
+
+    init(_ text: String, _ symbol: String, muted: Bool = false) { self.text = text; self.symbol = symbol; self.muted = muted }
+
+    static func dlc(_ game: GameSummary, _ loc: Localizer) -> GameChip {
+        GameChip(game.dlcCount > 0 ? String(format: loc.t("s2arm.export.dlc"), game.dlcCount) : loc.t("s2arm.export.noDlc"),
+                 "puzzlepiece.extension", muted: game.dlcCount == 0)
+    }
+
+    var body: some View {
+        Label(text, systemImage: symbol).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .foregroundStyle(muted ? Color.secondary : LauncherPalette.cream)
+            .background((muted ? Color.white : LauncherPalette.cream).opacity(muted ? 0.06 : 0.10), in: Capsule(style: .circular))
+    }
+}
+
 /// The setup and session pages share one cover, heading and package summary.
 struct ExportGameHeader: View {
     @ObservedObject var model: S2ArmLauncherModel
@@ -52,12 +71,11 @@ struct ExportGameHeader: View {
                         Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
                     }
                     HStack(spacing: 6) {
-                        if let v = game.version("base") { chip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
-                        if let v = game.version("update") { chip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
-                        chip(game.dlcCount > 0 ? String(format: loc.t("s2arm.export.dlc"), game.dlcCount) : loc.t("s2arm.export.noDlc"),
-                             "puzzlepiece.extension", muted: game.dlcCount == 0)
+                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
+                        if let v = game.version("update") { GameChip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
+                        GameChip.dlc(game, loc)
                         if game.totalBytes > 0 {
-                            chip(ByteCountFormatter.string(fromByteCount: game.totalBytes, countStyle: .file), "internaldrive", muted: true)
+                            GameChip(ByteCountFormatter.string(fromByteCount: game.totalBytes, countStyle: .file), "internaldrive", muted: true)
                         }
                     }
                     .padding(.top, 2)
@@ -72,13 +90,6 @@ struct ExportGameHeader: View {
             .frame(width: 236, height: 236 / 1.8).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
             .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.border))
             .launcherArtShadow()
-    }
-
-    private func chip(_ text: String, _ symbol: String, muted: Bool = false) -> some View {
-        Label(text, systemImage: symbol).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1)
-            .padding(.horizontal, 12).padding(.vertical, 4)
-            .foregroundStyle(muted ? Color.secondary : LauncherPalette.cream)
-            .background((muted ? Color.white : LauncherPalette.cream).opacity(muted ? 0.06 : 0.10), in: Capsule(style: .circular))
     }
 
     private var editBadge: some View {

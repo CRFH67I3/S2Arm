@@ -210,19 +210,58 @@ struct LauncherPadRepeater {
         return current.filter { idsToRead.contains(ObjectIdentifier($0)) }
     }
     func refreshPresentation() {
-        publishPresentation(currentControllers())
+        let pads = currentControllers()
+        publishPresentation(pads, hid: fallbackPads(pads))
         refresh()
     }
-    private func publishPresentation(_ pads: [GCController]) {
-        let primary = assignment().primarySystem(in: pads)
-        var symbols: [PadShortcut: String] = [:]
-        if let primary {
-            let family = ControllerFaceFamily.of(primary)
-            symbols = faceMapping(family).symbols(for: family)
-        } else if assignment().primaryIsNintendo || relayConnected() || relay.ready != 0 {
-            symbols = faceMapping(.nintendo).symbols(for: .nintendo)
+    /// 哪只手柄：提示跟着最后按过键、或明显推过摇杆的那只
+    private enum Device: Hashable { case system(ObjectIdentifier), hid(String), relay }
+    private var active: Device?
+    private var seen: [Device: (buttons: UInt64, pushed: Bool)] = [:]
+    /// 新按下的键、摇杆刚推过 0.55 才算用过；按着不放和轻微飘移都不算
+    private func note(_ device: Device, _ state: LauncherPadInput) {
+        let pushed = max(abs(state.x), abs(state.y), abs(state.rightY)) > 0.55
+        if let before = seen[device], state.buttons & ~before.buttons != 0 || (pushed && !before.pushed) { active = device }
+        seen[device] = (state.buttons, pushed)
+    }
+    private static func keyed(_ pads: [GCController]) -> [(pad: GCController, key: PlayerAssignment.SystemKey)] {
+        var sameName: [String: Int] = [:]
+        return pads.map { controller in
+            let name = controller.vendorName ?? controller.productCategory
+            let index = sameName[name, default: 0]; sameName[name] = index + 1   // 同名第几只：没有扩展档的也数，同 SystemControllers.keys
+            return (controller, .init(name: name, index: index))
         }
-        updatePresentation(!pads.isEmpty || relayConnected() || relay.ready != 0, symbols)
+    }
+    private func fallbackPads(_ pads: [GCController]) -> [s2a_launcher_hid_pad] {
+        LauncherPadInput.fallback(hidPads(), system: SystemControllers.snapshot(pads).map(\.name))
+    }
+    private func publishPresentation(_ pads: [GCController], hid: [s2a_launcher_hid_pad]) {
+        let present = Set(pads.map { Device.system(ObjectIdentifier($0)) } + hid.map { .hid(LauncherPadInput.hidName($0)) } + (relay.ready != 0 ? [.relay] : []))
+        seen = seen.filter { present.contains($0.key) }
+        if let active, !present.contains(active) { self.active = nil }
+        let players = assignment()
+        var system: GCController?
+        var relayed = false
+        switch active {
+        case .system(let id): system = pads.first { ObjectIdentifier($0) == id }
+        case .relay: relayed = true
+        case .hid: break
+        case nil:
+            system = players.primarySystem(in: pads)
+            if system == nil {
+                relayed = players.primaryIsNintendo || relayConnected() || relay.ready != 0
+                if !relayed { system = pads.first }
+            }
+        }
+        var symbols: [PadShortcut: String] = [:]
+        if let system, let key = Self.keyed(pads).first(where: { $0.pad === system })?.key {
+            let family = ControllerFaceFamily.of(system)
+            let sideways = system.extendedGamepad != nil ? !gen1Sideways(key).isEmpty : LauncherPadInput.isSingleGen1(system) && gen1Paired(key).isEmpty
+            symbols = faceMapping(family).symbols(for: family, sideways: sideways)
+        } else if relayed || !hid.isEmpty {
+            symbols = faceMapping(.nintendo).symbols(for: .nintendo, sideways: relayed && (relay.ready != 0 ? relay.sideways != 0 : players.primaryIsSideways))
+        }
+        updatePresentation(!pads.isEmpty || !hid.isEmpty || relayConnected() || relay.ready != 0, symbols)
     }
     private func pause() { timer?.invalidate(); timer = nil; releaseRelay(); hidClose() }
     private func resume() {
@@ -252,15 +291,10 @@ struct LauncherPadRepeater {
         let pads = currentControllers()
         let players = assignment()
         let primary = players.primarySystem(in: pads)
-        publishPresentation(pads)
-        refresh()
+        let hid = fallbackPads(pads)
         var input = LauncherPadInput()
         var controllerTokens: [String] = []
-        var sameName: [String: Int] = [:]
-        for controller in pads {
-            let name = controller.vendorName ?? controller.productCategory
-            let index = sameName[name, default: 0]; sameName[name] = index + 1   // 同名第几只：没有扩展档的也数，同 SystemControllers.keys
-            let key = PlayerAssignment.SystemKey(name: name, index: index)
+        for (controller, key) in Self.keyed(pads) {
             let mapping = faceMapping(ControllerFaceFamily.of(controller))
             let state: LauncherPadInput
             if let pad = controller.extendedGamepad {
@@ -270,8 +304,9 @@ struct LauncherPadRepeater {
             } else if LauncherPadInput.isSingleGen1(controller) {
                 let upright = !gen1Paired(key).isEmpty
                 controllerTokens.append("\(ObjectIdentifier(controller)):\(mapping.code):\(upright)")
-                state = .single(controller.physicalInputProfile, side: PlayerAssignment.gen1Sides(name)[0], mapping: mapping, upright: upright)
+                state = .single(controller.physicalInputProfile, side: PlayerAssignment.gen1Sides(key.name)[0], mapping: mapping, upright: upright)
             } else { continue }
+            note(.system(ObjectIdentifier(controller)), state)
             input.buttons |= state.buttons
             if abs(state.x) > abs(input.x) { input.x = state.x }
             if abs(state.y) > abs(input.y) { input.y = state.y }
@@ -279,20 +314,24 @@ struct LauncherPadRepeater {
         }
         let nintendoMapping = faceMapping(.nintendo)
         // HID 兜底手柄：Switch 样式（Pro 协议）与按位置映射的通用手柄，按键都已是任天堂语义的 Npad 位，同 NS2 中继用任天堂映射
-        for pad in LauncherPadInput.fallback(hidPads(), system: SystemControllers.snapshot(pads).map(\.name)) {
+        for pad in hid {
             controllerTokens.append("hid:\(LauncherPadInput.hidName(pad))")
             let state = LauncherPadInput.hid(pad, mapping: nintendoMapping)
+            note(.hid(LauncherPadInput.hidName(pad)), state)
             input.buttons |= state.buttons
             if abs(state.x) > abs(input.x) { input.x = state.x }
             if abs(state.y) > abs(input.y) { input.y = state.y }
             if abs(state.rightY) > abs(input.rightY) { input.rightY = state.rightY }
         }
         if relay.ready != 0 {
+            note(.relay, .init(buttons: relay.buttons, x: relay.x, y: relay.y, rightY: relay.right_y))
             input.buttons |= nintendoMapping.apply(relay.buttons)
             if abs(relay.x) > abs(input.x) { input.x = relay.x }
             if abs(relay.y) > abs(input.y) { input.y = relay.y }
             if abs(relay.right_y) > abs(input.rightY) { input.rightY = relay.right_y }
         }
+        publishPresentation(pads, hid: hid)
+        refresh()
         let nextToken = controllerTokens.joined(separator: ",")
             + ":\(relay.ready):\(relay.epoch):\(nintendoMapping.code):\(primary.map { String(describing: ObjectIdentifier($0)) } ?? ""):\(players.generation)"
         if token != nextToken { token = nextToken; repeater.reset() }

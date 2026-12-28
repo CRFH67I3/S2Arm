@@ -27,6 +27,7 @@ extension S2ArmLauncherModel {
         if let job = mainJobs.first(where: { $0.gameID == id }) {
             return Self.packKinds.contains(job.kind) ? "entry.blocked.packing" : "entry.blocked.busy"
         }
+        if deleting(id) { return "entry.blocked.busy" }
         if phoneHolds(id) { return "entry.blocked.phone" }
         if queue, exportQueue.contains(where: { $0.game.id == id }) { return "entry.blocked.queued" }
         if androidCheck, androidUpdating.contains(id) { return "entry.blocked.androidCheck" }

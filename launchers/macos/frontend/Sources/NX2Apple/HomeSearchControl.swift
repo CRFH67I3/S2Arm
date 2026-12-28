@@ -11,6 +11,8 @@ struct HomeSearchControl: View {
     @Binding var isExpanded: Bool
     @Binding var text: String
     let width: CGFloat
+    /// 一直展开着（批量页）：放大镜只把光标放进框里，不收起
+    var fixed = false
     let edit: (@escaping () -> Void) -> Void
     @EnvironmentObject private var loc: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,14 +31,14 @@ struct HomeSearchControl: View {
             .buttonStyle(.plain).controllerControl(id: "home.search", activate: editFromController, pointer: toggleFromPointer).controllerRingRadius(.infinity)
             .environment(\.padRingBox, isExpanded ? PadRingBox(height: 40, leading: 0, trailing: width - 40) : nil)   // 展开后和输入框共用整个胶囊那一圈
             .controllerID("home.search")
-            .launcherTooltip(loc.t(isExpanded ? "home.collapseSearch" : "home.search"), placement: .below)
-            .accessibilityLabel(loc.t(isExpanded ? "home.collapseSearch" : "home.search"))
+            .launcherTooltip(loc.t(isExpanded && !fixed ? "home.collapseSearch" : "home.search"), placement: .below)
+            .accessibilityLabel(loc.t(isExpanded && !fixed ? "home.collapseSearch" : "home.search"))
             .accessibilityValue(text).accessibilityAddTraits(isExpanded ? .isSelected : [])
             // Keep the field mounted so focus changes target an existing native text control,
             // including while the capsule animates or the screen keyboard owns the key window.
             HStack(spacing: LauncherTheme.Space.xSmall) {
-                TextField("", text: $text, prompt: Text(loc.t(width <= LauncherControl.width ? "home.search.compact" : "home.search"))
-                    .foregroundColor(LauncherTheme.Colors.secondary))
+                TextField("", text: $text, prompt: Text(loc.t(fixed || width <= LauncherControl.width ? "home.search.compact" : "home.search"))
+                    .foregroundColor(LauncherTheme.Colors.placeholder))
                     .textFieldStyle(.plain).font(LauncherTheme.TypeStyle.body)
                     .focused($focused)
                     .onExitCommand { focused = false; isExpanded = false }
@@ -79,6 +81,7 @@ struct HomeSearchControl: View {
 
     /// 鼠标点放大镜：原位展开 / 收起（按钮动作；登记成指针动作，单测经 LauncherPadNavigation.pointerActivate 走同一个函数）
     private func toggleFromPointer() {
+        if fixed { focused = true; return }
         focused = false
         isExpanded.toggle()
     }

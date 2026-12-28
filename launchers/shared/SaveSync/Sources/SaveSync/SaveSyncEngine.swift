@@ -12,10 +12,13 @@ public struct SaveSyncPorts: Sendable {
     /// 用这份 .s2asave 覆盖本地存档（现成作业：先检查、恢复前自动留备份）。第二个参数 = 玩家在冲突页亲手选了这份（#3126）：
     ///   按手动恢复处理，版本 / DLC / 账号对不上也照选的恢复；false = 自动同步，没人看过，对不上照旧拒绝
     public var restore: @Sendable (URL, Bool) async throws -> Void
+    /// 玩家在冲突页选定之后、换掉之前：把没选的云端版本各留一份备份（本机那份由 restore 自己留）。留不成由各端自己记下，不拦这次同步
+    /// 不给（手机上）就不下载没选的那几份
+    public var keep: (@Sendable (URL, SaveSyncChoice) async -> Void)?
 
     public init(export: @escaping @Sendable (URL) async throws -> Bool, inspect: @escaping @Sendable (URL) async throws -> [SaveFile],
-                restore: @escaping @Sendable (URL, Bool) async throws -> Void) {
-        self.export = export; self.inspect = inspect; self.restore = restore
+                restore: @escaping @Sendable (URL, Bool) async throws -> Void, keep: (@Sendable (URL, SaveSyncChoice) async -> Void)? = nil) {
+        self.export = export; self.inspect = inspect; self.restore = restore; self.keep = keep
     }
 }
 
@@ -125,6 +128,12 @@ public final class SaveSyncEngine: Sendable {
             try Task.checkCancellation()
             // 选定后发布的新版本覆盖所有候选的向量：别的设备不再把落选的版本当新版本；两台设备同时各自选定，向量互不覆盖，仍会再问
             let all = saveClockMerged([seen] + remotes.map(\.clock))
+            for (n, other) in choices.enumerated() where other != picked {
+                guard let keep = ports.keep, let head = other.head else { continue }
+                let file = scratch.appendingPathComponent("other-\(n).s2asave")
+                if (try? folder.download(head, to: file)) != nil { await keep(file, other) }
+            }
+            try Task.checkCancellation()
             if let remote = picked.head {
                 try await take(remote, scratch: scratch, seen: all, chosen: true)
                 let clock = bump(all)

@@ -449,18 +449,18 @@ struct InputSettingsSheet: View {
     private var manage: some View {
         CardGroup(t("manage"), accessory: info("manage")) {
             CardRow(t("manage.import"), detail: t("manage.import.detail")) {
-                Button(t("manage.import.button")) { importFile() }
+                Button(t("manage.import.button"), icon: "square.and.arrow.down") { importFile() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(!loaded || saving)
                     .controllerID("input.manage.import")
             }
             CardRow(t("manage.export"), detail: t("manage.export.detail")) {
-                Button(t("manage.export.button")) { exportFile() }
+                Button(t("manage.export.button"), icon: "square.and.arrow.up") { exportFile() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(!loaded || saving)
                     .controllerID("input.manage.export")
             }
             CardRow(t("manage.setDefault"), detail: pendingDefault && player == 1 ? t("manage.setDefault.pending")
                         : t(player == 1 ? "manage.setDefault.detail" : "manage.setDefault.player1")) {
-                Button(t("manage.setDefault.button")) { pendingDefault = true; savedNow = false; failure = nil; recording = nil }
+                Button(t("manage.setDefault.button"), icon: "pin") { pendingDefault = true; savedNow = false; failure = nil; recording = nil }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(!loaded || saving || player != 1 || pendingDefault)
                     .controllerID("input.manage.setDefault")
             }
@@ -530,7 +530,7 @@ struct InputSettingsSheet: View {
 
     private func footerRow(@ViewBuilder status: () -> some View) -> some View {
         HStack(spacing: LauncherTheme.Space.medium) {
-            Button(t("restoreDefault")) { config = restoreTarget; if player == 1 { pendingDefault = false }; recording = nil; failure = nil }
+            Button(t("restoreDefault"), icon: "arrow.uturn.backward") { config = restoreTarget; if player == 1 { pendingDefault = false }; recording = nil; failure = nil }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(saving).controllerShortcut(.secondary)
                 .controllerID("input.restoreDefault")
             LauncherDropdown(options: InputConfig.Preset.allCases.map { ($0.rawValue, t("preset." + $0.rawValue)) },
@@ -541,10 +541,10 @@ struct InputSettingsSheet: View {
             .disabled(saving).launcherTooltip(t("preset.help"))
             Spacer(minLength: 0)
             status()
-            Button(t("cancel")) { cancel() }
+            Button(t("cancel"), icon: "xmark") { cancel() }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(saving).controllerShortcut(.back)
             let changed = changes(all: false)
-            Button(changed > 0 ? count("input.save.count", changed) : t("save")) { save() }
+            Button(changed > 0 ? count("input.save.count", changed) : t("save"), icon: "checkmark") { save() }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canSave).controllerShortcut(.rightTrigger)
                 .controllerID("input.save")
         }

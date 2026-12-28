@@ -740,16 +740,16 @@ class SavesPerApp(unittest.TestCase):
         self.ph = Ph()
 
     def test_shell_and_app_kept_apart_and_restore_goes_back(self):
+        self.c.catalog = lambda: {"games": [{"id": G1, "name": "甲"}]}
         with patch.object(install, "trace", lambda *a, **k: None):
             shell = install.snapshot_phone_saves(self.c, self.ph, [G1])[G1]
             app = install.snapshot_phone_saves(self.c, install.app_phone(self.ph, APP1), [G1])[G1]
             self.assertNotEqual(shell, app, "同内容：独立 App 与通用壳各留一份，不按对方去重")
             self.assertEqual(install.snapshot_phone_saves(self.c, install.app_phone(self.ph, APP1), [G1])[G1], app, "同一个 App 同内容：不新建")
-            self.c.catalog = lambda: {"games": [{"id": G1, "name": "甲"}]}
             rows = {r["id"]: (r["bundleId"], r["standalone"]) for r in install.phone_saves(self.c)["games"][0]["backups"]}
             self.assertEqual(rows, {shell: (SHELL_BID, False), app: (APP1, True)})
             self.c.r = dict(gameId=G1, backup=app)
-            with patch.object(install, "phone_for", lambda c: self.ph):
+            with patch.object(install, "phone_for", lambda c: self.ph), patch.object(sys, "path", [*sys.path, str(Path(install.__file__).resolve().parents[2] / "tools")]):
                 install.restore_phone_save(self.c)
         self.assertEqual({b for b, _ in self.puts}, {APP1}, "独立 App 的备份还原回独立 App，不写进通用壳")
 

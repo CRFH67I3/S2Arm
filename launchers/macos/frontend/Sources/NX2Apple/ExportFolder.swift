@@ -130,9 +130,12 @@ struct ExportFolderRow: View {
 
     var body: some View {
         ExportCheckRow(title: loc.t(titleKey), on: on, info: info, id: id, toggle: { set(!on) }) {
-            ShortPath(ShortPath.parts(folder ?? home, cloud: loc.t("s2arm.path.icloud")))
+            HStack(spacing: LauncherTheme.Space.xSmall) {
+                if folder != nil { Text(loc.t("exportsheet.folder.copy")).lineLimit(1).fixedSize() }   // 选过文件夹才是另外复制一份
+                ShortPath(ShortPath.parts(folder ?? home, cloud: loc.t("s2arm.path.icloud")))
+            }
         } trailing: {
-            Button(loc.t("exportsheet.folder.choose")) {
+            Button(loc.t("exportsheet.folder.choose"), icon: "folder") {
                 if let path = ExportFolder.pick(from: folder ?? home, prompt: loc.t("exportsheet.folder.panel")) { folder = path; set(true) }
             }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID(id + ".choose")

@@ -231,7 +231,7 @@ struct LaunchSettingsSheet: View {
             Spacer(minLength: 0)
             LauncherSheetFooter {
                 LauncherSheetNote(t("display.hint"))
-                Button(loc.t("action.close")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, .back)
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.rightTrigger, .back)
                     .controllerID("launch.done")
             }
         }
@@ -355,7 +355,7 @@ struct LaunchSettingsSheet: View {
                      note: option?.available == false || (picker && option?.blocked.isEmpty == false)
                          ? loc.backend(option?.reason ?? "") : note?.text ?? item.detail(lang), dim: note?.disabled == true) {
             if let reenable {
-                Button(t("sgrade.state.reenable")) { submit { await self.reenable(reenable) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(t("sgrade.state.reenable"), icon: "arrow.clockwise") { submit { await self.reenable(reenable) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .accessibilityIdentifier("launch." + item.id + ".reenable").disabled(held)
             }
             if picker {
@@ -399,7 +399,7 @@ struct LaunchSettingsSheet: View {
         switch item.type {
         case "page":
             CardRow(title, detail: detail(item)) {
-                Button(t("display.open")) { dismiss(); openInput() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(t("display.open"), icon: "slider.horizontal.3") { dismiss(); openInput() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .controllerID("launch." + item.id)
             }
         case "text":
@@ -408,12 +408,12 @@ struct LaunchSettingsSheet: View {
                 LauncherRowActions {
                     TextField(title, text: Binding(get: { option?.value as? String ?? "" }, set: { value in
                         options[item.id] = LaunchOption(["available": true, "value": value])
-                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.tertiary))
+                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.placeholder))
                     .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
                     .controllerID("launch." + item.id)
                     .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }
                     .disabled(held)
-                    Button(t("input.save")) {
+                    Button(t("input.save"), icon: "checkmark") {
                         submit { await load([item.id: options[item.id]?.value as? String ?? ""]) }
                     }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch." + item.id + ".save").disabled(held)
                 }
@@ -422,7 +422,7 @@ struct LaunchSettingsSheet: View {
             CardRow(title, detail: modsNote(item)) {
                 HStack(spacing: 8) {
                     ModHelpButton(label: t("mods.help.label"), id: "launch.mods.help")   // mod 格式说明（11-17 维护者：玩家不知道支持什么、去哪找）
-                    Button(t("display.mods.import")) { importMods() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button(t("display.mods.import"), icon: "square.and.arrow.down") { importMods() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .controllerID("launch.mods.import").disabled(held)
                 }
             }
@@ -430,7 +430,7 @@ struct LaunchSettingsSheet: View {
                 CardRow(m.id, detail: t("display.mods.files").replacingOccurrences(of: "{0}", with: String(m.files))
                             .replacingOccurrences(of: "{1}", with: ByteCountFormatter.string(fromByteCount: m.bytes, countStyle: .file))) {
                     HStack(spacing: LauncherTheme.Space.large) {
-                        Button(t("display.mods.remove")) { submit { await load(nil, modsRemove: [m.id]) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(t("display.mods.remove"), icon: "trash") { submit { await load(nil, modsRemove: [m.id]) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .controllerID("launch.mods.remove." + m.id).disabled(held)
                         Toggle("", isOn: Binding(get: { flag("mod." + m.id, m.enabled) }, set: { on in submit(["mod." + m.id: on]) { await load(nil, modsEnable: [m.id: on]) } }))
                             .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(m.id)
@@ -457,7 +457,7 @@ struct LaunchSettingsSheet: View {
             CardRow(title, detail: option?.available == false ? loc.backend(option?.reason ?? "") : own(item.id + (on ? ".on" : ".off")) ?? detail(item), detail2: state?.text ?? "",
                     accessory: accessory(item), toggles: true) {
                 if let key = state?.reenable {
-                    Button(t("sgrade.state.reenable")) { submit { await reenable(key) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button(t("sgrade.state.reenable"), icon: "arrow.clockwise") { submit { await reenable(key) } }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                         .accessibilityIdentifier("launch." + item.id + ".reenable").disabled(held)
                 } else if option?.hidden != true {   // 包里没有这一类的补丁：只写为什么，不给开关
                     Toggle("", isOn: Binding(get: { on }, set: { v in submit(["opt." + item.id: v]) { await load([item.id: v]) } }))

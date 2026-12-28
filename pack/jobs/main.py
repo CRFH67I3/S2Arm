@@ -37,6 +37,7 @@ import diag_upload
 import downstream
 import embedded
 import export_plan
+import game_delete
 import host_update
 import install
 import tvos
@@ -44,10 +45,13 @@ import ipa
 import layout
 import patches
 import library
+import relink
 import winproc
 import saves
 import save_previous
+import save_shelf
 import sgrade
+import signing
 import sizes
 import target
 import toolchain
@@ -157,8 +161,8 @@ def _run_request(request_path, *, context_class=Context, operation_overrides=Non
                 c.emit("heartbeat")
     threading.Thread(target=supervise, daemon=True).start()
     operations = {"preflight": toolchain.preflight, "prepareEngine": toolchain.prepare, "downloadMetal": toolchain.download_metal, "downloadIosPlatform": toolchain.download_ios_platform,
-                  "setup": library.setup, "keys": library.keys, "import": library.import_games,
-                  "catalog": library.catalog, "customize": library.customize, "remove": library.remove, "delete": library.delete, "clean": library.clean,
+                  "setup": library.setup, "keys": library.keys, "import": library.import_games, "relink": relink.relink,
+                  "catalog": library.catalog, "customize": library.customize, "remove": library.remove, "delete": library.delete, "deletePlan": game_delete.plan, "clean": library.clean,
                   "spaceSurvey": library.space_survey, "spaceFree": library.space_free, "storageOverview": sizes.overview,
                   "phoneSaves": install.phone_saves,
                   "phoneSaveBackup": install.backup_phone_save,
@@ -173,8 +177,9 @@ def _run_request(request_path, *, context_class=Context, operation_overrides=Non
                   "tvInstall": tvos.install_tv, "tvExport": tvos.export_tv, "tvDevices": tvos.devices_job, "tvSaveBackup": tvos.autobackup,   # Apple TV（tvOS 版，pack/jobs/tvos.py）
                   "pushSelected": install.push_selected,
                   "signModeSet": install.sign_mode_set,
+                  "signingInfo": signing.info, "signingSet": signing.apply, "phoneRemoveApp": signing.remove_app, "deviceForget": signing.forget,
                   "layoutSet": install.layout_set,   # 出法：通用 S2Arm / 独立 App（一 App 一游戏，0.6.3）
-                  "saveStatus": saves.status, "saveBackup": saves.backup, "saveInspect": saves.inspect, "saveRestore": saves.restore, "savePrevious": save_previous.status, "saveRestorePrevious": save_previous.restore, "saveDiscardSeed": saves.discard_seed,
+                  "saveList": save_shelf.listing, "saveDelete": save_shelf.delete, "saveKeep": save_shelf.keep_file, "saveStatus": saves.status, "saveBackup": saves.backup, "saveInspect": saves.inspect, "saveRestore": saves.restore, "savePrevious": save_previous.status, "saveRestorePrevious": save_previous.restore, "saveDiscardSeed": saves.discard_seed,
                   "community": community.listing, "communitySave": community.save, "patchMatch": patches.match, "sgradeScan": sgrade.scan, "sgradeUpgradeGame": sgrade.upgrade_one, "sgradeUpgradeBatch": sgrade.upgrade_batch, "sgradeUpgradeStop": sgrade.upgrade_stop, "sgradeUpgradeStatus": sgrade.upgrade_status, "updateHints": host_update.update_hints, "phoneOverview": host_update.phone_overview, "sgradeMac": sgrade.mac_all, "sgradeReenable": sgrade.reenable, "devCert": devcert.operation, "diagCode": diagcode.operation, "export": export_plan.export,
                   "android": android_export.build_job, "androidDevices": android_export.devices_job}
     if operation_overrides:
@@ -336,7 +341,7 @@ def background_priority():
         print(f"[s2a] 自动任务降优先级没做成，照常跑：{error}", file=sys.stderr, flush=True)
 
 
-KEEP_AWAKE = ("build", "ipa", "android", "install", "installUpdate", "installRestore", "exportPush", "tvInstall", "tvExport", "updateGame")   # 出包 / 推送 / 更新这款（重编着色器库可能几小时，11-21）期间电脑不空闲休眠（awake.py；v0.3.1 玩家推大包被休眠打断成「传输中断」）
+KEEP_AWAKE = ("build", "ipa", "android", "install", "installUpdate", "installRestore", "exportPush", "tvInstall", "tvExport", "updateGame", "phoneRemoveApp", "deviceForget")   # 出包 / 推送 / 更新这款（重编着色器库可能几小时，11-21）期间电脑不空闲休眠（awake.py；v0.3.1 玩家推大包被休眠打断成「传输中断」）
 HEAL_AFTER = ("import", "build", "ipa")   # 结束时顺手把还叫游戏号的文件夹改英文名（layout.heal_folder_names）
 ORCHESTRATION = ("export",)   # 只起子作业的编排：引擎副本、游戏库结构由每一步的子作业自己核（剃刀 H13）
 DEVICE_ONLY = ("androidDevices",)   # 只问已连接设备（adb），不碰引擎副本与游戏库

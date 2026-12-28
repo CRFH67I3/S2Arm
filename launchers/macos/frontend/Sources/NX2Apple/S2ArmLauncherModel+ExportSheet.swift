@@ -11,7 +11,6 @@ struct ExportSheetRequest: Identifiable, Equatable {
     /// 打开时预勾的那一台：只有续签（免费签名到期）从原来「推到 iPhone」改过来时给——续签就是把这款重新签给原来那台，玩家不用再找；其余入口一律不预勾
     var preselect: String? = nil
     /// 直接看这款这次导出的结果（顶栏胶囊点进来）；false = 确认页
-    var results = false
     var id: String { gameID }
 }
 
@@ -82,8 +81,8 @@ struct ExportFlow: Equatable {
 
 extension S2ArmLauncherModel {
     /// 打开导出确认页；设备列表、签名方式、证书、Apple ID 每次打开现查一次
-    func openExportSheet(_ gameID: String, preselect: String? = nil, results: Bool = false) {
-        exportSheet = ExportSheetRequest(gameID: gameID, preselect: preselect.flatMap { $0.isEmpty ? nil : $0 }, results: results)
+    func openExportSheet(_ gameID: String, preselect: String? = nil) {
+        exportSheet = ExportSheetRequest(gameID: gameID, preselect: preselect.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     func loadExportPhones() {
@@ -153,6 +152,7 @@ extension S2ArmLauncherModel {
     ///   原先照它又起一整套出包、从解包重来（D-4V5Q：出完同一秒自动再出一遍）。真没做好由导出 / 导入作业如实报，不再出包
     func runExportPlan(_ game: GameSummary, _ plan: ExportPlan, packed: Bool = false) {
         let id = game.id
+        guard packed || !deleting(id) else { return }
         guard packed || game.iphoneExportable else {
             exportAfterPack[id] = plan
             // 出不了（缺文件 / 缺密钥…）：去出包页看原因，不悄悄没反应

@@ -76,17 +76,18 @@ extension S2ArmLauncherModel {
         let device = mode == "export" ? nil : device ?? phoneUpdate?.device ?? installDeviceID
         let args = UpdateArgs(acceptStale: acceptStale, repack: repack, language: language, device: device, accept: accept, mode: mode, sgradeUpgrade: sgradeUpgrade)
         if phoneSession?.kind == .installUpdate, lastUpdateArgs == args, phoneBusy || dropConfirm != nil {
-            phoneHidden = false
+            openTasks(kind: .installUpdate)
             return
         }
         if phoneBusy || dropConfirm != nil {
             guard queuedPhoneUpdates.insert(args).inserted else { return }
-            phoneQueue.append((nil, { [weak self] in
+            phoneQueue.append(QueuedPhone(gameID: nil, kind: .installUpdate, name: "S2Arm", device: mode == "export" ? nil : taskDevice(device),
+                                          dropped: { [weak self] in self?.queuedPhoneUpdates.remove(args) }) { [weak self] in
                 guard let self else { return }
                 self.queuedPhoneUpdates.remove(args)
                 self.updatePhone(acceptStale: acceptStale, repack: repack, language: language, device: device, accept: accept, ask: ask,
                                  mode: mode, sgradeUpgrade: sgradeUpgrade)
-            }))
+            })
             return
         }
         updateConfirm = nil; updateRepack = repack
@@ -95,7 +96,9 @@ extension S2ArmLauncherModel {
         phoneOutcome = nil
         selfSigning = mode == "export"
         lastUpdateArgs = args
-        start(JobSession(kind: .installUpdate, gameID: nil, name: BackendText.launcherText("update.running", language: language))) { [weak self] sink in
+        var session = JobSession(kind: .installUpdate, gameID: nil, name: BackendText.launcherText("update.running", language: language))
+        session.device = mode == "export" ? nil : taskDevice(device)
+        start(session) { [weak self] sink in
             do {
                 let r = try await self?.provider.updatePhone(acceptStale: acceptStale, accept: accept, mode: mode, sgradeUpgrade: sgradeUpgrade, device: device, events: sink) ?? [:]
                 let names = Dictionary((self?.games ?? []).map { ($0.id.uppercased(), $0.name) }, uniquingKeysWith: { a, _ in a })
@@ -134,24 +137,9 @@ extension S2ArmLauncherModel {
         refresh()
         guard !repack.isEmpty else { return }
         Task {
-            openBatch(repack)
-            for i in batchDraft.indices { batchDraft[i].iphone = batchDraft[i].problem == nil; batchDraft[i].mac = false }
-            batchInstallAfter = true
-            if await createBatch() != nil { batchInstallAfter = false }
+            batchInstallAfter.formUnion(repack)
+            if await createBatch(games.filter { repack.contains($0.id) }.map { BatchItem(id: $0.id, name: $0.name, platforms: ["iphone"]) }) != nil { batchInstallAfter.subtract(repack) }
         }
-    }
-
-    /// 批次出完（没有下一个了）：由更新发起的那批，出好的 iPhone 包逐款装上（暂停 / 取消的不装）
-    func batchFinished() {
-        sendBatchPhones()
-        guard batchInstallAfter else { return }
-        batchInstallAfter = false
-        guard batchPaused == nil else { return }
-        installAfterQueue = batchItems.compactMap { item in
-            let r = item["results"] as? [String: [String: Any]] ?? [:]
-            return r["iphone"]?["state"] as? String == "completed" ? item["gameId"] as? String : nil
-        }
-        installNextQueued()
     }
 
     func installNextQueued() {

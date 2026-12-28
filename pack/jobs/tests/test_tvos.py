@@ -52,7 +52,18 @@ class DevicesTest(TvCase):
     def test_devices_job_lists_only_tvs(self):
         with self.listed([PHONE, TV]):
             rows = tvos.devices_job(self.c)["devices"]
-        self.assertEqual(rows, [dict(id="TV-ID", udid="TV-UDID", name="客厅", model="AppleTV14,1", os="26.1", kind="appleTV", online=True)])
+        self.assertEqual(rows, [dict(id="TV-ID", udid="TV-UDID", name="客厅", model="AppleTV14,1", os="26.1", kind="appleTV", online=True, free=None, games=[],
+                                     installed=False, version="", current=False, expiresAtEstimate=None, team=None, teamName="", backupAt=None, pending=False)])
+
+    def test_devices_job_tells_what_this_mac_installed(self):
+        """只认这台电脑的安装记录：装的是现在这一包 → matchesLibrary；包重出过 / 没了 → 对不上；只推了程序、没推资源的不算装过"""
+        pack = tvos.tv_pack(self.c, G); pack.mkdir(parents=True)
+        atomic(pack / "manifest.json", dict(index_sha256="new"))
+        kit = tvos.tv_kit(self.c, G); kit.mkdir(parents=True, exist_ok=True); (kit / "main.npdm").write_bytes(b"x")
+        for had, want in (("new", True), ("old", False)):
+            tvos.save_rec(self.c, "TV-UDID", dict(games={G: dict(pack=had), H: dict(program="p")}))
+            with self.listed([TV]):
+                self.assertEqual(tvos.devices_job(self.c)["devices"][0]["games"], [dict(gameId=G.upper(), matchesLibrary=want)])
 
     def test_pick(self):
         other = json.loads(json.dumps(TV)); other.update(identifier="TV2"); other["hardwareProperties"]["udid"] = "TV2-UDID"; other["deviceProperties"]["name"] = "卧室"

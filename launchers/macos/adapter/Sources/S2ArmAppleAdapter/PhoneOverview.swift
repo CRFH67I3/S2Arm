@@ -9,6 +9,16 @@ public struct PhoneOverview: Equatable {
     /// 手机上的 S2Arm 是谁装的（作业 installedBy）：启动器装的 / 别的工具（AltStore、SideStore…）装的；nil = 没装或判不出（旧作业不带这个键也是 nil）
     public enum InstalledBy: String { case launcher, external }
     public enum GameState: String { case latest, suggested, notPushed, needsData, present, unknown, pending }
+    /// 手机上那个 S2Arm 是哪来的。作业只分「这台电脑装的」和别的，别的再按包名认：
+    ///   启动器装的包名是 io.s2arm.games.<小写团队号>（install.container_bundle_id），侧载工具接的是大写团队号；LiveContainer 里的编号以 lc: 开头（livecontainer.py）
+    public enum Source: String {
+        case here, elsewhere, tools, liveContainer
+        public init(bundleId: String, team: String = "", mine: Bool) {
+            let prefix = "io.s2arm.games.", tail = bundleId.hasPrefix(prefix) ? String(bundleId.dropFirst(prefix.count)) : ""
+            let launcher = !tail.isEmpty && !tail.contains(".") && tail == tail.lowercased() && (team.isEmpty || tail == team.lowercased())
+            self = mine ? .here : bundleId.hasPrefix("lc:") ? .liveContainer : launcher ? .elsewhere : .tools
+        }
+    }
     /// 同一台手机上装着不止一个 S2Arm 时让玩家选的候选（作业 candidates，install.s2arm_candidates）：byThisLauncher = 这台电脑的启动器装的；
     ///   identityTeam = 这个 S2Arm 导入的签名证书的团队（没导入为 nil）
     public struct Candidate: Equatable {
@@ -21,7 +31,8 @@ public struct PhoneOverview: Equatable {
             self.bundleId = bundleId; self.team = team; self.byThisLauncher = byThisLauncher; self.identityTeam = identityTeam
             self.displayName = displayName
         }
-        /// 导入的签名证书团队与 App 团队对得上（界面追加「已导入签名证书」）
+        public var source: Source { Source(bundleId: bundleId, team: team, mine: byThisLauncher) }
+        /// 导入的签名证书团队与 App 团队对得上（界面追加「已导入证书」）
         public var certImported: Bool { identityTeam.map { !$0.isEmpty && $0 == team } ?? false }
     }
     public struct Game: Equatable {
@@ -79,6 +90,9 @@ public struct PhoneOverview: Equatable {
         public var version: String = ""
         /// 能装回的上一版（作业 previousVersion）；没有为 nil，有、但读不出版本号为空串
         public var previousVersion: String? = nil
+        /// 这台自己的签署设置（作业 signing，signing.brief）；旧作业层不带 = nil
+        public var signing: SigningBrief? = nil
+
         /// 宿主探测失败的实际原因；不能将暂时无法读取当成未安装。
         public var liveContainerProbeError: String? = nil
         /// 这台的 S2Arm 有没有导入签名证书：作业直给的 > 候选里同包名那一个 > 不知道（nil）
@@ -94,7 +108,7 @@ public struct PhoneOverview: Equatable {
             self.needsChoice = needsChoice; self.candidates = candidates
         }
     }
-    public let phones: [Phone]
+    public var phones: [Phone]
 
     public init(phones: [Phone]) { self.phones = phones }
 
@@ -127,6 +141,7 @@ public struct PhoneOverview: Equatable {
             phone.sameAccount = p["sameAccount"] as? Bool == true
             phone.version = p["version"] as? String ?? ""
             phone.previousVersion = p["previousVersion"] as? String
+            phone.signing = SigningBrief(result: p["signing"])
             phone.liveContainerProbeError = p["liveContainerProbeError"] as? String
             return phone
         }

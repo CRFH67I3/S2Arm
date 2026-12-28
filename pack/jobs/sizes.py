@@ -17,12 +17,12 @@ import shutil
 from pathlib import Path
 
 import layout
-from core import read
+from core import atomic, read
 
 PARTS = ("imageMac", "imageIos", "saves", "cache", "sources")
 
 
-def _bytes(paths, skip_under=(), state=None):
+def _bytes(paths, skip_under=(), state=None, memo=None, gone=()):
     """这些路径的实占字节（按所在卷分组交 disk_bytes；skip_under 下的克隆目录不算）"""
     from library import CLONED_DIRS, disk_bytes
     by_dev = {}
@@ -32,7 +32,7 @@ def _bytes(paths, skip_under=(), state=None):
         except OSError:
             pass
     skip = [os.fspath(u) for u in skip_under]
-    return sum(disk_bytes(v, dev, skip_names=CLONED_DIRS if skip else (), skip_under=skip, state=state) for dev, v in by_dev.items())
+    return sum(disk_bytes(v, dev, skip_names=CLONED_DIRS if skip else (), skip_under=skip, state=state, memo=memo, gone=gone) for dev, v in by_dev.items())
 
 
 def _source_share(gid, games):
@@ -46,8 +46,10 @@ def _source_share(gid, games):
                for sha, p in {p["sha256"]: p for p in (mine or {}).get("packages", []) if p.get("sha256")}.items())
 
 
-def measure(c, gid, games=None, with_categories=True):
-    """量这一款的各部分（字节）；没有文件夹的部分为 0。with_categories=False：不量 0.6.0 四类（总览自己按全库同一份去重状态量）"""
+def measure(c, gid, games=None, with_categories=True, memo=None, gone=()):
+    """量这一款的各部分（字节）；没有文件夹的部分为 0。with_categories=False：不量 0.6.0 四类（总览自己按全库同一份去重状态量）。
+    各部分和四类走同一批目录，只读一次盘（memo）；memo / gone 见 library.disk_bytes"""
+    memo = {} if memo is None else memo
     gid = gid.upper()
     if games is None:
         games = read(c.library / "catalog.json", {}).get("games", [])
@@ -59,13 +61,13 @@ def measure(c, gid, games=None, with_categories=True):
         state = {}
         from library import _build_entries
         from library import wire_shaders
-        sizes["cache"] = _bytes([*_build_entries(c, gid), d / "shader-cache", wire_shaders(c, gid)], state=state)   # iPhone 出包日志 build/ios/logs 不算（释放空间的保留项）
-        sizes["imageMac"] = _bytes([d / "image" / "mac"], state=state)
-        sizes["imageIos"] = _bytes([d / "image" / "ios"], state=state)
-        sizes["saves"] = _bytes(layout.save_entries(d), state=state)   # 存档类唯一来源（含 save_backup/、SaveData*）
+        sizes["cache"] = _bytes([*_build_entries(c, gid), d / "shader-cache", wire_shaders(c, gid)], state=state, memo=memo, gone=gone)   # iPhone 出包日志 build/ios/logs 不算（释放空间的保留项）
+        sizes["imageMac"] = _bytes([d / "image" / "mac"], state=state, memo=memo, gone=gone)
+        sizes["imageIos"] = _bytes([d / "image" / "ios"], state=state, memo=memo, gone=gone)
+        sizes["saves"] = _bytes(layout.save_entries(d), state=state, memo=memo, gone=gone)   # 存档类唯一来源（含 save_backup/、SaveData*）
     sizes["sources"] = _source_share(gid, games)
     if with_categories:   # 0.6.0 四类
-        sizes["categories"] = categories(c, gid, d)
+        sizes["categories"] = categories(c, gid, d, memo=memo, gone=gone)
     return sizes
 
 
@@ -90,7 +92,7 @@ def export_files(c, gid):
     return out
 
 
-def categories(c, gid, d=None, state=None):
+def categories(c, gid, d=None, state=None, memo=None, gone=()):
     """这一款的四类（字节）；没有文件夹 → 四类 0。state：总览一次量全库时传同一份去重状态（各款与公共件之间也只算一次）"""
     import programs
     from library import _build_entries, game_caches, shared_compiler_caches, wire_shaders
@@ -113,7 +115,7 @@ def categories(c, gid, d=None, state=None):
     rest.append(c.private / "着色器缓存" / gid)
     state = {} if state is None else state
     for k, paths in (("resources", res), ("programs", prog), ("playerData", rest), ("cache", cache)):
-        out[k] = _bytes([p for p in paths if os.path.lexists(p)], state=state)
+        out[k] = _bytes([p for p in paths if os.path.lexists(p)], state=state, memo=memo, gone=gone)
     return out
 
 
@@ -191,30 +193,71 @@ def _shared_paths_060(c, games, base):
     return {"exports": exports, "other": other}
 
 
+def _last_path(c):
+    return c.private / "storage-overview.json"
+
+
+def _last(c):
+    """上次总览的公共件与各位置 S2Arm 占用；不是这个游戏库的、没有 → {}"""
+    got = read(_last_path(c), {})
+    return got if isinstance(got, dict) and got.get("library") == str(c.library) else {}
+
+
+def subtract(c, root, freed):
+    """释放空间删掉的从记着的总览里扣（下次打开先显示的就是扣过的）"""
+    got = _last(c)
+    if freed and isinstance(got.get("used", {}).get(str(root)), int):
+        got["used"][str(root)] = max(0, got["used"][str(root)] - freed)
+        atomic(_last_path(c), got)
+
+
+def _location_rows(c, used):
+    """各存放位置：卷总量 / 剩余现问系统（不扫文件）；usedBytes 没量过的不给"""
+    from library import _volume
+    rows = []
+    for lid, root, ok in layout.locations(c):
+        row = dict(id=lid, path=str(root), volume=_volume(root), connected=ok, default=root == c.library)
+        if ok:
+            disk = shutil.disk_usage(root)
+            row.update(totalBytes=disk.total, freeBytes=disk.free)
+            if str(root) in used:
+                row["usedBytes"] = used[str(root)]
+        rows.append(row)
+    return rows
+
+
 def overview(c):
     """各存放位置的卷总量 / 剩余与 S2Arm 在那里占的（各款四项 + temp/ + sources/），公共件各占多少，每款 sizes。
-    没量过的款这里补量一次并写回（玩家打开总览才量，catalog 不量）"""
-    from library import _volume, game_custom
+    各款大小和游戏清单同一份（game.json 的 sizes，for_catalog）、同一种量法（measure：每款各自去重，同 refresh），两边数字才对得上；
+    跨款共用的块只在位置合计（used）里去重一次。先发一条上次记下的公共件与合计（storage 事件的 last），再一款一款现量，量完一款发一条
+    （storage 事件的 game），公共件与合计最后随结果给"""
+    from library import game_custom
     c.require_library()
     c.begin("统计游戏库占用的空间")
     games = [g for g in c.catalog()["games"] if not g.get("hidden")]
-    state = {}   # 各款四类与公共件同一份去重状态现量一遍，加起来就是盘上真占的（体系文档 K）
-    rows, used = [], {}
-    for g in games:
-        c.check()
+
+    def row(g):
         gid = g["id"].upper()
         where, place = layout.state(c, gid)
-        if where == "ok":
-            sizes = measure(c, gid, games, with_categories=False)
-            sizes["categories"] = categories(c, gid, layout.find_game(c, gid), state=state)
-            layout.write_sizes(c, gid, sizes)
-        s = for_catalog(c, gid, games)
         root = place.parent.parent if where == "ok" else place
-        if where == "ok":
-            used[str(root)] = used.get(str(root), 0) + (sum(s["categories"].values()) if "categories" in s
-                                                        else sum(s[k] for k in ("imageMac", "imageIos", "saves", "cache")))
-        rows.append(dict(gameId=gid, name=game_custom(c, gid)["name"] or g.get("name") or gid, state=where,
-                         location=str(root) if root else "", sizes=s))
+        return dict(gameId=gid, name=game_custom(c, gid)["name"] or g.get("name") or gid, state=where,
+                    location=str(root) if root else "", sizes=for_catalog(c, gid, games))
+
+    last = _last(c)
+    c.emit("storage", index=0, count=len(games), transient=True, last=dict(locations=_location_rows(c, last.get("used", {})), shared=last.get("shared", [])))
+    state, real = {}, {}   # 各款与公共件同一份去重状态：位置合计 + 公共件加起来就是盘上真占的（体系文档 K）；real = {游戏号: (合计里占的, 这款自己的四类和)}
+    for i, g in enumerate(games, 1):
+        c.check()
+        gid = g["id"].upper()
+        if layout.state(c, gid)[0] == "ok":
+            while True:
+                before, memo = layout.read_sizes(c, gid), {}
+                sizes = measure(c, gid, games, memo=memo)
+                if layout.read_sizes(c, gid) == before:   # 量的时候这款刚被释放空间 / 出包写过新数字：量到的是旧样子，重量这一款，不盖掉它
+                    break
+            layout.write_sizes(c, gid, sizes)
+            real[gid] = (sum(categories(c, gid, layout.find_game(c, gid), state=state, memo=memo).values()), sum(sizes["categories"].values()))
+        c.emit("storage", index=i, count=len(games), transient=True, game=row(g))
     shared, under = [], {}
     paths = _shared_paths(c)
     paths.update(_shared_paths_060(c, games, paths))
@@ -226,12 +269,13 @@ def overview(c):
                 if ok and p.is_relative_to(root):
                     under[str(root)] = under.get(str(root), 0) + b
         shared.append(dict(id=k, bytes=n))
-    locations = []
-    for lid, root, ok in layout.locations(c):
-        row = dict(id=lid, path=str(root), volume=_volume(root), connected=ok, default=root == c.library)
+    rows, used = [row(g) for g in games], {}   # 量完之后又被释放空间扣过的，按现在记着的算
+    for r in rows:
+        if r["gameId"] in real:
+            once, own = real[r["gameId"]]
+            used[r["location"]] = used.get(r["location"], 0) + max(0, once - own + sum(r["sizes"].get("categories", {}).values()))
+    for _, root, ok in layout.locations(c):
         if ok:   # usedBytes = S2Arm 在这个位置里占的：各款四项 + 原件副本 sources/ + 放在这里的公共件（默认位置的 hosts/、S2Arm.ipa、temp/…）
-            disk = shutil.disk_usage(root)
-            row.update(totalBytes=disk.total, freeBytes=disk.free,
-                       usedBytes=used.get(str(root), 0) + _bytes([root / "sources"], state=state) + under.get(str(root), 0))
-        locations.append(row)
-    return dict(locations=locations, shared=shared, games=rows)
+            used[str(root)] = used.get(str(root), 0) + _bytes([root / "sources"], state=state) + under.get(str(root), 0)
+    atomic(_last_path(c), dict(library=str(c.library), shared=shared, used=used))
+    return dict(locations=_location_rows(c, used), shared=shared, games=rows)

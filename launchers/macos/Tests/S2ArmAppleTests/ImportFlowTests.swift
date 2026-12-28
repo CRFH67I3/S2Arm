@@ -90,26 +90,61 @@ import S2ArmAppleAdapter
         let a = URL(fileURLWithPath: "/first.nsp")
         let b = URL(fileURLWithPath: "/second.nsp")
         model.showKeys = true
-        runner.response = { _ in ("succeeded", ["sources": [self.row("a", a, "imported"), self.row("b", b, "failed")]]) }
-        model.importGames([a, b], partialResults: true)
+        let c = URL(fileURLWithPath: "/broken.nsp"), d = URL(fileURLWithPath: "/keyless.nup")
+        runner.response = { _ in ("succeeded", ["sources": [self.row("a", a, "imported"), self.row("b", b, "failed", code: "keys_outdated"),
+                                                               self.row("c", c, "failed"), self.row("d", d, "imported", needsKeys: false)]]) }
+        model.importGames([a, b, c, d], partialResults: true)
         await waitForImport()
         XCTAssertEqual(ImportSheet(model: model, kind: .keys).page, .results)
-        model.waitForNewKeys()   // 「换密钥」
-        XCTAssertEqual(ImportSheet(model: model, kind: .keys).page, .keys)
-        XCTAssertEqual(model.pendingImport, [b], "已经收进游戏库的不再读")
-        runner.response = { _ in ("succeeded", ["sources": [self.row("b", b, "failed")]]) }
+        XCTAssertTrue(ImportSheet(model: model, kind: .keys).showsKeyPicker, "密钥读不了：清单下面能换密钥")
+        runner.response = { _ in ("succeeded", ["sources": [self.row("a", a, "duplicate"), self.row("b", b, "failed", code: "keys_outdated")]]) }
         model.importKeys(URL(fileURLWithPath: "/fixture.keys"))
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: model.importChecks.map { ($0.id, $0.state) }), ["a": .waiting, "b": .waiting, "c": .failed, "d": .ready], "没送去的几款结果留着")
         await waitForImport()
-        XCTAssertEqual(runner.imports.last?["paths"] as? [String], [b.path])
+        XCTAssertEqual(Set(runner.imports.last?["paths"] as? [String] ?? []), [a.path, b.path], "要用密钥的都重读，坏档和不用密钥的不读")
+        XCTAssertEqual(model.importChecks.map(\.id).sorted(), ["a", "b", "c", "d"])
+        XCTAssertTrue(ImportSheet(model: model, kind: .keys).showsKeyPicker, "还是读不了：可以再换一份")
         XCTAssertTrue(model.showKeys)
         XCTAssertFalse(model.showAddGames)
         XCTAssertEqual(ImportSheet(model: model, kind: .keys).page, .results)
-        XCTAssertEqual(model.importedSourceCount, 1)
+        XCTAssertEqual(model.importedSourceCount, 2)
         XCTAssertTrue(model.importFromKeys)
-        model.finishImport()   // 「导入密钥」：有问题的不要了
+        model.finishImport()   // 「完成」：游戏库还是空的，选好的留着，可以再换一份密钥
         XCTAssertFalse(model.showKeys)
-        XCTAssertTrue(model.pendingImport.isEmpty)
+        XCTAssertEqual(model.pendingImport, [b, c])
         XCTAssertTrue(model.importSources.isEmpty)
+    }
+
+    /// 选的密钥文件读不了：原有密钥没变，清单照旧，原因写在左下角，放密钥的地方留着
+    func testRejectedKeyFileKeepsTheResults() async {
+        let a = URL(fileURLWithPath: "/first.nsp")
+        runner.response = { _ in ("succeeded", ["sources": [self.row("a", a, "failed", code: "keys_outdated")]]) }
+        model.importGames([a], partialResults: true)
+        await waitForImport()
+        runner.keysFail = true
+        model.importKeys(URL(fileURLWithPath: "/broken.keys"))
+        await waitForImport()
+        XCTAssertEqual(runner.imports.count, 1, "密钥没换成：不重新检查")
+        XCTAssertEqual(model.importChecks.map(\.state), [.failed])
+        XCTAssertEqual(model.inlineFailure?.kind, .keys)
+        XCTAssertTrue(model.showAddGames)
+        XCTAssertTrue(ImportSheet(model: model, kind: .games).showsKeyPicker)
+    }
+
+    /// 放进来的和库里那份一样：说一声没有重复加入；同款的更新、一次几款都不说
+    func testAlreadyInLibraryNotice() async {
+        runner.catalog = [["id": "OLD", "name": "示例冒险", "version": "1.0.0", "buildable": true, "ready": true]]
+        await withCheckedContinuation { done in model.refresh { done.resume() } }
+        let a = URL(fileURLWithPath: "/first.nsp"), b = URL(fileURLWithPath: "/second.nsp")
+        for (rows, expected) in [([row("a", a, "imported")], nil), ([row("a", a, "duplicate"), row("b", b, "duplicate")], nil), ([row("a", a, "duplicate")], "示例冒险")] as [([[String: Any]], String?)] {
+            runner.response = { _ in ("succeeded", ["sources": rows, "imports": [["id": "OLD"]]]) }
+            model.importGames([a], partialResults: true)
+            await waitForImport()
+            XCTAssertEqual(model.libraryNotice?.name, expected)
+        }
+        XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.already")
+        XCTAssertEqual(model.selectedID, "OLD")
+        XCTAssertFalse(model.showAddGames)
     }
 
     /// 先加游戏、后放密钥：没有密钥时不检查，只记下来；放好密钥自动接着检查，都读得了就关掉弹窗
@@ -141,12 +176,13 @@ import S2ArmAppleAdapter
         XCTAssertFalse(model.showKeys, "不另开放密钥弹窗")
         XCTAssertTrue(ImportSheet(model: model, kind: .games).needsKeys)
         for status in ["failed", "imported"] {
-            runner.response = { _ in ("succeeded", ["sources": [self.row("a", game, status)]]) }
+            runner.response = { _ in ("succeeded", ["sources": [self.row("a", game, status, code: "keys_outdated")]]) }
             if status == "failed" { model.importKeys(URL(fileURLWithPath: "/fixture.keys")) } else { model.retryImport() }
             XCTAssertTrue(status == "imported" || ImportSheet(model: model, kind: .games).checking)
             await waitForImport()
             XCTAssertEqual(runner.imports.last?["paths"] as? [String], [game.path])
             XCTAssertFalse(ImportSheet(model: model, kind: .games).needsKeys)
+            XCTAssertEqual(ImportSheet(model: model, kind: .games).showsKeyPicker, status == "failed")
             XCTAssertEqual(model.showAddGames, status == "failed", "有问题的留在弹窗里，都读得了就关掉")
         }
         XCTAssertTrue(model.pendingImport.isEmpty)
@@ -170,7 +206,7 @@ import S2ArmAppleAdapter
             model.importKeys(URL(fileURLWithPath: "/fixture.keys"))
             await waitForImport()
             XCTAssertEqual(runner.imports.last?["paths"] as? [String], [game.path])
-            XCTAssertTrue(ImportSheet(model: model, kind: .keys).nothingReadable, "之前收进来的不算在这次放密钥的结果里")
+            XCTAssertEqual(model.importedSourceCount, 0, "之前收进来的不算在这次放密钥的结果里")
             model.finishImport()
         }
     }
@@ -190,25 +226,6 @@ import S2ArmAppleAdapter
         XCTAssertEqual(runner.imports.map { $0["paths"] as? [String] }, [[game.path]])
         XCTAssertTrue(model.pendingImport.isEmpty)
         XCTAssertFalse(model.showAddGames)
-    }
-
-    /// 全部有问题：不管是密钥还是文件的问题，都不能「导入密钥」；有一款读得了就可以
-    func testKeysCannotBeImportedWhenEveryGameFails() async {
-        let a = URL(fileURLWithPath: "/first.nsp"), b = URL(fileURLWithPath: "/second.nsp")
-        runner.response = { _ in ("keys_missing", ["sources": [self.row("a", a, "unprocessed"), self.row("b", b, "unprocessed")]]) }
-        model.importGames([a, b], partialResults: true)
-        await waitForImport()
-        model.finishImport()
-        for (second, blocked) in [("failed", true), ("imported", false)] {
-            runner.response = { _ in ("succeeded", ["sources": [self.row("a", a, "failed"), self.row("b", b, second)]]) }
-            model.importKeys(URL(fileURLWithPath: "/fixture.keys"))
-            await waitForImport()
-            let sheet = ImportSheet(model: model, kind: .keys)
-            XCTAssertEqual(sheet.page, .results)
-            XCTAssertEqual(sheet.nothingReadable, blocked)
-            model.waitForNewKeys()
-        }
-        XCTAssertEqual(model.pendingImport, [a], "读得了的不再重读")
     }
 
     func testCopiedErrorsAreComplete() async throws {
@@ -275,7 +292,7 @@ import S2ArmAppleAdapter
         model.importGames([a, b], partialResults: true)
         await waitForImport()
         XCTAssertTrue(model.batchShown)
-        XCTAssertEqual(model.batchDraft.map(\.id), ["NEW1", "NEW2"])
+        XCTAssertEqual(model.batchDraft.map(\.id), ["NEW1", "NEW2", "OLD"], "刚加入的排最前面，后面是库里原有的")
     }
 
     /// 停在总控台时重读游戏库（推完、更新完都会重读）：不跳到第一款游戏
@@ -287,10 +304,10 @@ import S2ArmAppleAdapter
         XCTAssertTrue(model.consoleSelected)
     }
 
-    private func row(_ id: String, _ path: URL, _ status: String, needsKeys: Bool = true,
+    private func row(_ id: String, _ path: URL, _ status: String, needsKeys: Bool = true, code: String = "content_truncated",
                      diagnostic: String = "Fixture diagnostic") -> [String: Any] {
         ["id": id, "path": path.path, "name": path.lastPathComponent, "fileName": path.lastPathComponent,
-         "status": status, "needsKeys": needsKeys, "code": status == "failed" ? "content_truncated" as Any : NSNull(),
+         "status": status, "needsKeys": needsKeys, "code": status == "failed" ? code as Any : NSNull(),
          "reason": "Fixture reason", "diagnostic": diagnostic]
     }
 
@@ -309,6 +326,7 @@ private final class ImportRunner: JobProcessRunner {
     var imports: [[String: Any]] = []
     var catalog: [[String: Any]] = []
     var cancellations = 0
+    var keysFail = false
     var response: (([String: Any]) -> (state: String, result: [String: Any]))?
 
     func start(executable: URL, arguments: [String], environment: [String: String],
@@ -319,7 +337,7 @@ private final class ImportRunner: JobProcessRunner {
         let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let isImport = request["operation"] as? String == "import"
         if isImport { imports.append(request) }
-        let outcome = isImport ? (response?(request) ?? ("failed", [:])) : ("succeeded", ["games": catalog])
+        let outcome = keysFail && request["operation"] as? String == "keys" ? ("failed", [:]) : isImport ? (response?(request) ?? ("failed", [:])) : ("succeeded", ["games": catalog])
         let handle = Handle()
         func finish(_ state: String, _ result: [String: Any]) {
             let failed = state == "failed" || state == "keys_missing"

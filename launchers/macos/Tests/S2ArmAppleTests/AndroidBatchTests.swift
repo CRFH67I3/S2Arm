@@ -8,9 +8,7 @@ import TestPixels
 @testable import S2ArmAppleAdapter
 
 /// 批量出包加「安卓（Beta）」（0.7.0 开放安卓，同 Windows BatchPage）：期望手写——
-///   出包页上次勾了安卓 → 清单每款默认勾安卓；「全选 安卓」切换的是安卓（不是 Mac）；批次条目带 android；
-///   选了手机 → 编排计划顶层带 androidSerial（export_plan 对这批每一款都生效），没选不带；结果行平台名写「安卓（Beta）」、不写成 Mac。
-/// 负对照：BatchRow.platforms 不拼 android → 「批次条目带 android」红；batchPlan 不带 androidSerial → 「计划带手机」红。
+///   出包页上次勾了安卓 → 刚加入的每款先勾安卓；选了手机 → 那一款的批次条目带 androidSerial，出好的包只传不重出。
 @MainActor final class AndroidBatchTests: XCTestCase {
     private var root: URL!
 
@@ -33,16 +31,7 @@ import TestPixels
         if !model.exportTargets.contains(.android) { model.toggleExport(.android) }
         if model.exportTargets.contains(.ios) { model.toggleExport(.ios) }
         model.openBatch(["0100AAAA00000000", "0100BBBB00000000"])
-        XCTAssertEqual(model.batchDraft.map(\.android), [true, true], "出包页勾了安卓：清单默认跟着勾")
-        XCTAssertEqual(model.batchDraft.map(\.platforms), [["android"], ["android"]], "批次条目带 android")
-        model.batchAndroidSerial = nil
-        XCTAssertEqual(model.batchPlan() as NSDictionary, ["source": "batch"] as NSDictionary, "没选手机：只出两个文件，计划不带手机")
-        model.batchAndroidSerial = "R5CT00PROBE"
-        XCTAssertEqual(model.batchPlan() as NSDictionary, ["source": "batch", "androidSerial": "R5CT00PROBE"] as NSDictionary, "计划带手机")
-
-        XCTAssertEqual(S2ArmLauncherModel.batchPlatformName("android", language: "zh-Hans"), "安卓（Beta）")
-        XCTAssertEqual(S2ArmLauncherModel.batchPlatformName("iphone", language: "zh-Hans"), "iPhone")
-        XCTAssertEqual(S2ArmLauncherModel.batchPlatformName("mac", language: "zh-Hans"), "Mac")
+        XCTAssertEqual(model.batchDraft.map(\.picked), [[.android], [.android]], "出包页勾了安卓：刚加入的跟着勾")
         // 批量清单里缺文件的原因（作业层原词「本体」）、认不出的来源原因：英 / 法 / 西界面不混中文
         for lang in ["en", "fr", "es"] {
             for text in [S2ArmLauncherModel.requirementsText(GameSummary(catalog: ["id": "0100AAAA00000000", "name": "Alpha", "missing": ["本体"]])!),
@@ -53,44 +42,53 @@ import TestPixels
         XCTAssertEqual(BackendText.launcherText("batch.android.serial", language: "zh-Hans").hasPrefix("选了手机，这批每一款的安卓包出好后都会推到这台手机"), true)
     }
 
-    /// 清单页「出好后传到」的 iPhone：缺省挑连着的，选了就用选的（没连着也行），选「不传」就不传；
-    ///   出好一款排一款去装、同一款只排一次；没选手机的那批（控制口、「更新并重新出」）不自己装
-    func testBatchSendsFinishedGamesToPhone() async throws {
-        let ids = ["0100AAAA00000000", "0100BBBB00000000"]
+    /// 按开始：没出过的交给批次，出好的直接排去装，要等出包的跟在后面；没选设备只出包。
+    ///   选手机：缺省挑连着的，选了就用选的（没连着也行），选「不安装」就不装
+    func testStartSplitsPackingAndInstalling() async throws {
+        let ids = ["0100AAAA00000000", "0100BBBB00000000", "0100CCCC00000000"]
         let runner = AndroidShotRunner()
-        runner.games = [AndroidEntryShotTests.game(ids[0], "Alpha"), AndroidEntryShotTests.game(ids[1], "Beta")]
+        runner.games = [AndroidEntryShotTests.game(ids[0], "Alpha"),
+                        AndroidEntryShotTests.game(ids[1], "Beta").merging(["iphoneReady": true, "androidReady": true]) { $1 },
+                        AndroidEntryShotTests.game(ids[2], "Gamma")]
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "batch-phone"), runner: runner))
         model.refresh()
-        for _ in 0..<300 where model.games.count != 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<300 where model.games.count != 3 { try? await Task.sleep(for: .milliseconds(10)) }
         func phone(_ id: String, _ online: String?) -> PhoneOverview.Phone {
             .init(device: id, name: "Probe " + id, installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: nil, free: false,
                   expiresAtEstimate: nil, online: .some(online), lastSeen: nil, signMode: .appleId, games: [])
         }
+        model.openBatch()
+        for _ in 0..<300 where model.batchReading || model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.batchDraft.map(\.id), ids, "整个游戏库都列出来")
+        XCTAssertTrue(model.batchDraft.allSatisfy(\.picked.isEmpty), "从首页进来：没有可更新的就都不勾")
         model.exportPhones = [phone("AWAY", nil), phone("USB", "usb")]
         XCTAssertEqual(model.batchPhoneTarget?.key, "USB", "没选过：用连着的那台")
         model.batchPhoneChoice = "AWAY"
         XCTAssertEqual(model.batchPhoneTarget?.key, "AWAY", "没连着的也能选，不换成别的")
         model.batchPhoneChoice = ""
-        XCTAssertNil(model.batchPhoneTarget, "不传，只出文件")
+        XCTAssertNil(model.batchPhoneTarget, "不安装，只出包")
 
-        func finish(_ states: [String]) {
-            model.batchState = ["batch": ["items": zip(ids, states).map { ["gameId": $0, "platforms": ["iphone"], "results": ["iphone": ["state": $1]]] as [String: Any] }]]
-            model.sendBatchPhones()
-        }
+        model.batchPhoneChoice = "USB"
         model.phoneSession = JobSession(kind: .install, gameID: "OTHER", name: "Other")   // 手机槽占着：只排队，看得到排了什么
-        finish(["completed", "running"])
-        XCTAssertEqual(model.installAfterQueue, [], "这一批没选手机：不装")
-        model.batchPhone = .init(key: "USB")
-        finish(["completed", "running"])
-        XCTAssertEqual(model.installAfterQueue, [ids[0]], "出好的先去排，没出好的不排")
-        XCTAssertEqual(model.exportAfterPack[ids[0]]?.devices.map(\.key), ["USB"], "装到选的那台")
-        XCTAssertEqual(model.batchPhoneState(ids[0]), .queued)
-        XCTAssertNil(model.batchPhoneState(ids[1]))
-        finish(["completed", "failed"])
-        XCTAssertEqual(model.installAfterQueue, [ids[0]], "同一款不重复排，失败的不排")
-        finish(["completed", "completed"])
-        XCTAssertEqual(model.installAfterQueue, ids, "重试出好后接着排")
+        let cells = model.batchCells()
+        for (i, p) in [(0, ExportPlatform.ios), (1, .ios), (1, .android), (2, .mac)] { model.batchDraft[i].set(p, true, cells[ids[i]] ?? [:]) }
+        model.startBatch()
+        for _ in 0..<300 where model.batchShown { try? await Task.sleep(for: .milliseconds(10)) }
+        let items = runner.appended.first?["items"] as? [[String: Any]] ?? []
+        XCTAssertEqual(items.compactMap { $0["gameId"] as? String }, ids)
+        XCTAssertEqual(items.map { $0["platforms"] as? [String] ?? [] }, [["iphone"], ["android"], ["mac"]], "出好的 iPhone 包不重出")
+        XCTAssertEqual(items[1]["androidPackage"] as? String, "keep", "出好的 Android 包只传过去")
+        XCTAssertEqual(items[1]["androidSerial"] as? String, "R5CT00PROBE")
+        XCTAssertNil(items[0]["androidSerial"])
+        XCTAssertEqual(model.exportAfterPack[ids[0]]?.devices.map(\.key), ["USB"], "等出包完成再装")
+        XCTAssertEqual(model.installAfterQueue, [ids[1]], "出好的先去排")
+        let waiting = model.tasks.filter { $0.kind == .install }
+        XCTAssertEqual(Set(waiting.compactMap(\.gameID)), ["OTHER", ids[0], ids[1]], "两件安装都在设备页")
+        // 出包没成：只取消等它的那一件
+        var run = ExportRun(platforms: [.ios]); run.outcomes[.ios] = .init(state: .failed)
+        model.dropFollowing(ids[0], after: run); model.dropFollowing(ids[1], after: ExportRun(platforms: [.android]))
+        XCTAssertNil(model.exportAfterPack[ids[0]]); XCTAssertEqual(model.installAfterQueue, [ids[1]])
     }
 
     /// 导出确认页「出安卓包」/ 总控台「推所选到这台安卓手机」（exportAndroidOnly）：每款一单只出安卓、计划带那台手机，一款接一款。
@@ -128,7 +126,7 @@ import TestPixels
         for _ in 0..<300 where model.androidPhones.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.androidPhones.isEmpty)
         model.exportPhones = []
-        try shot(AnyView(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100AAAA00000000", preselect: nil, results: false), refreshOnAppear: false,
+        try shot(AnyView(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100AAAA00000000", preselect: nil), refreshOnAppear: false,
                                          sign: "appleId", layout: "shell", picked: [])), "mac_exportsheet_android", width: 820, height: 1000)
         let phone = PhoneOverview.Phone(device: "U1", name: "Probe iPhone", installed: true, shellCurrent: true, bundleId: "com.s2arm.app", signedAt: Date(), free: false,
                                         expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])

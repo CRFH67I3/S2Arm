@@ -15,30 +15,13 @@ import TestPixels
 
     // ---- 选法 ----
 
-    func testPrimaryActionAndSubtitleBranchOnAndroid() {
-        XCTAssertEqual(ExportSessionView.primaryAction(.android), .revealAndroidFiles, "安卓主按钮是「在访达中显示」两个文件所在文件夹，不是开始游戏 / 导出…")
-        XCTAssertEqual(ExportSessionView.primaryAction(.mac), .play)
-        XCTAssertEqual(ExportSessionView.primaryAction(.ios), .exportIOS)
-        XCTAssertEqual(ExportSessionView.primaryAction(.tvos), .installAppleTV)
-        XCTAssertNil(ExportSessionView.subtitleID([.android]), "只有安卓成了：副标题按安卓写（不落进 Mac「开玩」）")
-        XCTAssertEqual(ExportSessionView.subtitleID([.mac]), "done.mac")
-        XCTAssertEqual(ExportSessionView.subtitleID([.mac, .android]), "done.mac")
-        XCTAssertEqual(ExportSessionView.subtitleID([.ios, .android]), "done.ios")
-        XCTAssertEqual(ExportSessionView.reportOperation(.android), "android")
-        XCTAssertEqual(ExportSessionView.reportOperation(.mac), "build")
-        XCTAssertEqual(ExportSessionView.reportOperation(.ios), "ipa")
-    }
-
-    func testAndroidSubtitle() {
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: "10AF4N00TA002NC"), "done.android.pushed", "推到手机了")
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: nil), "done.android.built", "只出两个文件没推")
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: ""), "done.android.built")
+    func testReportOperationBranchesOnPlatform() {
+        XCTAssertEqual(ExportSessionText.reportOperation(.android), "android")
+        XCTAssertEqual(ExportSessionText.reportOperation(.mac), "build")
+        XCTAssertEqual(ExportSessionText.reportOperation(.ios), "ipa")
     }
 
     func testFilesAndFolder() {
-        XCTAssertTrue(AndroidResult.fileNames(s2arm: "/lib/Android/0100A/Alpha.s2arm", img: "/lib/Android/0100A/Alpha.img")! == ("Alpha.s2arm", "Alpha.img"))
-        XCTAssertNil(AndroidResult.fileNames(s2arm: "/lib/Android/0100A/Alpha.s2arm", img: nil), "缺 .img 不写半句")
-        XCTAssertNil(AndroidResult.fileNames(s2arm: "", img: "/x/Alpha.img"))
         XCTAssertEqual(AndroidResult.folder(folder: "/lib/Android/0100A", s2arm: "/elsewhere/Alpha.s2arm"), "/lib/Android/0100A", "folder 优先")
         XCTAssertEqual(AndroidResult.folder(folder: nil, s2arm: "/lib/Android/0100A/Alpha.s2arm"), "/lib/Android/0100A", "没 folder 取 s2arm 所在目录")
         XCTAssertEqual(AndroidResult.folder(folder: "", s2arm: "/lib/Android/0100A/Alpha.s2arm"), "/lib/Android/0100A")
@@ -170,8 +153,8 @@ import TestPixels
         var run = ExportRun(platforms: [.android])
         run.outcomes[.android] = outcome
         let session = JobSession(kind: .export, gameID: gid, name: "Alpha", phase: .finished(outcome.state), export: run)
-        m.session = session
-        return ExportSessionView(model: m, covers: CoverCache(), session: session, run: run, install: { _ in }, freeSpace: { _ in }, uiLanguage: language)
+        m.recordTask(session); m.openTasks(kind: .export, gameID: gid)
+        return TaskPage(model: m, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: language)
     }
 
     func testShotsPushedNotPushedFailed() throws {

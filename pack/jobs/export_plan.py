@@ -118,6 +118,7 @@ def _run(c, plan):
                 break
             plans.mark(b, step["gameId"], step["platform"], "running")
             item = plans.find(b, step["gameId"])
+            place = item.get("location") or location
             rest = item["platforms"][item["platforms"].index(step["platform"]) + 1:]
             total = sum(len(i["platforms"]) for i in b["items"])
         index += 1
@@ -127,7 +128,7 @@ def _run(c, plan):
             where = dict(gameId=gid, platform=platform, task=child, index=index, count=total)
             c.emit("step", f"出 {item['name']}（{platform}）", step=where)
             outcome = dict(state="failed", message=UNSUPPORTED_MESSAGE) if not supported(platform) else \
-                _run_step(c, child, gid, platform, dict(plan, sgrade=False) if item.get("sgrade") is False else plan, location, followUp=platform == "iphone" and bool(rest))
+                _run_item(c, child, item, platform, plan, place, followUp=platform == "iphone" and bool(rest))
         except Cancelled:
             if not getattr(c, "parent_gone", False):
                 with book.edit() as b:   # 玩家取消：正在出的和没开始的记「已取消」，已出好的保留
@@ -166,9 +167,22 @@ def _result(b, paused_reason=None, stopped_at=None):
     return out
 
 
-def _run_step(c, child, gid, platform, plan, location, followUp):
+def _run_item(c, child, item, platform, plan, location, followUp):
+    """一款自己的出法（batch.options）盖过计划顶层。iPhone 只更新变了的部分：先跑 updateGame，做完还有对不上的（或没做成）再整款重出"""
+    own = {k: item[k] for k in ("androidPackage", "androidSerial") if k in item}
+    plan = dict(plan, **own, **({"sgrade": False} if item.get("sgrade") is False else {}))
+    if platform in (item.get("update") or []):
+        done = _run_step(c, child[:78] + "-u", item["gameId"], platform, plan, location, followUp, operation="updateGame")
+        if done["state"] == "completed" and done.get("reasons") == []:
+            return done
+        if done["state"] == "cancelled":
+            return done
+    return _run_step(c, child, item["gameId"], platform, plan, location, followUp)
+
+
+def _run_step(c, child, gid, platform, plan, location, followUp, operation=None):
     request = {k: v for k, v in c.r.items() if k not in CHILD_KEYS_DROPPED}
-    request.update(schema=1, taskId=child, operation=OPERATION[platform], gameId=gid, parentPid=os.getpid())
+    request.update(schema=1, taskId=child, operation=operation or OPERATION[platform], gameId=gid, parentPid=os.getpid())
     if location:
         request["location"] = location
     if plan.get("spaceOverride"):
@@ -222,7 +236,7 @@ def _outcome(c, child, last):
         out = dict(state=state if state in ("completed", "failed", "cancelled") else "failed", message=last.get("message") or "")
         if out["state"] == "failed" and error.get("code"):
             out["code"] = error["code"]
-        for key in ("outputPath", "ipa", "ipaBytes", "packBytes", "outputBytes", "notes", "boost", "s2arm", "img", "folder", "installedSerial"):   # notes：降级继续的玩家提示（完成卡逐条显示）；boost：自动配好的金手指 / 补丁（完成页动效）；s2arm / img / folder：安卓两件套
+        for key in ("outputPath", "ipa", "ipaBytes", "packBytes", "outputBytes", "notes", "boost", "s2arm", "img", "folder", "installedSerial", "reasons"):   # notes：降级继续的玩家提示（完成卡逐条显示）；boost：自动配好的金手指 / 补丁（完成页动效）；s2arm / img / folder：安卓两件套
             if result.get(key) not in (None, ""):
                 out[key] = result[key]
         if result.get("outputPath") or result.get("ipa") or result.get("folder"):

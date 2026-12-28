@@ -61,7 +61,7 @@ struct FeatureSpotlightView: View {
             footer.padding(.horizontal, 32).frame(height: Self.footer - 1)
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .launcherText().background(LauncherWindowMaterial(raised: true))
+        .launcherText().background(LauncherSheetGlass())
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("feature.popup")
         .onAppear(perform: watchInput)
@@ -169,13 +169,13 @@ struct FeatureSpotlightView: View {
                 LauncherWebLink(t("feature.more"), url: link).padding(.leading, 12).accessibilityIdentifier("feature.more").controllerShortcut(.secondary)
             }
             Spacer()
-            Button(index == 0 ? t("feature.skip") : t("feature.back")) {
+            Button(index == 0 ? t("feature.skip") : t("feature.back"), icon: index == 0 ? "xmark" : "chevron.left") {
                 if index == 0 { model.closeUpdatePopup() } else { go(index - 1) }
             }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.back)
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("feature.back")
             Button { if last { model.closeFeatureAndExport() } else { go(index + 1) } } label: {
-                Text(last ? loc.t("feature.export") : t("feature.next"))
+                Label(last ? loc.t("feature.export") : t("feature.next"), systemImage: last ? "square.and.arrow.up" : "chevron.right")
             }
             .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).accessibilityIdentifier("feature.next").controllerShortcut(.rightTrigger)
         }

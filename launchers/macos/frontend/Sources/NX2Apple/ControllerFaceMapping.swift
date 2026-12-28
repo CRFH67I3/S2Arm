@@ -55,9 +55,10 @@ struct ControllerFaceMapping: Equatable {
     static func xboxPosition(for family: ControllerFaceFamily) -> Self {
         family == .nintendo ? Self(code: 0xb1)! : .identity
     }
-    func symbols(for family: ControllerFaceFamily) -> [PadShortcut: String] {
+    /// sideways：单只 Joy-Con 横握。左手那只没有字母，右手那只印的字母跟作用对不上，一律用位置：A 右、B 下、X 上、Y 左
+    func symbols(for family: ControllerFaceFamily, sideways: Bool = false) -> [PadShortcut: String] {
         var symbols = Dictionary(uniqueKeysWithValues: zip([PadShortcut.primary, .back, .secondary, .tertiary], 0..<4).map {
-            ($0.0, family.symbol(source: source(for: $0.1)))
+            ($0.0, sideways ? ["position.right", "position.down", "position.up", "position.left"][source(for: $0.1)] : family.symbol(source: source(for: $0.1)))
         })
         switch family {
         case .playstation:
@@ -140,7 +141,7 @@ struct ControllerFaceMapping: Equatable {
 }
 
 extension PlayerAssignment {
-    /// The assignment, rather than the last device to produce input, owns hints.
+    /// 还没有哪只手柄按过键时，提示照玩家 1 的这只
     func primarySystem(in pads: [GCController]) -> GCController? {
         guard let unit = slots.first ?? nil else { return units.isEmpty ? pads.first : nil }
         guard case let .system(name, index) = unit else { return nil }
@@ -156,6 +157,10 @@ extension PlayerAssignment {
         guard case let .system(name, index) = unit else { return nil }
         let matches = pads.filter { $0.name == name }
         return matches.indices.contains(index) ? matches[index] : nil
+    }
+    /// 玩家 1 是不是单只 Joy-Con 横握
+    var primaryIsSideways: Bool {
+        switch slots.first ?? nil { case .single, .gen1: return true; default: return false }
     }
     var primaryIsNintendo: Bool { isNintendo(player: 0) }
     func isNintendo(player: Int) -> Bool {

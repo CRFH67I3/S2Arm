@@ -407,9 +407,22 @@ def phone_overview(c):
     names = {}
     kinds = {}
     online = _online(c, names, kinds) if c.r.get("probe") is True else None
-    rows = [(k, r) for k, r in layout.devices(c) if isinstance(r, dict)]
+    import signing
+    rows, removed = [], set()
+    for k, r in layout.devices(c, removed=True):
+        if not isinstance(r, dict):
+            continue
+        if r.get("removedAt"):   # 玩家从清单移除过：拔掉再接上才回来（signing.forget）
+            new = signing.seen_again(r, bool(online.get(k))) if online is not None else None
+            if new is not None:
+                layout.save_device(c, k, new)
+                r = new
+            if r.get("removedAt"):
+                removed.add(k)
+                continue
+        rows.append((k, r))
     if online:   # 结构 5：从「连着的手机上实际装了什么」出发——连着、却没有设备记录的手机（玩家用 AltStore / SideStore 装的 S2Arm）也列出来
-        known = {k for k, _ in rows}
+        known = {k for k, _ in rows} | removed
         rows += [(u, {}) for u in online if u not in known]
     phones = []
     older = layout.phone_ipa(c, previous=True)   # 换壳前留下的那一份（install.restore_previous 装的就是它）
@@ -466,6 +479,7 @@ def phone_overview(c):
                      expiresAtEstimate=until, remainingDays=max(0, math.ceil((until - time.time()) / 86400)) if until else None, expiresKnown=known,
                      lastSeen=rec.get("at") if isinstance(rec.get("at"), (int, float)) else None, canSign=_can_sign(rec), games=games,
                      apps=_app_rows(rec, sid, c.__dict__.get("_bids_on", {}).get(key) if online and online.get(key) else None))
+        phone["signing"] = signing.brief(c, key, rec, phone["signMode"], choose)
         # 手机上 S2Arm 的版本：连着就用现查的，没连用装机时记下的；previousVersion 只在能装回时才有（读不出版本号给空串）
         live = None
         if online and online.get(key):

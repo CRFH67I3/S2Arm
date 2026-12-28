@@ -116,7 +116,7 @@ import TestPixels
          "next":null,"summary":{"total":2,"completed":2,"failed":0,"cancelled":0,"pending":0,"unsent":1,"done":true}}
         """
         model.batchState = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(done.utf8)) as? [String: Any])
-        model.batchDraft = []
+        model.leaveBatch(); model.openTasks(kind: .export)
         try shot(model, "mac_batch_done")
     }
 }
@@ -127,6 +127,7 @@ final class AndroidShotRunner: JobProcessRunner {
     var games: [[String: Any]] = []
     var checks: [[String: Any]] = []   // preflight（环境检查）回的检查项
     var plans: [[String: Any]] = []    // 起过的出包编排作业（export）的计划，按起的顺序
+    var appended: [[String: Any]] = []   // batch.py append 收到的清单
     var androidRequests: [[String: Any]] = []   // androidDevices 作业的请求（核带没带 games: true）
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void,
@@ -135,6 +136,11 @@ final class AndroidShotRunner: JobProcessRunner {
         var request: [String: Any] = [:]
         if let last = arguments.last, last.hasSuffix(".json"), let data = try? Data(contentsOf: URL(fileURLWithPath: last)),
            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { request = r }
+        if arguments.contains("append"), let last = arguments.last, let list = (try? JSONSerialization.jsonObject(with: Data(last.utf8))) as? [String: Any] {
+            appended.append(list)
+            DispatchQueue.main.async { onLine(try! JSONSerialization.data(withJSONObject: ["batch": ["items": [Any]()]])); onExit(0) }
+            return Handle()
+        }
         var result: [String: Any] = [:]
         switch request["operation"] as? String {
         case "catalog": result = ["games": games, "keys": [:]]

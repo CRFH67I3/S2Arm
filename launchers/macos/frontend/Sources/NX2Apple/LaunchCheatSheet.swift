@@ -39,7 +39,7 @@ struct LaunchLayerPanel<Header: View, Content: View>: View {
                     content()
                     LauncherSheetFooter {
                         LauncherSheetNote(note)
-                        Button(closeTitle, action: close).controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(closeTitle, icon: "xmark", action: close).controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .keyboardShortcut(.cancelAction)   // Esc 先给这一层；只靠 onExitCommand 的话，同一次按键底下那页也会收到，两层一起关
                             .controllerShortcut(.rightTrigger, .back).controllerID(id + ".close")
                     }
@@ -48,8 +48,8 @@ struct LaunchLayerPanel<Header: View, Content: View>: View {
                 .frame(height: fill ? min(LauncherTheme.Metrics.layerHeight, g.size.height - LauncherTheme.Space.wide * 2) : nil)
                 .frame(maxHeight: g.size.height - LauncherTheme.Space.wide * 2)
                 .fixedSize(horizontal: false, vertical: !fill)
-                .background(LauncherWindowMaterial(raised: true))
                 .clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.card, style: .continuous))
+                .launcherFloatingSurface(radius: LauncherTheme.Radius.card)
                 .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.card, style: .continuous).strokeBorder(LauncherTheme.Colors.border).allowsHitTesting(false))
                 .launcherFloatingShadow()
                 .background(GeometryReader { p in
@@ -81,7 +81,7 @@ struct LaunchSwitchRow: View {
                 if !detail.isEmpty { Text(LauncherCopy.note(detail)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary) }
             }
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle()).onTapGesture { if enabled { set(!on) } }.launcherHandCursor(enabled).accessibilityHidden(true)
+            .contentShape(Rectangle()).onTapGesture { if enabled { set(!on) } }.launcherControlCursor(enabled).accessibilityHidden(true)
         }
         .disabled(!enabled)
         .launcherRow(interactive: enabled)
@@ -131,7 +131,7 @@ struct LaunchCheatSheet: View {
             HStack(spacing: LauncherTheme.Space.medium) {
                 LauncherSearchField(BackendText.launcherText("display.cheats.search", language: loc.lang.sharedCode), text: $query, clearTitle: loc.t("home.clearSearch"))
                     .controllerID("launch.cheats.search")
-                Button(BackendText.launcherText("display.cheats.import", language: loc.lang.sharedCode), action: importFiles)
+                Button(BackendText.launcherText("display.cheats.import", language: loc.lang.sharedCode), icon: "square.and.arrow.down", action: importFiles)
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.import").disabled(busy)
             }
             .padding(.horizontal, LauncherTheme.Space.page).padding(.top, LauncherTheme.Space.xLarge).padding(.bottom, LauncherTheme.Space.xSmall)
@@ -144,7 +144,7 @@ struct LaunchCheatSheet: View {
         VStack(spacing: LauncherTheme.Space.medium) {
             Text(t(query.isEmpty ? "empty.on" : "empty.search")).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary)
             if !query.isEmpty {
-                Button(loc.t("home.clearSearch")) { query = "" }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.clearSearch")
+                Button(loc.t("home.clearSearch"), icon: "xmark") { query = "" }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("launch.cheats.clearSearch")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -100,7 +100,7 @@ struct PlaySessionView: View {
 
     /// 只写到分（向下取整）
     private func duration(_ seconds: Int) -> String {
-        seconds < 60 ? loc.t("s2arm.play.underMinute") : ExportSessionView.duration(seconds: seconds / 60 * 60, exact: false, language: loc.lang.sharedCode)
+        seconds < 60 ? loc.t("s2arm.play.underMinute") : ExportSessionText.duration(seconds: seconds / 60 * 60, exact: false, language: loc.lang.sharedCode)
     }
 
     private func timeRange(_ start: Date, _ end: Date) -> String {

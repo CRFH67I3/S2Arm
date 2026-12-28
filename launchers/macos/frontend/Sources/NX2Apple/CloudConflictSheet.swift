@@ -27,13 +27,14 @@ import SaveSync
     func answer(_ choice: SaveSyncChoice?) { reply?.resume(returning: choice); reply = nil }
 }
 
-/// 挂在主窗口上
+/// 挂在主窗口和储存空间上，同一时间只有一边弹
 struct CloudConflictHost: View {
     @ObservedObject var model: S2ArmLauncherModel
+    var space = false
     @EnvironmentObject var loc: Localizer
 
     var body: some View {
-        Color.clear.sheet(item: $model.cloudConflict) { conflict in
+        Color.clear.sheet(item: Binding(get: { model.cloudConflictInSpace == space ? model.cloudConflict : nil }, set: { if $0 == nil, model.cloudConflictInSpace == space { model.cloudConflict = nil } })) { conflict in
             CloudConflictSheet(conflict: conflict) { choice in
                 conflict.answer(choice)
                 if model.cloudConflict === conflict { model.cloudConflict = nil }
@@ -61,15 +62,15 @@ struct CloudConflictSheet: View {
             LauncherSheetHeading(loc.t("s2arm.cloud.conflict.title"), game: conflict.game).launcherSheetHeader()
             LauncherSheetScroll {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                    Text(loc.t("s2arm.cloud.conflict.body")).font(LauncherTheme.TypeStyle.section).launcherWrap()
+                    Text(loc.t("s2arm.cloud.conflict.body")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
                     VStack(spacing: 0) { ForEach(conflict.choices.indices, id: \.self) { i in if i > 0 { CardDivider() }; row(i) } }.launcherList()
                 }
             }
             LauncherSheetFooter {
                 Spacer()
-                Button(loc.t("s2arm.cloud.conflict.later")) { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.later"), icon: "xmark") { done(nil) }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(loc.t("s2arm.cloud.conflict.use")) { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                Button(loc.t("s2arm.cloud.conflict.use"), icon: "checkmark.circle") { done(conflict.choices[picked]) }.controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("cloud.conflict.use")
             }
         }
@@ -83,6 +84,8 @@ struct CloudConflictSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
+                Image(systemName: c.isLocal || c.platform == "mac" ? "laptopcomputer" : c.platform == "ipad" ? "ipad" : "iphone")
+                    .font(.system(size: LauncherTheme.IconSize.row, weight: .medium)).frame(width: 24).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(c.isLocal ? loc.t("s2arm.cloud.conflict.local") : c.deviceName).font(LauncherTheme.TypeStyle.section).lineLimit(1)
                     Text([conflict.savedAt(i).map { loc.moment($0) }, FreeSpaceView.size(c.bytes)].compactMap { $0 }.joined(separator: " · "))

@@ -79,16 +79,25 @@ package enum LauncherTheme {
         package static let large: CGFloat = 32
     }
     package enum Metrics {
+        /// 详细记录框：最矮 / 不占满整页时的高度
+        package static let logMinHeight: CGFloat = 96, logHeight: CGFloat = 240
         package static let settingsWidth: CGFloat = 820
         package static let formWidth: CGFloat = 680
         package static let compactWidth: CGFloat = 560
-        /// 弹窗上再弹的小表单（恢复存档）
-        package static let smallWidth: CGFloat = 480
+        /// 弹窗上再弹的小表单（备份、恢复存档）：宽、高都固定，换步骤不跳
+        package static let smallWidth: CGFloat = 520
+        /// 储存空间：清单、恢复两区都放得下
+        package static let storageHeight: CGFloat = 769
+        /// 只问一句的确认窗
+        package static let confirmWidth: CGFloat = 360
+        package static let smallHeight: CGFloat = 360
         /// 启动设置里的金手指子弹窗：全部、启用中两页一样高，换页不跳动
         package static let layerHeight: CGFloat = 600
         /// 整页内容（作业进度、手机总控台）的最大宽度：大窗口里进度条和说明不拉成一整条
         package static let pageWidth: CGFloat = 860
         package static let settingsHeight: CGFloat = 700
+        /// 签署管理：三种签名方式、手机上的 S2Arm 和传送身份都放得下
+        package static let signingHeight: CGFloat = 709
         package static let readingPaneHeight: CGFloat = 320
         package static let readingPaneMinHeight: CGFloat = 80
         /// 更新说明只有几条时，弹窗也不缩成一小条
@@ -145,7 +154,7 @@ package enum LauncherTheme {
         package static let creamOutset: CGFloat = 3
         package static let checkboxRadius: CGFloat = 4
         package static let checkboxOutset: CGFloat = 2
-        package static let radioOutset: CGFloat = 0
+        package static let radioOutset: CGFloat = 4
         package static let plainPaddingX: CGFloat = 8
         package static let plainPaddingY: CGFloat = 5
         package static let plainRadius: CGFloat = 8
@@ -248,6 +257,8 @@ package enum LauncherTheme {
         package static let text = Color.white.opacity(0.94)
         package static let secondary = Color.white.opacity(0.72)
         package static let tertiary = Color.white.opacity(0.5)
+        /// 输入框里的提示字：和已经填的字一眼分得开
+        package static let placeholder = Color.white.opacity(0.38)
         package static let disabled = Color.white.opacity(0.32)
         /// 奶油底、亮色底上的字
         package static let onAccent = Color.black.opacity(0.85)
@@ -261,6 +272,10 @@ package enum LauncherTheme {
         package static let hover = Color.white.opacity(0.11)
         /// 按下、选中
         package static let active = Color.white.opacity(0.16)
+        /// 带颜色的按钮（停止、删除、收藏）：滑过和按下的底、平常的边都用它自己的颜色
+        package static func tintHover(_ tint: Color) -> Color { tint.opacity(0.14) }
+        package static func tintActive(_ tint: Color) -> Color { tint.opacity(0.26) }
+        package static func tintBorder(_ tint: Color) -> Color { tint.opacity(0.38) }
         /// 指到、手柄焦点、输入框正在输入：亮白框。奶油色只给主按钮、开关、勾选和进度
         package static let focus = Color.white.opacity(0.92)
         /// 正在做：进度条、转圈、运行中的状态点。琥珀色只留给要用户处理的事
@@ -271,13 +286,14 @@ package enum LauncherTheme {
 }
 
 package enum LauncherSheetSize {
-    case settings, form, compact, small
+    case settings, form, compact, small, confirm
     package var width: CGFloat {
         switch self {
         case .settings: return LauncherTheme.Metrics.settingsWidth
         case .form: return LauncherTheme.Metrics.formWidth
         case .compact: return LauncherTheme.Metrics.compactWidth
         case .small: return LauncherTheme.Metrics.smallWidth
+        case .confirm: return LauncherTheme.Metrics.confirmWidth
         }
     }
     /// 弹窗窗口高度上限：AppKit beginSheet 在弹窗高度 <= 父窗口高度 - 136 pt 时才会以父窗口中心垂直居中（留出顶栏 + 对称底边距），
@@ -297,8 +313,9 @@ extension View {
         foregroundStyle(LauncherTheme.Colors.text, LauncherTheme.Colors.secondary, LauncherTheme.Colors.tertiary).lineSpacing(3)
     }
     /// 弹窗：尺寸、柔光底、字体、颜色一次给齐；内容直接放在底上，不再垫卡片
-    package func launcherSheet(_ size: LauncherSheetSize = .settings, height: CGFloat? = LauncherTheme.Metrics.settingsHeight) -> some View {
-        modifier(LauncherSheetPresentation(size: size, height: height))
+    /// minHeight：高度跟着内容的弹窗，同一个流程里换步骤、出错误行都不矮于它，底栏按钮不上下跳
+    package func launcherSheet(_ size: LauncherSheetSize = .settings, height: CGFloat? = LauncherTheme.Metrics.settingsHeight, minHeight: CGFloat? = nil) -> some View {
+        modifier(LauncherSheetPresentation(size: size, height: height, minHeight: minHeight))
     }
 
     /// 浮在页面上的东西（提示、菜单、弹出面板）；贴在页面里的卡片不加阴影
@@ -311,6 +328,7 @@ extension View {
 private struct LauncherSheetPresentation: ViewModifier {
     let size: LauncherSheetSize
     let height: CGFloat?
+    let minHeight: CGFloat?
     /// 先用弹出时最前面的窗口（就是要挂上的父窗口）定高：原先为 nil，第一帧按整屏高排、挂上后才缩，打开时会跳一下（缩掉的那段内容先出现又不见）
     @State private var parentHeight: CGFloat? = NSApp.keyWindow?.frame.height
     @State private var rootHeight: CGFloat? = NSApp.keyWindow?.launcherRoot.frame.height
@@ -323,8 +341,7 @@ private struct LauncherSheetPresentation: ViewModifier {
         let fittedHeight = dimensions.height.map { min($0, maxWindowHeight) }
         let page = content
             .frame(width: dimensions.width, height: fittedHeight)
-            .frame(maxHeight: fittedHeight ?? min(screen.height - 100, maxWindowHeight))   // 定了高的弹窗底色和内容一样高，不在上下露出空带
-            .background(LauncherWindowMaterial(raised: true))
+            .frame(minHeight: fittedHeight == nil ? minHeight.map { min($0, maxWindowHeight) } : nil, maxHeight: fittedHeight ?? min(screen.height - 100, maxWindowHeight))   // 定了高的弹窗底色和内容一样高，不在上下露出空带
             .background(SheetParentTracker(parentHeight: $parentHeight, rootHeight: $rootHeight))
             .font(LauncherTheme.TypeStyle.detail)
             .launcherText()
@@ -334,9 +351,9 @@ private struct LauncherSheetPresentation: ViewModifier {
             .labelStyle(LauncherLabelStyle())
             .launcherDropdownHost()
         if #available(macOS 13.3, *) {
-            page.presentationBackground { LauncherWindowMaterial(raised: true) }
-        } else {
-            page
+            page.presentationBackground { LauncherSheetGlass() }
+        } else {   // 换不掉系统的弹窗底：沿用不透明的柔光底
+            page.background(LauncherWindowMaterial(raised: true))
         }
     }
 }
@@ -352,10 +369,11 @@ private struct SheetParentTracker: NSViewRepresentable {
     @Binding var rootHeight: CGFloat?
 
     func makeCoordinator() -> Coordinator { Coordinator(parentHeight: $parentHeight, rootHeight: $rootHeight) }
+    static func dismantleNSView(_ view: Host, coordinator: Coordinator) { coordinator.detach() }
     func makeNSView(context: Context) -> Host {
         let host = Host()
         host.onWindowChange = { [weak coordinator = context.coordinator] window in
-            coordinator?.attach(to: window)
+            if window == nil { coordinator?.detach() } else { coordinator?.attach(to: window) }
         }
         return host
     }
@@ -379,6 +397,7 @@ private struct SheetParentTracker: NSViewRepresentable {
         var parentHeight: Binding<CGFloat?>, rootHeight: Binding<CGFloat?>
         private weak var trackedParent: NSWindow?
         private weak var trackedSheet: NSWindow?
+        private weak var shade: NSView?
         private var observers: [NSObjectProtocol] = []
 
         init(parentHeight: Binding<CGFloat?>, rootHeight: Binding<CGFloat?>) {
@@ -400,6 +419,7 @@ private struct SheetParentTracker: NSViewRepresentable {
 
         private func bind(sheet: NSWindow, parent: NSWindow) {
             trackedSheet = sheet
+            dim(parent)
             if trackedParent !== parent {
                 observers.forEach(NotificationCenter.default.removeObserver)
                 trackedParent = parent
@@ -412,6 +432,15 @@ private struct SheetParentTracker: NSViewRepresentable {
             }
             sync()
         }
+
+        /// 弹窗上再弹一层：把下面那个弹窗压暗，看得出哪一层能操作
+        private func dim(_ parent: NSWindow) {
+            guard shade == nil, parent.sheetParent != nil, let content = parent.contentView else { return }
+            let view = SheetShade(frame: content.bounds)
+            content.addSubview(view, positioned: .above, relativeTo: nil)
+            shade = view
+        }
+        func detach() { shade?.removeFromSuperview() }
 
         private func sync() {
             guard let parent = trackedParent else { return }
@@ -442,6 +471,17 @@ private struct SheetParentTracker: NSViewRepresentable {
             observers.forEach(NotificationCenter.default.removeObserver)
         }
     }
+
+    private final class SheetShade: NSView {
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true; autoresizingMask = [.width, .height]
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(LauncherGlassTint.covered).cgColor
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+    }
 }
 
 package extension View {
@@ -469,20 +509,42 @@ package struct LauncherHeadingLine<Title: View, Subtitle: View>: View {
     }
 }
 
+/// 有多宽占多宽，最宽到 `width`（`frame(maxWidth:)` 会一直撑到最宽）
+package struct LauncherCapped: Layout {
+    let width: CGFloat
+    package init(width: CGFloat) { self.width = width }
+    private func size(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGSize {
+        guard let one = subviews.first else { return .zero }
+        let ideal = one.sizeThatFits(.unspecified)
+        return CGSize(width: min(ideal.width, width, proposal.width ?? width), height: ideal.height)
+    }
+    package func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { size(proposal, subviews) }
+    package func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 package struct LauncherSheetHeading: View {
     let title: String
     let game: String
     let subtitle: String
     let badge: AnyView?
+    let titleMax: CGFloat?
+    /// `titleMax`：标题里有设备名、可能很长的，标题也只占一行，最宽这么多，其余留给游戏名
     /// `game`：这个弹窗说的是哪一款，跟在标题右边同一行，太长截尾巴。
     /// `subtitle`：真正的说明才放标题下面，最多一句；其余放到底栏左侧（LauncherSheetNote）或它说的那块内容旁边
-    package init(_ title: String, game: String = "", subtitle: String = "", badge: AnyView? = nil) {
+    package init(_ title: String, game: String = "", subtitle: String = "", badge: AnyView? = nil, titleMax: CGFloat? = nil) {
+        self.titleMax = titleMax
         self.title = title; self.game = game; self.subtitle = subtitle; self.badge = badge
     }
     package var body: some View {
         VStack(alignment: .leading, spacing: 2) {   // 副标题贴着标题、小得多：两行是一件事
             HStack(spacing: LauncherTheme.Space.medium) {   // 字号不同的中文按基线对会一高一低，这里上下居中
-                Text(title).font(LauncherTheme.TypeStyle.panelTitle).launcherWrap().layoutPriority(1).accessibilityAddTraits(.isHeader)
+                Group {
+                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).help(title) } }
+                    else { Text(title).launcherWrap() }
+                }
+                .font(LauncherTheme.TypeStyle.panelTitle).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 badge
                 if !game.isEmpty {
                     Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(game)
@@ -525,8 +587,9 @@ package extension View {
     }
 }
 
-private struct LauncherSheetRule: View {
-    var body: some View { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
+package struct LauncherSheetRule: View {
+    package init() {}
+    package var body: some View { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
 }
 
 /// 弹窗中间那段滚动内容：统一边距，边缘淡出见 `LauncherScroll`
@@ -934,6 +997,7 @@ private struct LauncherFieldChrome: ViewModifier {
 
 package struct LauncherSearchField: View {
     let title: String
+    private static let clearWidth: CGFloat = 24
     let clearTitle: String
     @Binding var text: String
     @FocusState private var focused: Bool
@@ -946,13 +1010,16 @@ package struct LauncherSearchField: View {
                 .frame(width: LauncherTheme.Metrics.icon).accessibilityHidden(true)
             TextField("", text: $text)
                 .overlay(alignment: .leading) {   // 自己画提示字：输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
-                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.tertiary).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
+                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
                 }
-                .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Radius.small)
+                .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Metrics.controlRadius)
+                // 焦点框圈整个外框：左边放大镜，右边留白，有清除钮再加它的位置
+                .environment(\.padRingBox, PadRingBox(height: LauncherTheme.Metrics.controlHeight, leading: LauncherTheme.Space.medium + LauncherTheme.Metrics.icon + LauncherTheme.Space.small,
+                                                      trailing: LauncherTheme.Space.medium + (text.isEmpty ? 0 : Self.clearWidth + LauncherTheme.Space.small)))
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 24, height: 28).contentShape(Rectangle())
+                        .frame(width: Self.clearWidth, height: 28).contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).accessibilityLabel(clearTitle)
             }

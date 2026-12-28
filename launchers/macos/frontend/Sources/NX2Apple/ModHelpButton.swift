@@ -30,7 +30,7 @@ struct ModHelpButton: View {
         .onChange(of: shown) { if !$0 { pinned = false; inside = false } }
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             LauncherFadingScroll { ModHelpText(loc: loc) }
-            .frame(width: 440).frame(maxHeight: 620).background(LauncherWindowMaterial(raised: true)).launcherText().preferredColorScheme(.dark)
+            .frame(width: 440).frame(maxHeight: 620).background(LauncherSheetGlass()).launcherText().preferredColorScheme(.dark)
             .onHover { inside = $0 }
             .launcherPopoverEscape { shown = false }
         }

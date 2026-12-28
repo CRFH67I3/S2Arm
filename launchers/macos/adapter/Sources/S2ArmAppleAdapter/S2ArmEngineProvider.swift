@@ -178,9 +178,15 @@ public final class S2ArmEngineProvider: EngineProvider {
     }
 
     /// 删这款（delete 作业：IPA / 资源包 / 出包中间产物 / 缓存，存档与原始游戏文件保留）。
-    public func deleteGame(_ gameId: String, events: EventSink = .discard) async throws {
-        _ = try await client.perform("delete", extra: ["gameId": gameId], events: events)
+    /// `options`：原件、存档要不要一起移到废纸篓，缺省都保留；`retry`：只重试上次没移成的
+    @discardableResult
+    public func deleteGame(_ gameId: String, options: DeleteOptions = .init(), retry: Bool = false, events: EventSink = .discard) async throws -> DeleteResult {
+        let extra: [String: Any] = retry ? ["gameId": gameId, "retry": true] : ["gameId": gameId, "sources": options.sources, "saves": options.saves]
+        return DeleteResult(json: try await client.perform("delete", extra: extra, events: events).result)
     }
+    public func deletePlan(_ gameId: String) async throws -> DeletePlan { DeletePlan(json: try await client.perform("deletePlan", extra: ["gameId": gameId]).result) }
+    /// 上次没移完的不移了：只去掉记录，文件留在原处
+    public func forgetDelete(_ gameId: String) async throws { _ = try await client.perform("delete", extra: ["gameId": gameId, "forget": true]) }
 
     // MARK: 存放位置（游戏库结构 v3，pack/jobs/layout.py）
 
@@ -251,9 +257,9 @@ public final class S2ArmEngineProvider: EngineProvider {
         try await client.perform("tvExport", extra: ["gameId": gameId], events: events).result
     }
 
-    /// 电视存档自动备份一轮（tvSaveBackup 作业）：没连电视不算错（state = unreachable）。
-    public func appleTVSaveBackup() async throws -> [String: Any] {
-        try await client.perform("tvSaveBackup").result
+    /// 电视存档自动备份一轮（tvSaveBackup 作业）：没连电视不算错（state = unreachable）。device = 只备份这一台
+    public func appleTVSaveBackup(device: String? = nil) async throws -> [String: Any] {
+        try await client.perform("tvSaveBackup", extra: device.map { ["device": $0] } ?? [:]).result
     }
 
     /// 打 iPhone 包的目标设备探测（targetDevice 作业）：connected / models / osChoices；quick 只给静态机型表、不读设备。
@@ -323,10 +329,11 @@ public final class S2ArmEngineProvider: EngineProvider {
     public func signModeSet(_ mode: String) async throws -> String { try await installer.signModeSet(mode) }
     public func diagCodeSet(_ code: String) async throws -> String { try await installer.diagCodeSet(code) }
     public func layoutSet(_ layout: String?, gameId: String? = nil) async throws -> String { try await installer.layoutSet(layout, gameId: gameId) }
-    public func appleLogin(account: String, password: String, events: EventSink = .discard) async throws -> AppleAccount {
-        try await installer.appleLogin(account: account, password: password, events: events)
+    public func appleLogin(account: String, password: String, keepSelected: Bool = false, events: EventSink = .discard) async throws -> AppleAccount {
+        try await installer.appleLogin(account: account, password: password, keepSelected: keepSelected, events: events)
     }
     public func appleAccount() async throws -> AppleAccount { try await installer.appleAccount() }
+    public func skipPush(_ gameId: String, taskId: String) throws { try installer.skipPush(gameId, taskId: taskId) }
     public func appleLoginCode(_ code: String, taskId: String) throws { try installer.appleLoginCode(code, taskId: taskId) }
 
     public func install(gameId: String, teamId: String? = nil, device: String? = nil, acceptDropped: Bool = false, accept: Set<String> = [], mode: String? = nil,
@@ -368,6 +375,11 @@ public final class S2ArmEngineProvider: EngineProvider {
     public func relinkSource(gameId: String, source: URL, events: EventSink = .discard) async throws {
         try await library.ensureLibrary(events: events)
         _ = try await client.perform("import", extra: ["paths": [source.path], "expectGameId": gameId], events: events)
+    }
+
+    /// 选择新位置（relink 作业）：在选的文件夹或文件里找这几款不在的原件，同一份就改记新位置，不加别的游戏、不复制。途中停止，已找到的保留
+    public func relink(gameIds: [String], paths: [URL], events: EventSink) async throws -> RelinkStep {
+        RelinkStep(json: try await client.perform("relink", extra: ["gameIds": gameIds, "paths": paths.map(\.path)], events: events).result)
     }
 
     public func updateGame(gameId: String, events: EventSink = .discard) async throws -> UpdateGameResult {

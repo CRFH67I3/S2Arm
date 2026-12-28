@@ -144,6 +144,19 @@ final class BackendTextTests: XCTestCase {
                        + "Deleted from this computer's library; they come back once you add them again, \"Build for iPhone\" and install: 「乙款」\nConfirm and try again to continue.")
     }
 
+    /// 几句同样的句式用「；」连着（一款缺好几个原件）：每一句都要翻，中间不留原文；文件名自己带「；」也不拆坏
+    func testRepeatedSentencesAreTranslatedOneByOne() {
+        func away(_ name: String) -> String { "找不到游戏文件「\(name)」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏" }
+        for names in [["a.nsp", "b.nsp"], ["a.nsp", "b.nsp", "c.nsp"], ["a；b.nsp", "c.nsp"], ["a；b；c.nsp"]] {
+            for lang in ["en", "ja", "es", "fr", "zh-Hant"] {
+                let one = BackendText.translate(away("X"), language: lang)
+                let shown = BackendText.translate("这款还缺文件：" + names.map(away).joined(separator: "；"), language: lang)
+                XCTAssertFalse(shown.contains("找不到游戏文件") || shown.contains("这款还缺文件"), "\(lang)：\(shown)")
+                for name in names { XCTAssertTrue(shown.contains(one.replacingOccurrences(of: "X", with: name)), "\(lang)：\(shown)") }
+            }
+        }
+    }
+
     func testSharedEntriesComeFromTheSpecification() throws {
         let entries = try BackendText.sharedEntries(Data(contentsOf: BackendText.experienceURL()))
         XCTAssertTrue(entries.contains(BackendText.Entry(source: "解包", en: "Unpack")))

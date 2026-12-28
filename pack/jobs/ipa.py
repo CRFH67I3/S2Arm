@@ -330,6 +330,9 @@ def _build(c):
         # 出包与装机重叠（installAfter，pack/jobs/early.py）：开工前认账号与设备，旁路完成且手机上已是本版通用壳就先推大头资源，与直连库编译并行
         # Windows：出完再推，不做出包期间早推；Mac Apple ID（plumesign，install.mac_plume）目前同样出完再推（早推只在证书用户上真机验过）
         import install as _inst
+        if c.r.get("installAfter") and c.r.get("device") and os.name != "nt" and not LINUX:
+            import signing
+            signing.adopt(c, c.r["device"])   # 要装的那台自己的签署设置
         if c.r.get("installAfter") and os.name != "nt" and not LINUX and not _inst.mac_plume(c):
             from early import EarlyInstall
             early = EarlyInstall(c, gid, env, out).start()

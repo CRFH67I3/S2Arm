@@ -105,12 +105,9 @@ struct StorageOverviewSection: View {
 
     var body: some View {
         Group {
-            if let error = model.overviewError {
-                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
-            }
             if let o = model.overview {
                 CardGroup(t("locations")) {
-                    if o.locations.isEmpty { EmptyValueRow() }
+                    if o.locations.isEmpty { waiting }
                     ForEach(o.locations) { l in
                         // 行首给具体路径（不再给卷名、路径缩到副行）：几行都叫「系统盘」分不清（名字同出包页下拉框 locationName）
                         CardRow(S2ArmLauncherModel.locationName(path: l.path, volume: l.volume), detail: detail(l)) {
@@ -120,7 +117,7 @@ struct StorageOverviewSection: View {
                     }
                 }
                 CardGroup(t("shared"), plain: true) {
-                    if o.shared.isEmpty { EmptyValueRow() }
+                    if o.shared.isEmpty { waiting }
                     ForEach(o.shared) { part in
                         CardRow(t("shared." + part.id)) {
                             Text(size(part.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit()
@@ -128,8 +125,9 @@ struct StorageOverviewSection: View {
                         if part.id != o.shared.last?.id { CardDivider() }
                     }
                 }
-                // 占得最多的排最前，没统计过的最后；0.6.0 四类时多一句：这里是盘上真实占用，访达显示逻辑大小（克隆、硬链接不额外占盘）
-                let games = Self.largestFirst(o.games)
+                // 占得最多的排最前，没统计过的最后，统计途中不动（model.overviewOrder）；0.6.0 四类时多一句：这里是盘上真实占用，访达显示逻辑大小（克隆、硬链接不额外占盘）
+                let order = Dictionary(uniqueKeysWithValues: model.overviewOrder.enumerated().map { ($1, $0) })
+                let games = o.games.sorted { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
                 CardGroup(t("games"), accessory: games.isEmpty ? nil : AnyView(LauncherInfoTip(text: note(games), id: "space.games.info"))) {
                     if games.isEmpty { EmptyValueRow() }
                     ForEach(games) { g in
@@ -137,11 +135,18 @@ struct StorageOverviewSection: View {
                         if g.id != games.last?.id { CardDivider() }
                     }
                 }
-            } else if model.overviewError == nil {   // 还在读：说在统计，不留一片空白
+            } else if model.overviewError != nil {   // 第一次就没统计完：一个数字都没有；原因在标题右边
+                Text(loc.t("storage.failed.note")).font(LauncherTheme.TypeStyle.detail).lineSpacing(LauncherTheme.Space.xSmall).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+            } else {   // 还在读：说在统计，不留一片空白
                 HStack(spacing: 8) { LauncherSpinner(); Text(t("loading")).font(LauncherTheme.TypeStyle.detail).launcherProcessing() }
             }
         }
         .onAppear { model.loadOverview() }
+    }
+
+    /// 第一次打开，这几格还没有上次的数字：在统计就说在统计
+    @ViewBuilder private var waiting: some View {
+        if model.overviewLoading { Text(t("loading")).font(LauncherTheme.TypeStyle.detail).launcherProcessing().frame(maxWidth: .infinity, alignment: .leading).launcherRow() } else { EmptyValueRow() }
     }
 
     static func largestFirst(_ games: [StorageOverview.Game]) -> [StorageOverview.Game] {
@@ -155,7 +160,7 @@ struct StorageOverviewSection: View {
 
     private func detail(_ l: StorageOverview.Location) -> String {
         guard l.connected, let free = l.freeBytes, let total = l.totalBytes else { return t("location.offline") }
-        return t("location.usage").replacingOccurrences(of: "{0}", with: size(l.usedBytes ?? 0))
+        return t("location.usage").replacingOccurrences(of: "{0}", with: l.usedBytes.map(size) ?? "-")
             .replacingOccurrences(of: "{1}", with: size(free)).replacingOccurrences(of: "{2}", with: size(total))
     }
 }

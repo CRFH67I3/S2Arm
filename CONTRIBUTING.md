@@ -54,6 +54,8 @@ build/venv/bin/python3 launchers/macos/build_app.py
 
 产物为 `build/macos/S2Arm.app`，`build_app.py` 缺运行环境时自己调 `bundle_runtime.py`。命令行出包与跑测试前把 `S2A_PY` 指向同一个解释器（环境变量，或写进 `tools/machine.local`，见 `tools/machine.local.example`）。依赖表、组件审计和调试方法见 [Mac 构建指南](launchers/macos/README.md#building-from-source)。
 
+只改界面时不必出整份 App：`bash launchers/macos/demo/run.sh` 打开用假数据的示例窗口，也能自动走流程、截图，见[示例 App 说明](launchers/macos/demo/README.md)。
+
 ### 为自己的游戏出包
 
 只需要出包时，可先运行专用环境检查，再将示例路径替换为自己的路径：

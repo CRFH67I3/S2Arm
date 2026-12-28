@@ -17,6 +17,7 @@ ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
 sys.path.insert(0, str(JOBS / "tests"))
 import apple_login  # noqa: E402
+import impactor  # noqa: E402
 import install  # noqa: E402
 import jobcase  # noqa: E402
 from core import Failure  # noqa: E402
@@ -97,7 +98,7 @@ class AppleLogin(unittest.TestCase):
     def test_login_password_only_on_stdin(self):
         self.code()
         got = apple_login.login(self.c)
-        self.assertEqual(got, dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True))
+        self.assertEqual(got, dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True, free=None))
         self.assertEqual(self.keys, ["appleLogin", "appleLogin.needCode", "appleLogin"])
         self.assertIn(("progress", ""), self.c.events)
         seen = json.loads(self.rec.read_text())
@@ -111,7 +112,18 @@ class AppleLogin(unittest.TestCase):
                 self.assertNotIn(PASSWORD, f.read_text(encoding="utf-8", errors="replace"), f)
         self.assertFalse((self.t / "private/login/login1.code").exists())   # 验证码读完即删
         self.assertIsNone(self.c.apple_password)
-        self.assertEqual(apple_login.account(self.c), dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True))
+        self.assertEqual(apple_login.account(self.c), dict(account=ACCOUNT, team=TEAM, teamName="Tester", enabled=True, free=None))
+
+    def test_login_for_one_device_keeps_the_shared_account(self):
+        """只给某一台登录（keepSelected）：登录后把共用的账号选回原来那个；同一个账号、没登录过不用选"""
+        for before, want in (("other@example.com", ["account", "switch", "other@example.com"]), (ACCOUNT, None), (None, None)):
+            self.code()
+            self.c.r["keepSelected"], self.c.apple_password = True, PASSWORD
+            real, ran = apple_login.subprocess.run, []
+            with patch.object(impactor, "selected_account", lambda: before), \
+                 patch.object(apple_login.subprocess, "run", lambda argv, *a, **k: ran.append(argv[1:]) if argv[1:3] == ["account", "switch"] else real(argv, *a, **k)):
+                self.assertEqual(apple_login.login(self.c)["account"], ACCOUNT)
+            self.assertEqual(ran, [want] if want else [], before)
 
     def answer(self, replies):
         """界面替身：每收到一次 needCode 事件，按顺序往验证码文件写下一句（记下事件带的 canSms / sms）"""
@@ -236,6 +248,22 @@ class AppleLogin(unittest.TestCase):
         self.assertEqual(waits, [2, 1])
         self.assertEqual(self.keys[:3], ["appleLogin.wait", "appleLogin.wait", "appleLogin"])
         self.assertFalse(f.exists(), "登录成功：冷却清零")
+
+    def test_report_cooldown_returns_seconds_without_contacting_apple(self):
+        # Mac 登录面板：冷却没过只回剩余秒数，不等、不自动送出；过了照常登录
+        import time
+        f = self.t / "private/login/cooldown.json"; f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(dict(until=time.time() + 60, n=2)), encoding="utf-8")
+        self.c.r["reportCooldown"] = True
+        got = apple_login.login(self.c)
+        self.assertIsNone(got["account"])
+        self.assertIn(got["wait"], (59, 60))
+        self.assertFalse(self.rec.exists(), "冷却中不起 plumesign")
+        self.assertTrue(f.exists(), "冷却不清零")
+        f.write_text(json.dumps(dict(until=time.time() - 1, n=2)), encoding="utf-8")
+        self.c.apple_password = PASSWORD
+        self.code()
+        self.assertEqual(apple_login.login(self.c)["account"], ACCOUNT)
 
     def test_cancel_during_cooldown_never_contacts_apple(self):
         import time

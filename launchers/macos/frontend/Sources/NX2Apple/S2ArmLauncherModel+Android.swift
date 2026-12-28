@@ -49,18 +49,22 @@ extension S2ArmLauncherModel {
             guard let game = games.first(where: { $0.id.uppercased() == id.uppercased() }) else { continue }
             if let b = export(game, platforms: [.android], androidSerial: serial ?? "", androidKeep: keep) { blocked[game.id] = b }
         }
+        // 原件不在：同导出 iPhone（runExportPlan），带去出包页看原因
+        if let id = ids.compactMap({ id in blocked.first { $0.key.uppercased() == id.uppercased() } }).first(where: { if case .originals = $0.value { return true }; return false })?.key {
+            exportFor = id
+        }
         return blocked
     }
 
     /// 总控台里的安卓手机：adb 认出的（任何状态都算，没允许调试的也列出来）；安卓出包关着（S2A_ANDROID_EXPORT=0）不算
     var consoleAndroidPhones: [[String: Any]] { androidEnabled ? androidPhones : [] }
     /// 总控台出不出：有 iPhone 总览（作业 phoneOverview 回了）或 adb 认出了安卓手机，任一就出——只有安卓手机的玩家也看得到自己的手机
-    var consoleShown: Bool { phoneOverview != nil || !consoleAndroidPhones.isEmpty }
-    enum ConsolePlatform { case iphone, android }
+    var consoleShown: Bool { phoneOverview != nil || !consoleAndroidPhones.isEmpty || !appleTVs.isEmpty }
+    enum ConsolePlatform { case iphone, android, appleTV }
     /// 总控台这一页给安卓还是 iPhone：玩家在页顶切过就照切的；没切过 → 只连着安卓时给安卓（记住的 iPhone 都问过、没连也算没连），其余给 iPhone。
     ///   正在更新 iPhone 时不自己换页（中途掉线也留在进度那页）
     var consoleShowsAndroid: Bool {
-        guard !consoleAndroidPhones.isEmpty else { return false }
+        guard !consoleAndroidPhones.isEmpty, !consoleShowsTV else { return false }
         guard consolePhone != nil else { return true }
         if let consolePlatform { return consolePlatform == .android }
         return !consoleUpdating && (phoneOverview?.phones ?? []).allSatisfy { if case .some(.none) = $0.online { return true }; return false }

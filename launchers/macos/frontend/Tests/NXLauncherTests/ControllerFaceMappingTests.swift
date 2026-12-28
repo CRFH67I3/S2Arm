@@ -32,7 +32,7 @@ import TestPixels
         XCTAssertEqual(LauncherPadInput.system(pad, mapping: .switchPosition(for: .xbox)).buttons, 1 << 6)
     }
 
-    func testPrimaryPlayerOwnsHintsEvenWhenAnotherControllerIsActive() throws {
+    func testHintsFollowTheControllerThatWasUsedLast() throws {
         let ps = FaceMappingController("DualSense Wireless Controller")
         let xbox = FaceMappingController("Xbox Wireless Controller")
         var assignment = PlayerAssignment()
@@ -47,8 +47,19 @@ import TestPixels
         XCTAssertEqual(hints[.primary], "circle.circle")
         let other = try XCTUnwrap(xbox.extendedGamepad)
         other.buttonA.setValue(1); source.tick(now: 0.01)
-        XCTAssertEqual(hints[.back], "xmark.circle", "P2 输入不能切换主玩家提示")
+        XCTAssertEqual(hints[.back], "b.circle", "第二只按了键，提示换成它的")
         other.buttonA.setValue(0); source.tick(now: 0.02); actions.removeAll()
+        XCTAssertEqual(hints[.primary], "a.circle", "松手后维持最后那只")
+        ps.extendedGamepad?.leftThumbstick.setValueForXAxis(0.3, yAxis: 0); source.tick(now: 0.021)
+        XCTAssertEqual(hints[.primary], "a.circle", "轻微飘移不算")
+        ps.extendedGamepad?.leftThumbstick.setValueForXAxis(0.9, yAxis: 0); source.tick(now: 0.022)
+        XCTAssertEqual(hints[.primary], "circle.circle", "推摇杆也算用过")
+        ps.extendedGamepad?.leftThumbstick.setValueForXAxis(0, yAxis: 0); other.buttonB.setValue(1); source.tick(now: 0.023)
+        XCTAssertEqual(hints[.primary], "a.circle")
+        other.buttonB.setValue(0); source.tick(now: 0.024)
+        source.controllers = { [ps] }; source.tick(now: 0.025)
+        XCTAssertEqual(hints[.primary], "circle.circle", "断开后换成还连着的")
+        source.controllers = { [xbox, ps] }; source.tick(now: 0.026); source.tick(now: 0.027); actions.removeAll()
         let main = try XCTUnwrap(ps.extendedGamepad)
         main.buttonB.setValue(1); source.tick(now: 0.03)
         XCTAssertEqual(actions, [.confirm], "PS 实体 ○ 应按映射确认")
@@ -59,7 +70,11 @@ import TestPixels
         assignment = PlayerAssignment()
         assignment.reconcile(devices: [], mergedPair: false, system: [.init(name: xbox.vendorName!, index: 0), .init(name: ps.vendorName!, index: 0)])
         source.tick(now: 0.07)
-        XCTAssertEqual(hints[.primary], "a.circle", "重新分配主玩家时提示改用其配置")
+        XCTAssertEqual(hints[.primary], "circle.circle", "重新分配玩家不换提示，照旧跟着最后按过的那只")
+        let fresh = LauncherPadSource()
+        fresh.controllers = { [ps, xbox] }; fresh.assignment = { assignment }; fresh.updatePresentation = { hints = $1 }
+        fresh.refreshPresentation()
+        XCTAssertEqual(hints[.primary], "a.circle", "都没按过时用玩家 1 的")
     }
 
     /// 系统合成的一对一代 Joy-Con 拆成两位单只（横握）：确认 / 返回照横着拿的右 / 下那颗，不照键面印的字
@@ -105,6 +120,24 @@ import TestPixels
         pad.leftThumbstick.setValueForXAxis(0, yAxis: 0); pad.rightThumbstick.setValueForXAxis(0, yAxis: 1)
         XCTAssertEqual(LauncherPadInput.system(pad, sideways: [0, 1]).x, 1)
         XCTAssertEqual(LauncherPadInput.system(pad, sideways: [0, 1]).rightY, 0)
+    }
+
+    func testSidewaysJoyConHintsUsePositions() {
+        let lone = LoneJoyConController("Joy-Con (L)"), source = LauncherPadSource()
+        var hints: [PadShortcut: String] = [:], paired: Set<Int> = [], mapping = ControllerFaceMapping.identity
+        source.controllers = { [lone] }; source.isActive = { true }; source.updatePresentation = { hints = $1 }
+        source.gen1Paired = { _ in paired }; source.faceMapping = { _ in mapping }
+        source.refreshPresentation()
+        XCTAssertEqual([PadShortcut.primary, .back, .secondary, .tertiary].map { hints[$0] }, ["position.right", "position.down", "position.up", "position.left"])
+        mapping = .xboxPosition(for: .nintendo); source.refreshPresentation()
+        XCTAssertEqual(hints[.primary], "position.down", "改过按键对应，位置跟着换")
+        mapping = .identity; paired = [0]; source.refreshPresentation()
+        XCTAssertEqual(hints[.primary], "a.circle", "和另一只登记成一对（竖握）照旧标字母")
+        // 专用通道的 Joy-Con 2，还没开始读按键时照玩家 1 的登记
+        source.controllers = { [] }; source.relayConnected = { true }
+        var assignment = PlayerAssignment(); assignment.reconcile(devices: [.init(id: "J", kind: 3)], mergedPair: false, system: [])
+        source.assignment = { assignment }; source.refreshPresentation()
+        XCTAssertEqual(hints[.primary], assignment.primaryIsSideways ? "position.right" : "a.circle")
     }
 
     /// 只连一只一代 Joy-Con：系统不给 extendedGamepad，照通用物理描述读，横握就能操作界面

@@ -1,5 +1,27 @@
 import Foundation
 
+/// 一个不在原处的原件：文件名、所在文件夹、哪块外接盘（本机磁盘为空）、那块盘接着没有
+public struct MissingFile: Equatable {
+    public let name: String, folder: String, volume: String, mounted: Bool
+    public init(name: String, folder: String = "", volume: String = "", mounted: Bool = true) {
+        self.name = name; self.folder = folder; self.volume = volume; self.mounted = mounted
+    }
+    init?(catalog f: [String: Any]) {
+        guard let name = f["name"] as? String else { return nil }
+        self.init(name: name, folder: f["folder"] as? String ?? "", volume: f["volume"] as? String ?? "", mounted: f["mounted"] as? Bool ?? true)
+    }
+    /// 盘没接上（接回来就好），不是文件被挪走
+    public var away: Bool { !mounted && !volume.isEmpty }
+}
+
+/// 选择新位置到哪了（relink 事件和结果）：原件找齐的几款、只找到旧版的几款各是哪一版。游戏号一律大写
+public struct RelinkStep: Equatable {
+    public var found: [String], older: [String: String]
+    public init(found: [String] = [], older: [String: String] = [:]) { self.found = found; self.older = older }
+    init(json r: [String: Any]) { self.init(found: r["found"] as? [String] ?? [], older: r["older"] as? [String: String] ?? [:]) }
+    public init?(_ e: EngineEvent) { guard let r = e.fields["relink"] as? [String: Any] else { return nil }; self.init(json: r) }
+}
+
 /// 一款游戏登记的一个原件（catalog 的 packages 一项）：本体 / 更新 / DLC。
 public struct GamePackage: Equatable {
     /// base / update / dlc。
@@ -141,7 +163,7 @@ public struct GameSummary: Identifiable, Equatable {
     /// 手机上的 S2Arm 换过新宿主、游戏库留着上一版：可以「装回上一版」（installRestore 作业）
     public let iphoneRestorable: Bool
     /// 各部分大小（catalog 的 sizes；pack/jobs/sizes.py 在出包 / 清缓存等之后量好记下）
-    public let sizes: GameSizes
+    public var sizes: GameSizes
 
     public init(id: String, name: String, display: String = "", cover: String? = nil, ready: Bool = false,
                 needsPreparation: Bool = false, compatibility: String = "experimental", missing: [String] = [], packages: [GamePackage] = [],
@@ -166,6 +188,7 @@ public struct GameSummary: Identifiable, Equatable {
                   customName: g["customName"] as? Bool ?? false, customCover: g["customCover"] as? Bool ?? false,
                   hostUpdate: g["hostUpdate"] as? String ?? "none", location: GameLocation(catalog: g["location"] as? [String: Any] ?? [:]), iphoneRestorable: g["iphoneRestorable"] as? Bool ?? false,
                   sizes: GameSizes(catalog: g["sizes"] as? [String: Any] ?? [:]))
+        self.missingFiles = (g["missingFiles"] as? [[String: Any]] ?? []).compactMap(MissingFile.init(catalog:))
         self.iphoneInstallDevice = (g["iphoneInstall"] as? [String: Any])?["deviceKey"] as? String
         self.iphoneInstallKind = (g["iphoneInstall"] as? [String: Any])?["deviceKind"] as? String
         self.iphoneExpires = ((g["iphoneInstall"] as? [String: Any])?["expires"] as? NSNumber)?.doubleValue
@@ -214,6 +237,9 @@ public struct GameSummary: Identifiable, Equatable {
     /// 能不能直接 Play：运行文件在、且不需要重新准备（同旧启动器起局前提；不能时先 build 的 prepare）。
     public var playable: Bool { ready && !needsPreparation }
 
+    /// 不在原处、又没有解包可用的原件（catalog 的 missingFiles）。旧作业层没有这一项 → []，照旧按 missing 的原句说
+    public var missingFiles: [MissingFile] = []
+
     /// 能不能准备 / 出包：不是不支持的款、文件齐（同旧启动器 Game.buildable）。
     public var buildable: Bool { compatibility != "unsupported" && missing.isEmpty }
 }
@@ -226,6 +252,9 @@ public final class LibraryProvider {
     private var updates: [PhoneUpdate] = []
     private var devices = 0
     private var sgradeBatchValue: SGradeBatch?
+    private var pending: [PendingDelete] = []
+    /// 删除游戏时勾选的原件、存档上次没移完的；取一次就清掉（只有启动后第一次读游戏库会带）
+    public func takePendingDeletes() -> [PendingDelete] { lock.withLock { defer { pending = [] }; return pending } }
     /// 上次读游戏库时 prod.keys 齐没齐（catalog 的 keys.ready）；还没读过为 nil。
     public var keysReady: Bool? { lock.withLock { keys } }
     /// 上次读游戏库时，壳比本版旧的手机（catalog 的 phoneUpdates，只按本机设备记录判）：游戏库右上角「更新 iPhone 上的 S2Arm」
@@ -242,7 +271,8 @@ public final class LibraryProvider {
         let phones = Self.phoneUpdates(in: result)
         let count = (result["phoneDevices"] as? NSNumber)?.intValue ?? 0
         let batch = (result["sgradeBatch"] as? [String: Any]).map(SGradeBatch.init(catalog:))
-        lock.withLock { keys = ready; updates = phones; devices = count; sgradeBatchValue = batch }
+        let left = (result["pendingDeletes"] as? [[String: Any]] ?? []).compactMap(PendingDelete.init(json:))
+        lock.withLock { if !left.isEmpty { pending = left }; keys = ready; updates = phones; devices = count; sgradeBatchValue = batch }
     }
 
     private static func phoneUpdates(in result: [String: Any]) -> [PhoneUpdate] {

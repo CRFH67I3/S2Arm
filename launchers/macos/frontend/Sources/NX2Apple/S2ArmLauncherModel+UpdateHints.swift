@@ -138,14 +138,12 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 把这款排进从原件整款重出（#1961，只由玩家点「重新出包」触发）：复用「更新并重新出这几款」那条（update.confirm.repack → updatePhone(repack:) → phoneUpdateEnded 的 openBatch → createBatch），
-    ///   不新造出包流程、不连手机：只出 iPhone 一份，不设 installAfterDevice / batchInstallAfter（出完不装到设备）。
-    ///   弄不成（正在出别的批 / 正在玩）就把原因留在清单页上，不静默
+    /// 把这款排进从原件整款重出（#1961，只由玩家点「重新出包」触发）：复用「更新并重新出这几款」那条（update.confirm.repack → updatePhone(repack:) → phoneUpdateEnded 的 createBatch），
+    ///   不新造出包流程、不连手机：只出 iPhone 一份，不设 batchInstallAfter（出完不装到设备）。
+    ///   弄不成（正在玩这款 / 批次写不进）就把原因写在这款下面，不静默
     func repackWholeGame(_ game: GameSummary) {
         Task {
-            openBatch([game.id])
-            for i in batchDraft.indices { batchDraft[i].iphone = batchDraft[i].problem == nil; batchDraft[i].mac = false }
-            if let reason = await createBatch() { batchError = reason }
+            if let reason = await createBatch([BatchItem(id: game.id, name: game.name, platforms: ["iphone"])]) { failAction(reason, game: game.id) }
         }
     }
 

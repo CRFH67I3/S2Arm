@@ -146,7 +146,7 @@ import S2ArmAppleAdapter
                 XCTAssertEqual(navigation.shortcutTargets(in: window)[.secondary] != nil, overview, "只有存储总览显示刷新操作，确认切换实际生效")
                 let modes = navigation.controlTargets(in: window).filter { $0.id.hasPrefix("space.mode.") }
                     .sorted { $0.frame.minX < $1.frame.minX }
-                XCTAssertEqual(modes.count, 2)
+                XCTAssertEqual(modes.count, 3)
                 let first = try XCTUnwrap(modes.first), last = try XCTUnwrap(modes.last)
                 let bounds = window.convertToScreen(host.bounds)
                 print("storage-mode \(language.code)/\(overview): left=\(first.frame.minX - bounds.minX)")
@@ -163,7 +163,7 @@ import S2ArmAppleAdapter
                     try await settled(window, fixture.navigation, fixture.model.gamepad)
                     try snapshot(host, "storage-mode-\(language.code)-overview-games")
                 }
-                if !overview { navigation.focus(last.id); navigation.handle(.confirm) }
+                if !overview { navigation.focus(first.id); navigation.handle(.confirm) }
                 else if language == .zh {   // 什么都没有时：三组照出，内容写「-」，不留一片空白
                     fixture.runner.storageEmpty = true; fixture.model.loadOverview()
                     try await waitUntil { fixture.model.overview?.games.isEmpty == true }
@@ -384,7 +384,7 @@ import S2ArmAppleAdapter
             }
             navigation.focus("settings.tab.iphone"); navigation.handle(.confirm)
             try await settled(window, fixture.navigation, fixture.model.gamepad)
-            navigation.focus("export.sign.appleId")
+            navigation.focus("settings.sign.default")
             for step in 0..<14 {
                 navigation.handle(.scrollDown)
                 try await Task.sleep(for: .milliseconds(25))
@@ -549,122 +549,6 @@ import S2ArmAppleAdapter
                     try self.snapshot(host, "export-actions-\(language.code)-\(Int(width))-\(connected ? "connected" : "disconnected")")
                 }
             }
-        }
-    }
-
-    func testSelfSignSessionMatchesTheExportPageLayout() async throws {
-        let fixture = try SettingsFixture()
-        defer { fixture.remove() }
-        fixture.runner.catalogCover = "original-export-cover"
-        let artwork = NSImage(size: CGSize(width: 100, height: 100), flipped: false) { rect in
-            NSColor(deviceRed: 0.05, green: 0.7, blue: 0.75, alpha: 1).setFill()
-            rect.fill(); return true
-        }
-        let covers = CoverCache { _, _ in CoverCache.Loaded(version: "original", image: artwork) }
-        fixture.model.refresh()
-        for _ in 0..<100 where fixture.model.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        let game = try XCTUnwrap(fixture.model.games.first)
-        fixture.model.exportAfterPack[game.id] = ExportPlan(sign: nil, devices: [])   // 导出确认页要先出包的那一步：完成页照导出写
-        for language in [Lang.zh, .en] {
-            for width: CGFloat in [800, 1120, 1440] {
-                fixture.model.session = nil
-                let focus = PadFocus()
-                let reference = AnyView(ExportView(model: fixture.model, covers: covers, game: game)
-                    .environmentObject(focus).padScope("main", focus).background(Color.black)
-                    .frame(width: width, height: 630))
-                let (referenceHost, referenceWindow) = try await render(reference, fixture: fixture, language: language)
-                defer { referenceWindow.close() }
-                let referenceBounds = referenceWindow.convertToScreen(referenceHost.bounds)
-                let cover = try XCTUnwrap(fixture.navigation.controlTargets(in: referenceWindow).first { $0.id == "export.cover" })
-                XCTAssertEqual(cover.frame.minX - referenceBounds.minX, 48, accuracy: 1)
-                XCTAssertEqual(referenceBounds.maxY - cover.frame.maxY, 24, accuracy: 1)
-                XCTAssertEqual(cover.frame.width, 236, accuracy: 1)
-                XCTAssertEqual(cover.frame.height, 236 / 1.8, accuracy: 1)
-                let expectedArtwork = try exportArtworkBounds(referenceHost)
-                for state in [JobOutcome.State.cancelled, .completed, .failed] {
-                    var run = ExportRun(platforms: [.ios])
-                    if state == .completed { run.outcomes[.ios] = .init(state: .completed, appBytes: 1024, packBytes: 2048, seconds: 90) }
-                    if state == .failed { run.outcomes[.ios] = .init(state: .failed, message: "Original output volume is full", code: "disk_full", suggestion: "Free space and retry") }
-                    let session = JobSession(kind: .export, gameID: game.id, name: game.name, phase: .finished(state), export: run)
-                    fixture.model.session = session
-                    let page = AnyView(ExportSessionView(model: fixture.model, covers: covers, session: session, run: run,
-                        install: { _ in }, freeSpace: { _ in }, uiLanguage: language.sharedCode)
-                        .background(Color.black).foregroundStyle(LauncherTheme.Colors.text).frame(width: width, height: 630))
-                    let (host, window) = try await render(page, fixture: fixture, language: language)
-                    defer { window.close() }
-                    // Compare painted pixels with the reference page: the rounded border
-                    // excludes its outer pixels from the teal artwork.
-                    let artworkBounds = try exportArtworkBounds(host)
-                    print("self-sign-layout \(language.code)/\(width)/\(state): artwork=\(artworkBounds), reference=\(expectedArtwork)")
-                    XCTAssertEqual(artworkBounds.minX, expectedArtwork.minX, accuracy: 1)
-                    XCTAssertEqual(artworkBounds.minY, expectedArtwork.minY, accuracy: 1)
-                    XCTAssertEqual(artworkBounds.width, expectedArtwork.width, accuracy: 1)
-                    XCTAssertEqual(artworkBounds.height, expectedArtwork.height, accuracy: 1)
-                    let bounds = window.convertToScreen(host.bounds)
-                    let targets = fixture.navigation.controlTargets(in: window)
-                    let back = try XCTUnwrap(targets.first { $0.id == (state == .completed ? "result.ios.install" : "export.session.back") })
-                    print("self-sign-footer: right=\(bounds.maxX - back.frame.maxX), bottom=\(back.frame.minY - bounds.minY), height=\(back.frame.height)")
-                    XCTAssertEqual(bounds.maxX - back.frame.maxX, 48, accuracy: 1)
-                    XCTAssertEqual(back.frame.minY - bounds.minY, LauncherTheme.Space.medium, accuracy: 1)
-                    XCTAssertEqual(back.frame.height, LauncherTheme.Metrics.prominentControlHeight, accuracy: 1)
-                    for target in targets { XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(target.frame), "\(state)/\(width): \(target.id) \(target.frame)") }
-                    if state == .completed {
-                        let action = try XCTUnwrap(targets.first { $0.id == "result.ios.install" })
-                        XCTAssertEqual(action.frame.height, LauncherTheme.Metrics.prominentControlHeight, accuracy: 1, "结果页的主动作沿用出包页按钮规格")
-                        XCTAssertEqual(action.id, back.id, "单平台结果的主动作应在底栏最右侧")
-                        let footer = targets.filter { $0.frame.maxY < bounds.minY + 90 }
-                        XCTAssertTrue(footer.contains { $0.id == "export.session.back" })
-                        for target in footer { XCTAssertTrue(bounds.contains(target.frame)); XCTAssertEqual(target.frame.height, LauncherTheme.Metrics.prominentControlHeight, accuracy: 1) }
-                    }
-                    try snapshot(host, "self-sign-\(language.code)-\(Int(width))-\(state)")
-                }
-            }
-        }
-    }
-
-    func testSelfSignSessionFooterKeepsBackgroundCancelAndReturnActions() async throws {
-        let fixture = try SettingsFixture()
-        defer { fixture.remove() }
-        fixture.model.refresh()
-        for _ in 0..<100 where fixture.model.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        let game = try XCTUnwrap(fixture.model.games.first)
-        for phase in [JobSession.Phase.running, .stopping, .finished(.cancelled), .finished(.failed)] {
-            let run = ExportRun(platforms: [.ios])
-            let session = JobSession(kind: .export, gameID: game.id, name: game.name, phase: phase, export: run)
-            fixture.model.session = session
-            let page = AnyView(ExportSessionView(model: fixture.model, covers: CoverCache(), session: session, run: run,
-                install: { _ in }, freeSpace: { _ in }, uiLanguage: "en").frame(width: 800, height: 450))
-            let (host, window) = try await render(page, fixture: fixture, language: .en)
-            let navigation = fixture.navigation
-            navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
-            navigation.source.isActive = { true }
-            defer { navigation.detach(); window.close() }
-            let bounds = window.convertToScreen(host.bounds)
-            let targets = navigation.controlTargets(in: window)
-            switch phase {
-            case .running, .stopping:
-                let background = try XCTUnwrap(targets.first { $0.id == "export.session.background" })
-                XCTAssertTrue(bounds.contains(background.frame))
-                XCTAssertEqual(background.frame.height, LauncherTheme.Metrics.prominentControlHeight, accuracy: 1)
-                navigation.focus(background.id); navigation.handle(.confirm)
-                XCTAssertTrue(fixture.model.sessionHidden, "回库时导出仍在后台进行")
-                XCTAssertEqual(fixture.model.session?.phase, phase)
-                fixture.model.sessionHidden = false
-                if phase == .stopping { XCTAssertFalse(targets.contains { $0.id == "export.session.cancel" }) }
-                else {
-                    navigation.handle(.submit)
-                    XCTAssertEqual(fixture.model.session?.phase, .stopping, "右扳机仍执行原取消动作")
-                }
-            case .finished:
-                let back = try XCTUnwrap(targets.first { $0.id == "export.session.back" })
-                XCTAssertEqual(bounds.maxX - back.frame.maxX, 48, accuracy: 1)
-                for action in [LauncherPadAction.confirm, .submit, .back] {
-                    fixture.model.session = session
-                    navigation.focus(back.id); navigation.handle(action)
-                    XCTAssertNil(fixture.model.session, "结束后的回库操作必须清除会话")
-                }
-            }
-            XCTAssertFalse(fixture.runner.requests.contains { $0["operation"] as? String == "export" }, "底栏不能意外开始另一单导出")
         }
     }
 
@@ -1004,7 +888,7 @@ import S2ArmAppleAdapter
         let confirm = [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY][mapping.source(for: 0)]
         confirm.setValue(1); navigation.source.tick(now: 0.01)
         XCTAssertEqual(actions, [.confirm], "合成输入须按当前四键映射产出确认，不能假定本机使用默认排列")
-        XCTAssertEqual(fixture.model.exportFor, game.id, "卡片确认执行主操作（准备游戏），同 R2")
+        XCTAssertEqual(fixture.model.exportFor, game.id, "卡片确认执行主操作（出包），同 R2")
         try await settled(window, fixture.navigation, fixture.model.gamepad)
         navigation.source.tick(now: 0.8)
         XCTAssertFalse(fixture.runner.requests.contains { $0["operation"] as? String == "export" },
@@ -1056,7 +940,7 @@ import S2ArmAppleAdapter
             ("delete-running", delete(.running)), ("delete-done", delete(.done)), ("delete-failed", delete(.failed)), ("delete-queued", delete(.queued)),
             ("waiting", { model, _ in model.libraryNotice = .init(kind: .waiting, key: "s2arm.notice.waitBusy", name: "Original UI fixture", detail: "export", action: "clearCache") }),
             ("announcement", { model, _ in model.notice = ["text": ["en": "Original announcement for the layout check"]] }),
-            ("phone", { model, _ in model.start(JobSession(kind: .installUpdate, gameID: nil, name: "Original"), hold); model.phoneHidden = true; XCTAssertNotNil(model.phoneUpdatePercent) }),
+            ("phone", { model, _ in model.start(JobSession(kind: .installUpdate, gameID: nil, name: "Original"), hold); XCTAssertNotNil(model.phoneUpdatePercent) }),
             ("side", { model, _ in
                 model.start(JobSession(kind: .importGames, gameID: nil, name: "Original"), hold)
                 model.start(JobSession(kind: .moveGame, gameID: "fixture", name: "Original"), hold); XCTAssertEqual(model.sideJobs.count, 1) }),
@@ -1073,6 +957,7 @@ import S2ArmAppleAdapter
                 let navigation = fixture.model.gamepad
                 navigation.source.controllers = { [] }
                 try await prepare(fixture.model, fixture.runner)
+                fixture.model.closeTasks()   // 装 S2Arm、搬家一开始会打开任务页；这里看的是回到首页时的提示
                 let (host, window) = try await render(AnyView(LauncherView(model: fixture.model, brand: "Original UI fixture")
                     .frame(width: size.width, height: size.height)), fixture: fixture, language: .en)
                 navigation.attach(window); navigation.source.stop()
@@ -1284,7 +1169,7 @@ import S2ArmAppleAdapter
             defer { window.close() }
             try snapshot(host, "library-empty-" + language.code)
             XCTAssertTrue(fixture.model.gamepad.controlTargets(in: window).contains { $0.id == "home.addFirst" })
-            fixture.model.session = JobSession(kind: .keys, gameID: nil, name: ""); fixture.model.sessionHidden = true
+            fixture.model.session = JobSession(kind: .keys, gameID: nil, name: "")
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertTrue(fixture.model.gamepad.controlTargets(in: window).contains { $0.id == "home.addFirst" }, "有作业在跑时也能点")
             fixture.model.session = nil
@@ -1312,7 +1197,7 @@ import S2ArmAppleAdapter
         defer { fixture.navigation.detach(); window.close() }
         func ids() -> Set<String> { Set(fixture.navigation.controlTargets(in: window).map(\.id)) }
         XCTAssertTrue(ids().isSuperset(of: ["welcome.platform.apple", "welcome.platform.android", "welcome.tools", "tools.xcode", "welcome.addGames", "welcome.keys", "welcome.library"]), "\(ids())")
-        fixture.model.session = JobSession(kind: .downloadMetal, gameID: nil, name: ""); fixture.model.sessionHidden = true
+        fixture.model.session = JobSession(kind: .downloadMetal, gameID: nil, name: "")
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(ids().contains("welcome.addGames"), "有作业在跑时也能点")
         fixture.model.session = nil
@@ -1341,7 +1226,7 @@ import S2ArmAppleAdapter
             XCTAssertTrue(model.games.contains { $0.id == dropped }, "只从这次的清单拿掉，游戏还在库里")
             model.oneClickExport()
             XCTAssertTrue(model.batchShown); XCTAssertNil(model.exportFor)
-            XCTAssertEqual(model.batchDraft.count, 2)
+            XCTAssertEqual(model.batchDraft.filter { !$0.wanted.isEmpty }.count, 2)
             XCTAssertEqual(model.exportChoice.contains("android"), android)
             XCTAssertEqual(model.exportChoice.contains { $0 != "android" }, !android)
         }
@@ -1467,7 +1352,6 @@ import S2ArmAppleAdapter
                 defer { window.close() }
                 for backgroundTask in [false, true, false] {
                     fixture.model.session = backgroundTask ? JobSession(kind: .play, gameID: "fixture", name: "Original task") : nil
-                    fixture.model.sessionHidden = backgroundTask
                     // The native titlebar has its own hosting view. Its layout
                     // and the page's inset update on separate main-loop passes.
                     for _ in 0..<100 {
@@ -1491,6 +1375,25 @@ import S2ArmAppleAdapter
                 }
             }
         }
+    }
+
+    /// 批量页的搜索框用手柄确认要打开屏幕键盘。旧写法向环境要导航物件、又没人提供，一按就闪退
+    func testBatchSearchOpensTheScreenKeyboardFromAController() async throws {
+        let fixture = try SettingsFixture()
+        defer { fixture.remove() }
+        let model = fixture.model, pad = model.gamepad
+        model.batchDraft = [BatchRow(id: "a", name: "示例")]
+        let page = BatchExportView(model: model, covers: CoverCache(), uiLanguage: "zh").environment(\.padControls, pad).frame(width: 1200, height: 720)
+        let (_, window) = try await render(AnyView(page), fixture: fixture, language: .zh)
+        defer { window.close() }
+        pad.source.controllers = { [] }
+        pad.attach(window)
+        defer { pad.detach() }
+        try await waitUntil { pad.controlTargets(in: window).contains { $0.id == "home.search" } }
+        pad.focus("home.search"); pad.handle(.confirm)
+        let keyboard = try XCTUnwrap(pad.keyboard)
+        keyboard.value = "示例"
+        keyboard.close(apply: true)
     }
 
     func testHomeSearchDismissesOutsideClicksAndFocusLossWithoutClearingTheQuery() async throws {
@@ -1888,12 +1791,12 @@ import S2ArmAppleAdapter
         defer { fixture.remove() }
         for language in [Lang.zh, .en] {
             for width: CGFloat in [680, 820] {
-                let page = AnyView(ScrollView { InstallModeCard(model: fixture.model).padding(32) }.frame(width: width, height: 700)
+                let page = AnyView(ScrollView { VStack(alignment: .leading) { InstallModeCard(model: fixture.model) }.padding(32) }.frame(width: width, height: 700)
                     .background(LauncherWindowMaterial()).foregroundStyle(LauncherTheme.Colors.text).preferredColorScheme(.dark))
                 let (host, window) = try await render(page, fixture: fixture, language: language)
                 defer { window.close() }
                 let controls = fixture.navigation.controlTargets(in: window)
-                let identity = try XCTUnwrap(controls.first { $0.id == "export.sign.importCert" })
+                let identity = try XCTUnwrap(controls.first { $0.id == "settings.sign.default" })
                 XCTAssertFalse(controls.contains { $0.id.hasPrefix("env.installMode.") }, "导出不再是设置中的装法选项")
                 let rightEdge = window.convertToScreen(host.bounds).maxX - 32   // 平铺的行：内容右缘就是页面右缘
                 let delta = rightEdge - identity.frame.maxX
@@ -2330,13 +2233,16 @@ import S2ArmAppleAdapter
             let txt = { (id: String) in BackendText.launcherText(id, language: code) }
             XCTAssertEqual(LauncherView.sgradeUpgradingTitle(0.379, txt), language == .zh ? "正在升级 37%" : "Upgrading 37%")
             XCTAssertEqual(LauncherView.sgradeUpgradingTitle(nil, txt), language == .zh ? "正在升级…" : "Upgrading…")
+            let widths = Set(([nil] + (0...100).map { Double($0) / 100 }).map { p in
+                NSHostingView(rootView: Button {} label: {
+                    HeroPercentLabel(title: LauncherView.sgradeUpgradingTitle(p, txt), widest: LauncherView.sgradeUpgradingTitle(0.88, txt), symbol: "play.fill")
+                }.buttonStyle(ConsolePlayButtonStyle(working: true))).fittingSize.width
+            })
+            XCTAssertEqual(widths.count, 1, "百分比怎么跳，按钮都一样宽：\(widths)")
         }
         for (name, p) in [("0", 0.0), ("37", 0.37), ("100", 1.0), ("wait", -1.0)] as [(String, Double)] {
             let progress: Double? = p < 0 ? nil : p
-            let view = AnyView(VStack(spacing: 18) {
-                SGradeUpgradeOverlay(progress: progress, side: 180).frame(width: 180, height: 180).background(Color.gray)
-                SGradeUpgradeBar(progress: progress).frame(width: 220).padding(8).background(Color.white)
-            }.padding(20))
+            let view = AnyView(SGradeUpgradeOverlay(progress: progress, side: 180).frame(width: 180, height: 180).background(Color.gray).padding(20))
             let (host, window) = try await render(view, fixture: fixture, language: .zh)
             defer { window.close() }
             try snapshot(host, "sgrade-manual-progress-" + name)
@@ -2512,23 +2418,6 @@ import S2ArmAppleAdapter
         XCTAssertEqual(model.appleLoginHost, "main", "面板不关")
         XCTAssertEqual(model.appleLoginPhase, .idle, "回到输入页")
         model.closeAppleLogin()
-    }
-
-    // #1756：「更新所选」没走成时整页显示原因、给「重试」（原先这单的失败页哪里都不显示，玩家只看到进度条跑完）。
-    //   期望（手写）：失败的 pushSelected 整页（wholePage），完成的不整页；整页里有「重试」，点了按上一单那台续推（作业请求带 resume）
-    func testFailedUpdateSelectedShowsWholePageWithRetry() async throws {
-        let fixture = try SettingsFixture()
-        defer { fixture.remove() }
-        var failed = JobSession(kind: .pushSelected, gameID: nil, name: "更新所选", phase: .finished(.failed))
-        failed.message = "资源包写进 iPhone 时中断（连不上 Apple 设备服务）"
-        XCTAssertTrue(failed.wholePage)
-        XCTAssertFalse(JobSession(kind: .pushSelected, gameID: nil, name: "更新所选", phase: .finished(.completed)).wholePage, "推成了不整页")
-        XCTAssertTrue(JobSession(kind: .installUpdate, gameID: nil, name: "更新 S2Arm").wholePage, "更新 S2Arm 照旧整页")
-        fixture.model.lastPushSelectedDevice = "PHONE-1"
-        let (_, window) = try await render(AnyView(JobSessionView(model: fixture.model, covers: CoverCache(), session: failed)), fixture: fixture, language: .zh)
-        fixture.navigation.source.controllers = { [] }; fixture.navigation.attach(window)
-        defer { fixture.navigation.detach(); window.close() }
-        XCTAssertTrue(fixture.navigation.controlTargets(in: window).contains { $0.id == "phone.retry" }, "失败页有「重试」")
     }
 
     func testSettingsPagesHaveRoomForDescriptionAndControls() async throws {
@@ -2746,7 +2635,7 @@ import S2ArmAppleAdapter
                 ("input-settings", AnyView(InputSettingsSheet(model: fixture.model, gameID: "fixture"))),
                 ("downstream", AnyView(DownstreamConfirmSheet(model: fixture.model, gameID: "fixture", zh: language == .zh))),
                 ("storage", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture"))),
-                ("saves", AnyView(SaveManageSheet(model: fixture.model, gameID: "fixture"))),
+                ("saves", AnyView(FreeSpaceView(model: fixture.model, entry: "fixture", tab: .saves))),
                 ("certificate", AnyView(DevCertSheet(model: fixture.model))),
                 ("import-games", AnyView(ImportSheet(model: fixture.model, kind: .games))),
                 ("import-keys", AnyView(ImportSheet(model: fixture.model, kind: .keys))),
@@ -2821,7 +2710,7 @@ import S2ArmAppleAdapter
             defer { fixture.navigation.detach(); window.close() }
             let expected: [(tab: String, controls: [String])] = [
                 ("settings.tab.general", ["settings.language", "settings.library.open", "settings.keys.import"]),
-                ("settings.tab.iphone", ["export.sign.appleId", "export.sign.devCert", "export.sign.none", "env.cloud.sync"]),
+                ("settings.tab.iphone", ["settings.sign.default", "env.cloud.sync"]),
                 ("settings.tab.environment", ["settings.tab.environment"]),
                 ("settings.tab.updates", ["settings.updates.check", "env.aiControl"]),
             ]
@@ -3144,6 +3033,10 @@ final class SettingsRunner: JobProcessRunner {
         if request["operation"] as? String == "saveStatus" {
             result = ["hasSave": true, "fileCount": 3, "totalBytes": 20480]
         }
+        if request["operation"] as? String == "saveList" {
+            let at = Date().timeIntervalSince1970
+            result = ["current": ["bytes": 20480, "at": at], "folder": "/tmp", "version": 1, "backups": [["id": "a", "path": "/tmp/a.s2asave", "kind": "manual", "at": at - 3600, "bytes": 20480, "version": 1, "readable": true, "same": true]]]
+        }
         if request["operation"] as? String == "spaceSurvey" {
             result = ["games": [["gameId": request["gameId"] as? String ?? "fixture", "name": "Original UI fixture 0",
                 "parts": [["id": "shaders", "title": "着色器与出包缓存", "rebuild": "下次出包会重新翻译着色器（大游戏要多花较长时间）", "bytes": 3_100_000_000],
@@ -3152,8 +3045,16 @@ final class SettingsRunner: JobProcessRunner {
                 "kept": [["id": "saves", "bytes": 12_000_000], ["id": "logs", "bytes": 3_400_000]]]]]
         }
         if let op = request["operation"] as? String, let fixed = overrides[op] { result = fixed }
+        let events = try (result["events"] as? [[String: Any]] ?? []).map { try JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": request["taskId"] ?? "", "message": ""].merging($0) { $1 }) }
+        if result["stays"] as? Bool == true {   // 发完这几条就停住（出「进行中」的图），按取消才退
+            let handle = Handle()
+            handle.stopped = { DispatchQueue.main.async { onExit(130) } }
+            DispatchQueue.main.async { events.forEach(onLine) }
+            return handle
+        }
         if let part = result["stayAt"] as? Double {   // 停在这个进度不结束（出「进行中」的图），按取消才退
-            let event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "progress", "message": "", "done": Int(part * 100), "total": 100, "overall": part]
+            var event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "progress", "message": "", "done": Int(part * 100), "total": 100, "overall": part]
+            event.merge(result["event"] as? [String: Any] ?? [:]) { _, given in given }
             let data = try JSONSerialization.data(withJSONObject: event), handle = Handle()
             handle.stopped = { DispatchQueue.main.async { onExit(130) } }
             DispatchQueue.main.async { onLine(data) }
@@ -3164,10 +3065,11 @@ final class SettingsRunner: JobProcessRunner {
         let event: [String: Any] = ["schema": 1, "taskId": request["taskId"] ?? "", "type": "result",
                                   "state": failed ? "failed" : "succeeded", "result": result,
                                   "message": failed ? result["message"] ?? "原创测试：引导项目暂不可用" : "", "code": failed ? code ?? "tool_missing" : "",
-                                  "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? ""]] } ?? []]
+                                  "diagnostics": code.map { [["code": $0, "severity": "error", "suggestion": result["suggestion"] ?? "", "facts": result["facts"] ?? [String: Any]()]] } ?? []]
         let data = try JSONSerialization.data(withJSONObject: event)
         lock.withLock { pending += 1 }
-        DispatchQueue.main.async { onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
+        let before = try (result["event"] as? [String: Any]).map { try JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": request["taskId"] ?? "", "type": "message", "message": ""].merging($0) { $1 }) }
+        DispatchQueue.main.async { if let before { onLine(before) }; events.forEach(onLine); onLine(data); onExit(0); self.lock.withLock { self.pending -= 1 } }
         return Handle()
     }
 }

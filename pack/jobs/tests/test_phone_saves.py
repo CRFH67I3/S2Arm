@@ -122,7 +122,8 @@ class PhoneSaves(unittest.TestCase):
         self.c.r = dict(self.c.r, gameId=G)
         self.c.catalog = lambda: {"games": [{"id": G, "name": "甲"}]}
         run = lambda: install.backup_phone_save(self.c)
-        with patch.object(install, "phone_for", lambda c: ph):
+        # 这台还连着（拉不回不是断开）：钉住在线设备，不读本机真连着的设备——机器上插着别的手机时会判成断开
+        with patch.object(install, "phone_for", lambda c: ph), patch.object(install, "online_devices", lambda c: {ph.key}):
             self.assertEqual(run()["backup"], "")
             ph.saves = {"a.dat": b"v1"}
             first = run()["backup"]
@@ -253,6 +254,169 @@ class PhoneSaves(unittest.TestCase):
             with self.assertRaises(Stop):
                 install.install_shell(self.c, ph)
             self.assertEqual(calls, [sorted([G, B])], "玩家路径照旧先备份手机存档")
+
+
+    def test_backup_reports_whether_one_was_added(self):
+        """和上一份一样时不新增：界面写已是最新，不写已备份"""
+        ph = FakePhone(self.c); ph.bid = "x.s2arm"; ph.saves = {"a.dat": b"v1"}
+        self.c.r = dict(self.c.r, gameId=G)
+        with patch.object(install, "phone_for", lambda c: ph):
+            self.assertEqual([install.backup_phone_save(self.c)["added"] for _ in range(2)], [True, False])
+            ph.saves["a.dat"] = b"v2"
+            self.assertTrue(install.backup_phone_save(self.c)["added"])
+            ph.saves = {}
+            self.assertEqual(install.backup_phone_save(self.c), dict(gameId=G, backup="", added=False))
+
+    def test_backup_says_disconnected(self):
+        ph = FakePhone(self.c); ph.bid = "x.s2arm"; ph.fail = "拉不回"
+        self.c.r = dict(self.c.r, gameId=G)
+        for online, code in (({"PHONE-2"}, "device_disconnected"), ({"PHONE-1"}, "job_failed"), (set(), "job_failed")):
+            with patch.object(install, "phone_for", lambda c: ph), patch.object(install, "online_devices", lambda c: online), self.assertRaises(Failure) as e:
+                install.backup_phone_save(self.c)
+            self.assertEqual(e.exception.code, code)
+
+    def test_list_devices_folder_and_tv(self):
+        self.c.catalog = lambda: {"games": [{"id": G, "name": "甲"}]}
+        self.c.r = dict(self.c.r, gameId=G)
+        self.assertEqual(install.phone_saves(self.c)["folder"], "")
+        layout.save_device(self.c, "PHONE-1", dict(games={G: {}})); layout.save_device(self.c, "PHONE-2", dict(games={}, apps={G: {"bundleId": "io.one"}}))
+        layout.save_device(self.c, "PHONE-3", dict(games={"0100000000020000": {}}))
+        tv = layout.path(self.c, G, "save_backup", "tv-20261224-091200"); tv.mkdir(parents=True); (tv / "x.dat").write_bytes(b"tv")
+        r = install.phone_saves(self.c)
+        self.assertEqual([d["device"] for d in r["devices"]], ["PHONE-1", "PHONE-2"])
+        self.assertEqual((r["keep"], r["folder"]), (install.PHONE_SAVE_KEEP, str(tv.parent)))
+        self.assertEqual([(b["deviceName"], b.get("tv")) for b in r["games"][0]["backups"]], [("Apple TV", True)])
+        with self.assertRaises(Failure):
+            self.restore(FakePhone(self.c), tv.name)
+
+    def test_restore_to_another_device_uses_the_app_there(self):
+        """备份记号里的包名是来源那台的团队签的；另一台要写进它自己装着这款的那个 S2Arm"""
+        a = FakePhone(self.c, "PHONE-1"); a.bid = "io.team-a"; a.saves = {"a.dat": b"from-a"}
+        name = self.snap(a)[G]
+        for rel in (install.PHONE_SAVE_INDEX_FILE, "Profiles.json"):
+            f = self.bk() / name / install.PHONE_SAVE_INDEX / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b"{}")
+        for rec, bid in ((dict(games={G: {}}), "io.team-b"), (dict(games={}, apps={G: {"bundleId": "io.team-b.game"}}), "io.team-b.game")):
+            layout.save_device(self.c, "PHONE-2", rec)
+            b = FakePhone(self.c, "PHONE-2"); b.bid = "io.team-b"; b.saves = {}
+            wrote = []
+            with patch.object(install, "write_phone_save", lambda c, ph, *a, **k: wrote.append((ph.key, ph.bid))), patch.object(install, "write_save_index", lambda *a: True):
+                r = self.restore(b, name)
+            self.assertEqual(wrote, [("PHONE-2", bid)])
+            self.assertEqual((r["safetyBackup"], r["indexed"]), ("", True))
+
+    def test_restore_writes_nothing_when_the_current_save_cannot_be_kept(self):
+        ph = FakePhone(self.c); ph.saves = {"a.dat": b"v"}
+        name = self.snap(ph)[G]
+        ph.fail = "读不到"
+        with patch.object(install, "online_devices", lambda c: set()), self.assertRaises(Failure) as e:
+            self.restore(ph, name)
+        self.assertIn("没有恢复", str(e.exception))
+        self.assertEqual(ph.cl.ops, [])
+
+    def test_restore_oldest_backup_is_not_pruned_first(self):
+        """要恢复的正好是最旧那份：恢复前又多备份一份，也不能先把它清掉"""
+        ph = FakePhone(self.c)
+        for i in range(install.PHONE_SAVE_KEEP):
+            ph.saves = {"a.dat": b"v%d" % i}; self.snap(ph)
+        oldest = self.marked()[0]
+        ph.saves = {"a.dat": b"now"}
+        self.restore(ph, oldest)
+        self.assertEqual([op[2] for op in ph.cl.ops if op[0] == "put"], [b"v0"])
+
+    def test_restore_waits_for_the_device_and_goes_on(self):
+        """写到一半断开：等它回来，从没写完的那个接着写；等不到报断开，重试整份重写"""
+        ph = FakePhone(self.c); ph.saves = {"a.dat": b"1", "b.dat": b"2", "c.dat": b"3"}
+        name = self.snap(ph)[G]
+        state = dict(online=True, back=True, polls=0)
+        real = ph.cl.put
+        sys.path.insert(0, str(Path(install.__file__).resolve().parents[2] / "tools"))
+        import push_pack
+
+        def put(src, rel):
+            if rel.endswith("b.dat") and state["online"] and not state["polls"]:
+                state["online"] = False
+            if not state["online"]:
+                raise push_pack.Fail("断了")
+            real(src, rel)
+        ph.cl.put = put
+
+        def online(c):
+            if not state["online"]:
+                state["polls"] += 1
+                state["online"] = state["back"] and state["polls"] > 1
+            return {"PHONE-1"} if state["online"] else {"PHONE-9"}
+        events = []
+        emit = self.c.emit
+        with patch.object(install, "online_devices", online), patch.object(install, "UNLOCK_POLL_S", 0), patch.object(install, "UNLOCK_WAIT_S", .05), \
+                patch.object(self.c, "emit", lambda kind="progress", message="", **k: (events.append((kind, k)), emit(kind, message, **k))[1]):
+            self.restore(ph, name)
+            self.assertEqual([Path(op[1]).name for op in ph.cl.ops if op[0] == "put"], ["a.dat", "b.dat", "c.dat"])
+            self.assertEqual([k["waiting"].get("reason") for kind, k in events if "waiting" in k], ["reconnect", None])
+            self.assertEqual([k["done"] for kind, k in events if kind == "progress" and k.get("total") == 3], [0, 1, 2, 3])
+            state.update(polls=0, back=False); ph.cl.ops.clear()
+            with self.assertRaises(Failure) as e:
+                self.restore(ph, name)
+        self.assertEqual(e.exception.code, "device_disconnected")
+
+    def pull(self, copy):
+        """backup_saves 对着假 devicectl：清单两个文件，copy(暂存目录) 是拉回那一步"""
+        import diag
+
+        def fake(c, *args, timeout=120, trailing_args=()):
+            if "copy" in args:
+                return copy(Path(args[args.index("--destination") + 1]))
+            sub = args[args.index("--subdirectory") + 1]
+            files = [dict(relativePath=n) for n in ("1/a.dat", "1/b.dat")] if sub.endswith("save") else []
+            return 0, dict(result=dict(files=files)), ""
+        self.c.r = dict(self.c.r, operation="phoneSaveBackup")
+        with patch.object(diag, "devicectl", fake):
+            return install.backup_saves(self.c, "DEV", "x.s2arm", G)
+
+    def test_stop_during_restore_is_held_until_written(self):
+        """开始写了才收到停止：整份写完、照常算成功，不留半新半旧的存档"""
+        ph = FakePhone(self.c); ph.saves = {"a.dat": b"1", "b.dat": b"2"}
+        name = self.snap(ph)[G]
+        real = ph.cl.put
+
+        def put(src, rel):
+            real(src, rel)
+            self.c.stop()
+        ph.cl.put = put
+        try:
+            self.restore(ph, name)
+        finally:
+            stopped, self.c.cancelled = self.c.cancelled, False
+        self.assertFalse(stopped)
+        self.assertEqual([Path(op[1]).name for op in ph.cl.ops if op[0] == "put"], ["a.dat", "b.dat"])
+
+    def test_stop_while_pulling_leaves_no_half_backup(self):
+        from core import Cancelled
+        keep = layout.path(self.c, G, "save_backup", "20261201-000000"); keep.mkdir(parents=True); (keep / "a.dat").write_bytes(b"old")
+
+        def copy(stage):
+            (stage / "1").mkdir(parents=True); (stage / "1/a.dat").write_bytes(b"half")
+            self.c.cancelled = True
+            return 1, {}, "interrupted"
+        try:
+            with self.assertRaises(Cancelled):
+                self.pull(copy)
+        finally:
+            self.c.cancelled = False
+        self.assertEqual([d.name for d in self.bk().iterdir()], [keep.name])
+
+    def test_progress_counts_files_as_they_arrive(self):
+        import time
+        seen = []
+        emit = self.c.emit
+
+        def copy(stage):
+            for n in ("a", "b"):
+                (stage / "1").mkdir(parents=True, exist_ok=True); (stage / f"1/{n}.dat").write_bytes(b"x")
+                time.sleep(.7)
+            return 0, {}, ""
+        with patch.object(self.c, "emit", lambda kind="progress", message="", **k: (seen.append((k.get("done"), k.get("total"))), emit(kind, message, **k))[1]):
+            self.assertTrue((self.pull(copy) / "1/b.dat").is_file())
+        self.assertEqual(sorted(set(seen)), [(0, 2), (1, 2), (2, 2)])
 
 
 class SaveJobsWired(unittest.TestCase):

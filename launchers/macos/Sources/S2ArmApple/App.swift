@@ -7,12 +7,7 @@ import NX2AppleUI
 import S2ArmAppleAdapter
 
 enum Brand {
-    static let name = "S2Arm"   // 界面上的产品名（窗口、菜单、关于面板）；NX2Apple 的署名留在 credits 与顶栏「UI by」
-    static let credits = """
-    S2Arm — Switch 2 games on Apple silicon.
-    Interface derived from NX2Apple (MIT, LNPANDY and NX2Apple contributors; the reference port, seedds; d2r-mobile, jhaizhou).
-    Manrope typeface: SIL Open Font License 1.1.
-    """
+    static let name = "S2Arm"   // 界面上的产品名（窗口、菜单、关于面板）；NX2Apple 的署名在关于窗口和致谢名单
 }
 
 enum AppSetup {
@@ -112,12 +107,7 @@ struct S2ArmAppleApp: App {
         }
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About \(Brand.name)") {
-                    NSApp.orderFrontStandardAboutPanel(options: [
-                        .applicationName: Brand.name,
-                        .credits: NSAttributedString(string: Brand.credits),
-                    ])
-                }
+                S2ArmAboutMenu(name: Brand.name)
                 Divider()
                 S2ArmUpdateMenu(model: model, activateWindow: activateLauncherWindow)
             }

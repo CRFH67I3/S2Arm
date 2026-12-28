@@ -39,7 +39,7 @@ struct PreviousSaveRow: View {
     @State private var failure: String?
     var body: some View {
         CardRow(t("save.previous.action"), detail: failure ?? t("save.previous.action.detail"), tone: failure == nil ? .secondary : LauncherPalette.warning) {
-            Button(t("save.previous.action.button")) {
+            Button(t("save.previous.action.button"), icon: "arrow.uturn.backward") {
                 working = true
                 Task {
                     failure = await model.switchPreviousSave(gameID)
