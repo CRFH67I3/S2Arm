@@ -77,7 +77,7 @@ static inline int nvk_sgi_ids_only(uint32_t op) {
     if (op >= 218 && op <= 220) return 1;                              // EmitVertex, EndPrimitive, EmitStreamVertex
     if (op == 224 || op == 225) return 1;                              // barriers (scope / semantics are ids)
     if (op >= 227 && op <= 242) return 1;                              // atomics
-    if (op == 245 || op == 249 || (op >= 252 && op <= 255)) return 1;  // Phi, Branch, Kill, Return(Value), Unreachable
+    if (op == 245 || op == 248 || op == 249 || (op >= 252 && op <= 255)) return 1;  // Phi, Label, Branch, Kill, Return(Value), Unreachable
     if (op == 261 || op == 262 || op == 263) return 1;                 // GroupAll / Any / Broadcast
     if (op == 316 || op == 317) return 1;                              // ImageSparseTexelsResident, NoLine
     if ((op >= 333 && op <= 341) || (op >= 343 && op <= 348) || op == 365 || op == 366) return 1;

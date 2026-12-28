@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 P = argparse.ArgumentParser(description=__doc__)
 P.add_argument('--cc', default=shutil.which('cc') or shutil.which('clang'))
 P.add_argument('--shader-tools', type=Path)
+P.add_argument('--keep', type=Path, help='copy each rewritten compute case (<name>.spv, <name>.out.spv) here (sg-inline-exec.sh)')
 A = P.parse_args()
 
 
@@ -301,6 +302,9 @@ with tempfile.TemporaryDirectory() as t:
             nc = lambda w: sum(1 for k in decorations(w) if k == 42)   # Decoration NoContraction
             check(nc(words(out)) == 2 * nc(words(spv)) and nc(words(spv)) > 0,
                   '%s：NoContraction 期望 %d → %d，实为 %d' % (name, nc(words(spv)), 2 * nc(words(spv)), nc(words(out))))
+        if A.keep and stage == 'comp':
+            A.keep.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(spv, A.keep / (name + '.spv')); shutil.copyfile(out, A.keep / (name + '.out.spv'))
         print('通', name, '状态 1 调用处', sites, '增减', dict(sorted(got.items())))
     # Compute failure note: 8x4x1, spec 0; Workgroup (shared) and StorageBuffer (SSBO) present, no PushConstant.
     s = t / 'note.comp'; s.write_text(NOTE_CS); spv = t / 'note.spv'
