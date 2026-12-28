@@ -531,12 +531,19 @@ def host_decoder_gate(run, x):
     """要游戏自带解码器（Oodle / LZ5）的款（判法在 pack/orch/host_decoder.py，只读 RomFS / 追加内容的文件头与容器头）：解包后、轻阶段前判出，
     编好 gamedec 并设 DM_OODLE_HOST（它）/ DM_OODLE_MODULES（解包目录，游戏原样 main 在 exefs/main），后面各阶段的 OodleHost 都用它
     （11-05 维护者：Oodle / LZ5 包要在 Windows 上自己解，不长期靠 Mac；Windows 出包机对照勇者斗恶龙 XI S LZ5 400 块、一款 UE 游戏 Oodle 91 块与 Mac 宿主逐字节相同）。
-    gamedec 拿不到才退 75（环境缺件，gamedec_must），Windows 出包机道落回 Mac 出包"""
+    gamedec 拿不到打黄照常出包（12-28 起不再退 75：多判一款不能把出得了的包变成出不了），这部分着色器走空库兜底、手机上现编"""
     from pack.orch import host_decoder
     why = run.step('判游戏解码器', lambda: host_decoder.need([str(x / 'romfs'), *sorted(str(d) for d in (x / 'aoc').glob('*') if d.is_dir())]))
-    if not why: return
+    for l in host_decoder.paks: print(f'[游戏解码器] {l}', flush=True)   # 每个 Unreal pak 读到的版本 / 方法名表 / 判定（#3387：漏判时日志里看不出读到了什么）
+    if not why:
+        print(f'[游戏解码器] 不要（看了 {len(host_decoder.paks)} 个 Unreal pak）', flush=True); return
     print(f'[游戏解码器] 要（{why[0]}{f" 等 {len(why)} 处" if len(why) > 1 else ""}）：用 gamedec 在本机执行游戏自带解码器', flush=True)
-    exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
+    # 拿不到 gamedec 不中止出包（12-28 #3387：判法多判一款就能把原本出得了的包变成出不了，违反「不许堵门」）：打黄照常往下，
+    #   不设 DM_OODLE_HOST，抽取遇到这些压缩块解不开，直连库走空库兜底（graphics/tools/direct/runtime_only_lib.py），着色器改到手机上现编——
+    #   与判法漏判时 #3387 那款同一形态：能出包、能玩，只是第一次用到时现编
+    try: exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
+    except Fail as e:
+        run.say(f'【黄】游戏解码器拿不到，照常出包：这部分着色器出包时解不开，改到手机上第一次用到时现编（能玩，第一次进新场景会卡一下）。{e}'); return
     os.environ['DM_OODLE_HOST'] = str(exe); os.environ['DM_OODLE_MODULES'] = str(x)
 
 

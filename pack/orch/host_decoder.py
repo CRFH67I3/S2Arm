@@ -37,12 +37,32 @@ GAME_CODEC = ('Oodle', 'LZ5')
 def _game_codec(names): return [n for n in names if n and n.startswith(GAME_CODEC)]
 
 
+# 不经游戏解码器、本仓库自己就能解的 Unreal pak 压缩方式（graphics/tools/shbake/unreal_pak.py 头注：Zlib / Gzip / Zstd 在那里解）；空名 = 方法表空槽
+SELF_DECODED = ('Zlib', 'Gzip', 'Zstd')
+PAK_MAGIC, TAIL = struct.pack('<I', unreal_pak.MAGIC), 512   # 认不出布局时在文件尾这么多字节里找 Unreal 魔数（已知布局最长 0xdd）
+# 每个 .pak 读出了什么、怎么判的（need 每次调用重填）：oneclick_win.host_decoder_gate 逐行打进出包日志，诊断时不用再找玩家要文件
+paks = []
+
+
 def _pak(path):
-    with romfs_list.open_file(path) as f: ft = unreal_pak.footer(f, romfs_list.file_size(path))
-    if ft is None: return None
-    if ft['methods'] is None: return f'旧版 Unreal pak（版本 {ft["version"]}，压缩方式在逐条目标志里，LZ5 / Oodle 要游戏解码器）'
-    hit = _game_codec(ft['methods'])
-    return f'Unreal pak 压缩方式 {"/".join(hit)}' if hit else None
+    """「不要」只在正面证明了全是不压缩或本仓库自己能解的方式时才判（12-28 #3387：MK1 的 MK12-Switch.pak 在 Windows 出包时没判出要、
+    抽取跑到 ue_pak 才报「没有宿主」，直连库 0 支）。读不了、文件尾认不出、方法名认不出，一律按要算：多判只是这款多编一次 gamedec，漏判是整款 0 支"""
+    try:
+        with romfs_list.open_file(path) as f:
+            size = romfs_list.file_size(path); ft = unreal_pak.footer(f, size)
+            if ft is None: f.seek(max(0, size - TAIL)); tail = f.read(TAIL)
+    except (OSError, ValueError, struct.error) as e: return f'Unreal pak 读不了（{e}），按要算', '-', '-'
+    if ft is None:   # 文件尾没有 Unreal 魔数：别家引擎也叫 .pak（12-28 扫库：两款 Retro 引擎 RFRM、RE 引擎 KPKA），抽取（uepak）也不读它，不归这道闸
+        if PAK_MAGIC not in tail: return None, '-', '不是 Unreal pak（文件尾没有 Unreal 魔数）'
+        return 'Unreal pak 文件尾有魔数但布局认不出（不是已知版本），按要算', '-', '-'
+    v = ft['version']
+    if ft['methods'] is None: return f'旧版 Unreal pak（版本 {v}，压缩方式在逐条目标志里，LZ5 / Oodle 要游戏解码器）', v, '逐条目标志'
+    names = [n for n in ft['methods'] if n]
+    other = [n for n in names if not n.startswith(SELF_DECODED)]
+    shown = '/'.join(names) or '空（不压缩）'
+    if not other: return None, v, shown
+    hit = _game_codec(other)
+    return (f'Unreal pak 压缩方式 {"/".join(hit)}' if hit else f'Unreal pak 压缩方式 {"/".join(other)} 认不出，按要算'), v, shown
 
 
 def _utoc(path):
@@ -89,14 +109,19 @@ def _cas(path, size):   # 12-21 #3315：Frostbite 数据卷认得出、且块链
 def need(dirs):
     """→ 原因列表（每条「相对路径：原因」，空 = 不要游戏解码器）"""
     import uepak
-    why = []
+    why = []; paks.clear()
     for d in dirs:
         if not romfs_list.is_dir(d): continue
         for e in romfs_list.heads(d).files():
-            if e.error is not None: continue
             h, n = e.head or b'', e.name.lower()
+            if h[:8] != hgpak.MAGIC and n.endswith('.pak'):   # Unreal pak：每个都记一行（版本 / 方法名表 / 判定），读头出错也按要算
+                r, v, m = ('Unreal pak 读不了文件头（' + str(e.error) + '），按要算', '-', '-') if e.error is not None else _pak(e.path)
+                paks.append(f'{e.rel}：版本 {v}，方法名表 {m} → {"要（" + r + "）" if r else "不要（" + (m if m.startswith("不是") else "全是不压缩或本仓库自己能解的方式") + "）"}')
+                if r: why.append(f'{e.rel}：{r}')
+                continue
+            if e.error is not None: continue
             r = (_hgpak(e.path) if h[:8] == hgpak.MAGIC   # 先按魔数：无人深空的 HGPAK 也叫 .pak（NMSARC.*.pak），按扩展名会当 Unreal pak 判成不要
-                 else _pak(e.path) if n.endswith('.pak') else _utoc(e.path) if h[:16] == uepak.TOC_MAGIC
+                 else _utoc(e.path) if h[:16] == uepak.TOC_MAGIC
                  else ('Trinity 包（ONEPACK，着色器在 Oodle 条目里）' if h[:8] == ONEPACK and romfs_list.exists(e.path[:-1] + 'd') else None) if n.endswith('.trpfs')
                  else _pkz(e.path) if h[:4] == b'pkzl' else _idcl(e.path) if idtech_idcl.recognize(h)
                  else _ue3(e.path, e.size) if ue3pkg.head_says(h)
