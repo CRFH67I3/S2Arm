@@ -691,7 +691,7 @@ public sealed partial class EnvironmentWindow
     private async Task RunGameJobAsync(string operation, LibraryGame game, Dictionary<string, object?>? extra = null)
     {
         if (BusyFor(game) || connectedFolder is null || libraryId is null) return;
-        var front = BeginJob(JobKind.Library, game.Id); librarySummary = "library.working"; libraryDiagnostics = ""; Render();
+        var front = BeginJob(JobKind.Library, game.Id); front.Operation = operation; librarySummary = "library.working"; libraryDiagnostics = ""; Render();
         var succeeded = false;
         try
         {
@@ -903,7 +903,7 @@ public sealed partial class EnvironmentWindow
         // 作业一律发给已连上的库（connectedFolder）；输入框里的路径只给「连接」按钮用（ConnectTypedFolder）。原先这里拿输入框草稿和已连的库比、
         //   不一样就断开：输入框只在游戏库页重建，别的页上读到的是空框，导入密钥 / 一键出包后游戏库被误断开（社区贡献者补丁 #6）
         if (operation != "setup" && (connectedFolder is null || libraryId is null)) return;
-        var front = BeginJob(JobKind.Library); librarySummary = operation == "catalog" ? "library.loading" : "library.working";
+        var front = BeginJob(JobKind.Library); front.Operation = operation; librarySummary = operation == "catalog" ? "library.loading" : "library.working";
         libraryDiagnostics = ""; Render();
         string? otherLibrary = null;   // 这个位置是另一个游戏库（library_id_mismatch）时的说明：作业收尾后问玩家要不要改用它
         try

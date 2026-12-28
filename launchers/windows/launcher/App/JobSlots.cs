@@ -17,6 +17,8 @@ public partial class EnvironmentWindow
         public string? GameId { get; set; } = gameId;
         /// <summary>当前这一步后端作业的任务号（一个前端动作可能先后跑几个后端作业，如 setup → catalog）；控制口 /cancel 按它核对</summary>
         public string TaskId { get; private set; } = "";
+        /// <summary>游戏库作业的操作名（delete / clean / moveGame / catalog / setup …，作业层 operation）：添加游戏时说清在等哪个任务（LibraryBusyText）</summary>
+        public string Operation { get; set; } = "";
         public CancellationTokenSource Cancellation { get; } = new();
         public CancellationToken Token => Cancellation.Token;
         /// <summary>起下一个后端作业前取新任务号（写进请求的 jobId，后端任务记录里就是这个号）</summary>
@@ -89,6 +91,23 @@ public partial class EnvironmentWindow
     private void CancelJob(JobKind kind) => JobOf(kind)?.Cancellation.Cancel();
 
     private bool libraryBusy => JobOf(JobKind.Library) is not null;
+
+    /// <summary>游戏库作业在干什么、哪款（D-Z7AW：删除 / 清缓存大目录要好几分钟，期间「添加游戏」原先灰着或点了没反应、不说为什么，
+    /// 玩家以为坏了、关启动器把作业杀了）。没有游戏库作业 → 空串</summary>
+    private string LibraryBusyText()
+    {
+        if (JobOf(JobKind.Library) is not { } job) return "";
+        var name = job.GameId is not { } id ? "" :
+            catalog?.Games.FirstOrDefault(g => string.Equals(g.Id, id, StringComparison.OrdinalIgnoreCase)) is { } g && g.Name.Length > 0 ? g.Name : id;
+        var what = job.Operation switch
+        {
+            "delete" or "clean" or "moveGame" when name.Length > 0 => T("welcome.sheet.busy." + job.Operation).Replace("{0}", name),
+            "catalog" or "setup" => T("welcome.sheet.busy." + job.Operation),
+            _ when name.Length > 0 => T("welcome.sheet.busy.game").Replace("{0}", name),
+            _ => T("welcome.sheet.busy.other")
+        };
+        return T("welcome.sheet.busy").Replace("{0}", what);
+    }
     private bool importBusy => JobOf(JobKind.Import) is not null;
     private bool packRunning => JobOf(JobKind.Pack) is not null;
     /// <summary>出包在跑（不论哪款）时、对所有游戏都挡的动作（后端拿执行锁独占，出包整段拿着共享：等满上限只会报忙）：
