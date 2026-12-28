@@ -61,7 +61,6 @@ int main(int argc,char **argv) {
     if(argc>1 && !strcmp(argv[1],"zero")) setenv("S2A_WAIT_DIAG","0",1);
     if(argc>1 && !strcmp(argv[1],"invalid")) setenv("S2A_WAIT_DIAG","invalid",1);
     if(argc>1 && !strcmp(argv[1],"stamp-only")) setenv("S2A_DIAG_STAMP","fixture+0x4,fixture+0x8",1);
-    setenv("S2A_CORES","0",1);
     pthread_key_create(&g_key18,NULL); pthread_key_create(&g_keytls,NULL);
     pthread_key_create(&g_keytlr,NULL); pthread_key_create(&g_keygate,NULL);
     g_wtag=s2a_thread_main_init();   // 不设整测墙钟上限：各处等待都按事件判，挂死交门禁分组超时

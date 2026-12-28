@@ -27,6 +27,7 @@
 // 原生图像：main 拿帧的原生图像句柄（movie::VideoFrame::GetNativeImageHandle）经 nvnNativeImage* 建 NVN 纹理（火纹 main+0x1900d80：格式 0x38 RGBA8_SRGB）。
 //   宿主把这张图像的内存当成一个 CPU 可写的 NVN 内存池、纹理建成线性（LINEAR，行距 = 图像行距）：Metal 端是池缓冲上的零拷贝线性纹理（nvn_mtl.m tex_linear），
 //   解码线程写进图像内存，GPU 执行时读到的就是当前帧。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "nvn2.h"
 #include "nvn_obj.h"
 #include "nvn_mtl.h"
@@ -162,19 +163,19 @@ static int sp_reached_locked(const cv_sync *h) {
     return h->mode == 1 ? v >= h->value : (int32_t)((uint32_t)v - (uint32_t)h->value) >= 0;
 }
 static uint32_t sp_alloc(void) {
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     // 值不清零：旧句柄不会倒退
     for (uint32_t i = 0; i < SP_COUNTERS; i++) if (!g_ctr[i].used) { g_ctr[i].used = 1; pthread_mutex_unlock(&g_sp_mu); return i; }
     pthread_mutex_unlock(&g_sp_mu);
     die("Switch 2 视频：%d 个同步计数器都在用", SP_COUNTERS);
 }
-static void sp_free(uint32_t id) { pthread_mutex_lock(&g_sp_mu); if (id < SP_COUNTERS) g_ctr[id].used = 0; pthread_mutex_unlock(&g_sp_mu); }
-static uint64_t sp_value(uint32_t id) { pthread_mutex_lock(&g_sp_mu); uint64_t v = id < SP_COUNTERS ? g_ctr[id].value : 0; pthread_mutex_unlock(&g_sp_mu); return v; }
-static int sp_reached(const cv_sync *h) { pthread_mutex_lock(&g_sp_mu); int r = sp_reached_locked(h); pthread_mutex_unlock(&g_sp_mu); return r; }
+static void sp_free(uint32_t id) { hl_mutex_lock(&g_sp_mu); if (id < SP_COUNTERS) g_ctr[id].used = 0; pthread_mutex_unlock(&g_sp_mu); }
+static uint64_t sp_value(uint32_t id) { hl_mutex_lock(&g_sp_mu); uint64_t v = id < SP_COUNTERS ? g_ctr[id].value : 0; pthread_mutex_unlock(&g_sp_mu); return v; }
+static int sp_reached(const cv_sync *h) { hl_mutex_lock(&g_sp_mu); int r = sp_reached_locked(h); pthread_mutex_unlock(&g_sp_mu); return r; }
 #if CV_VT   // 只有 H.264 编码器（VideoToolbox）用
 static int sp_known(const cv_sync *h) {
     if (!h->id_inv && !h->mode && !h->value) return 1;
-    pthread_mutex_lock(&g_sp_mu); uint32_t id = ~h->id_inv; int known = id < SP_COUNTERS && g_ctr[id].used; pthread_mutex_unlock(&g_sp_mu); return known;
+    hl_mutex_lock(&g_sp_mu); uint32_t id = ~h->id_inv; int known = id < SP_COUNTERS && g_ctr[id].used; pthread_mutex_unlock(&g_sp_mu); return known;
 }
 #endif
 // 槽事件的触发 / 清除一律在 g_sp_mu 里做（锁序 g_sp_mu → 原生层全局锁；原生层持它时从不回调这里）。
@@ -182,7 +183,7 @@ static int sp_known(const cv_sync *h) {
 //   Cancel + Request 下一帧 h2（清事件、武装 h2）；迟到的 h1 触发落在 h2 的请求上，事件管理器醒来取环头 h2 未达到 → AbortImpl（11-06 时之笛读档自中止）
 // 任何线程：+1，触发已武装且达到的事件
 static void sp_incr(uint32_t id) {
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     if (id < SP_COUNTERS) g_ctr[id].value++;
     for (int i = 0; i < SP_SLOTS; i++) if (g_slot[i].armed && sp_reached_locked(&g_slot[i].want)) { g_slot[i].armed = 0; s2a_event_signal(g_slot[i].hev); }
     pthread_cond_broadcast(&g_sp_cv);
@@ -191,7 +192,7 @@ static void sp_incr(uint32_t id) {
 // 宿主线程：1 达到、0 超时
 static int sp_wait(const cv_sync *h, uint64_t timeout_ns) {
     const uint64_t end = mono_now_ns() + timeout_ns; int r;
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     while (!(r = sp_reached_locked(h)) && mono_cond_wait_until(&g_sp_cv, &g_sp_mu, end) != ETIMEDOUT) { }
     pthread_mutex_unlock(&g_sp_mu);
     return r;
@@ -199,7 +200,7 @@ static int sp_wait(const cv_sync *h, uint64_t timeout_ns) {
 // SyncPointEventType 里只放 u32 槽号（同 SDK）
 static uint32_t sp_slot(const void *t) { uint32_t s = *(const uint32_t *)t; if (s >= SP_SLOTS || !g_slot[s].used) die("Switch 2 视频：同步点事件 %p 的槽 %u 不在用", t, s); return s; }
 static Result sp_create(uint32_t *t) {
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     sp_slots_for_session_locked();
     int s = -1; for (int i = 0; i < SP_SLOTS; i++) if (!g_slot[i].used) { s = i; break; }
     if (s >= 0) { g_slot[s].used = 1; g_slot[s].armed = 0; }
@@ -208,21 +209,21 @@ static Result sp_create(uint32_t *t) {
     // SDK 无空槽时的结果
     if (s < 0) { LOG("【红】Switch 2 视频：%d 个同步点事件槽都在用", SP_SLOTS); *t = 0; return 0x80f3; }
     // 槽的 SystemEvent 第一次用时在这个游戏线程上建、之后一直留着（SDK 的槽事件也留着）；手动清除，同 SDK
-    if (!ev) { ev = nvn2_sev_attach(g_slot[s].ev, 0); pthread_mutex_lock(&g_sp_mu); g_slot[s].hev = ev; pthread_mutex_unlock(&g_sp_mu); }
+    if (!ev) { ev = nvn2_sev_attach(g_slot[s].ev, 0); hl_mutex_lock(&g_sp_mu); g_slot[s].hev = ev; pthread_mutex_unlock(&g_sp_mu); }
     s2a_event_clear(ev);
     *t = (uint32_t)s;
     return RES_OK;
 }
 static void sp_destroy(uint32_t *t) {
     uint32_t s = sp_slot(t);
-    pthread_mutex_lock(&g_sp_mu); g_slot[s].armed = 0; g_slot[s].used = 0; s2a_event_clear(g_slot[s].hev); pthread_mutex_unlock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu); g_slot[s].armed = 0; g_slot[s].used = 0; s2a_event_clear(g_slot[s].hev); pthread_mutex_unlock(&g_sp_mu);
 }
 // 清掉，宿主计数器到了句柄的值再触发
 static void sp_request(uint32_t *t, const cv_sync *h) {
     uint32_t s = sp_slot(t);
     // SDK 对全 0 句柄什么也不发
     if (!h->id_inv && !h->mode && !h->value) return;
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     s2a_event_clear(g_slot[s].hev);
     int now = sp_reached_locked(h);
     g_slot[s].want = *h; g_slot[s].armed = !now;
@@ -232,7 +233,7 @@ static void sp_request(uint32_t *t, const cv_sync *h) {
 // 解除武装并触发（同服务）
 static void sp_cancel(uint32_t *t) {
     uint32_t s = sp_slot(t);
-    pthread_mutex_lock(&g_sp_mu); g_slot[s].armed = 0; s2a_event_signal(g_slot[s].hev); pthread_mutex_unlock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu); g_slot[s].armed = 0; s2a_event_signal(g_slot[s].hev); pthread_mutex_unlock(&g_sp_mu);
 }
 static void sp_holder(void *holder, uint32_t *t) {
     static void (*init)(void *, void *);
@@ -317,7 +318,7 @@ static uint8_t *cv_host_of(uint8_t *mem, size_t n) {
     return h;
 }
 static int cv_img_get(uint32_t handle, cv_img *out) {
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     int ok = handle && handle <= CV_IMAGES && g_img_used[handle - 1];
     if (ok) *out = g_img[handle - 1];
     pthread_mutex_unlock(&g_img_mu);
@@ -333,7 +334,7 @@ static Result cv_pool_init(cv_pool *pool, uint8_t *mem, uint64_t memsize, const 
     cv_img im; if (!cv_layout(pref, &im)) return RES_FAIL;
     if (!count || im.size * count > memsize) { LOG("【红】Switch 2 视频：%u 张 %ux%u 图像的池要 %#zx 字节，游戏给 %#llx", count, im.w, im.h, im.size * count, (unsigned long long)memsize); return RES_FAIL; }
     uint8_t *host = cv_host_of(mem, im.size * count);
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     int p = -1; for (int i = 0; i < CV_POOLS; i++) if (!g_cvp[i].used) { p = i; break; }
     // 句柄轮着发（不就近复用）：main 按句柄缓存它建的 NVN 纹理（main+0x1900c60），刚放掉的句柄马上给新池会让旧纹理指到新内存
     uint32_t first = 0;
@@ -353,7 +354,7 @@ static Result cv_pool_init(cv_pool *pool, uint8_t *mem, uint64_t memsize, const 
     return RES_OK;
 }
 static void cv_pool_fini(cv_pool *pool) {
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     int p = -1;
     for (uint32_t k = 0; k < pool->count; k++) if (pool->first + k - 1 < CV_IMAGES) { p = g_img[pool->first + k - 1].pool; g_img_used[pool->first + k - 1] = 0; }
     int unreg = p >= 0 && g_cvp[p].nv_on; uint8_t *mem = p >= 0 ? g_cvp[p].mem : NULL;
@@ -683,7 +684,7 @@ typedef struct cvdec {
 static pthread_mutex_t g_dec_mu = PTHREAD_MUTEX_INITIALIZER;
 static cvdec *g_dec[64];
 static cvdec *cv_of(const void *t) {
-    pthread_mutex_lock(&g_dec_mu); cvdec *d = NULL; for (int i = 0; i < 64; i++) if (g_dec[i] && g_dec[i]->guest == t) { d = g_dec[i]; break; } pthread_mutex_unlock(&g_dec_mu);
+    hl_mutex_lock(&g_dec_mu); cvdec *d = NULL; for (int i = 0; i < 64; i++) if (g_dec[i] && g_dec[i]->guest == t) { d = g_dec[i]; break; } pthread_mutex_unlock(&g_dec_mu);
     if (!d) die("Switch 2 视频：解码器 %p 不是宿主初始化的", t);
     return d;
 }
@@ -692,8 +693,8 @@ static void cv_ready_signal(cvdec *d) { if (d->started && d->qn < CV_MAXQ) s2a_e
 // 把一帧交给填充次序里的下一张缓冲：wr(图像, 参数) 写像素（NULL = 上一帧原样再给一次，带流结束标记用）；0 = 先来了 Flush / Stop / Finalize
 static void wr_ahead(const cv_img *im, void *a);
 static int cv_emit_now(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint16_t fw, uint16_t fh, int64_t pts_ns, int eos, int gen) {
-    pthread_mutex_lock(&d->mu);
-    while (!d->quit && d->gen == gen && !d->fn) pthread_cond_wait(&d->cv, &d->mu);
+    hl_mutex_lock(&d->mu);
+    while (!d->quit && d->gen == gen && !d->fn) hl_cond_wait(&d->cv, &d->mu);
     if (d->quit || d->gen != gen) { pthread_mutex_unlock(&d->mu); return 0; }
     uint32_t i = d->fill[d->fh]; d->fh = (d->fh + 1) % CV_BUFS; d->fn--;
     cv_sync fence = d->buf[i].fence; uint32_t img = d->buf[i].img; int last = d->last; uint32_t limg = last >= 0 ? d->buf[last].img : 0;
@@ -706,7 +707,7 @@ static int cv_emit_now(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, 
         if (wr) { uint64_t t0 = now_ns(); wr(&im, arg); if (wr != wr_ahead) { d->wr_ns += now_ns() - t0; d->wr_n++; } }
         else if (limg && limg != img && cv_img_get(limg, &lm) && lm.size == im.size) memcpy(im.host, lm.host, im.size);
     }
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     d->buf[i].fw = fw; d->buf[i].fh = fh; d->buf[i].pts_ns = pts_ns; d->buf[i].eos = eos; d->buf[i].filled = 1; d->last = (int)i;
     pthread_cond_broadcast(&d->cv);
     pthread_mutex_unlock(&d->mu);
@@ -761,12 +762,12 @@ unsigned long long nvn2_cv_ahead_in(void) { return atomic_load(&g_cv_ahead_in); 
 // 解码线程：转好的一帧进先解队列（满了等出帧线程取走）；0 = 解码器要退 / 换代（同 cv_emit_now）
 static int cv_emit(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint16_t fw, uint16_t fh, int64_t pts_ns, int eos, int gen) {
     cv_img tpl;
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     int have = cv_tpl_locked(d, &tpl);
     if (wr && !have) { pthread_mutex_unlock(&d->mu); return cv_emit_now(d, wr, arg, fw, fh, pts_ns, eos, gen); }   // 还没登记缓冲：照旧直接等
     if (!d->ah_cap && have) d->ah_cap = cv_ahead_slots(d, tpl.size);
     int cap = d->ah_cap ? d->ah_cap : 1;   // 还没登记缓冲时进队的只有不带图像的帧（不占内存）
-    while (!d->quit && d->gen == gen && d->ah_n >= cap) pthread_cond_wait(&d->cv, &d->mu);
+    while (!d->quit && d->gen == gen && d->ah_n >= cap) hl_cond_wait(&d->cv, &d->mu);
     if (d->quit || d->gen != gen) { pthread_mutex_unlock(&d->mu); return 0; }
     struct cv_ahead *a = &d->ah[(d->ah_h + d->ah_n) % CV_AHEAD_MAX];
     pthread_mutex_unlock(&d->mu);
@@ -779,7 +780,7 @@ static int cv_emit(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint
         a->size = tpl.size; a->has = 1;
     }
     a->fw = fw; a->fh = fh; a->pts = pts_ns; a->eos = eos; a->gen = gen;
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     d->ah_n++; if ((uint64_t)d->ah_n > d->ah_peak) d->ah_peak = (uint64_t)d->ah_n; atomic_fetch_add(&g_cv_ahead_in, 1);
     pthread_cond_broadcast(&d->cv);
     pthread_mutex_unlock(&d->mu);
@@ -789,9 +790,9 @@ static int cv_emit(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint
 // H.264 带 B 帧时后端（VideoToolbox / libavc）按解码次序出图，这里按时间戳排回显示次序：转好格式的帧先进重排缓冲（按时间戳插入），压着的超过深度
 //   就把时间戳最小的一帧交给先解队列（缓冲指针交换，不再拷贝）。只归解码线程；流结束全交，换代丢掉（cv_reset_codec）。深度 0（VP9 / VP8 / AV1、不带 B 帧的 H.264）直通 cv_emit
 static int cv_emit_take(cvdec *d, struct cv_ahead *x, int gen) {
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     int cap = d->ah_cap ? d->ah_cap : 1;
-    while (!d->quit && d->gen == gen && d->ah_n >= cap) pthread_cond_wait(&d->cv, &d->mu);
+    while (!d->quit && d->gen == gen && d->ah_n >= cap) hl_cond_wait(&d->cv, &d->mu);
     if (d->quit || d->gen != gen) { pthread_mutex_unlock(&d->mu); return 0; }
     struct cv_ahead *a = &d->ah[(d->ah_h + d->ah_n) % CV_AHEAD_MAX];
     uint8_t *p = a->p; size_t c = a->cap;
@@ -812,7 +813,7 @@ static int cv_ro_flush(cvdec *d, int gen) { while (d->ro_n) if (!cv_ro_pop(d, ge
 static int cv_out(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint16_t fw, uint16_t fh, int64_t pts_ns, int gen) {
     if (!d->ro_depth && !d->ro_n) return cv_emit(d, wr, arg, fw, fh, pts_ns, 0, gen);
     cv_img tpl;
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     int have = cv_tpl_locked(d, &tpl);
     if (have && !d->ah_cap) d->ah_cap = cv_ahead_slots(d, tpl.size);
     pthread_mutex_unlock(&d->mu);
@@ -833,10 +834,10 @@ static int cv_out(cvdec *d, void (*wr)(const cv_img *, void *), void *arg, uint1
 static void *cv_emitter(void *arg) {
     cvdec *d = arg;
     cv_thread_name("s2a video emit");
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     for (;;) {
         int starved = !d->ah_n && !d->quit; if (starved) d->ah_low++;
-        while (!d->quit && !d->ah_n) pthread_cond_wait(&d->cv, &d->mu);
+        while (!d->quit && !d->ah_n) hl_cond_wait(&d->cv, &d->mu);
         if (d->quit) break;
         struct cv_ahead *a = &d->ah[d->ah_h]; int ep = d->ah_epoch;
         // 片源晚到：队列空着、等来的这一帧已过了该交的时刻——落后在片源（游戏按自己的时钟送包、开局卡顿后它的时钟比 Start 晚），不在游戏取帧。锚点挪到现在，不丢。
@@ -862,7 +863,7 @@ static void *cv_emitter(void *arg) {
             uint64_t ws = now_ns();
             pthread_mutex_unlock(&d->mu);
             int ok = cv_emit_now(d, a->has ? wr_ahead : NULL, a, a->fw, a->fh, a->pts, a->eos, a->gen);
-            pthread_mutex_lock(&d->mu);
+            hl_mutex_lock(&d->mu);
             if (ok && a->has && !a->eos) {
                 uint64_t t = now_ns();
                 if (!d->cu_t0 || d->cu_gen != a->gen || a->pts < d->cu_p0) {   // 新片 / 换代 / 时间戳倒回：重新锚定
@@ -1380,7 +1381,7 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
     // 帧并行的 dav1d 把还在解的帧取完：流结束时（结束包可能不带数据，所以放在这里），以及游戏暂时没有下一包可解时——
     //   游戏若送一包等一帧（或片子很短、不带结束标记），帧不能压在 dav1d 里；只在有包排着（解码落后）时才几帧同时解
     if (d->av1 && d->av1_mt) {
-        pthread_mutex_lock(&d->mu); int idle = !d->qn; pthread_mutex_unlock(&d->mu);
+        hl_mutex_lock(&d->mu); int idle = !d->qn; pthread_mutex_unlock(&d->mu);
         if (in->eos || idle) { av1_out_ctx c = { d, gen }; d->av1_drain_n++; if (s2a_av1_flush(d->av1, av1_out, &c) == -2) return; }
     }
     // 流结束：重排压着的帧全交，再出一帧带标记（图是上一帧）
@@ -1389,15 +1390,15 @@ static void cv_decode(cvdec *d, const cv_in *in, int gen) {
 static void *cv_worker(void *arg) {
     cvdec *d = arg;
     cv_thread_name("s2a video dec");   // 不超过 15 字节（Linux / bionic 的线程名上限，超了设置失败、线程不带名字）
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     for (;;) {
         while (!d->quit && !(d->started && d->qn)) {
-            if (!d->ro_n) { pthread_cond_wait(&d->cv, &d->mu); continue; }
+            if (!d->ro_n) { hl_cond_wait(&d->cv, &d->mu); continue; }
             // 重排压着帧、又没有下一包：等 CV_RO_IDLE_MS 还没来就全交（片子不带结束标记就停、游戏送一包等一帧，都不能把帧压死在这里）
             if (mono_cond_wait_until(&d->cv, &d->mu, mono_now_ns() + CV_RO_IDLE_MS * 1000000ull) == ETIMEDOUT && !d->quit && !d->qn && d->started && d->gen == d->dgen) {
                 int gen = d->gen; pthread_mutex_unlock(&d->mu);
                 if (!cv_ro_flush(d, gen)) d->ro_n = 0;
-                pthread_mutex_lock(&d->mu);
+                hl_mutex_lock(&d->mu);
             }
         }
         if (d->quit) break;
@@ -1408,7 +1409,7 @@ static void *cv_worker(void *arg) {
         if (d->dgen != gen) { cv_reset_codec(d); d->dgen = gen; }
         cv_decode(d, &in, gen);
         free(in.p);
-        pthread_mutex_lock(&d->mu);
+        hl_mutex_lock(&d->mu);
     }
     pthread_mutex_unlock(&d->mu);
     return NULL;
@@ -1422,7 +1423,7 @@ static Result cv_init(void *t, int codec, uint32_t w, uint32_t h) {
     // 同一块对象没 Finalize 又 Initialize（12 份诊断，0.3.5–0.3.10，时之笛过场 / 玩家开始事件后）：真机 SDK 不中止，照新参数重新初始化。
     //   原先这里 die（「初始化两次」）。先把旧的宿主解码器收掉（停线程、放缓冲与同步点），游戏对象里的事件不销毁（已归这一次），再按新的建
     {
-        pthread_mutex_lock(&g_dec_mu); cvdec *old = NULL;
+        hl_mutex_lock(&g_dec_mu); cvdec *old = NULL;
         for (int i = 0; i < 64; i++) if (g_dec[i] && g_dec[i]->guest == t) { old = g_dec[i]; g_dec[i] = NULL; break; }
         pthread_mutex_unlock(&g_dec_mu);
         if (old) { LOG("【黄】Switch 2 视频：解码器 %p 没 Finalize 又初始化：先收掉旧的 %s 解码器，按新的 %ux%u 重建", t, cv_name[old->codec], w, h); cv_teardown(old, 0); }
@@ -1440,7 +1441,7 @@ static Result cv_init(void *t, int codec, uint32_t w, uint32_t h) {
     d->ctr = sp_alloc(); d->handed = sp_value(d->ctr);
     // SDK 放它的位置（sdk+0x336250）
     d->ready_ev = nvn2_sev_attach((uint8_t *)t + 8, 1);
-    pthread_mutex_lock(&g_dec_mu);
+    hl_mutex_lock(&g_dec_mu);
     int k = -1; for (int i = 0; i < 64; i++) { if (g_dec[i] && g_dec[i]->guest == t) die("Switch 2 视频：解码器 %p 初始化两次", t); if (!g_dec[i] && k < 0) k = i; }
     if (k < 0) die("Switch 2 视频：同时在用的解码器超过 64 个");
     g_dec[k] = d;
@@ -1454,15 +1455,15 @@ static Result cv_init(void *t, int codec, uint32_t w, uint32_t h) {
 }
 static void cv_fini(void *t) {
     cvdec *d = cv_of(t);
-    pthread_mutex_lock(&g_dec_mu); for (int i = 0; i < 64; i++) if (g_dec[i] == d) g_dec[i] = NULL; pthread_mutex_unlock(&g_dec_mu);
+    hl_mutex_lock(&g_dec_mu); for (int i = 0; i < 64; i++) if (g_dec[i] == d) g_dec[i] = NULL; pthread_mutex_unlock(&g_dec_mu);
     cv_teardown(d, 1);
 }
 // 收掉一个宿主解码器（已从 g_dec 摘下）。guest_event：连游戏对象里的 SystemEvent 一起销毁（正常 Finalize）；
 //   0 = 游戏在同一块对象上重新初始化，那块事件已归新的一次所有，只放掉我们这边的引用
 static void cv_teardown(cvdec *d, int guest_event) {
     void *t = d->guest;
-    pthread_mutex_lock(&d->mu); d->quit = 1; pthread_cond_broadcast(&d->cv); pthread_mutex_unlock(&d->mu);
-    DM_BLOCK_BEGIN(); pthread_join(d->th, NULL); pthread_join(d->eth, NULL); DM_BLOCK_END();
+    hl_mutex_lock(&d->mu); d->quit = 1; pthread_cond_broadcast(&d->cv); pthread_mutex_unlock(&d->mu);
+    DM_BLOCK_BEGIN(); hl_join(d->th, NULL); hl_join(d->eth, NULL); DM_BLOCK_END();
     cv_reset_codec(d); cv_drop_inputs(d); free(d->q); free(d->vt_u); free(d->vt_v);
     for (int i = 0; i < CV_AHEAD_MAX; i++) free(d->ah[i].p);
     for (int i = 0; i <= CV_RO_MAX; i++) free(d->ro[i].p);
@@ -1493,7 +1494,7 @@ static void cv_queue(cvdec *d, uint32_t i) {
 static Result cv_register(void *t, uint32_t i, const cv_pool *pool, uint32_t img) {
     cvdec *d = cv_of(t);
     if (i >= CV_BUFS || img >= pool->count) { LOG("【红】Switch 2 视频：登记缓冲 %u（图像 %u / %u）越界", i, img, pool->count); return RES_FAIL; }
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     // SDK 对重复登记的结果
     if (d->buf[i].reg) { pthread_mutex_unlock(&d->mu); LOG("【红】Switch 2 视频：缓冲 %u 重复登记，回 0xfa26f（游戏拿到失败会自己中止）", i); return 0xfa26f; }
     d->buf[i].reg = 1; d->buf[i].img = pool->first + img; memset(&d->buf[i].fence, 0, sizeof d->buf[i].fence);
@@ -1504,11 +1505,11 @@ static Result cv_register(void *t, uint32_t i, const cv_pool *pool, uint32_t img
     CV_TR(d, "Register 缓冲 %u ← 图像 %u（%s），环里 %d", i, pool->first + img, kind == IMG_NV12 ? "NV12" : kind == IMG_RGBA ? "RGBA" : kind == IMG_HDR ? "HDR" : "不认识", rn);
     return RES_OK;
 }
-static Result cv_start(void *t) { cvdec *d = cv_of(t); pthread_mutex_lock(&d->mu); if (!d->started) d->start_ns = now_ns(); d->started = 1; pthread_cond_broadcast(&d->cv); cv_ready_signal(d); int rn = d->rn; pthread_mutex_unlock(&d->mu); CV_TR(d, "Start，环里 %d", rn); return RES_OK; }
+static Result cv_start(void *t) { cvdec *d = cv_of(t); hl_mutex_lock(&d->mu); if (!d->started) d->start_ns = now_ns(); d->started = 1; pthread_cond_broadcast(&d->cv); cv_ready_signal(d); int rn = d->rn; pthread_mutex_unlock(&d->mu); CV_TR(d, "Start，环里 %d", rn); return RES_OK; }
 // 排队的包丢掉、解码器重来；等帧的缓冲继续等
 static Result cv_flush(void *t, int stop) {
     cvdec *d = cv_of(t);
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     cv_drop_inputs(d); d->gen++;
     if (stop) d->started = 0;
     pthread_cond_broadcast(&d->cv); cv_ready_signal(d);
@@ -1524,7 +1525,7 @@ static Result cv_submit(uint64_t *id, void *t, const void *p, uint64_t n, int64_
     //   根修是宿主下限（vawin.c s2a_window_host_floor），这里只是耗尽时不崩在这儿
     if (n && !in.p) { CV_RED(submem, "Switch 2 视频：提交的包缓冲 %llu 字节分配不出（宿主地址 / 内存耗尽），这一包当空包、没有画面", (unsigned long long)n); in.n = 0; }
     if (in.n) memcpy(in.p, p, n);
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     // 游戏不看可提交事件也提交：队列加长，不丢包
     if (d->qn == d->qcap) {
         cv_in *q = calloc((size_t)d->qcap * 2, sizeof *q);
@@ -1541,7 +1542,7 @@ static Result cv_submit(uint64_t *id, void *t, const void *p, uint64_t n, int64_
 }
 static Result cv_acquire(uint32_t *idx, cv_sync *h, void *t) {
     cvdec *d = cv_of(t);
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     if (!d->rn) { int fn = d->fn; pthread_mutex_unlock(&d->mu); CV_TR(d, "Acquire 环空，回 %#x（等帧 %d）", CV_NOT_READY, fn); return CV_NOT_READY; }
     uint32_t i = d->ring[d->rh]; d->rh = (d->rh + 1) % CV_BUFS; d->rn--;
     *idx = i; *h = (cv_sync){ ~d->ctr, 1, d->buf[i].seq };
@@ -1553,7 +1554,7 @@ static Result cv_acquire(uint32_t *idx, cv_sync *h, void *t) {
 static void cv_release(void *t, uint32_t i, uint64_t h0, uint64_t h1) {
     cvdec *d = cv_of(t);
     if (i >= CV_BUFS) return;
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     int reg = d->buf[i].reg;
     if (reg) { uint64_t hv[2] = { h0, h1 }; memcpy(&d->buf[i].fence, hv, 16); cv_queue(d, i); }
     int rn = d->rn;
@@ -1565,7 +1566,7 @@ static Result cv_unregister(void *t, uint32_t i) {
     cvdec *d = cv_of(t);
     CV_TR(d, "Unregister 缓冲 %u", i);
     if (i >= CV_BUFS) { LOG("【红】Switch 2 视频：退登记缓冲 %u 越界（宿主 %d 格）", i, CV_BUFS); return RES_FAIL; }
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     if (!d->buf[i].reg) { pthread_mutex_unlock(&d->mu); LOG("【红】Switch 2 视频：退登记缓冲 %u，它没登记", i); return RES_FAIL; }
     d->buf[i].reg = 0; d->buf[i].filled = 0;
     int n = 0; for (int k = 0; k < d->rn; k++) { uint32_t v = d->ring[(d->rh + k) % CV_BUFS]; if (v != i) d->ring[(d->rh + n++) % CV_BUFS] = v; } d->rn = n;
@@ -1577,7 +1578,7 @@ static Result cv_unregister(void *t, uint32_t i) {
 static Result cv_props(uint16_t *w, uint16_t *h, uint16_t *w2, uint16_t *h2, int64_t *pts, uint8_t *eos, void *t, uint32_t i) {
     cvdec *d = cv_of(t);
     if (i >= CV_BUFS) { LOG("【红】Switch 2 视频：取缓冲 %u 的帧属性，越界（宿主 %d 格）", i, CV_BUFS); return RES_FAIL; }
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     // SDK 也等服务的下一帧（一般已经在了）
     const uint64_t dl = mono_now_ns() + 1000000000ull;
     uint64_t w0 = d->buf[i].reg && !d->buf[i].filled && !d->quit ? (d->props_wait_n++, now_ns()) : 0;
@@ -1648,7 +1649,7 @@ static Result cv_h264_init(void *t, uint32_t w, uint32_t h, const void *ps, uint
     if (r || !ps || !pn) return r;
     cvdec *d = cv_of(t);
     if (pn > 4096) { LOG("【红】Switch 2 视频：H.264 初始化给的参数集 %llu 字节，超过 4096 不读（码流里有参数集照样能出）", (unsigned long long)pn); return r; }
-    pthread_mutex_lock(&d->mu);
+    hl_mutex_lock(&d->mu);
     int got = nvn2_h264_ps_parse(ps, (size_t)pn, d->sps, &d->nsps, d->pps, &d->npps, sizeof d->sps);
     pthread_mutex_unlock(&d->mu);
     const uint8_t *b = ps;
@@ -1816,7 +1817,7 @@ static int ni_texture(NVNtexture *t, const ni_image *im) {
     if (im->magic != NI_MAGIC || !cv_img_get(im->handle, &ci)) { LOG("【红】Switch 2 视频：nvnTextureInitializeFromNativeImage 的原生图像没初始化 / 句柄已放掉"); return 0; }
     int bw = 0, bh = 0, bpb = nvn_fmt_bpb(im->format, &bw, &bh);
     if (ci.kind == IMG_NV12 || bpb != 4 || bw != 1 || bh != 1) { LOG("【红】Switch 2 视频：原生图像 %u（%s %ux%u）按 NVN 格式 %#x 建纹理，宿主只接四字节一像素的格式", im->handle, ci.kind == IMG_NV12 ? "NV12" : "RGBA", ci.w, ci.h, im->format); return 0; }
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     int p = ci.pool, reg = 0;
     // 这块池第一次被 NVN 用：登记成后端内存池（CPU 可写、GPU 缓存），pool_t 给纹理引用
     if (p >= 0 && g_cvp[p].used && !g_cvp[p].nv_on) {
@@ -1908,14 +1909,14 @@ static void enc_guest_queue(cvenc *e) {
 }
 static void enc_guest_sync(cvenc *e, uint32_t i) { memcpy((uint8_t *)e->guest + 0xc0 + (size_t)i * 16, &e->sync[i], 16); }
 static cvenc *enc_of(const void *guest) {
-    pthread_mutex_lock(&g_enc_mu); cvenc *e = NULL;
+    hl_mutex_lock(&g_enc_mu); cvenc *e = NULL;
     for (int i = 0; i < CV_ENC_SESSIONS; i++) if (g_enc[i] && g_enc[i]->guest == guest) { e = g_enc[i]; break; }
     pthread_mutex_unlock(&g_enc_mu);
     if (!e) die("Switch 2 视频：H.264 编码器 %p 不是宿主初始化的", guest);
     return e;
 }
 static void enc_unlink(cvenc *e) {
-    pthread_mutex_lock(&g_enc_mu);
+    hl_mutex_lock(&g_enc_mu);
     for (int i = 0; i < CV_ENC_SESSIONS; i++) if (g_enc[i] == e) { g_enc[i] = NULL; break; }
     pthread_mutex_unlock(&g_enc_mu);
 }
@@ -1926,7 +1927,7 @@ static void enc_append_locked(cvenc *e, uint32_t i) {
 }
 #endif
 static cvenc_pool_rec *enc_pool_of(const void *guest) {
-    pthread_mutex_lock(&g_enc_pool_mu); cvenc_pool_rec *r = NULL;
+    hl_mutex_lock(&g_enc_pool_mu); cvenc_pool_rec *r = NULL;
     for (int i = 0; i < CV_ENC_POOLS; i++) if (g_enc_pool[i].used && g_enc_pool[i].guest == guest) { r = &g_enc_pool[i]; break; }
     pthread_mutex_unlock(&g_enc_pool_mu); return r;
 }
@@ -1935,7 +1936,7 @@ static Result cvenc_pool_init(void *guest, uint8_t *mem, uint64_t memsize, const
     cv_pool pool;
     Result r = cv_pool_init(&pool, mem, memsize, pref, count);
     if (r) return r;
-    pthread_mutex_lock(&g_enc_pool_mu); int slot = -1;
+    hl_mutex_lock(&g_enc_pool_mu); int slot = -1;
     for (int i = 0; i < CV_ENC_POOLS; i++) if (!g_enc_pool[i].used) { slot = i; break; }
     if (slot >= 0) g_enc_pool[slot] = (cvenc_pool_rec){ .used = 1, .guest = guest, .pool = pool };
     pthread_mutex_unlock(&g_enc_pool_mu);
@@ -1945,7 +1946,7 @@ static Result cvenc_pool_init(void *guest, uint8_t *mem, uint64_t memsize, const
     return RES_OK;
 }
 static void cvenc_pool_fini(void *guest) {
-    pthread_mutex_lock(&g_enc_pool_mu); cvenc_pool_rec *r = NULL;
+    hl_mutex_lock(&g_enc_pool_mu); cvenc_pool_rec *r = NULL;
     for (int i = 0; i < CV_ENC_POOLS; i++) if (g_enc_pool[i].used && g_enc_pool[i].guest == guest) { r = &g_enc_pool[i]; break; }
     if (r) { cv_pool pool = r->pool; memset(r, 0, sizeof *r); pthread_mutex_unlock(&g_enc_pool_mu); cv_pool_fini(&pool); }
     else { pthread_mutex_unlock(&g_enc_pool_mu); LOG("【红】Switch 2 视频：编码图像池 %p 没初始化", guest); }
@@ -2078,7 +2079,7 @@ static void enc_output(void *ref, void *source, OSStatus status, VTEncodeInfoFla
         CMTime t = CMSampleBufferGetPresentationTimeStamp(sample); pts = CMTimeConvertScale(t, 1000000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;
         if (!data) CV_RED(encout, "Switch 2 视频：H.264 输出码流复制失败");
     } else CV_RED(encfail, "Switch 2 视频：H.264 编码回调失败 status=%d flags=%#x", (int)status, (unsigned)info);
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->mu);
     if (index < CV_ENC_BUFS && e->buf[index].pending) { e->buf[index].pending = 0; sp_incr(e->ctr); pthread_cond_broadcast(&e->cv); }
     if (data) {
         if (e->on == CV_ENC_BUFS) { free(e->out[e->oh].data); e->oh = (e->oh + 1) % CV_ENC_BUFS; e->on--; CV_RED(encoverflow, "Switch 2 视频：H.264 输出环满，丢最早一帧"); }
@@ -2089,9 +2090,9 @@ static void enc_output(void *ref, void *source, OSStatus status, VTEncodeInfoFla
 }
 static void enc_teardown(cvenc *e, int guest_event) {
     void *guest = e->guest;
-    pthread_mutex_lock(&e->mu); e->quit = 1; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->mu);
+    hl_mutex_lock(&e->mu); e->quit = 1; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->mu);
     if (e->vt) {
-        pthread_mutex_lock(&e->call);
+        hl_mutex_lock(&e->call);
         OSStatus st = VTCompressionSessionCompleteFrames(e->vt, kCMTimeInvalid);
         if (st) CV_RED(enccomplete, "Switch 2 视频：H.264 CompleteFrames 失败 %d", (int)st);
         VTCompressionSessionInvalidate(e->vt); CFRelease(e->vt);
@@ -2114,7 +2115,7 @@ static Result enc_create(void *guest, uint32_t width, uint32_t height, int rate,
     (void)bitrate_mode; (void)profile; (void)level; (void)skip; (void)constant_quality; (void)quality; (void)low_latency; (void)hardware_profile;
     width &= 0xffff; height &= 0xffff;
     if (!width || !height) { LOG("【红】Switch 2 视频：H.264 编码尺寸 %ux%u 无效", width, height); return RES_FAIL; }
-    pthread_mutex_lock(&g_enc_mu); cvenc *old = NULL;
+    hl_mutex_lock(&g_enc_mu); cvenc *old = NULL;
     for (int i = 0; i < CV_ENC_SESSIONS; i++) if (g_enc[i] && g_enc[i]->guest == guest) { old = g_enc[i]; g_enc[i] = NULL; break; }
     pthread_mutex_unlock(&g_enc_mu);
     if (old) { LOG("【黄】Switch 2 视频：H.264 编码器 %p 没 Finalize 又初始化，先收掉旧的", guest); enc_teardown(old, 1); }
@@ -2128,13 +2129,13 @@ static Result enc_create(void *guest, uint32_t width, uint32_t height, int rate,
     CFDictionaryRef spec = CFDictionaryCreate(NULL, ek, ev, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     OSStatus st = VTCompressionSessionCreate(NULL, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264, spec, NULL, NULL, enc_output, e, &e->vt);
     CFRelease(spec);
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->mu);
     if (!st) st = enc_apply_props_locked(e);
     if (!st) st = VTCompressionSessionPrepareToEncodeFrames(e->vt);
     pthread_mutex_unlock(&e->mu);
     if (st) { CV_RED(encopen, "Switch 2 视频：H.264 VideoToolbox 会话建不出 %d（%ux%u）", (int)st, width, height); enc_teardown(e, 0); return RES_FAIL; }
     *(void **)guest = e; e->ready_ev = nvn2_sev_attach((uint8_t *)guest + 8, 1);
-    pthread_mutex_lock(&g_enc_mu); int slot = -1;
+    hl_mutex_lock(&g_enc_mu); int slot = -1;
     for (int i = 0; i < CV_ENC_SESSIONS; i++) if (!g_enc[i]) { slot = i; break; }
     if (slot >= 0) g_enc[slot] = e;
     pthread_mutex_unlock(&g_enc_mu);
@@ -2155,26 +2156,26 @@ static void h_enc_fini(void *guest) { cvenc *e = enc_of(guest); enc_unlink(e); e
 static Result h_enc_reg(void *guest, uint32_t index, void *pool, uint32_t image_index) {
     cvenc *e = enc_of(guest); cvenc_pool_rec *r = enc_pool_of(pool); cv_img im;
     if (index >= CV_ENC_BUFS || !r || image_index >= r->pool.count || !cv_img_get(r->pool.first + image_index, &im)) { LOG("【红】Switch 2 视频：H.264 登记缓冲/图像越界"); return RES_FAIL; }
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->mu);
     if (e->buf[index].reg) { pthread_mutex_unlock(&e->mu); return CV_ENC_DUP; }
     e->buf[index] = (cvenc_buf){ .reg = 1, .img = r->pool.first + image_index, .image_index = image_index };
     enc_guest_buf(guest, index, &e->buf[index]); enc_append_locked(e, index); pthread_mutex_unlock(&e->mu); return RES_OK;
 }
 static void h_enc_unreg(void *guest, uint32_t index) {
     cvenc *e = enc_of(guest); if (index >= CV_ENC_BUFS) return;
-    pthread_mutex_lock(&e->mu);
-    while (e->buf[index].pending) pthread_cond_wait(&e->cv, &e->mu);
+    hl_mutex_lock(&e->mu);
+    while (e->buf[index].pending) hl_cond_wait(&e->cv, &e->mu);
     e->buf[index].reg = 0; enc_guest_buf(guest, index, &e->buf[index]); pthread_mutex_unlock(&e->mu);
 }
-static Result h_enc_start(void *guest) { cvenc *e = enc_of(guest); pthread_mutex_lock(&e->call); pthread_mutex_lock(&e->mu); e->started = !e->quit; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->mu); pthread_mutex_unlock(&e->call); return RES_OK; }
+static Result h_enc_start(void *guest) { cvenc *e = enc_of(guest); hl_mutex_lock(&e->call); hl_mutex_lock(&e->mu); e->started = !e->quit; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->mu); pthread_mutex_unlock(&e->call); return RES_OK; }
 static void h_enc_stop(void *guest) {
-    cvenc *e = enc_of(guest); pthread_mutex_lock(&e->mu); e->started = 0; pthread_mutex_unlock(&e->mu);
-    pthread_mutex_lock(&e->call);
+    cvenc *e = enc_of(guest); hl_mutex_lock(&e->mu); e->started = 0; pthread_mutex_unlock(&e->mu);
+    hl_mutex_lock(&e->call);
     OSStatus st = VTCompressionSessionCompleteFrames(e->vt, kCMTimeInvalid); if (st) CV_RED(encstop, "Switch 2 视频：H.264 Stop 排空失败 %d", (int)st);
     pthread_mutex_unlock(&e->call);
 }
 static Result h_enc_props_short(void *guest, int32_t bitrate, int32_t rate, int32_t keyint, int32_t minqp, int32_t maxqp, int32_t slices, int32_t refs, uint64_t constant_quality) {
-    (void)constant_quality; cvenc *e = enc_of(guest); pthread_mutex_lock(&e->call); pthread_mutex_lock(&e->mu);
+    (void)constant_quality; cvenc *e = enc_of(guest); hl_mutex_lock(&e->call); hl_mutex_lock(&e->mu);
     e->bitrate = bitrate; e->rate = rate; e->keyint = keyint; e->minqp = minqp; e->maxqp = maxqp; e->slices = slices; e->refs = refs;
     OSStatus st = enc_apply_props_locked(e); pthread_mutex_unlock(&e->mu); pthread_mutex_unlock(&e->call); return st ? RES_FAIL : RES_OK;
 }
@@ -2183,7 +2184,7 @@ static Result h_enc_props_full(void *guest, int32_t bitrate, int32_t rate, int32
     (void)bframes; (void)quality; return h_enc_props_short(guest, bitrate, rate, keyint, minqp, maxqp, slices, refs, constant_quality);
 }
 static Result h_enc_acq(uint32_t *index, cv_sync *sync, void *guest) {
-    cvenc *e = enc_of(guest); pthread_mutex_lock(&e->mu);
+    cvenc *e = enc_of(guest); hl_mutex_lock(&e->mu);
     while (e->qn && !e->buf[e->q[e->qh]].reg) { e->qh = (e->qh + 1) % CV_ENC_BUFS; e->qn--; }
     if (!e->qn) { pthread_mutex_unlock(&e->mu); return CV_ENC_EMPTY; }
     uint32_t i = e->q[e->qh]; e->qh = (e->qh + 1) % CV_ENC_BUFS; e->qn--; enc_guest_queue(e);
@@ -2196,25 +2197,25 @@ static CFDictionaryRef enc_frame_props(int key) {
 }
 static Result h_enc_submit_common(void *guest, uint32_t index, cv_sync sync, int64_t pts_ns, uint64_t key, int rect, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
     cvenc *e = enc_of(guest);
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->mu);
     if (!e->started || index >= CV_ENC_BUFS || !e->buf[index].reg || e->buf[index].pending) { pthread_mutex_unlock(&e->mu); return RES_FAIL; }
     pthread_mutex_unlock(&e->mu);
     if (!sp_known(&sync)) { CV_RED(encfence, "Switch 2 视频：H.264 输入缓冲 %u 的读栅栏不是宿主计数器，拒绝提交", index); return RES_FAIL; }
     if (!sp_wait(&sync, 100000000ull)) { CV_RED(encfence, "Switch 2 视频：H.264 输入缓冲 %u 的读栅栏 100 ms 没过，拒绝提交", index); return RES_FAIL; }
-    pthread_mutex_lock(&e->call);
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->call);
+    hl_mutex_lock(&e->mu);
     if (!e->started || !e->buf[index].reg || e->buf[index].pending) { pthread_mutex_unlock(&e->mu); pthread_mutex_unlock(&e->call); return RES_FAIL; }
     CVPixelBufferRef pb = enc_make_pb(e, index, left, top, width, height);
     if (!pb) { pthread_mutex_unlock(&e->mu); pthread_mutex_unlock(&e->call); return RES_FAIL; }
     e->buf[index].pending = 1;
     cv_sync next = { ~e->ctr, 1, ++e->issued }; e->sync[index] = next; enc_guest_sync(e, index);
     (void)rect; enc_append_locked(e, index); pthread_mutex_unlock(&e->mu);
-    pthread_mutex_lock(&e->mu); int active = e->started && !e->quit; pthread_mutex_unlock(&e->mu);
+    hl_mutex_lock(&e->mu); int active = e->started && !e->quit; pthread_mutex_unlock(&e->mu);
     CFDictionaryRef props = enc_frame_props((int)(key & 1));
     OSStatus st = active ? VTCompressionSessionEncodeFrame(e->vt, pb, CMTimeMake(pts_ns, 1000000000), kCMTimeInvalid, props, (void *)(uintptr_t)(index + 1), NULL) : -1;
     if (props) CFRelease(props);
     CVPixelBufferRelease(pb);
-    pthread_mutex_lock(&e->mu);
+    hl_mutex_lock(&e->mu);
     if (!active) st = -1;
     if (st) {
         int completed = !e->buf[index].pending;
@@ -2232,20 +2233,20 @@ static Result h_enc_sub_rect(void *guest, uint32_t index, cv_sync sync, int64_t 
     return h_enc_submit_common(guest, index, sync, pts_ns, key, 1, (uint16_t)left, (uint16_t)top, (uint16_t)width, (uint16_t)height);
 }
 static Result h_enc_blank(void *guest, int64_t pts_ns, uint64_t key) {
-    cvenc *e = enc_of(guest); pthread_mutex_lock(&e->call);
-    pthread_mutex_lock(&e->mu); int started = e->started && !e->quit; pthread_mutex_unlock(&e->mu);
+    cvenc *e = enc_of(guest); hl_mutex_lock(&e->call);
+    hl_mutex_lock(&e->mu); int started = e->started && !e->quit; pthread_mutex_unlock(&e->mu);
     if (!started) { pthread_mutex_unlock(&e->call); return RES_FAIL; }
     CVPixelBufferRef pb = enc_black_pb(e); if (!pb) { pthread_mutex_unlock(&e->call); return RES_FAIL; }
     CFDictionaryRef props = enc_frame_props((int)(key & 1));
     OSStatus st = VTCompressionSessionEncodeFrame(e->vt, pb, CMTimeMake(pts_ns, 1000000000), kCMTimeInvalid, props, NULL, NULL);
     if (props) CFRelease(props); CVPixelBufferRelease(pb); pthread_mutex_unlock(&e->call);
     if (st) { CV_RED(encblank, "Switch 2 视频：H.264 Blank 失败 %d", (int)st); return RES_FAIL; }
-    pthread_mutex_lock(&e->mu); e->submitted++; pthread_mutex_unlock(&e->mu); return RES_OK;
+    hl_mutex_lock(&e->mu); e->submitted++; pthread_mutex_unlock(&e->mu); return RES_OK;
 }
 static Result h_enc_event_old(void **out, void *guest) { (void)enc_of(guest); if (out) *out = (uint8_t *)guest + 8; return RES_OK; }
 static void *h_enc_event_new(void *guest) { enc_of(guest); return (uint8_t *)guest + 8; }
 static Result h_enc_output_common(uint64_t *offset, uint64_t *size, uint64_t *flags, int64_t *timestamp, void *guest, void *buffer, uint64_t buffer_size) {
-    cvenc *e = enc_of(guest); pthread_mutex_lock(&e->mu);
+    cvenc *e = enc_of(guest); hl_mutex_lock(&e->mu);
     if (!e->on) { pthread_mutex_unlock(&e->mu); return CV_ENC_EMPTY; }
     cvenc_out *o = &e->out[e->oh];
     if (o->size > buffer_size || (o->size && !buffer)) { if (e->on) s2a_event_signal(e->ready_ev); pthread_mutex_unlock(&e->mu); return RES_FAIL; }
@@ -2277,8 +2278,8 @@ static void *cv_enc_entry(const char *name) {
 static void *cv_enc_entry(const char *name) { (void)name; return NULL; }
 #endif
 static int cvenc_active(void) {
-    pthread_mutex_lock(&g_enc_mu); int active = 0; for (int i = 0; i < CV_ENC_SESSIONS; i++) active += g_enc[i] != NULL; pthread_mutex_unlock(&g_enc_mu);
-    pthread_mutex_lock(&g_enc_pool_mu); for (int i = 0; i < CV_ENC_POOLS; i++) active += g_enc_pool[i].used; pthread_mutex_unlock(&g_enc_pool_mu); return active;
+    hl_mutex_lock(&g_enc_mu); int active = 0; for (int i = 0; i < CV_ENC_SESSIONS; i++) active += g_enc[i] != NULL; pthread_mutex_unlock(&g_enc_mu);
+    hl_mutex_lock(&g_enc_pool_mu); for (int i = 0; i < CV_ENC_POOLS; i++) active += g_enc_pool[i].used; pthread_mutex_unlock(&g_enc_pool_mu); return active;
 }
 
 static Result cv_lib_ok(void) { return RES_OK; }
@@ -2390,29 +2391,29 @@ void *s2a_codec_entry(const char *name) {
 int nvn2_snap_codec_save(FILE *f) {
     if (cvenc_active()) { CV_RED(encsnap, "Switch 2 视频：编码器/编码图像池仍活着时不支持即时存档"); return -1; }
     int e = 0;
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     e |= fwrite(g_ctr, sizeof g_ctr, 1, f) != 1;
     uint32_t s2a_snap_event_handle_of(uint64_t ev);
     for (int i = 0; i < SP_SLOTS; i++) { int r[2] = {g_slot[i].used, g_slot[i].armed}; uint32_t hh = g_slot[i].hev ? s2a_snap_event_handle_of(g_slot[i].hev) : 0;
         e |= fwrite(r, sizeof r, 1, f) != 1 || fwrite(&g_slot[i].want, sizeof g_slot[i].want, 1, f) != 1 || fwrite(g_slot[i].ev, sizeof g_slot[i].ev, 1, f) != 1 || fwrite(&hh, 4, 1, f) != 1; }
     pthread_mutex_unlock(&g_sp_mu);
-    pthread_mutex_lock(&g_dec_mu); uint32_t n = 0; for (int i = 0; i < 64; i++) n += g_dec[i] != NULL;
+    hl_mutex_lock(&g_dec_mu); uint32_t n = 0; for (int i = 0; i < 64; i++) n += g_dec[i] != NULL;
     e |= fwrite(&n, 4, 1, f) != 1;
     for (int i = 0; i < 64; i++) if (g_dec[i]) { cvdec *d = g_dec[i]; uint64_t r[6] = {(uint64_t)(uintptr_t)d->guest, (uint64_t)d->codec, (uint64_t)d->w, (uint64_t)d->h, d->ctr, d->handed}; e |= fwrite(r, sizeof r, 1, f) != 1;
-        pthread_mutex_lock(&d->mu);
+        hl_mutex_lock(&d->mu);
         e |= fwrite(d->buf, sizeof d->buf, 1, f) != 1 || fwrite(d->ring, sizeof d->ring, 1, f) != 1 || fwrite(&d->rh, sizeof(int), 1, f) != 1 || fwrite(&d->rn, sizeof(int), 1, f) != 1
           || fwrite(d->fill, sizeof d->fill, 1, f) != 1 || fwrite(&d->fh, sizeof(int), 1, f) != 1 || fwrite(&d->fn, sizeof(int), 1, f) != 1
           || fwrite(&d->started, sizeof(int), 1, f) != 1 || fwrite(&d->gen, sizeof(int), 1, f) != 1 || fwrite(&d->last, sizeof(int), 1, f) != 1 || fwrite(&d->nsub, 8, 1, f) != 1;
         pthread_mutex_unlock(&d->mu); }
     pthread_mutex_unlock(&g_dec_mu);
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     e |= fwrite(g_img, sizeof g_img, 1, f) != 1 || fwrite(g_img_used, sizeof g_img_used, 1, f) != 1 || fwrite(&g_img_next, sizeof g_img_next, 1, f) != 1 || fwrite(g_cvp, sizeof g_cvp, 1, f) != 1;
     pthread_mutex_unlock(&g_img_mu);
     return e ? -1 : (int)n;
 }
 int nvn2_snap_codec_restore(FILE *f) {
     int e = 0;
-    pthread_mutex_lock(&g_sp_mu);
+    hl_mutex_lock(&g_sp_mu);
     sp_slots_for_session_locked();   // 槽表归本局（不然第一次用就被当成上一局清掉）
     e |= fread(g_ctr, sizeof g_ctr, 1, f) != 1;
     uint64_t s2a_snap_event_of_handle(uint32_t h);
@@ -2426,14 +2427,14 @@ int nvn2_snap_codec_restore(FILE *f) {
     for (uint32_t i = 0; i < n; i++) { uint64_t r[6]; if (fread(r, sizeof r, 1, f) != 1) return -1;
         cv_init((void *)(uintptr_t)r[0], (int)r[1], (uint32_t)r[2], (uint32_t)r[3]);
         cvdec *d = cv_of((void *)(uintptr_t)r[0]);
-        if (d->ctr != (uint32_t)r[4]) { sp_free(d->ctr); pthread_mutex_lock(&g_sp_mu); g_ctr[r[4]].used = 1; pthread_mutex_unlock(&g_sp_mu); d->ctr = (uint32_t)r[4]; }   // 游戏手里的同步句柄认的是 A 的计数器号
-        pthread_mutex_lock(&d->mu); d->handed = r[5];
+        if (d->ctr != (uint32_t)r[4]) { sp_free(d->ctr); hl_mutex_lock(&g_sp_mu); g_ctr[r[4]].used = 1; pthread_mutex_unlock(&g_sp_mu); d->ctr = (uint32_t)r[4]; }   // 游戏手里的同步句柄认的是 A 的计数器号
+        hl_mutex_lock(&d->mu); d->handed = r[5];
         e = fread(d->buf, sizeof d->buf, 1, f) != 1 || fread(d->ring, sizeof d->ring, 1, f) != 1 || fread(&d->rh, sizeof(int), 1, f) != 1 || fread(&d->rn, sizeof(int), 1, f) != 1
           || fread(d->fill, sizeof d->fill, 1, f) != 1 || fread(&d->fh, sizeof(int), 1, f) != 1 || fread(&d->fn, sizeof(int), 1, f) != 1
           || fread(&d->started, sizeof(int), 1, f) != 1 || fread(&d->gen, sizeof(int), 1, f) != 1 || fread(&d->last, sizeof(int), 1, f) != 1 || fread(&d->nsub, 8, 1, f) != 1;
         d->ah_h = (d->ah_h + d->ah_n) % CV_AHEAD_MAX; d->ah_n = 0; d->ah_epoch++; pthread_cond_broadcast(&d->cv);   // 先解队列是存档之后解的帧，不跟着恢复
         pthread_mutex_unlock(&d->mu); if (e) return -1; }
-    pthread_mutex_lock(&g_img_mu);
+    hl_mutex_lock(&g_img_mu);
     e = fread(g_img, sizeof g_img, 1, f) != 1 || fread(g_img_used, sizeof g_img_used, 1, f) != 1 || fread(&g_img_next, sizeof g_img_next, 1, f) != 1 || fread(g_cvp, sizeof g_cvp, 1, f) != 1;
     for (int i = 0; i < CV_POOLS; i++) { g_cvp[i].nv_on = 0; memset(&g_cvp[i].nv, 0, sizeof g_cvp[i].nv); }
     pthread_mutex_unlock(&g_img_mu);

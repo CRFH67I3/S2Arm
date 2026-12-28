@@ -40,6 +40,10 @@ static int observed_join(pthread_t t, void **r) {
 }
 #define pthread_join observed_join
 #define pthread_cond_wait observed_wait
+/* 产品里宿主阻塞走 hl_*（D-E2KY）：接到同一组观察钩子，单测看的仍是 writer 什么时候真等、真 join */
+#define hl_mutex_lock pthread_mutex_lock
+#define hl_cond_wait observed_wait
+#define hl_join observed_join
 #define pthread_setname_np(n) ((void)(n))
 #define write observed_write
 #define LOG(...) ((void)0)
@@ -48,6 +52,9 @@ POST = r'''
 #undef write
 #undef pthread_cond_wait
 #undef pthread_join
+#undef hl_mutex_lock
+#undef hl_cond_wait
+#undef hl_join
 static void check(int ok, const char *why) { if(!ok) { fprintf(stderr,"FAIL %s\n",why); exit(1); } }
 static void wait_idle(void) {
     char c; check(read(notice[0],&c,1)==1,"wait notification");
@@ -122,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix='frames-writer-') as path:
     if any(result): raise SystemExit(1)
     if 'g_ft_stop' in text:
         mutants=[('no-wake','pthread_cond_broadcast(&g_ftb_cv);','/* missing wake */','idle'),
-                 ('no-join','int e = pthread_join(g_ft_thread, NULL);','int e = 0;','inflight'),
+                 ('no-join','int e = hl_join(g_ft_thread, NULL);','int e = 0;','inflight'),
                  ('late-admit','!g_ft_stop && g_ftb_n + n <= FT_BUF','g_ftb_n + n <= FT_BUF','late-put')]
         for name,old,new,case in mutants:
             assert old in text, name

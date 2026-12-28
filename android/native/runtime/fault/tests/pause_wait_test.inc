@@ -23,14 +23,10 @@ static _Atomic int pw_notifications, pw_native_parks, pw_writer_active;
 static _Atomic uintptr_t pw_barrier_target;
 static _Atomic int pw_boundary_violation;
 // 每个 fixture SVC 是一项逻辑操作，覆盖其全部真实 pthread 重试。
-// watchdog / scheduler 独立 CV 不共享客体操作的首 deadline。
 static _Thread_local thr_t *pw_operation_thread;
 static _Thread_local unsigned pw_operation;
 static _Thread_local int pw_has_deadline;
 static _Atomic unsigned pw_operation_sequence, pw_guest_retries, pw_guest_firsts;
-static _Atomic unsigned pw_watchdog_calls, pw_watchdog_changes;
-static _Thread_local struct timespec pw_watchdog_previous;
-static _Thread_local int pw_watchdog_seen;
 static _Thread_local _Atomic int *pw_timed_calls;
 static _Thread_local struct timespec *pw_first_output;
 static void pw_operation_begin(thr_t *t) {
@@ -63,14 +59,6 @@ static void pw_wait_probe(pthread_cond_t *cv,const struct timespec *deadline) {
         pw_check(atomic_load(&t->paused_ack) && !t->pmach && atomic_load(&t->in_svc),"ack published before real park");
         pw_check(!atomic_load(&t->held_core),"park releases scheduler core");
         ++pw_native_parks;
-    }
-    if (deadline && cv==&g_wd_cv) {
-        // 真实 watchdog 每次调用是新一轮单调钟 +20ms，不是客体重试。
-        ++pw_watchdog_calls;
-        if (pw_watchdog_seen && (deadline->tv_sec!=pw_watchdog_previous.tv_sec
-                                || deadline->tv_nsec!=pw_watchdog_previous.tv_nsec))
-            ++pw_watchdog_changes;
-        pw_watchdog_previous=*deadline;pw_watchdog_seen=1;
     }
     if (deadline && pw_operation && t==pw_operation_thread && cv==&t->cv) {
         pw_check(t->wkind==2 || t->wkind==4,"deadline belongs to real CV/event SVC wait");
@@ -325,8 +313,8 @@ static int pw_vm_orders_suite(void) {
 }
 static int pw_finish(const char *mode,int status,int original_checks) {
     int bad=status || atomic_load(&pw_failures);
-    printf("%s thread-mode mode=%s original_checks=%d pause_checks=%d failures=%d guest_firsts=%u guest_retries=%u watchdog_calls=%u watchdog_changes=%u\n",
+    printf("%s thread-mode mode=%s original_checks=%d pause_checks=%d failures=%d guest_firsts=%u guest_retries=%u\n",
            bad?"FAIL":"PASS",mode,original_checks,pw_checks,pw_failures,
-           pw_guest_firsts,pw_guest_retries,pw_watchdog_calls,pw_watchdog_changes);
+           pw_guest_firsts,pw_guest_retries);
     return bad?1:0;
 }

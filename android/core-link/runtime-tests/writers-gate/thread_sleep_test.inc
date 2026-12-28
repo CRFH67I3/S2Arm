@@ -26,7 +26,7 @@ static void *sleep_worker(void *unused) {
     check(gate_dispatch(ret_pc + 0x80, regs) == sleep_duration, "SleepThread preserves guest registers");
     sleep_target = 0; sleep_finished = plat_now_ns();
     check(!atomic_load(&android_vm_epoch), "sleep cannot return through active epoch");
-    if (core_mode) check(atomic_load(&t->held_core) != 0, "sleep return reacquires virtual core");
+    check(atomic_load(&t->held_core) != 0, "sleep return reacquires core");
     atomic_store(&sleep_done, 1);
     core_release(t); s2a_tlr_free(t->tlr); t->tlr = NULL;
     s2a_android_fault_thread_fini(); sw_xstack_thread_fini(); s2a_android_altstack_free();
@@ -66,13 +66,13 @@ static int run_sleep(const char *name) {
     if (expired) check(sleep_finished - released < 100000000ull, "expired sleep returns without restarting deadline");
     else check(elapsed < sleep_duration + 100000000ull, "VM park and signals do not extend absolute deadline");
     check(!android_vm_pin_count && !atomic_load(&android_vm_epoch), "sleep epoch and lifetime pins retired");
-    printf("PASS actual-gate %s cores=%d checks=%d\n", name, core_mode, checks);
+    printf("PASS actual-gate %s checks=%d\n", name, checks);
     return 0;
 }
 static int run_sleep_pause(const char *name) {
     int vm_first = !strcmp(name, "sleep-pause-vm-first"), vm_after = !strcmp(name, "sleep-pause-vm-after");
     int expired = !strcmp(name, "sleep-pause-expired");
-    sleep_duration = expired ? 200000000ull : vm_first || vm_after || core_mode ? 600000000ull : 3200000000ull;
+    sleep_duration = expired ? 200000000ull : 600000000ull;
     gate_register(ret_pc + 0x80, "svc", 0x0B, orig_pc + 0x80);
     pthread_t target_thread; check(!pthread_create(&target_thread, NULL, sleep_worker, NULL), "create pause sleeper");
     until(&sleep_entered, 1);
@@ -100,5 +100,5 @@ static int run_sleep_pause(const char *name) {
     if (expired) check(sleep_finished - resumed < 100000000ull, "pause crossing deadline does not restart sleep");
     else check(elapsed < sleep_duration + 100000000ull, "pause and VM do not extend original deadline");
     check(!android_vm_pin_count && !atomic_load(&android_vm_epoch), "pause sleep retires actual VM pins");
-    printf("PASS actual-gate %s cores=%d checks=%d\n", name, core_mode, checks); return 0;
+    printf("PASS actual-gate %s checks=%d\n", name, checks); return 0;
 }

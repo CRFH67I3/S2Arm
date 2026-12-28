@@ -74,12 +74,11 @@ static void guest_spin(uint64_t arg);
 #define T_FZ 1
 static void fz_spin(uint64_t arg);   // 冻结代放核：持核在游戏代码里忙等（module_of 桩认它）
 #endif
-static void preempt_spin(uint64_t arg);   // ⑫ 用：纯自旋客体线程（时钟抢占测）
-static void ss_spin(uint64_t arg);        // ⑮ 用：纯自旋客体线程（调度计数正对照要在游戏代码里暂停它）
 static void ua_spin(uint64_t arg);        // ⑰ 用：纯自旋客体线程（游戏代码里暂停 / 恢复它）
-static void rp_spin(uint64_t arg);        // ⑱ 用：被连续抢占两次的纯自旋低优先级线程
-static void rz_spin(uint64_t arg);        // ⑲ 用：用 sp 下方（红区）存临时值的纯自旋线程（同改写器补丁区桩），被反复抢占
-static void bz_spin(uint64_t arg);        // ⑲b 用：sp 下方 4 KB 都是活数据（游戏收回 sp 后还用的变长数组，#515），被反复抢占
+static void sw_spin(uint64_t arg);        // ㉝ 用：占核纯自旋、等同核高优先级线程设标志的低优先级线程
+static void dd_lo(uint64_t arg); static void dd_hi(uint64_t arg); static void sl_lo(uint64_t arg); static void sl_hi(uint64_t arg);   // ㊲   // ㊱ 用：拿着 SDK 自旋锁的低优先级线程 / 同核抢同一把锁的高优先级线程
+static void rz_spin(uint64_t arg);        // ⑲ 用：用 sp 下方（红区）存临时值的纯自旋线程（同改写器补丁区桩），被反复暂停 / 恢复
+static void bz_spin(uint64_t arg);        // ⑲b 用：sp 下方 4 KB 都是活数据（游戏收回 sp 后还用的变长数组，#515），被反复暂停 / 恢复
 static void start_probe(uint64_t arg);    // ⑯ 用：入口算游戏代码（sw_is_host_code 桩对它回 0），进门第一件事读持核
 static void mg_spin(uint64_t arg);        // ⑳ 用：高优先级、掩码 0x7 的纯自旋持核者（巫师3 现场 id 126 / 117）
 static void hz_spin(uint64_t arg);        // Horizon 时间片轮转用：优先级 59 的纯自旋持核者
@@ -125,15 +124,20 @@ static void gs_target(uint64_t arg) {
 }
 static module_t g_fake_mod;
 module_t *module_of(const void *p) {
-    uint64_t a = (uint64_t)p, lo = (uint64_t)(void *)guest_spin, lo2 = (uint64_t)(void *)preempt_spin;
+    uint64_t a = (uint64_t)p, lo = (uint64_t)(void *)guest_spin;
     if (a >= lo && a < lo + 0x400) { g_fake_mod.base = (uint8_t *)lo; g_fake_mod.patch_off = -1; return &g_fake_mod; }
-    if (a >= lo2 && a < lo2 + 0x400) { g_fake_mod.base = (uint8_t *)lo2; g_fake_mod.patch_off = -1; return &g_fake_mod; }
+    uint64_t losw = (uint64_t)(void *)sw_spin;
+    if (a >= losw && a < losw + 0x400) { g_fake_mod.base = (uint8_t *)losw; g_fake_mod.patch_off = -1; return &g_fake_mod; }
+    uint64_t lodd = (uint64_t)(void *)dd_lo, lodh = (uint64_t)(void *)dd_hi;   // ㊱
+    uint64_t losl = (uint64_t)(void *)sl_lo, losh = (uint64_t)(void *)sl_hi;   // ㊲
+    if (a >= losl && a < losl + 0x100) { g_fake_mod.base = (uint8_t *)losl; g_fake_mod.patch_off = -1; return &g_fake_mod; }
+    if (a >= losh && a < losh + 0x200) { g_fake_mod.base = (uint8_t *)losh; g_fake_mod.patch_off = -1; return &g_fake_mod; }
+    if (a >= lodd && a < lodd + 0x200) { g_fake_mod.base = (uint8_t *)lodd; g_fake_mod.patch_off = -1; return &g_fake_mod; }
+    if (a >= lodh && a < lodh + 0x200) { g_fake_mod.base = (uint8_t *)lodh; g_fake_mod.patch_off = -1; return &g_fake_mod; }
     uint64_t lo6 = (uint64_t)(void *)rz_spin;
     uint64_t lobz = (uint64_t)(void *)bz_spin;
     if (a >= lobz && a < lobz + 0x400) { g_fake_mod.base = (uint8_t *)lobz; g_fake_mod.patch_off = -1; return &g_fake_mod; }
     if (a >= lo6 && a < lo6 + 0x400) { g_fake_mod.base = (uint8_t *)lo6; g_fake_mod.patch_off = -1; return &g_fake_mod; }
-    uint64_t lo5 = (uint64_t)(void *)rp_spin;
-    if (a >= lo5 && a < lo5 + 0x400) { g_fake_mod.base = (uint8_t *)lo5; g_fake_mod.patch_off = -1; return &g_fake_mod; }
     uint64_t lo4 = (uint64_t)(void *)ua_spin;
     if (a >= lo4 && a < lo4 + 0x400) { g_fake_mod.base = (uint8_t *)lo4; g_fake_mod.patch_off = -1; return &g_fake_mod; }
     uint64_t lo7 = (uint64_t)(void *)mg_spin;
@@ -146,8 +150,6 @@ module_t *module_of(const void *p) {
     uint64_t lo10 = (uint64_t)(void *)fz_spin;
     if (a >= lo10 && a < lo10 + 0x400) { g_fake_mod.base = (uint8_t *)lo10; g_fake_mod.patch_off = -1; return &g_fake_mod; }
 #endif
-    uint64_t lo3 = (uint64_t)(void *)ss_spin;
-    if (a >= lo3 && a < lo3 + 0x400) { g_fake_mod.base = (uint8_t *)lo3; g_fake_mod.patch_off = -1; return &g_fake_mod; }
     return NULL;
 }
 int sw_is_host_code(uint64_t a) { return a != (uint64_t)(void *)start_probe; }
@@ -249,7 +251,8 @@ static void kw_waiter(uint64_t arg) { (void)arg;
     atomic_store(&g_kw_done, 1); uint64_t e[31] = {0}; svc_thread(0x0A, e); }
 // ㉜ 夹具（定义在文件末尾：离开上面 module_of 替身按函数 ±0x400 认作「游戏代码」的范围，否则宿主函数会被当成游戏帧）
 #include <pthread.h>
-#include "../include/s2a_mono_wait.h"   // 测试里的等待截止按单调钟（12-22 去墙钟：WSL 墙钟约每 33 秒被校快 2 秒，按墙钟算的截止时刻会提前到）
+#include "../include/s2a_mono_wait.h"
+#include "../include/s2a_hlock.h"   // ㊳ 宿主阻塞原语（D-E2KY）   // 测试里的等待截止按单调钟（12-22 去墙钟：WSL 墙钟约每 33 秒被校快 2 秒，按墙钟算的截止时刻会提前到）
 static pthread_mutex_t g_hc_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_hc_cv = PTHREAD_COND_INITIALIZER; static _Atomic int g_hc_in, g_hc_go, g_hc_exit;
 static void hc_caller(uint64_t arg);
 static void sv_spinner(uint64_t arg) { (void)arg;   // ㉙：3 次 SignalToAddress 后在游戏代码里空转（不进系统调用 → 线程表里是「在跑」）
@@ -325,12 +328,12 @@ static void stress(int lock) {
     atomic_store(&g_use_lock, lock); atomic_store(&g_lk, 0); atomic_store(&g_done, 0); atomic_store(&g_overlap, 0); g_count = 0;
     for (int i = 0; i < NTH; i++) g_tags[i] = 0;
     for (int i = 0; i < NTH; i++) { uint32_t h; spawn(locker, (uint64_t)i, &h); g_tags[i] = h; }
-    // 本线程（W，游戏线程身份）在宿主侧等工作线程：先放开虚拟核（S2A_CORES=1 时同核工作线程要用；真游戏只经系统调用阻塞，不会这样持核等）
+    // 本线程（W，游戏线程身份）在宿主侧等工作线程：先放开虚拟核（同核工作线程要用；真游戏只经系统调用阻塞，不会这样持核等）
     void s2a_core_leave(void); s2a_core_leave();
     while (atomic_load(&g_done) < NTH) usleep(1000);
 }
 
-// ---- ⑦ 虚拟核 + 游戏代码里被暂停：暂停方代放核，同核别的线程照常拿到核（S2A_CORES=1 才有核锁；关时同样跑通）----
+// ---- ⑦ 虚拟核 + 游戏代码里被暂停：暂停方代放核，同核别的线程照常拿到核----
 static _Atomic int g_spin_ready, g_spin_stop, g_t_done;
 static __attribute__((noinline)) void guest_spin(uint64_t arg) {
     (void)arg;
@@ -369,7 +372,7 @@ static void pz_leave_hook(void *t) {   // ②：只对目标线程、只一次�
 }
 // ---- 发信号：宿主唤醒放在返回游戏前最后一步（01006BB00C6F0000 加载卡死）----
 //   出口钩子在「快回到游戏、还没发唤醒」那一刻停住发信号的一方：期望对方此时还没从等待里出来；旧做法（持 G 当场发）对方早就出来了
-static uint32_t g_wl_mu, g_wl_key; static _Atomic int g_wl_w_ret, g_wl_seen, g_wl_in, g_wl_go, g_wl_closed, g_wl_freed; static _Atomic uint32_t g_wl_h, g_wl_wh; static int g_wl_mode;
+static uint32_t g_wl_mu, g_wl_key; static _Atomic int g_wl_w_ret, g_wl_seen, g_wl_in, g_wl_go, g_wl_closed, g_wl_freed; static _Atomic uint32_t g_wl_h, g_wl_wh; static int g_wl_mode; static _Atomic int g_wl_sready;
 void s2a_test_wake_last(int on);
 static void wl_freed_cb(void *t) { (void)t; atomic_fetch_add(&g_wl_freed, 1); }
 static void wl_waiter(uint64_t tmo) {   // 拿着锁进等待；回来即置标志、退出
@@ -392,7 +395,8 @@ static void wl_leave_hook(void *t) {
     atomic_store(&g_wl_seen, g_wl_mode == 1 ? atomic_load(&g_wl_freed) : atomic_load(&g_wl_w_ret));
 }
 static void wl_signaler(uint64_t arg) {
-    (void)arg; while (!atomic_load(&g_wl_h)) usleep(100);
+    (void)arg; { uint64_t y[31] = {0}; svc_thread(0x25, y); }   // 先取核：真游戏线程进系统调用时持着核（入口桩算宿主代码、进门不取核）
+    atomic_store(&g_wl_sready, 1); while (!atomic_load(&g_wl_h)) usleep(100);   // 取核那次出口过完才挂出口钩子（钩子只认发信号那次）
     uint64_t r[31] = {(uint64_t)&g_wl_key, 1}; svc_thread(0x1D, r); uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
 static uint32_t wl_spawn(void (*f)(uint64_t), uint64_t arg, int core) {
@@ -406,7 +410,9 @@ static void wl_run(int mode, int64_t tmo, uint32_t *sig_h) {
     CHECK(s2a_test_blocked(w), "唤醒放最后：等待方 5 秒内没进等待，这一轮不成立");
     if (mode == 1) wl_spawn(wl_closer, 0, 2);
     s2a_test_svc_leave = wl_leave_hook;
-    uint32_t h = wl_spawn(wl_signaler, 0, 0); s2a_core_leave(); atomic_store(&g_wl_h, h); if (sig_h) *sig_h = h;
+    atomic_store(&g_wl_sready, 0); uint32_t h = wl_spawn(wl_signaler, 0, 0); s2a_core_leave();
+    while (!atomic_load(&g_wl_sready)) usleep(100);
+    atomic_store(&g_wl_h, h); if (sig_h) *sig_h = h;
 }
 static void pz_svc_target(uint64_t arg) {
     (void)arg; while (!atomic_load(&g_pz_h)) usleep(100);
@@ -448,83 +454,13 @@ static void bk_signaler(uint64_t arg) { (void)arg;
     pthread_mutex_lock(&g_bk_mu); atomic_store(&g_bk_go, 1); pthread_cond_broadcast(&g_bk_cv); pthread_mutex_unlock(&g_bk_mu);
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
-// ---- ㉗ 宿主区持核被时钟抢占（10-30 实现缺口：preempt_req 置了没人消费、preempting 又归零让看门狗每 0.5 ms 空转发一次信号，
-//      宿主区线程持核时抢占 100% 无效）。A（prio 48、掩码 0x2）持 1 号核停在宿主代码里，B（prio 44、掩码 0x2）同核等核。
-//      路径二（本段）：A 在「宿主区干一小段活 ↔ 回一次系统调用」之间往复，让核点在 svc_exit（消费 preempt_req）；
-//      关掉消费（s2a_test_preempt_req_consume(0)）→ B 必须超时，证明判据抓得住「没修」。----
 int s2a_test_held_core(uint32_t h);
-static _Atomic int g_hp_ready, g_hp_stop, g_hp_done, g_hp_acore = -9, g_hp_wcore = -9;
-static __attribute__((noinline)) void hp_host_hold(uint64_t arg) {   // 路径一：svc 处理中取核 1 后一直不返回（preempt_req 没人消费）
-    (void)arg;
-    void s2a_test_host_hold_svc(void); s2a_test_host_hold_svc();   // in_svc=1 + 取核 1：卡在系统调用处理里、回不到 svc_exit
-    atomic_store(&g_hp_acore, s2a_test_held_core(S2A_H_CUR_THREAD));
-    atomic_store(&g_hp_ready, 1);
-    while (!atomic_load(&g_hp_stop)) __asm__ volatile("" ::: "memory");   // 持核、宿主代码自旋（module_of 不认 → 抢占走宿主分支）
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static __attribute__((noinline)) void hp_host_loop(uint64_t arg) {   // 路径二：宿主区与 svc 往复，每轮一次系统调用（svc_exit 是 preempt_req 的消费点）
-    (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);                       // 进门取核 1（掩码 0x2）
-    atomic_store(&g_hp_acore, s2a_test_held_core(S2A_H_CUR_THREAD));
-    atomic_store(&g_hp_ready, 1);
-    while (!atomic_load(&g_hp_stop)) {
-        for (volatile int i = 0; i < 400; i++) { }                    // 宿主区里干一小段活（PC 不在游戏代码段 → 抢占走宿主分支）
-        uint64_t q[31] = {0}; svc_thread(0x25, q);
-    }
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static void hp_waiter(uint64_t arg) {                                 // B：同核等核（core_acquire 排队）
-    (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);
-    atomic_store(&g_hp_wcore, s2a_test_held_core(S2A_H_CUR_THREAD));
-    atomic_store(&g_hp_done, 1);
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-// ---- ⑮ 调度计数（s2a_sched_stat_log 的数据源）：干净时「同核在跑 ≥2」「不持核在跑」「同核同优先级同时在跑」都 0；
-//      正对照：把 A 的核直接收走（s2a_test_steal_core，A 照常在游戏代码里跑）→ 同核 B 上核 → 三项都 >0 ----
-static _Atomic int g_ss_ready[2], g_ss_stop;
-static __attribute__((noinline)) void ss_spin(uint64_t arg) {
-    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 一次系统调用：返回游戏前取核 0
-    atomic_store(&g_ss_ready[arg], 1);
-    while (!atomic_load(&g_ss_stop)) __asm__ volatile("" ::: "memory");
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-// ---- ㉑ 宿主侧持核长跑：宿主代码里持核自旋（module_of 认不出这个地址 → 采样按「宿主侧」记）。
-//      这是「持核线程在宿主 C 代码里等 GPU / 等锁」的最小模型（botw nx-120 的 h_nvnTextureFinalize → mtl_vc_drop 就是它）----
-static _Atomic int g_hc_ready, g_hc_stop, g_hc_left;
-// 按采样器真采了几次来等，不按毫秒数赌（11-01 合入线：负载高时看门狗醒得晚，120 ms 窗口里 0 次采样、这段的结算拖到负对照窗口里落账，㉑ 两条一起红）。
-//   至少 min_ns 墙钟且采样计数涨够 k 次才返回；上限 10 秒（再久说明采样器停了，交给判据报红）
-void s2a_test_sched_stat(uint64_t *, int *, uint64_t *, uint64_t *, uint64_t *);
-static uint64_t sched_samples(void) { uint64_t n, m, c, p; int pk; s2a_test_sched_stat(&n, &pk, &m, &c, &p); return n; }
-static void wait_samples(uint64_t k, uint64_t min_ns) {
-    uint64_t from = sched_samples(), t0 = now_ns();
-    while ((sched_samples() - from < k || now_ns() - t0 < min_ns) && now_ns() - t0 < 10000000000ull) usleep(1000);
-}
-static __attribute__((noinline)) void hc_host_spin(uint64_t arg) {
-    (void)arg;
-    void s2a_core_enter(void);
-    s2a_core_enter();          // 以持核状态进宿主代码（同直连图形层的宿主调用：不经 svc、不放核）
-    atomic_store(&g_hc_ready, 1);
-    while (!atomic_load(&g_hc_stop)) __asm__ volatile("" ::: "memory");
-    s2a_core_leave();
-    atomic_store(&g_hc_left, 1);   // 已放核：之后的采样必然看到它不在宿主侧持核，这段才会结算
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
 // ---- ⑰ 游戏代码里暂停 → 恢复：恢复后先按优先级取核再跑（同优先级 B 持核自旋时 A 等核，不持核在跑 0）；旧代码恢复后不持核在跑 ----
 static _Atomic int g_ua_ready[2], g_ua_stop[2];
 static __attribute__((noinline)) void ua_spin(uint64_t arg) {
     uint64_t r[31] = {0}; svc_thread(0x25, r);
     atomic_store(&g_ua_ready[arg], 1);
     while (!atomic_load(&g_ua_stop[arg])) __asm__ volatile("" ::: "memory");
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-// ---- ⑱ 同一条线程被时钟抢占两次：L 纯自旋持核 0；H1 抢占 → H1 退出 → L 回核接着转；H2 再抢占也要成功。
-//      tramp 里屏蔽抢占信号再 sigsuspend，二次信号返回时内核恢复的若是 sigsuspend 前的掩码，L 就永远屏蔽着抢占信号、第二次抢不动 ----
-static _Atomic int g_rp_ready, g_rp_stop, g_rp_hdone[2];
-static __attribute__((noinline)) void rp_spin(uint64_t arg) { (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);
-    atomic_store(&g_rp_ready, 1);
-    while (!atomic_load(&g_rp_stop)) __asm__ volatile("" ::: "memory");
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
 // ---- ⑳ 空闲核迁移不看优先级（10-23 巫师3 过场活锁：Mac 与测试设备2 现场同构）：H 优先级 32、掩码 0x7，持 1 号核纯自旋；
@@ -551,10 +487,125 @@ static uint32_t spawn_core_mask(void (*f)(uint64_t), uint64_t arg, int prio, int
     uint64_t s[31] = {r[1]}; svc_thread(0x09, s);
     return (uint32_t)r[1];
 }
-// ---- ⑲ 抢占不许碰被抢线程 sp 下方：改写器补丁区桩用 stp x0, x2, [sp, #-0x10] … ldp x0, x2, [sp, #-0x10] 暂存寄存器（不挪 sp）。
+// ---- ㉝ 同核优先级反转自旋（确定性）：L（优先级 48、只能用 0 号核）取核后在游戏代码里纯自旋，等 H 设标志；
+//      H（优先级 40、只能用 0 号核）先过一次系统调用出口取核（同真游戏线程：进游戏代码前持核），再设标志。
+//      Switch 上 H 一就绪就抢占 L、设完标志 L 才继续 → 必然结束。判据：2 秒内 L 看到标志、H 设标志时持 0 号核 ----
+static _Atomic int g_sw_ready, g_sw_flag, g_sw_ldone, g_sw_hcore = -9, g_sw_quit;
+static __attribute__((noinline)) void sw_spin(uint64_t arg) { (void)arg;
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取 0 号核
+    atomic_store(&g_sw_ready, 1);
+    while (!atomic_load(&g_sw_flag) && !atomic_load(&g_sw_quit)) __asm__ volatile("" ::: "memory");   // 纯自旋、不进系统调用
+    atomic_store(&g_sw_ldone, atomic_load(&g_sw_flag) ? 1 : 2);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+// ---- ㊱ 拿着 SDK 自旋锁被挤下核（12-27 040074A01BF12000 Mac 第 198 帧卡死现场的最小模型，照 sdk TrySend / TryReceiveLightMessageQueue 的锁）：
+//      L（优先级 48、只能用 0 号核）取核后拿锁：TLR+0x100 计数置 1、锁字置 1，在临界区里自旋到看见 TLR+0x102（有人要抢）为止，
+//      再放锁、计数清 0、+0x102 非 0 就调 0x36。H（优先级 40、只能用 0 号核）取核后照 TrySend 抢同一把锁：计数加 1、CAS 锁字，
+//      失败就计数清 0、看 +0x102 调 0x36，再试。Horizon 上计数非 0 的 L 不会被换下 → L 放锁调 0x36 后 H 上核拿到锁。
+//      判据：2 秒内 H 拿到锁。负对照（不看计数照旧挤）：L 拿着锁被换下、H 在锁上自旋到底 ----
+static _Atomic int g_dd_lock, g_dd_lin, g_dd_hgot, g_dd_quit, g_dd_ldone;
+static __attribute__((noinline)) void dd_lo(uint64_t arg) { (void)arg;
+    void *s2a_thread_tlr(void); volatile uint16_t *dd = (volatile uint16_t *)((uint8_t *)s2a_thread_tlr() + 0x100);
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取 0 号核
+    dd[1] = 0; dd[0] = 1; atomic_store(&g_dd_lock, 1); atomic_store(&g_dd_lin, 1);
+    while (!dd[1] && !atomic_load(&g_dd_quit)) __asm__ volatile("" ::: "memory");   // 临界区：纯游戏代码（不调宿主函数，抢占信号才落在游戏代码里）
+    atomic_store(&g_dd_lock, 0); dd[0] = 0;
+    if (dd[1]) { uint64_t s[31] = {0}; svc_thread(0x36, s); }
+    atomic_store(&g_dd_ldone, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+static __attribute__((noinline)) void dd_hi(uint64_t arg) { (void)arg;
+    void *s2a_thread_tlr(void); volatile uint16_t *dd = (volatile uint16_t *)((uint8_t *)s2a_thread_tlr() + 0x100);
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取 0 号核（挤 L）
+    dd[0] = 0; dd[1] = 0;
+    for (;;) {
+        dd[0] = 1; int z = 0;
+        if (atomic_compare_exchange_strong(&g_dd_lock, &z, 1)) { atomic_store(&g_dd_hgot, 1); atomic_store(&g_dd_lock, 0); dd[0] = 0; break; }
+        dd[0] = 0; if (dd[1]) { uint64_t s[31] = {0}; svc_thread(0x36, s); }
+        if (atomic_load(&g_dd_quit)) break;
+    }
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+// ---- ㊲ 同核高优先级线程真睡 / 阻塞时低优先级线程上核（Horizon：进阻塞系统调用即放核；禁止调度计数只挡「被挤」，不挡自己睡）：
+//      H（优先级 40、只能用 0 号核）先持核，循环 SleepThread 50 µs（或纯自旋）约 300 ms；L（优先级 48、只能用 0 号核）后起，一上核就置标志。
+//      判据：H 还没结束时 L 已上核。三臂：H 计数 0 真睡 / H 计数 1（TLR+0x100）真睡 / 负对照 H 计数 1 纯自旋（L 必须等到 H 结束）----
+static _Atomic int g_sl_mode, g_sl_hon, g_sl_hend, g_sl_lrun, g_sl_lrun_early;
+static __attribute__((noinline)) void sl_lo(uint64_t arg) { (void)arg;
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取 0 号核（新线程在第一次系统调用出口取核）
+    atomic_store(&g_sl_lrun_early, !atomic_load(&g_sl_hend)); atomic_store(&g_sl_lrun, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+static __attribute__((noinline)) void sl_hi(uint64_t arg) { (void)arg;
+    void *s2a_thread_tlr(void); volatile uint16_t *dd = (volatile uint16_t *)((uint8_t *)s2a_thread_tlr() + 0x100);
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取 0 号核
+    int mode = atomic_load(&g_sl_mode); dd[1] = 0; dd[0] = mode ? 1 : 0;
+    atomic_store(&g_sl_hon, 1);
+    uint64_t t0 = now_ns();
+    while (now_ns() - t0 < 300000000ull) {
+        if (mode == 2) { for (volatile int k = 0; k < 20000; k++) {} continue; }   // 负对照：纯自旋、不进系统调用
+        uint64_t sl[31] = {50000}; svc_thread(0x0B, sl);                       // 真睡 50 µs（≥ 20 µs 不算让出）
+    }
+    atomic_store(&g_sl_hend, 1);
+    dd[0] = 0; if (dd[1]) { uint64_t sy[31] = {0}; svc_thread(0x36, sy); }
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+// ---- ㊳ 停图形状（D-E2KY 12-27 ib5 第 3 局帧 8136）：持核的游戏线程卡在宿主锁上，拿着这把锁的线程在等核。
+//      W（只能用 0 号核）先放核、在宿主代码里拿住写锁，再回去等 0 号核；R1 / R2 各持 0 / 1 号核去拿读锁。
+//      新版：R 走 hl_rwlock_rdlock，try 不中放核 → W 取到 0 号核、放锁 → R 拿到读锁，限定时间内全部过去。
+//      负对照（旧版形状）：R 持核等锁（tryrdlock 空转 = 不放核的阻塞，带放弃标志好收场）→ W 永远取不到核，超时判它卡住 ----
+static pthread_rwlock_t g_hb_l = PTHREAD_RWLOCK_INITIALIZER;
+static _Atomic int g_hb_mode, g_hb_wheld, g_hb_rwait, g_hb_got, g_hb_giveup, g_hb_wdone;
+static void hb_w(uint64_t arg) { (void)arg;
+    void s2a_core_leave(void), s2a_core_enter(void);
+    uint64_t r[31] = {0}; svc_thread(0x25, r);           // 取 0 号核
+    s2a_core_leave();                                     // 进宿主调用放核（同 IPC）
+    pthread_rwlock_wrlock(&g_hb_l); atomic_store(&g_hb_wheld, 1);
+    while (atomic_load(&g_hb_rwait) < 2) usleep(1000);
+    usleep(30000);                                        // 让两条 R 真进入等锁
+    s2a_core_enter();                                     // 拿着写锁回去等 0 号核（= 现场 id 115 的处境）
+    pthread_rwlock_unlock(&g_hb_l); atomic_store(&g_hb_wdone, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+static void hb_r(uint64_t arg) { (void)arg;
+    uint64_t r[31] = {0}; svc_thread(0x25, r);           // 取本核（0 或 1）
+    atomic_fetch_add(&g_hb_rwait, 1);
+    if (atomic_load(&g_hb_mode)) hl_rwlock_rdlock(&g_hb_l);
+    else while (pthread_rwlock_tryrdlock(&g_hb_l)) if (atomic_load(&g_hb_giveup)) goto out;
+    atomic_fetch_add(&g_hb_got, 1); pthread_rwlock_unlock(&g_hb_l);
+out:;
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+// ㊳b 放不放核的分支：游戏线程 try 命中 / 缺页处理里 / 惰性取核关 / 正常争用；宿主线程争用。读 s2a_test_hl_stats 的放核 / 照旧持核两个计数
+static pthread_mutex_t g_hp_m = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_hp_held, g_hp_done; static _Atomic uint64_t g_hp_d[5][2];
+static void *hp_holder(void *a) { (void)a; pthread_mutex_lock(&g_hp_m); atomic_store(&g_hp_held, 1); usleep(30000); atomic_store(&g_hp_held, 0); pthread_mutex_unlock(&g_hp_m); return NULL; }
+static void hp_contend(int k) {   // 别的线程拿住 30 ms，本线程走 hl_mutex_lock 争用；k = 记到第几行
+    void s2a_test_hl_stats(uint64_t *, uint64_t *); uint64_t r0, k0, r1, k1; pthread_t h;
+    pthread_create(&h, NULL, hp_holder, NULL); while (!atomic_load(&g_hp_held)) usleep(100);
+    s2a_test_hl_stats(&r0, &k0); hl_mutex_lock(&g_hp_m); s2a_test_hl_stats(&r1, &k1); pthread_mutex_unlock(&g_hp_m); pthread_join(h, NULL);
+    atomic_store(&g_hp_d[k][0], r1 - r0); atomic_store(&g_hp_d[k][1], k1 - k0);
+}
+static void hp_guest(uint64_t arg) { (void)arg;
+    void s2a_test_hl_stats(uint64_t *, uint64_t *), s2a_thread_fault_scope(int); extern int g_lazy_core;
+    uint64_t r[31] = {0}; svc_thread(0x25, r);
+    { uint64_t r0, k0, r1, k1; s2a_test_hl_stats(&r0, &k0); hl_mutex_lock(&g_hp_m); s2a_test_hl_stats(&r1, &k1); pthread_mutex_unlock(&g_hp_m);
+      atomic_store(&g_hp_d[0][0], r1 - r0); atomic_store(&g_hp_d[0][1], k1 - k0); }        // 0 try 命中
+    s2a_thread_fault_scope(1); hp_contend(1); s2a_thread_fault_scope(-1);                  // 1 缺页处理里
+    int lz = g_lazy_core; g_lazy_core = 0; hp_contend(2); g_lazy_core = lz;                  // 2 惰性取核关
+    hp_contend(3);                                                                           // 3 正常争用
+    atomic_store(&g_hp_done, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+static void *hp_host(void *a) { (void)a; hp_contend(4); return NULL; }                       // 4 宿主线程争用
+static void sw_hi(uint64_t arg) { (void)arg;
+    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取核：只能 0 号核
+    atomic_store(&g_sw_hcore, s2a_test_held_core(S2A_H_CUR_THREAD));
+    atomic_store(&g_sw_flag, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
+// ---- ⑲ 恢复信号不许碰被暂停线程 sp 下方（12-26 起没有时钟抢占，SIGURG + tramp 只剩暂停恢复后取核这一条路；10-23 原题是抢占）：改写器补丁区桩用 stp x0, x2, [sp, #-0x10] … ldp x0, x2, [sp, #-0x10] 暂存寄存器（不挪 sp）。
 //      旧代码：SIGURG 信号帧压在游戏栈上、tramp 的 C 栈帧也从原 sp 往下压 → 盖掉这 16 字节（10-23 Mac 塞尔达 x2 被读成 lr、SIGBUS）。
-//      L 在汇编里往 [sp-16] 写标记、空转、读回比较；H 反复同核抢占 L。期望标记一次都没坏 ----
-static _Atomic int g_rz_ready, g_rz_stop, g_rz_hdone; static _Atomic uint64_t g_rz_bad, g_rz_loops;
+//      L 在汇编里往 [sp-16] 写标记、空转、读回比较；主线程反复暂停 / 恢复 L。期望标记一次都没坏 ----
+static _Atomic int g_rz_ready, g_rz_stop; static _Atomic uint64_t g_rz_bad, g_rz_loops;
 static __attribute__((noinline)) void rz_spin(uint64_t arg) { (void)arg;
     uint64_t r[31] = {0}; svc_thread(0x25, r);
     atomic_store(&g_rz_ready, 1);
@@ -571,8 +622,8 @@ static __attribute__((noinline)) void rz_spin(uint64_t arg) { (void)arg;
 }
 // ---- ⑲b 抢占不碰被抢线程 sp 下方的大块活数据（#515：游戏开变长数组后 mov sp, x29 收回 sp，之后照读写 sp 以下的数组；旧 tramp 跑在游戏栈上、
 //      只从原 sp 让 256 字节，数组超出的部分被 tramp 的栈帧盖掉 → 野指针段错误）。L 在汇编里把 [sp-4096, sp) 512 个 8 字节全写成标记、空转、逐个读回比，
-//      H 反复同核抢占 L。期望 = 标记一个都没坏（标记是写进去的常数，与被测实现无关） ----
-static _Atomic int g_bz_ready, g_bz_stop, g_bz_hdone; static _Atomic uint64_t g_bz_bad, g_bz_loops;
+//      主线程反复暂停 / 恢复 L。期望 = 标记一个都没坏（标记是写进去的常数，与被测实现无关） ----
+static _Atomic int g_bz_ready, g_bz_stop; static _Atomic uint64_t g_bz_bad, g_bz_loops;
 static __attribute__((noinline)) void bz_spin(uint64_t arg) { (void)arg;
     uint64_t r[31] = {0}; svc_thread(0x25, r);
     atomic_store(&g_bz_ready, 1);
@@ -589,24 +640,14 @@ static __attribute__((noinline)) void bz_spin(uint64_t arg) { (void)arg;
     atomic_store(&g_bz_bad, bad); atomic_store(&g_bz_loops, n);
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
-static void bz_hi(uint64_t arg) { (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 高优先级等核 0：靠抢占 L
-    atomic_fetch_add(&g_bz_hdone, 1);
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static void rz_hi(uint64_t arg) { (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 高优先级等核 0：靠抢占 L
-    atomic_fetch_add(&g_rz_hdone, 1);
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static void rp_hi(uint64_t arg) {
-    uint64_t r[31] = {0}; svc_thread(0x25, r);   // 高优先级等核 0：靠抢占 L
-    atomic_store(&g_rp_hdone[arg], 1);
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static void spawn_prio_arg(void (*f)(uint64_t), uint64_t arg, int prio) {
-    uint64_t r[31] = {0, (uint64_t)f, arg, 0, (uint64_t)prio, 0}; svc_thread(0x08, r);
-    uint64_t s[31] = {r[1]}; svc_thread(0x09, s);
+static int pr_cycle(uint32_t h) {   // ⑲⑲b：暂停 / 恢复 L 40 轮；返回本段 SIGURG 到达次数（苹果：恢复游戏代码里被挂起的线程必发）
+    void s2a_core_leave(void); void s2a_test_preempt_diag(uint64_t *, uint64_t *, int *);
+    uint64_t r0 = 0, r1 = 0; s2a_test_preempt_diag(&r0, 0, 0);
+    for (int i = 0; i < 40; i++) {
+        uint64_t p[31] = {h, 1}; svc_thread(0x32, p); s2a_core_leave(); usleep(1000);
+        uint64_t u[31] = {h, 0}; svc_thread(0x32, u); s2a_core_leave(); usleep(2000);
+    }
+    s2a_test_preempt_diag(&r1, 0, 0); return (int)(r1 - r0);
 }
 // ---- ⑯ 新线程进游戏代码前已持核：入口第一条读持核号（不先走系统调用）应为 0 号核；旧代码到第一次系统调用才取核 → -1 ----
 static _Atomic int g_sp_core = -9, g_sp_done;
@@ -743,72 +784,9 @@ static void spawn_mask(void (*f)(uint64_t), unsigned mask) {   // 建线程 + �
     uint64_t m[31] = {r[1], 0, mask}; svc_thread(0x0F, m);
     uint64_t s[31] = {r[1]}; svc_thread(0x09, s);
 }
-// ---- ⑫ 纯自旋时钟抢占：L=preempt_spin 低优先级持核后纯客体自旋（module_of 桩认此函数→抢占走客体区 tramp）；
-//      H=preempt_hi 高优先级同核等核。看门狗抢占 L → H 上核。无抢占时 L 纯自旋永持核、H 饿死（反证不过）。----
-static _Atomic int g_pe_lready, g_pe_lcore = -9, g_pe_hdone, g_pe_hcore = -9, g_pe_stop;
-static _Atomic uint64_t g_pe_ht1;   // profile：H 上核时刻（量抢占延迟分布用）
-static __attribute__((noinline)) void preempt_spin(uint64_t arg) { (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);                 // 取核 0
-    atomic_store(&g_pe_lcore, s2a_test_held_core(S2A_H_CUR_THREAD));
-    atomic_store(&g_pe_lready, 1);
-    while (!atomic_load(&g_pe_stop)) __asm__ volatile("" ::: "memory");   // 纯客体自旋、不进 svc（唯一让核途径＝被时钟抢占）
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-static void preempt_hi(uint64_t arg) { (void)arg;
-    uint64_t r[31] = {0}; svc_thread(0x25, r);                 // 高优先级等核 0（靠抢占 L 让出才拿得到）
-    atomic_store(&g_pe_ht1, now_ns());                         // profile：H 上核时刻
-    atomic_store(&g_pe_hcore, s2a_test_held_core(S2A_H_CUR_THREAD)); atomic_store(&g_pe_hdone, 1);
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
 static void spawn_prio(void (*f)(uint64_t), int prio, uint32_t *h) {   // CreateThread 直接设优先级 + 核 0（regs[4]=prio regs[5]=0）+ 启动
     uint64_t r[31] = {0, (uint64_t)f, 0, 0, (uint64_t)prio, 0}; svc_thread(0x08, r); if (h) *h = (uint32_t)r[1];
     uint64_t s[31] = {r[1]}; svc_thread(0x09, s);
-}
-// 抢占延迟分布测量（S2A_PREEMPT_PROFILE=N）：确定性重复 N 次「L 纯自旋持核 0 → spawn H 高优先级同核 → 看门狗抢占 → H 上核」，量 spawn H 到 H 上核的延迟（＝⑫ 判据口径）。
-static int lat_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return (x > y) - (x < y); }
-static void preempt_profile(void) {
-    void s2a_core_leave(void);
-    void s2a_test_preempt_diag(uint64_t *, uint64_t *, uint64_t *, uint64_t *, int *);
-    int N = atoi(getenv("S2A_PREEMPT_PROFILE")); if (N <= 0) N = 300;
-    uint64_t *lat = calloc(N, sizeof *lat); int got = 0, fail = 0;
-    s2a_core_leave();   // W 让出核，L / H 用核 0
-    for (int it = 0; it < N; it++) {
-        atomic_store(&g_pe_lready, 0); atomic_store(&g_pe_lcore, -9);
-        atomic_store(&g_pe_hdone, 0); atomic_store(&g_pe_hcore, -9);
-        atomic_store(&g_pe_ht1, 0); atomic_store(&g_pe_stop, 0);
-        uint64_t s0 = 0, r0 = 0; s2a_test_preempt_diag(0, &s0, &r0, 0, 0);   // 本轮起点 SIGURG 发 / 达（算本轮增量）
-        uint32_t lh = 0, hh = 0;
-        spawn_prio(preempt_spin, 48, &lh); s2a_core_leave();   // W 让核（和 ⑫ 用例一致；否则 svc 入口 W 占核 0、L/H 上不来）
-        if (!wait_flag(&g_pe_lready, WAIT_LONG)) {
-            fail++; printf("  ⑫诊断[it=%d]：L 没上核（lready 超时）、L 持核 %d\n", it, s2a_test_held_core(lh));
-            atomic_store(&g_pe_stop, 1); usleep(3000);
-            { uint64_t c[31] = {lh}; svc_thread(0x16, c); }   // 关句柄回收线程对象（否则累积到 EVMAP 4096 限）
-            continue;
-        }
-        uint64_t t0 = now_ns();
-        spawn_prio(preempt_hi, 40, &hh); s2a_core_leave();
-        if (!wait_flag(&g_pe_hdone, WAIT_LONG)) {
-            fail++;
-            uint64_t wd = 0, s1 = 0, r1 = 0, lpc = 0; int lg = 0; s2a_test_preempt_diag(&wd, &s1, &r1, &lpc, &lg);
-            printf("  ⑫诊断[it=%d]：本轮 SIGURG 发 %llu 达 %llu（本轮抢占%s发生）、watchdog 最后扫距今 %.1f ms、L 持核 %d、H 持核 %d、最后目标 PC %#llx 客体区 %d\n",
-                it, (unsigned long long)(s1 - s0), (unsigned long long)(r1 - r0), (s1 > s0) ? "" : "没", wd ? (double)(now_ns() - wd) / 1e6 : -1.0,
-                s2a_test_held_core(lh), s2a_test_held_core(hh), (unsigned long long)lpc, lg);
-            atomic_store(&g_pe_stop, 1); usleep(3000);
-            { uint64_t c[31] = {lh}; svc_thread(0x16, c); c[0] = hh; svc_thread(0x16, c); }
-            continue;
-        }
-        lat[got++] = atomic_load(&g_pe_ht1) - t0;
-        atomic_store(&g_pe_stop, 1);
-        usleep(2000);   // 等 L/H 退出让核
-        { uint64_t c[31] = {lh}; svc_thread(0x16, c); c[0] = hh; svc_thread(0x16, c); }   // 关句柄回收线程对象，不累积
-    }
-    qsort(lat, got, sizeof *lat, lat_cmp);
-    uint64_t sum = 0; for (int i = 0; i < got; i++) sum += lat[i];
-    printf("抢占延迟分布（成功 %d / 失败 %d，单位 ms）：min %.3f p50 %.3f p90 %.3f p99 %.3f max %.3f mean %.3f\n",
-        got, fail, got ? lat[0] / 1e6 : 0.0, got ? lat[got / 2] / 1e6 : 0.0,
-        got ? lat[(int)(got * 0.90)] / 1e6 : 0.0, got ? lat[(int)(got * 0.99)] / 1e6 : 0.0,
-        got ? lat[got - 1] / 1e6 : 0.0, got ? (double)sum / got / 1e6 : 0.0);
-    free(lat);
 }
 // ---- ⑬ 宿主持锁被抢占信号打断不死锁（硬约束：on_preempt 宿主区只置原子标志、不碰任何宿主锁，持锁期间收信号也安全）----
 static _Atomic int g_hl_done, g_hl_stop; static pthread_mutex_t g_hl_m = PTHREAD_MUTEX_INITIALIZER;
@@ -823,16 +801,17 @@ static void hostlock_worker(uint64_t arg) { (void)arg;
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
 
-// ---- ㉓㉔㉕ 轻量调度（10-24，docs/研究/虚拟核与轻量调度语义.md）：全部参与（缺省）/ 按需 / S2A_CORES=0 各在一个子进程里跑（cores_mode 进程内只读一次）----
+// ---- ㉓㉔㉕㉖ 每核一条（12-26 D-E2KY：缺省即全部游戏线程参与，没有档位）：缺省 / 反证各在一个子进程里跑 ----
 // ㉓ 同核高优先级唤醒让先：B（优先级 30、掩码只含核 0）等事件；W（主线程 44、理想核 0）发信号后立刻记序号。Horizon：B 抢占 W 跑到再阻塞 → B 的序号先于 W。
-//    关（S2A_CORES=0）时不让：W 不等 B，W 先记（反证）。期望按「谁先拿到序号」手算，与时序无关的那一方必须一致
+//    S2A_PEER_YIELD=0 时不让（反证只判让先计数 0）
 // ㉔ 读过核号的线程按核互斥：P1 / P2 同优先级 44、掩码只含核 0，各调 0x10 取核号 c，对 g_lc[c] 做非原子读-改-写 200 万次、让步，5 轮。
-//    期望（按需）：总数 = 2 × 5 × 200 万 = 20,000,000（同核互斥，不丢更新），同核诊断「丙」= 0；关时两线程宿主真并行，丢更新、丙 > 0（反证）
-// ㉕ 没读过核号的线程不取核：按需模式下 Q（掩码 0x1、从不调 0x10）在游戏代码里自旋时持核号 = -1（不参与核互斥）；全部 / 关模式不判
-//    10-25 根修（压满核偶发红）：㉓ 原先 usleep 20 ms 假定 B 已进 0x18、唤醒让先的 5 ms 安全阀按墙钟计——改为查 B 真在等待队列里、子进程钉住单调钟（安全阀不触发，
-//    序号只由语义定）；㉔㉖ 的「不互斥」反证原先要「丢更新 + 同核诊断采样到丙」，两样都看宿主当时有没有真并行、采样碰没碰上——改为会合：
-//    两条同核线程各在游戏代码里（系统调用之外）等对方也进来，双方都等到 = 没有互斥（有互斥则必然等不到、按超时判红）
-uint64_t s2a_test_samecore_c(void); void s2a_test_peer_yield(uint64_t *n, uint64_t *timeout); int s2a_test_held_core(uint32_t h); int s2a_test_blocked(uint32_t h); void s2a_test_mono_set(int64_t);
+//    期望：总数 = 2 × 5 × 200 万 = 20,000,000（同核互斥，不丢更新）
+// ㉕ 不读核号、不钉核（掩码 0x7）的线程也每核一条（D-E2KY 出事的就是这类加载线程）：四条掩码 0x7 的线程各在游戏代码里等「四条都进来」，
+//    Switch 上 0~2 号核同一时刻至多三条在跑 → 四方会合不可能成；每条 2 秒等不到就放弃（宽到满载机器上四条都能起来）。期望会合 0 条
+// ㉖ 钉在单核上的线程不调 0x10 也互斥：两条掩码只含核 0 的线程各改同一计数 5×200 万次，期望 20,000,000
+// 反证子进程（s2a_test_core_off(1)：不取核 = 去掉每核一条）：㉔㉖ 两条同核线程会合成功（met 2）、㉕ 四方会合成功（met 4）——判据抓得住「没互斥」。
+//    会合而不是数丢更新：丢不丢看宿主当时有没有真并行；会合是确定的——有互斥则必然等不到
+void s2a_test_peer_yield(uint64_t *n, uint64_t *timeout); int s2a_test_held_core(uint32_t h); int s2a_test_blocked(uint32_t h); void s2a_test_mono_set(int64_t);
 static _Atomic int g_lt_seq; static _Atomic int g_lt_b, g_lt_w, g_lt_bready; static uint32_t g_lt_evr;
 static void lt_waiter(uint64_t arg) { (void)arg;
     atomic_store(&g_lt_bready, 1);
@@ -884,22 +863,23 @@ static int rv_case(void (*fn)(uint64_t)) {   // 起两条掩码只含核 0、优
     uint64_t s1[31] = {r1[1]}; svc_thread(0x09, s1); uint64_t s2[31] = {r2[1]}; svc_thread(0x09, s2);
     while (atomic_load(&g_rv_done) < 2) usleep(1000);   // 两条都会在 30 s 内退出（会合成功或放弃），不设墙钟判据
     return atomic_load(&g_rv_met); }
-static _Atomic int g_q_ready, g_q_stop;
-static void q_free(uint64_t arg) { (void)arg; atomic_store(&g_q_ready, 1); while (!atomic_load(&g_q_stop)) {} uint64_t e[31] = {0}; svc_thread(0x0A, e); }
-static int lite_case(int mode) {   // 子进程里跑；mode 1 按需（缺省）/ 0 关；返回失败数
+static _Atomic int g_q_in, g_q_all, g_q_met, g_q_done;
+static void q_meet(uint64_t arg) { (void)arg;   // ㉕：掩码 0x7、从不调 0x10；先过一次系统调用出口取核，再在游戏代码里等四条都进来
+    { uint64_t y[31] = {0}; svc_thread(0x0B, y); }
+    atomic_fetch_add(&g_q_in, 1); uint64_t t0 = now_ns();
+    while (atomic_load(&g_q_in) < 4 && !atomic_load(&g_q_all) && now_ns() - t0 < 2000000000ull) {}
+    if (atomic_load(&g_q_in) >= 4) atomic_store(&g_q_all, 1);   // 粘住：先看到的减回计数后，还在循环里的也算会合成功
+    if (atomic_load(&g_q_all)) atomic_fetch_add(&g_q_met, 1);
+    atomic_fetch_sub(&g_q_in, 1);   // 记的是「此刻同时在游戏代码里」的条数：先放弃的退出前减回，晚进来的不会把早走的算进会合
+    atomic_fetch_add(&g_q_done, 1); uint64_t e[31] = {0}; svc_thread(0x0A, e); }
+static int lite_case(int neg) {   // 子进程里跑；neg 0 缺省、1 反证（去掉每核一条）、2 反证（关唤醒让先）；返回失败数
+    void s2a_test_core_off(int); void s2a_core_leave(void);
     bad = 0;   // fork 时继承了父进程的计数
-    // 0 / 3 测「关」档语义：显式 S2A_CORES=0（缺省档另由 4 测，各平台缺省关）
-    if (mode == 2) setenv("S2A_CORES", "1", 1); else if (mode == 1) setenv("S2A_CORES", "ondemand", 1); else if (mode == 4) unsetenv("S2A_CORES"); else setenv("S2A_CORES", "0", 1);   // 4：不设 = 缺省（各平台关）
-    if (mode == 3) setenv("S2A_PEER_YIELD", "0", 1);   // 3：反证——唤醒让先也关
-    setenv("S2A_SAMECORE_DIAG", "1", 1);
+    if (neg == 2) setenv("S2A_PEER_YIELD", "0", 1);
+    s2a_test_core_off(neg == 1);
     s2a_thread_main_init();
-    #if defined(__APPLE__)
-    const int dflt_excl = 0;   // 11-21 维护者定：各平台缺省关（不同核互斥）；11-19～11-21 苹果曾缺省按需
-#else
-    const int dflt_excl = 0;
-#endif
-    const char *mn = mode == 4 ? "不设（缺省）" : mode == 2 ? "全部参与" : mode == 1 ? "按需" : mode == 0 ? "关（S2A_CORES=0）" : "关 + 不让先";
-    int excl = mode == 1 || mode == 2 || (mode == 4 && dflt_excl), peer = mode != 3;
+    const char *mn = neg == 1 ? "反证：去掉每核一条" : neg == 2 ? "反证：关唤醒让先" : "缺省";
+    int excl = neg != 1, peer = neg != 2;
     s2a_test_mono_set(0);   // 钉钟：唤醒让先的 5 ms 安全阀不触发、让步退避不睡（本子进程只判序号 / 互斥语义）
     // ㉓
     { uint64_t ev[31] = {0}; svc_thread(0x45, ev); uint32_t hw = (uint32_t)ev[1]; g_lt_evr = (uint32_t)ev[2];
@@ -910,32 +890,34 @@ static int lite_case(int mode) {   // 子进程里跑；mode 1 按需（缺省�
       while (!atomic_load(&g_lt_b)) usleep(1000);   // B 被唤醒后必然记序号（超时由整局 alarm 兜底）
       uint64_t pn = 0, pt = 0; s2a_test_peer_yield(&pn, &pt);
       printf("  ㉓ %s：B 序号 %d、W 序号 %d、让先 %llu 次、超时 %llu 次\n", mn, atomic_load(&g_lt_b), atomic_load(&g_lt_w), (unsigned long long)pn, (unsigned long long)pt);
-      if (peer) CHECK(atomic_load(&g_lt_b) == 1 && atomic_load(&g_lt_w) == 2 && pn >= 1 && pt == 0, "㉓ %s：同核高优先级被唤醒先跑：期望 B 序号 1、W 序号 2、让先 ≥1 次、超时 0 → B %d、W %d、让先 %llu、超时 %llu", mn, atomic_load(&g_lt_b), atomic_load(&g_lt_w), pn, pt);
-      // 反证只判「没让先」（计数）：不让先时 W 不等 B，B 在另一个宿主核上与 W 并行抢序号，谁先是时序（10-25 gate-host 门禁实测 W 2、B 1），不是可判的事实
-      else CHECK(pn == 0, "㉓ %s（反证）：不让先：期望让先 0 次 → 让先 %llu（序号 W %d、B %d 只报数）", mn, pn, atomic_load(&g_lt_w), atomic_load(&g_lt_b)); }
+      if (peer) CHECK(atomic_load(&g_lt_b) == 1 && atomic_load(&g_lt_w) == 2 && pn >= 1 && pt == 0, "㉓ %s：同核高优先级被唤醒先跑：期望 B 序号 1、W 序号 2、让先 ≥1 次、超时 0 → B %d、W %d、让先 %llu、超时 %llu", mn, atomic_load(&g_lt_b), atomic_load(&g_lt_w), (unsigned long long)pn, (unsigned long long)pt);
+      else CHECK(pn == 0, "㉓ %s：不让先：期望让先 0 次 → 让先 %llu（序号 W %d、B %d 只报数）", mn, (unsigned long long)pn, atomic_load(&g_lt_w), atomic_load(&g_lt_b)); }
     // ㉔
     { uint32_t h1, h2; uint64_t r1[31] = {0, (uint64_t)lc_worker, 0, 0, 44, 0}; svc_thread(0x08, r1); h1 = (uint32_t)r1[1];
       uint64_t r2[31] = {0, (uint64_t)lc_worker, 0, 0, 44, 0}; svc_thread(0x08, r2); h2 = (uint32_t)r2[1];
       uint64_t s1[31] = {h1}; svc_thread(0x09, s1); uint64_t s2[31] = {h2}; svc_thread(0x09, s2);
       for (int i = 0; i < 30000 && atomic_load(&g_lc_done) < 2; i++) usleep(1000);
-      long tot = g_lc[0] + g_lc[1] + g_lc[2] + g_lc[3]; uint64_t sc = s2a_test_samecore_c();
-      printf("  ㉔ %s：总数 %ld（全不丢 = 20000000）、同核诊断丙 %llu 次\n", mn, tot, (unsigned long long)sc);
-      if (excl) CHECK(atomic_load(&g_lc_done) == 2 && tot == 20000000 && sc == 0, "㉔ %s：读过核号的同核线程互斥：期望总数 20000000、丙 0 → %ld、丙 %llu（完成 %d）", mn, tot, (unsigned long long)sc, atomic_load(&g_lc_done));
-      else { int met = rv_case(rv_reader); printf("  ㉔ %s（不互斥）：会合等到对方 %d 条\n", mn, met);
-        CHECK(atomic_load(&g_lc_done) == 2 && met == 2, "㉔ %s（不互斥）：两条读过核号的同核线程能同时在游戏代码里：期望会合 2 条 → %d（计数线程完成 %d）", mn, met, atomic_load(&g_lc_done)); } }
-    // ㉖ 钉在单核上的线程不调 0x10 也参与（它知道自己在哪个核）：两条掩码只含核 0 的线程各改同一计数 5×200 万次
+      long tot = g_lc[0] + g_lc[1] + g_lc[2] + g_lc[3];
+      printf("  ㉔ %s：总数 %ld（全不丢 = 20000000）\n", mn, tot);
+      if (excl) CHECK(atomic_load(&g_lc_done) == 2 && tot == 20000000, "㉔ %s：读过核号的同核线程互斥：期望总数 20000000 → %ld（完成 %d）", mn, tot, atomic_load(&g_lc_done));
+      else { int met = rv_case(rv_reader); printf("  ㉔ %s：会合等到对方 %d 条\n", mn, met);
+        CHECK(atomic_load(&g_lc_done) == 2 && met == 2, "㉔ %s：两条读过核号的同核线程能同时在游戏代码里：期望会合 2 条 → %d（计数线程完成 %d）", mn, met, atomic_load(&g_lc_done)); } }
+    // ㉖
     { uint64_t r1[31] = {0, (uint64_t)pin_worker, 0, 0, 44, 0}; svc_thread(0x08, r1); uint64_t r2[31] = {0, (uint64_t)pin_worker, 0, 0, 44, 0}; svc_thread(0x08, r2);
       uint64_t s1[31] = {r1[1]}; svc_thread(0x09, s1); uint64_t s2[31] = {r2[1]}; svc_thread(0x09, s2);
       for (int i = 0; i < 30000 && atomic_load(&g_pin_done) < 2; i++) usleep(1000);
       printf("  ㉖ %s：钉核线程总数 %ld（全不丢 = 20000000）\n", mn, g_pin_cnt);
       if (excl) CHECK(atomic_load(&g_pin_done) == 2 && g_pin_cnt == 20000000, "㉖ %s：钉在单核、不读核号的线程也互斥：期望 20000000 → %ld", mn, g_pin_cnt);
-      else { int met = rv_case(rv_pinned); printf("  ㉖ %s（不互斥）：会合等到对方 %d 条\n", mn, met);
-        CHECK(atomic_load(&g_pin_done) == 2 && met == 2, "㉖ %s（不互斥）：两条钉核线程能同时在游戏代码里：期望会合 2 条 → %d", mn, met); } }
-    // ㉕
-    if (mode == 1) { uint32_t hq; uint64_t r[31] = {0, (uint64_t)q_free, 0, 0, 44, -2}; svc_thread(0x08, r); hq = (uint32_t)r[1]; uint64_t s_[31] = {hq}; svc_thread(0x09, s_);
-      while (!atomic_load(&g_q_ready)) usleep(100); int hc = s2a_test_held_core(hq); atomic_store(&g_q_stop, 1);
-      printf("  ㉕ 按需：没读过核号、不钉核的线程持核号 %d（不参与 = -1）\n", hc);
-      CHECK(hc == -1, "㉕ 按需：没读过核号、不钉核（掩码 0x7）的线程不取核：期望持核号 -1 → %d", hc); }
+      else { int met = rv_case(rv_pinned); printf("  ㉖ %s：会合等到对方 %d 条\n", mn, met);
+        CHECK(atomic_load(&g_pin_done) == 2 && met == 2, "㉖ %s：两条钉核线程能同时在游戏代码里：期望会合 2 条 → %d", mn, met); } }
+    // ㉕ W 先放核（本线程在宿主侧等，不占 0~2 号核）
+    if (neg != 2) { s2a_core_leave();
+      for (int i = 0; i < 4; i++) { uint64_t r[31] = {0, (uint64_t)q_meet, 0, 0, 44, 0}; svc_thread(0x08, r);
+        uint64_t m[31] = {r[1], 0, 0x7}; svc_thread(0x0F, m); uint64_t s_[31] = {r[1]}; svc_thread(0x09, s_); s2a_core_leave(); }
+      while (atomic_load(&g_q_done) < 4) usleep(1000);   // 每条 2 秒内必退（会合成功或放弃）
+      int met = atomic_load(&g_q_met); printf("  ㉕ %s：四条掩码 0x7、不读核号的线程四方会合 %d 条\n", mn, met);
+      if (excl) CHECK(met == 0, "㉕ %s：不读核号、不钉核的线程也每核一条：0~2 号核至多三条同时在游戏代码里，期望四方会合 0 条 → %d", mn, met);
+      else CHECK(met == 4, "㉕ %s：去掉每核一条后四条能同时在游戏代码里：期望会合 4 条 → %d", mn, met); }
     return bad;
 }
 // Run in a fresh process: the guest-thread key has not been created. On
@@ -1059,16 +1041,6 @@ static void sc_loop(uint64_t arg) {
     atomic_fetch_add(&g_sc_done, 1);
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
-// ---- ㉜ 调度诊断玩家局缺省关（#1842）：判定纯函数 显式 > 开发设施 > 关；关着时有人等核、看门狗醒着也不采样、不做持核长跑探测（不挂起线程）；
-//      开着照旧采样。A 持核 0 纯自旋、B 同核等核（同 ⑮ 的搭法），期望按构造：关 300 ms 采样 +0、长跑读数全不变；开后采样 ≥ 5 次 ----
-static _Atomic int g_sd_ready, g_sd_stop;
-static __attribute__((noinline)) void sd_spin(uint64_t arg) {
-    uint64_t r[31] = {0}; svc_thread(0x25, r);
-    if (!arg) atomic_store(&g_sd_ready, 1);
-    while (!atomic_load(&g_sd_stop)) __asm__ volatile("" ::: "memory");
-    uint64_t e[31] = {0}; svc_thread(0x0A, e);
-}
-int s2a_sched_diag_decide(const char *env, int dev); extern int g_sched_diag; void s2a_test_hostcore(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 static uint32_t g_pp_mu, g_pp_k[2]; static _Atomic int g_pp_turn, g_pp_n[2];
 static void pp_lock(uint32_t tag) { for (;;) { uint32_t v = 0; if (__atomic_compare_exchange_n(&g_pp_mu, &v, tag, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return; if (!(v & 0x40000000u) && !__atomic_compare_exchange_n(&g_pp_mu, &v, v | 0x40000000u, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
     uint64_t l[31] = {v & ~0x40000000u, (uint64_t)&g_pp_mu, tag}; svc_thread(0x1A, l); if ((__atomic_load_n(&g_pp_mu, __ATOMIC_SEQ_CST) & ~0x40000000u) == tag) return; } }
@@ -1154,8 +1126,8 @@ static void wp_cases(void) {
     for (int i = 0; i < 10000 && !(s2a_test_exited(h) && s2a_test_exited(w[0])); i++) usleep(1000);
     CHECK(s2a_test_exited(h) && s2a_test_exited(w[0]) && s2a_test_host_wakes() == b + 1, "插队 收局：两边都退出 期望 1 1 → %d %d；唤醒发出 期望 1 → %d", s2a_test_exited(h), s2a_test_exited(w[0]), s2a_test_host_wakes() - b);
 }
-static int wl_case(void) {   // 子进程里跑，按产品缺省（S2A_CORES 关）：虚拟核开着时出口等核会按设计先发，量不出先后；返回失败数
-    bad = 0; s2a_thread_main_init(); setenv("S2A_CORES", "0", 1);
+static int wl_case(void) {   // 子进程里跑；返回失败数
+    bad = 0; s2a_thread_main_init();
     {   // 唤醒放最后 ①：先回到游戏、再叫醒；负对照 = 旧做法
         g_case = "唤醒放最后 ①"; extern void (*s2a_test_svc_leave)(void *);
         for (int on = 1; on >= 0; on--) {
@@ -1216,7 +1188,6 @@ static void yield_beats(void) {
 // 使用独立子进程验证首次读取的组合。短睡直接走 SleepThread，不借用让步的判轮。
 static int yield_config_case(const char *both, const char *start, int y_us, int s_us) {
     uint64_t s2a_test_yield_sleeps(void), s2a_test_sleep_bo(void);
-    setenv("S2A_CORES", "0", 1);
     if (both) setenv("S2A_YIELD_BACKOFF", both, 1); else unsetenv("S2A_YIELD_BACKOFF");
     if (start) setenv("S2A_YIELD_START_US", start, 1); else unsetenv("S2A_YIELD_START_US");
     unsetenv("S2A_SLEEP_BACKOFF");
@@ -1247,7 +1218,6 @@ static int yield_start_case(void) {
     void s2a_test_mono_set(int64_t);
     uint64_t s2a_test_yield_sleeps(void), s2a_test_sleep_bo(void), s2a_test_spin_sleeps(void);
     void s2a_spin_wait(uint64_t site);
-    setenv("S2A_CORES", "0", 1);
     unsetenv("S2A_YIELD_BACKOFF"); unsetenv("S2A_SLEEP_BACKOFF");
     unsetenv("S2A_SPIN_POLL"); unsetenv("S2A_SPIN");
     setenv("S2A_YIELD_START_US", "500", 1); setenv("S2A_YIELD_FAST", "1", 1);
@@ -1279,7 +1249,6 @@ static int yield_start_case(void) {
 }
 
 int main(void) {
-    setenv("S2A_SCHED_DIAG", "1", 1);   // 调度计数 / 宿主侧持核长跑的用例（⑮ 等）要它：玩家局缺省关（#1842），本单测显式开；缺省关的行为由 ㉜ 单独测
     if (getenv("S2A_TEST_FOREIGN_TSD")) return foreign_tsd_before_init();
     // Isolate the deliberately occupied host key from the normal guest setup.
     { fflush(stdout); pid_t pid = fork();
@@ -1303,16 +1272,13 @@ int main(void) {
         int st = 0;
         CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "让步起点子进程 %d 失败", i);
     }
-    for (int mode = 4; mode >= 0; mode--) {   // 4：不设 S2A_CORES（缺省档，各平台应同关）   // ㉓㉔㉕㉖：关 + 不让先（反证）/ 全部参与（S2A_CORES=1）/ 按需（=ondemand）/ 缺省（关、让先开）各一个子进程（cores_mode 进程内只读一次，必须在下面设 S2A_CORES=1 之前分出去）
+    for (int neg = 0; neg <= 2; neg++) {   // ㉓㉔㉕㉖：缺省 / 反证（去掉每核一条）/ 反证（关唤醒让先）
         fflush(stdout); pid_t pid = fork();
-        if (!pid) { g_case = "㉓㉔㉕㉖"; int rc_ = lite_case(mode); fflush(stdout); _exit(rc_ ? 1 : 0); }
-        int st = 0; waitpid(pid, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "㉓㉔㉕ 子进程（模式 %d：4 不设（缺省）/ 3 关+不让先 / 2 全部参与 / 1 按需 / 0 关）失败或异常退出（状态 %#x）", mode, st);
+        if (!pid) { g_case = "㉓㉔㉕㉖"; int rc_ = lite_case(neg); fflush(stdout); _exit(rc_ ? 1 : 0); }
+        int st = 0; waitpid(pid, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "㉓㉔㉕㉖ 子进程（%d：0 缺省 / 1 反证去掉每核一条 / 2 反证关让先）失败或异常退出（状态 %#x）", neg, st);
     }
     { fflush(stdout); pid_t pid = fork(); if (!pid) { signal(SIGALRM, timeout_kill); alarm(TIMEOUT_S); g_case = "唤醒放最后"; int rc_ = wl_case(); fflush(stdout); _exit(rc_ ? 1 : 0); }
       int st = 0; waitpid(pid, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "唤醒放最后 子进程失败或异常退出（状态 %#x）", st); }
-    // 虚拟核开着跑全部用例（⑦⑧⑨ 只在开时有核锁可测；缺省关时它们空过、判据绿着失效）：S2A_CORES 缺省开前后都要在核锁下成立
-    setenv("S2A_CORES", "1", 1);
-    setenv("S2A_SAMECORE_DIAG", "1", 1);   // ⑮ 同核并发诊断：开虚拟核时按构造为 0，收走核后必须计到
     g_wtag = s2a_thread_main_init();   // 本线程 = W
     { uint32_t s2a_thread_current(void); pthread_t foreign; void *result = (void *)1;
       CHECK(s2a_thread_current() == g_wtag, "bound guest thread lost its identity");
@@ -1328,7 +1294,7 @@ int main(void) {
     // W 的掩码显式设成 0~2（理想核 0）：S2A_HZ_CORE 开时主线程按 Horizon 只给缺省核（掩码 0x1），后面的用例都按「W 可用 0~2 号核」排的局面，开关两边一致
     { uint64_t m[31] = {g_wtag, 0, 0x7}; svc_thread(0x0F, m); }
 #ifdef T_FZ
-    {   // 冻结代放核（见 fz_spin 处说明）：虚拟核开（本段 S2A_CORES=1）
+    {   // 冻结代放核（见 fz_spin 处说明）
         g_case = "冻结代放核";
         void s2a_core_leave(void);
         spawn(fz_spin, 0, NULL); s2a_core_leave();
@@ -1412,8 +1378,6 @@ int main(void) {
     CHECK(r[0] == 0 && atomic_load(&g_mutex) == g_wtag && atomic_load(&g_key) == 0,
           "条件变量：返回 %#llx（期望 0），锁字 %#x（期望 W 标签 %#x），条件键 %u（期望 0），R 状态 %d", r[0], atomic_load(&g_mutex), g_wtag, atomic_load(&g_key), atomic_load(&g_rstate));
 
-    // 抢占延迟分布测量（S2A_PREEMPT_PROFILE=N 触发，量完即退；不设则跳过、对门禁零成本）
-    if (getenv("S2A_PREEMPT_PROFILE")) { preempt_profile(); return 0; }
 
     // ② 句柄表
     g_case = "② 句柄表";
@@ -1737,29 +1701,6 @@ int main(void) {
         CHECK(atomic_load(&g_lz3_core) >= 0 && atomic_load(&g_lz3_core) <= 2, "㉚ 解冻后应取到核：→ %d", atomic_load(&g_lz3_core));
         g_lazy_core = 0;   // 收尾恢复旧行为（后面的用例不依赖惰性；本条用例之后也没有 block_* 调用者）
     }
-    {   // ㉜ 调度诊断玩家局缺省关（见 sd_spin 处说明）
-        g_case = "㉜ 调度诊断缺省关";
-        CHECK(s2a_sched_diag_decide(NULL, 0) == 0 && s2a_sched_diag_decide("", 0) == 0, "㉜ 不设、开发设施关 → 关");
-        CHECK(s2a_sched_diag_decide(NULL, 1) == 1, "㉜ 不设、开发设施开 → 开");
-        CHECK(s2a_sched_diag_decide("1", 0) == 1 && s2a_sched_diag_decide("0", 1) == 0, "㉜ 显式最优先：=1 开、=0 关");
-        void s2a_core_leave(void);
-        int saved = g_sched_diag; g_sched_diag = 0;
-        atomic_store(&g_sd_ready, 0); atomic_store(&g_sd_stop, 0);
-        spawn(sd_spin, 0, NULL); s2a_core_leave();
-        CHECK(wait_flag(&g_sd_ready, WAIT_LONG), "㉜ A 没起来");
-        spawn(sd_spin, 1, NULL); s2a_core_leave();   // B 同核等核：看门狗醒着（有等核者）
-        usleep(50000);
-        uint64_t n0 = sched_samples(), h0[6], h1[6]; s2a_test_hostcore(&h0[0], &h0[1], &h0[2], &h0[3], &h0[4], &h0[5]);
-        usleep(300000);
-        uint64_t n1 = sched_samples(); s2a_test_hostcore(&h1[0], &h1[1], &h1[2], &h1[3], &h1[4], &h1[5]);
-        int same = 1; for (int i = 0; i < 6; i++) same &= h0[i] == h1[i];
-        CHECK(n1 == n0 && same, "㉜ 关：有人等核 300 ms，采样应 +0、持核长跑读数不变 → 采样 +%llu、长跑%s", (unsigned long long)(n1 - n0), same ? "不变" : "变了");
-        g_sched_diag = 1;
-        uint64_t n2 = n1; for (int k = 0; k < WAIT_LONG && n2 - n1 < 5; k++) { usleep(1000); n2 = sched_samples(); }
-        CHECK(n2 - n1 >= 5, "㉜ 开：采样应恢复（≥ 5 次）→ +%llu", (unsigned long long)(n2 - n1));
-        atomic_store(&g_sd_stop, 1); usleep(20000);
-        g_sched_diag = saved;
-    }
     {   // ㉛ 宿主侧可借（见 sc_loop 处说明）
         g_case = "㉛ 宿主侧可借：免锁拿回 / 被取走 / 同核互斥";
         void s2a_core_leave(void);
@@ -1798,57 +1739,6 @@ int main(void) {
         CHECK(s2 - s1 > 0, "㉛② 两条争核 0：应有被取走 → 免锁 %llu、取走 %llu", (unsigned long long)(k2 - k1), (unsigned long long)(s2 - s1));
         printf("  ㉛② 两线程同核：免锁拿回 %llu 次、被取走 %llu 次\n", (unsigned long long)(k2 - k1), (unsigned long long)(s2 - s1));
         g_lazy_core = 0;
-    }
-    {   // ㉒ 没人等核时看门狗不轮询（10-24 测试设备2：常年 0.5 ms 轮询每秒 2000 次唤醒，直连整机多 1.16 W）：200 ms 里主动扫描 ≤ 2 次；旧代码约 400 次（反证）
-        g_case = "㉒ 看门狗空闲不轮询";
-        uint64_t s2a_test_wd_scans(void); void s2a_core_leave(void);
-        s2a_core_leave();   // 本线程放核；前面用例的线程退完就没有等核者（原先只睡 50 ms 就当退完了，负载高时还有等核者、看门狗在扫 → 假红）
-        uint64_t a = 0, b = 99;   // 反复取 200 ms 窗，直到某窗扫描 ≤ 2 次（负载高只会让一窗里扫得更少）；150 窗（约 30 秒）都在扫 = 真在空转轮询
-        for (int k = 0; k < 150 && b - a > 2; k++) { a = s2a_test_wd_scans(); usleep(200000); b = s2a_test_wd_scans(); }
-        CHECK(b - a <= 2, "㉒ 没人等核的 200 ms 里看门狗扫了 %llu 次（期望 ≤ 2）", (unsigned long long)(b - a));
-    }
-    {   // ㉗ 路径二：宿主区与 svc 往复 → svc_exit 消费 preempt_req（放核后按优先级重取）
-        g_case = "㉗ 宿主区持核被抢占（svc_exit 消费）";
-        void s2a_core_leave(void); void s2a_test_preempt_req_consume(int); void s2a_test_preempt_host_release(int);
-        s2a_test_preempt_host_release(0);   // 关掉路径一（on_preempt 当场放核）：这一段只让 svc_exit 的消费起作用，两条路径各自隔离
-        for (int neg = 0; neg < 2; neg++) {   // neg = 1：负对照——关掉消费，B 必须超时（否则判据证明不了修好了）
-            s2a_test_preempt_req_consume(!neg);
-            atomic_store(&g_hp_ready, 0); atomic_store(&g_hp_stop, 0); atomic_store(&g_hp_done, 0);
-            atomic_store(&g_hp_acore, -9); atomic_store(&g_hp_wcore, -9);
-            uint32_t ha = spawn_core_mask(hp_host_loop, 0, 48, 1, 0x2); s2a_core_leave(); s2a_core_leave();
-            CHECK(wait_flag(&g_hp_ready, WAIT_LONG) && atomic_load(&g_hp_acore) == 1,
-                  "㉗ A（prio 48、掩码 0x2）应持 1 号核：起床 %d、持核 %d", wait_flag(&g_hp_ready, 0), atomic_load(&g_hp_acore));
-            uint32_t hb = spawn_core_mask(hp_waiter, 0, 44, 1, 0x2); s2a_core_leave(); s2a_core_leave();
-            int got = wait_flag(&g_hp_done, neg ? 500 : WAIT_LONG);   // 正向等它拿到核（30 秒兜底）；负对照 500 ms 里仍拿不到即可
-            CHECK(neg ? !got : got,
-                  "㉗%s A 在宿主区与 svc 之间往复时，同核高优先级 B %s（持核 %d；关掉 svc_exit 的 preempt_req 消费后应一直被挡）",
-                  neg ? "（负对照）" : "", got ? "拿到核" : "拿不到核", atomic_load(&g_hp_wcore));
-            atomic_store(&g_hp_stop, 1); usleep(20000);
-            uint64_t c[31] = {0}; c[0] = ha; svc_thread(0x16, c); c[0] = hb; svc_thread(0x16, c);
-        }
-        s2a_test_preempt_req_consume(1); s2a_test_preempt_host_release(1);
-    }
-    {   // ㉗ 路径一：A 长住宿主区、永不回 svc_exit —— preempt_req 没人消费，只能靠 on_preempt 当场 trylock 放核
-        g_case = "㉗ 宿主区持核被抢占（on_preempt 当场放核）";
-        void s2a_core_leave(void); void s2a_test_preempt_host_release(int); void s2a_test_preempt_req_consume(int);
-        s2a_test_preempt_req_consume(1);
-        for (int neg = 0; neg < 2; neg++) {   // neg = 1：负对照——关掉 on_preempt 的当场放核，B 必须超时
-            s2a_test_preempt_host_release(!neg);
-            atomic_store(&g_hp_ready, 0); atomic_store(&g_hp_stop, 0); atomic_store(&g_hp_done, 0);
-            atomic_store(&g_hp_acore, -9); atomic_store(&g_hp_wcore, -9);
-            uint32_t ha = spawn_core_mask(hp_host_hold, 0, 48, 1, 0x2); s2a_core_leave(); s2a_core_leave();
-            CHECK(wait_flag(&g_hp_ready, WAIT_LONG) && atomic_load(&g_hp_acore) == 1,
-                  "㉗ A（prio 48、掩码 0x2）应持 1 号核：起床 %d、持核 %d", wait_flag(&g_hp_ready, 0), atomic_load(&g_hp_acore));
-            uint32_t hb = spawn_core_mask(hp_waiter, 0, 44, 1, 0x2); s2a_core_leave(); s2a_core_leave();
-            int got = wait_flag(&g_hp_done, neg ? 500 : WAIT_LONG);   // 正向等它拿到核（30 秒兜底）；负对照 500 ms 里仍拿不到即可
-            CHECK(neg ? !got : got,
-                  "㉗%s A 卡在宿主区不返回时，同核高优先级 B %s（持核 %d；关掉 on_preempt 的当场放核后应一直被挡）",
-                  neg ? "（负对照）" : "", got ? "拿到核" : "拿不到核", atomic_load(&g_hp_wcore));
-            atomic_store(&g_hp_stop, 1);
-            wait_flag(&g_hp_done, WAIT_LONG); usleep(20000);
-            uint64_t c[31] = {0}; c[0] = ha; svc_thread(0x16, c); c[0] = hb; svc_thread(0x16, c);
-        }
-        s2a_test_preempt_host_release(1);
     }
     {   // ⑧（掩码 0~2 显式设：在 0 号核建、启动前设掩码 0x7——不靠 -2 的语义，S2A_HZ_CORE 开关两边测的都是「掩码内换核」）
         g_case = "⑧ 同掩码换核";
@@ -1890,31 +1780,114 @@ int main(void) {
         int yc = s2a_test_yield_claims();
         CHECK(yc == 1, "⑪ core_claimed 未按 yield 轮转挡让出者（期望 1：让出者被同优先级、登记更早者挡住重取核，未让出时不挡；旧版不看 yielded 返 0，反证不过）→ 得 %d", yc);
     }
-    {   // ⑫ 纯自旋时钟抢占：L 低优先级持核后纯自旋（不走 svc），H 高优先级同核等核；看门狗抢占 L → H 有界时间上核
-        g_case = "⑫ 纯自旋时钟抢占";
+    for (int neg = 1; neg >= 0; neg--) {   // ㉝ 先负对照（关掉等核者让低优先级持核者让核）再正向
+        g_case = neg ? "㉝ 负对照：不让低优先级持核者让核" : "㉝ 同核低优先级自旋等高优先级";
+        void s2a_core_leave(void); void s2a_test_bump_off(int); uint32_t hl = 0, hh = 0;
+        atomic_store(&g_sw_ready, 0); atomic_store(&g_sw_flag, 0); atomic_store(&g_sw_ldone, 0); atomic_store(&g_sw_hcore, -9); atomic_store(&g_sw_quit, 0);
+        s2a_test_bump_off(neg);
+        spawn_prio(sw_spin, 48, &hl); s2a_core_leave();
+        CHECK(wait_flag(&g_sw_ready, WAIT_LONG), "㉝ L 没取到核");
+        spawn_prio(sw_hi, 40, &hh); s2a_core_leave();
+        uint64_t t0 = now_ns(); while (!atomic_load(&g_sw_ldone) && now_ns() - t0 < 2000000000ull) usleep(1000);
+        int ok = atomic_load(&g_sw_ldone) == 1 && atomic_load(&g_sw_hcore) == 0;
+        printf("  ㉝%s L 看到标志 %s（%.1f ms），H 设标志时持核 %d；此刻 L 持核 %d、H 持核 %d\n", neg ? "（负对照）" : "", atomic_load(&g_sw_ldone) == 1 ? "是" : "否",
+               (double)(now_ns() - t0) / 1e6, atomic_load(&g_sw_hcore), s2a_test_held_core(hl), s2a_test_held_core(hh));
+        CHECK(ok == !neg, "㉝%s 低优先级 L 占 0 号核纯自旋等同核高优先级 H：期望 2 秒内%s → L 结束 %d、H 持核 %d", neg ? "（负对照，不让核）" : "",
+              neg ? "卡住（L 不结束）" : "H 取到 0 号核、设标志、L 结束", atomic_load(&g_sw_ldone), atomic_load(&g_sw_hcore));
+        atomic_store(&g_sw_quit, 1);   // 负对照里 L 放弃自旋、退出放核，H 随后上核退出
+        for (int i = 0; i < WAIT_LONG && atomic_load(&g_sw_hcore) == -9; i++) usleep(1000);
+        usleep(20000); s2a_test_bump_off(0);
+    }
+    for (int neg = 1; neg >= 0; neg--) {   // ㊱ 拿着 SDK 自旋锁被挤下核（见 dd_lo 处说明）
+        g_case = neg ? "㊱ 负对照：不看禁止调度计数照旧挤" : "㊱ 拿着 SDK 自旋锁时推迟抢占";
+        void s2a_core_leave(void); void s2a_test_defer_off(int);
+        atomic_store(&g_dd_lock, 0); atomic_store(&g_dd_lin, 0); atomic_store(&g_dd_hgot, 0); atomic_store(&g_dd_quit, 0); atomic_store(&g_dd_ldone, 0);
+        s2a_test_defer_off(neg);
+        spawn_prio(dd_lo, 48, NULL); s2a_core_leave();
+        CHECK(wait_flag(&g_dd_lin, WAIT_LONG), "㊱ L 没拿到锁");
+        spawn_prio(dd_hi, 40, NULL); s2a_core_leave();
+        uint64_t t0 = now_ns(); while (!atomic_load(&g_dd_hgot) && now_ns() - t0 < 2000000000ull) usleep(1000);
+        int ok = atomic_load(&g_dd_hgot);
+        printf("  ㊱%s H 拿到锁 %s（%.1f ms）\n", neg ? "（负对照）" : "", ok ? "是" : "否", (double)(now_ns() - t0) / 1e6);
+        CHECK(ok == !neg, "㊱%s 低优先级 L 拿着自旋锁（计数 1）时同核高优先级 H 上来抢锁：期望 2 秒内%s → H 拿到锁 %d", neg ? "（负对照）" : "",
+              neg ? "卡住（L 被挤下、H 在锁上自旋）" : "L 放锁调 0x36 后 H 拿到锁", ok);
+        atomic_store(&g_dd_quit, 1);
+        for (int i = 0; i < WAIT_LONG && !atomic_load(&g_dd_ldone); i++) usleep(1000);
+        usleep(20000); s2a_test_defer_off(0);
+    }
+    for (int mode = 2; mode >= 0; mode--) {   // ㊲ 同核高优先级线程真睡时低优先级上核（见 sl_hi 处说明）；先负对照
+        static const char *nm[3] = {"H 计数 0 真睡", "H 计数 1 真睡", "负对照：H 计数 1 纯自旋"};
+        g_case = "㊲ 同核高优先级真睡时低优先级上核";
         void s2a_core_leave(void);
-        void s2a_test_preempt_diag(uint64_t *, uint64_t *, uint64_t *, uint64_t *, int *);
-        uint32_t pe_lh = 0, pe_hh = 0;
-        spawn_prio(preempt_spin, 48, &pe_lh); s2a_core_leave();            // L 低优先级（prio 数值大）
-        CHECK(wait_flag(&g_pe_lready, WAIT_LONG) && atomic_load(&g_pe_lcore) == 0, "⑫ L 没取到核 0 纯自旋");
-        uint64_t pe_s0 = 0, pe_r0 = 0; s2a_test_preempt_diag(0, &pe_s0, &pe_r0, 0, 0);   // 起点 SIGURG 发 / 达（失败时算本例增量）
-        spawn_prio(preempt_hi, 40, &pe_hh); s2a_core_leave();              // H 高优先级（prio 数值小）同核 0 等核
-        // 门禁只判「抢占最终发生、不死锁」：抢占延迟受系统负载影响（gate-host 超载 / 整机卡时 CPU 看门狗被挤、可能很慢），
-        // 用「X ms 内抢占」这类时间阈值在超载 gate-host 上必然 flaky（和 t_det 计时判一个毛病）。给 10 秒宽超时——正常抢占亚毫秒级，
-        // 10 秒只为抓「永不抢占」的真死锁、并给超载余量；抢占延迟快慢交 S2A_PREEMPT_PROFILE=N 报数、不在门禁判红。
-        uint64_t pe_t0 = now_ns(); int pe_ok = wait_flag(&g_pe_hdone, WAIT_LONG);
-        printf("  ⑫ 抢占延迟 %.1f ms（仅报数、不判红；延迟分布见 S2A_PREEMPT_PROFILE=N build/tests/t_thread）\n", (double)(now_ns() - pe_t0) / 1e6);
-        if (!(pe_ok && atomic_load(&g_pe_hcore) == 0)) {
-            // 失败现场（真门禁偶发才走到；profile 5000 次压不出）：看门狗没扫 / 信号发了没达 / 达了但 PC 不在客体区，三者一眼分开
-            uint64_t wd = 0, s1 = 0, r1 = 0, lpc = 0; int lg = 0; s2a_test_preempt_diag(&wd, &s1, &r1, &lpc, &lg);
-            printf("  ⑫诊断：本例 SIGURG 发 %llu 达 %llu、看门狗最后扫距今 %.1f ms、L 持核 %d、H 持核 %d、最后目标 PC %#llx 客体区 %d\n",
-                (unsigned long long)(s1 - pe_s0), (unsigned long long)(r1 - pe_r0), wd ? (double)(now_ns() - wd) / 1e6 : -1.0,
-                s2a_test_held_core(pe_lh), s2a_test_held_core(pe_hh), (unsigned long long)lpc, lg);
-            void s2a_thread_dump(void); s2a_thread_dump();
+        atomic_store(&g_sl_mode, mode); atomic_store(&g_sl_hon, 0); atomic_store(&g_sl_hend, 0); atomic_store(&g_sl_lrun, 0); atomic_store(&g_sl_lrun_early, 0);
+        spawn_prio(sl_hi, 40, NULL); s2a_core_leave();
+        CHECK(wait_flag(&g_sl_hon, WAIT_LONG), "㊲ H 没取到核");
+        spawn_prio(sl_lo, 48, NULL); s2a_core_leave();
+        for (int i = 0; i < WAIT_LONG && !atomic_load(&g_sl_lrun); i++) usleep(1000);
+        int early = atomic_load(&g_sl_lrun_early);
+        printf("  ㊲ %s：L 上核 %s、在 H 结束前 %s\n", nm[mode], atomic_load(&g_sl_lrun) ? "是" : "否", early ? "是" : "否");
+        CHECK(atomic_load(&g_sl_lrun) && early == (mode != 2), "㊲ %s：期望 L %s → L 上核 %d、H 结束前 %d", nm[mode],
+              mode == 2 ? "等到 H 结束才上核" : "在 H 睡眠期间上核", atomic_load(&g_sl_lrun), early);
+        for (int i = 0; i < WAIT_LONG && !atomic_load(&g_sl_hend); i++) usleep(1000);
+        usleep(20000);
+    }
+    {   // ㊳ 停图形状：持核游戏线程卡宿主锁、持锁线程等核（见 hb_w 处说明）；先负对照
+        extern int g_lazy_core; int lz = g_lazy_core; g_lazy_core = 1;   // 放核靠惰性取核（苹果缺省开；这里各平台都钉开）
+        void s2a_core_leave(void);
+        for (int mode = 0; mode <= 1; mode++) {
+            static const char *nm[2] = {"负对照：R 持核等锁", "R 走 hl_rwlock_rdlock"};
+            g_case = "㊳ 持核卡宿主锁 / 持锁等核（D-E2KY 停图形状）";
+            atomic_store(&g_hb_mode, mode); atomic_store(&g_hb_wheld, 0); atomic_store(&g_hb_rwait, 0); atomic_store(&g_hb_got, 0);
+            atomic_store(&g_hb_giveup, 0); atomic_store(&g_hb_wdone, 0);
+            spawn_prio(hb_w, 44, NULL); s2a_core_leave();
+            CHECK(wait_flag(&g_hb_wheld, WAIT_LONG), "㊳ W 没拿到写锁");
+            for (int c = 0; c < 2; c++) {   // R1 / R2 同优先级（不触发高优先级挤核），各只能用 0 / 1 号核
+                uint64_t cr[31] = {0, (uint64_t)(void *)hb_r, 0, 0, 44, (uint64_t)c}; svc_thread(0x08, cr);
+                uint64_t st[31] = {cr[1]}; svc_thread(0x09, st); s2a_core_leave();
+            }
+            uint64_t t0 = now_ns(); while (now_ns() - t0 < 2000000000ull && !(atomic_load(&g_hb_wdone) && atomic_load(&g_hb_got) == 2)) usleep(1000);
+            int wd = atomic_load(&g_hb_wdone), got = atomic_load(&g_hb_got); double ms = (now_ns() - t0) / 1e6;
+            printf("  ㊳ %s：2 秒内 W 放锁 %s、R 拿到读锁 %d / 2（%.0f ms）\n", nm[mode], wd ? "是" : "否", got, ms);
+            if (mode) CHECK(wd && got == 2, "㊳ %s：期望 2 秒内 W 放锁、两条 R 都拿到读锁 → W 放锁 %d、R 拿到 %d", nm[mode], wd, got);
+            else CHECK(!wd && !got, "㊳ %s：期望卡住（W 等核、R 等锁）→ W 放锁 %d、R 拿到 %d：负对照没复现停图形状", nm[mode], wd, got);
+            atomic_store(&g_hb_giveup, 1);
+            CHECK(wait_flag(&g_hb_wdone, WAIT_LONG), "㊳ %s：收场时 W 没走完", nm[mode]);
+            usleep(20000);
         }
-        CHECK(pe_ok && atomic_load(&g_pe_hcore) == 0,
-            "⑫ 看门狗 10 秒内没抢占纯自旋的低优先级 L、高优先级 H 拿不到核（真死锁；无抢占时 L 纯自旋永持核、H 饿死反证不过）→ H done %d 核 %d", atomic_load(&g_pe_hdone), atomic_load(&g_pe_hcore));
-        atomic_store(&g_pe_stop, 1);
+        g_case = "㊳b 宿主阻塞原语放不放核";
+        atomic_store(&g_hp_done, 0); spawn_prio(hp_guest, 44, NULL); s2a_core_leave();
+        CHECK(wait_flag(&g_hp_done, WAIT_LONG), "㊳b 游戏线程探针没走完");
+        { pthread_t h; pthread_create(&h, NULL, hp_host, NULL); pthread_join(h, NULL); }
+        static const char *bn[5] = {"游戏线程 try 命中", "游戏线程缺页处理里争用", "游戏线程惰性取核关时争用", "游戏线程争用", "宿主线程争用"};
+        static const int want[5][2] = {{0, 0}, {0, 1}, {0, 1}, {1, 0}, {0, 0}};   // {放核, 照旧持核}
+        for (int k = 0; k < 5; k++) {
+            uint64_t rel = atomic_load(&g_hp_d[k][0]), keep = atomic_load(&g_hp_d[k][1]);
+            printf("  ㊳b %s：放核 %llu、照旧持核 %llu\n", bn[k], (unsigned long long)rel, (unsigned long long)keep);
+            CHECK(rel == (uint64_t)want[k][0] && keep == (uint64_t)want[k][1], "㊳b %s：期望放核 %d、照旧持核 %d → %llu、%llu", bn[k],
+                  want[k][0], want[k][1], (unsigned long long)rel, (unsigned long long)keep);
+        }
+        g_lazy_core = lz;
+    }
+    for (int neg = 1; neg >= 0; neg--) {   // ㉞ Switch 2 核数（见 sw_spin 处说明，借用 ㉝ 的 L / H）
+        g_case = "㉞ Switch 2 的 4 / 5 号核";
+        void s2a_core_leave(void); void s2a_test_ncore4(int); void s2a_thread_set_hw_cores(int);
+        s2a_thread_set_hw_cores(8); s2a_test_ncore4(neg);
+        atomic_store(&g_sw_ready, 0); atomic_store(&g_sw_flag, 0); atomic_store(&g_sw_ldone, 0); atomic_store(&g_sw_hcore, -9); atomic_store(&g_sw_quit, 0);
+        uint32_t hl;
+        spawn_prio(sw_spin, 48, &hl); s2a_core_leave();   // L：核 0，占核纯自旋等标志
+        CHECK(wait_flag(&g_sw_ready, WAIT_LONG), "㉞ L 没取到核");
+        uint64_t r[31] = {0, (uint64_t)(void *)sw_hi, 0, 0, 48, 4}; svc_thread(0x08, r);   // H：同优先级、建在 4 号核（掩码只含 4）
+        CHECK(r[0] == 0, "㉞ 核数 8 时 4 号核建线程应成功 → %#llx", (unsigned long long)r[0]);
+        uint64_t st[31] = {r[1]}; svc_thread(0x09, st); s2a_core_leave();
+        uint64_t t0 = now_ns(); while (!atomic_load(&g_sw_ldone) && now_ns() - t0 < 2000000000ull) usleep(1000);
+        int ok = atomic_load(&g_sw_ldone) == 1 && atomic_load(&g_sw_hcore) == 4;
+        printf("  ㉞%s L 看到标志 %s（%.1f ms），H 设标志时持核 %d\n", neg ? "（负对照：写死 4 核）" : "", atomic_load(&g_sw_ldone) == 1 ? "是" : "否",
+               (double)(now_ns() - t0) / 1e6, atomic_load(&g_sw_hcore));
+        CHECK(ok == !neg, "㉞%s 期望 %s → L 结束 %d、H 持核 %d", neg ? "（负对照）" : "",
+              neg ? "H 被挤到 0 号核、同优先级等 L，卡住" : "H 取到 4 号核、与 L 同时跑、设标志", atomic_load(&g_sw_ldone), atomic_load(&g_sw_hcore));
+        atomic_store(&g_sw_quit, 1);
+        for (int i = 0; i < WAIT_LONG && atomic_load(&g_sw_hcore) == -9; i++) usleep(1000);
+        s2a_test_ncore4(0); s2a_thread_set_hw_cores(4);
     }
     {   // ⑬ 宿主持锁被抢占信号打断不死锁（on_preempt 宿主区若碰锁会死锁）
         g_case = "⑬ 宿主持锁不死锁";
@@ -1929,69 +1902,46 @@ int main(void) {
         int mg = s2a_test_migrate_guard();
         CHECK(mg == 1, "⑭ 空闲核 1 应把 H 拉过去、L 上核 0（Horizon 语义）→ 得 %d（1=符合 0=不符）", mg);
     }
-    {   // ⑮
-        g_case = "⑮ 调度计数";
-        void s2a_core_leave(void); void s2a_test_sched_stat(uint64_t *, int *, uint64_t *, uint64_t *, uint64_t *);
-        uint64_t n0, m0, c0, p0, n1, m1, c1, p1, n2, m2, c2, p2; int pk;
-        void s2a_test_samecore(uint64_t *, uint64_t *, uint64_t *); uint64_t sn0, sa0, sb0, sn1, sa1, sb1, sn2, sa2, sb2;
-        usleep(20000); s2a_test_sched_stat(&n0, &pk, &m0, &c0, &p0); s2a_test_samecore(&sn0, &sa0, &sb0);
-        uint32_t ha; spawn(ss_spin, 0, &ha); s2a_core_leave();
-        CHECK(wait_flag(&g_ss_ready[0], WAIT_LONG), "⑮ A 没起来");
-        spawn(ss_spin, 1, NULL); s2a_core_leave();   // B 同优先级同核：A 纯自旋不让核，B 等核（同优先级不抢占）
-        // 等两路采样各满 10 次再读（原先睡 100 ms 当「够 10 次」，负载高时采样线程没跑够 → 假红）
-        for (int k = 0; k < WAIT_LONG; k++) { s2a_test_sched_stat(&n1, &pk, &m1, &c1, &p1); s2a_test_samecore(&sn1, &sa1, &sb1); if (n1 - n0 >= 10 && sn1 - sn0 >= 10) break; usleep(1000); }
-        CHECK(sn1 - sn0 >= 10 && sa1 == sa0 && sb1 == sb0, "⑮ 同核并发诊断干净段（开虚拟核）：采样 %llu 次、甲 +%llu、乙 +%llu（应 ≥10 / 0 / 0）",
-            (unsigned long long)(sn1 - sn0), (unsigned long long)(sa1 - sa0), (unsigned long long)(sb1 - sb0));
-        CHECK(n1 - n0 >= 10 && m1 == m0 && c1 == c0 && p1 == p0, "⑮ 干净段：采样 %llu 次、同核≥2 +%llu、不持核在跑 +%llu、同核同优先级 +%llu（应 ≥10 / 0 / 0 / 0）",
-            (unsigned long long)(n1 - n0), (unsigned long long)(m1 - m0), (unsigned long long)(c1 - c0), (unsigned long long)(p1 - p0));
-        void s2a_test_steal_core(uint32_t); s2a_test_steal_core(ha);   // 收走 A 的核：A 不持核接着自旋 → B 上核
-        CHECK(wait_flag(&g_ss_ready[1], WAIT_LONG), "⑮ 收走 A 的核后 B 没拿到核");
-        // 正对照：等各项计数都涨过再读（原先睡 100 ms）
-        for (int k = 0; k < WAIT_LONG; k++) { s2a_test_sched_stat(&n2, &pk, &m2, &c2, &p2); s2a_test_samecore(&sn2, &sa2, &sb2);
-            if (sa2 > sa1 && sb2 > sb1 && m2 > m1 && c2 > c1 && p2 > p1 && pk >= 2) break; usleep(1000); }
-        CHECK(sa2 > sa1 && sb2 > sb1, "⑮ 同核并发诊断正对照（A、B 同在核 0 掩码 0x1，收走 A 的核后两条同时在跑）没计到：甲 +%llu、乙 +%llu",
-            (unsigned long long)(sa2 - sa1), (unsigned long long)(sb2 - sb1));
-        CHECK(m2 > m1 && c2 > c1 && p2 > p1 && pk >= 2, "⑮ 正对照（收走核后不持核在跑）没被计到：同核≥2 +%llu、不持核在跑 +%llu、同核同优先级 +%llu、峰值 %d",
-            (unsigned long long)(m2 - m1), (unsigned long long)(c2 - c1), (unsigned long long)(p2 - p1), pk);
-        printf("  ⑮ 干净段采样 %llu 次全 0；正对照段同核≥2 %llu 次、不持核在跑 %llu 次、峰值 %d\n", (unsigned long long)(n1 - n0),
-            (unsigned long long)(m2 - m1), (unsigned long long)(c2 - c1), pk);
-        printf("  ⑮ 同核并发诊断：干净段采样 %llu 次 甲 %llu 乙 %llu；正对照段 甲 %llu 乙 %llu\n", (unsigned long long)(sn1 - sn0),
-            (unsigned long long)(sa1 - sa0), (unsigned long long)(sb1 - sb0), (unsigned long long)(sa2 - sa1), (unsigned long long)(sb2 - sb1));
-        atomic_store(&g_ss_stop, 1);
+    {   // ㊵ 放核定向唤醒（D-E2KY 12-27，大型开放世界游戏诊断：每秒醒 1.6 万次、85% 白醒）：H 持核 0，4 条只能用核 0 的同级线程排队等核，各拿到核持 2 ms 再放。
+        //   Horizon：放核只把核交给队首那一条 → 4 条各醒 1 次、0 白醒。负对照（放核叫醒全部 = 原广播）：H 放核 4 条全醒、1 条拿到，3 条白醒；
+        //   之后每次放核剩下的全醒 → 白醒 3 + 2 + 1 = 6，醒 4 + 3 + 2 + 1 = 10（拿到核的线程持 2 ms，其余线程那时都已醒过、挑完、睡回去）
+        g_case = "㊵ 放核定向唤醒";
+        void s2a_core_leave(void); s2a_core_leave();
+        int s2a_test_core_herd(int nw, int kick_all, uint64_t *wakes, int *got);
+        uint64_t wk = 0, wk0 = 0; int got = 0, got0 = 0;
+        int wh = s2a_test_core_herd(4, 0, &wk, &got);
+        int wh0 = s2a_test_core_herd(4, 1, &wk0, &got0);
+        printf("  ㊵ 定向：醒 %llu、白醒 %d、拿到核 %d 条；负对照（全叫醒）：醒 %llu、白醒 %d、拿到核 %d 条\n", (unsigned long long)wk, wh, got, (unsigned long long)wk0, wh0, got0);
+        CHECK(wh == 0 && wk == 4 && got == 4, "㊵ 放核只叫醒该拿核的那一条：期望醒 4、白醒 0、4 条都拿到核 → 醒 %llu、白醒 %d、拿到 %d（-1 = 现场有人持核 0 / 在等核，没跑）", (unsigned long long)wk, wh, got);
+        CHECK(wh0 == 6 && wk0 == 10 && got0 == 4, "㊵ 负对照：放核叫醒全部应醒 10、白醒 6、4 条都拿到 → 醒 %llu、白醒 %d、拿到 %d（测法失效）", (unsigned long long)wk0, wh0, got0);
     }
-    {   // ㉑ 宿主侧持核长跑（判据：持核 + 不在系统调用 + 没放核 + PC 不在游戏模块）。
-        //   要的是「连续持核多久」而不是「采到多少次」——每帧短暂过路会积累很多命中却不是隐患，段长与最长才是
-        g_case = "㉑ 宿主侧持核长跑";
-        void s2a_test_hostcore(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
-        uint64_t s0, h0, o0, sh0, mx0, ps0, s1, h1, o1, sh1, mx1, ps1;
-        s2a_test_hostcore(&s0, &h0, &o0, &sh0, &mx0, &ps0);
-        atomic_store(&g_hc_stop, 0); atomic_store(&g_hc_left, 0);
-        spawn(hc_host_spin, 0, NULL); s2a_core_leave();
-        CHECK(wait_flag(&g_hc_ready, WAIT_LONG), "㉑ 宿主侧持核线程没起来");
-        wait_samples(6, 120000000ull);   // 持核期间采样器至少采 6 次（原 usleep 120 ms 假定按时采到）
-        atomic_store(&g_hc_stop, 1);
-        // 设了停止不等于线程已停：负载高时持核线程几个采样周期都分不到 CPU、看不到停止，仍在持核，「再采两次」就落空，
-        //   这段拖到负对照窗口里才结算、两条一起红（11-01 22:1x 负载 40–47，main 上同样复现）。先等它确认已放核，再数采样
-        CHECK(wait_flag(&g_hc_left, WAIT_LONG), "㉑ 宿主侧持核线程 10 秒没放核");
-        wait_samples(2, 0);              // 放核后再采两次：这段在下一次采样时结算
-        s2a_test_hostcore(&s1, &h1, &o1, &sh1, &mx1, &ps1);
-        // 判这一段本身的长度（最近结算段），不看最长值的增量：最长是累计的，前序用例已有更长段时增量恒为 0，结果随用例顺序与负载变（10-31 #1196 n06ody 查明）
-        uint64_t s2a_test_hostcore_last_us(void); uint64_t hc_last = s2a_test_hostcore_last_us();
-        CHECK(s1 > s0 && h1 > h0 && o1 > o0 && hc_last >= 2000, "㉑ 宿主代码里持核 120 ms 没记成长跑段：段 +%llu 命中 +%llu 超阈值 +%llu 本段 %llu us（最长 %llu us）",
-              (unsigned long long)(s1 - s0), (unsigned long long)(h1 - h0), (unsigned long long)(o1 - o0), (unsigned long long)hc_last, (unsigned long long)mx1);
-        {   // 负对照：同样持核、同样不在系统调用，但 PC 在游戏代码里（ss_spin）→ 不算宿主侧长跑
-            atomic_store(&g_ss_stop, 0);
-            spawn(ss_spin, 0, NULL); s2a_core_leave();
-            CHECK(wait_flag(&g_ss_ready[0], WAIT_LONG), "㉑ 负对照线程没起来");
-            wait_samples(6, 120000000ull);   // 负对照窗口里采样器也要真采过，否则「没计到」不能说明判对了
-            atomic_store(&g_ss_stop, 1);
-            wait_samples(2, 0);
-            uint64_t s2, h2, o2, sh2, mx2, ps2; s2a_test_hostcore(&s2, &h2, &o2, &sh2, &mx2, &ps2);
-            CHECK(s2 == s1 && h2 == h1 && o2 == o1, "㉑ 在游戏代码里持核被当成宿主侧长跑：段 +%llu 命中 +%llu 超阈值 +%llu（应 0 / 0 / 0）",
-                  (unsigned long long)(s2 - s1), (unsigned long long)(h2 - h1), (unsigned long long)(o2 - o1));
-        }
-        printf("  ㉑ 宿主侧持核：长跑段 +%llu、命中 +%llu、最长 %llu ms；过路命中 %llu 次（一采即走不计）\n",
-               (unsigned long long)(s1 - s0), (unsigned long long)(h1 - h0), (unsigned long long)((mx1 - mx0) / 1000), (unsigned long long)(sh1 - sh0));
+    {   // ㊶ 白醒接力：被定向叫醒的 W1 跑到时核 0 已被更高优先级的 X 拿走，同时核 1 悄悄空出 → W1 必须把唤醒交给只能用核 1 的 W2（1 秒内拿到）；负对照不接力 → W2 一直睡
+        g_case = "㊶ 白醒接力";
+        int s2a_test_core_relay(int no_relay);
+        int ok = s2a_test_core_relay(0), ok0 = s2a_test_core_relay(1);
+        printf("  ㊶ 接力：W2 拿到核 %d；负对照（不接力）%d\n", ok, ok0);
+        CHECK(ok == 1, "㊶ 白醒要把唤醒交给下一个挑得到核的等核者：期望 W2 1 秒内拿到核（1）→ %d（-1 现场不空、-2 核数 < 2）", ok);
+        CHECK(ok0 == 0, "㊶ 负对照：白醒不接力时 W2 应拿不到（0）→ %d（测法失效）", ok0);
+    }
+    {   // ㊷ 并发压测：8 条线程各 4000 轮「取核 → 核上干 0–3 µs → 硬放 / 系统调用可借 / 让步」（放核与新等核者同时到达），
+        //   共 3.2 万次放核：期望 0 条挂死、同核同时两条 0 次。负对照（从不定向叫醒）：有线程挂死（3 秒内跑不完）
+        g_case = "㊷ 取核放核并发压测";
+        int s2a_test_core_stress(int nt, int it, int no_kick, int wait_ms, uint64_t *overlap);
+        uint64_t ov = 0, ov0 = 0; struct timespec a0, a1; clock_gettime(CLOCK_MONOTONIC, &a0);
+        int st = s2a_test_core_stress(8, 4000, 0, 60000, &ov); clock_gettime(CLOCK_MONOTONIC, &a1);
+        int st0 = s2a_test_core_stress(8, 4000, 1, 3000, &ov0);
+        printf("  ㊷ 压测：挂死 %d 条、同核重叠 %llu 次、用时 %.2f 秒；负对照（不叫醒）挂死 %d 条\n", st, (unsigned long long)ov, (a1.tv_sec - a0.tv_sec) + (a1.tv_nsec - a0.tv_nsec) / 1e9, st0);
+        CHECK(st == 0 && ov == 0, "㊷ 8×4000 轮取核放核：期望挂死 0、同核重叠 0 → 挂死 %d、重叠 %llu（-1 现场不空）", st, (unsigned long long)ov);
+        CHECK(st0 > 0, "㊷ 负对照：从不叫醒应有线程挂死 → 挂死 %d（测法失效）", st0);
+    }
+    {   // ㊸ 系统调用入口可借：① 没人等核时进会阻塞的系统调用不放核，回来免锁拿回；② 同优先级在等这个核时让步必须真交核（Horizon 同级轮转）
+        g_case = "㊸ 系统调用可借 / 让步交核";
+        int s2a_test_svc_soft(int svc_hard, int yield_soft);
+        int r = s2a_test_svc_soft(0, 0), rh = s2a_test_svc_soft(1, 0), ry = s2a_test_svc_soft(0, 1);
+        printf("  ㊸ 可借 %d / 让步交核 %d；负对照 一律硬放 %d、让步只置可借 %d\n", r & 1, r >> 1 & 1, rh & 1, ry >> 1 & 1);
+        CHECK(r == 3, "㊸ 没人等不放核（位 0）、同级在等时让步交核（位 1）：期望 3 → %d（-1 现场不空）", r);
+        CHECK(!(rh & 1), "㊸ 负对照①：一律硬放时回来不该还持核 → 位 0 = %d（测法失效）", rh & 1);
+        CHECK(!(ry & 2), "㊸ 负对照②：让步只置可借时核被一次 CAS 吞掉、不该交出 → 位 1 = %d（测法失效）", ry >> 1 & 1);
     }
     {   // ⑯
         g_case = "⑯ 新线程进门持核";
@@ -2001,7 +1951,7 @@ int main(void) {
     }
     {   // ⑰
         g_case = "⑰ 恢复后先取核";
-        void s2a_core_leave(void); void s2a_test_sched_stat(uint64_t *, int *, uint64_t *, uint64_t *, uint64_t *);
+        void s2a_core_leave(void);
         uint64_t c0, c1; uint32_t ha;
         spawn(ua_spin, 0, &ha); s2a_core_leave();
         CHECK(wait_flag(&g_ua_ready[0], WAIT_LONG), "⑰ A 没起来");
@@ -2020,44 +1970,31 @@ int main(void) {
         atomic_store(&g_ua_stop[1], 1);   // B 退出放核 → A 拿到核
         usleep(20000); atomic_store(&g_ua_stop[0], 1);
     }
-    {   // ⑱
-        g_case = "⑱ 同一线程连续两次被抢占";
-        void s2a_core_leave(void);
-        spawn_prio_arg(rp_spin, 0, 48); s2a_core_leave();
-        CHECK(wait_flag(&g_rp_ready, WAIT_LONG), "⑱ L 没起来");
-        spawn_prio_arg(rp_hi, 0, 40); s2a_core_leave();
-        int h1 = wait_flag(&g_rp_hdone[0], WAIT_LONG);
-        usleep(20000);   // H1 退出放核，L 回核接着自旋
-        spawn_prio_arg(rp_hi, 1, 40); s2a_core_leave();
-        int h2 = wait_flag(&g_rp_hdone[1], WAIT_LONG);
-        CHECK(h1 && h2, "⑱ 第一次抢占 %s、第二次抢占 %s（期望都成功；第二次失败 = 被抢过一次的线程之后收不到抢占信号）", h1 ? "成功" : "失败", h2 ? "成功" : "失败");
-        atomic_store(&g_rp_stop, 1);
-    }
     {   // ⑲
-        g_case = "⑲ 抢占不碰被抢线程 sp 下方";
-        void s2a_core_leave(void);
-        spawn_prio_arg(rz_spin, 0, 48); s2a_core_leave();
+        g_case = "⑲ 恢复信号不碰被暂停线程 sp 下方";
+        void s2a_core_leave(void); uint32_t h;
+        spawn(rz_spin, 0, &h); s2a_core_leave();
         CHECK(wait_flag(&g_rz_ready, WAIT_LONG), "⑲ L 没起来");
-        int got = 0;
-        for (int i = 0; i < 40; i++) { int want = i + 1; spawn_prio_arg(rz_hi, 0, 40); s2a_core_leave();
-            for (int k = 0; k < 3000 && atomic_load(&g_rz_hdone) < want; k++) usleep(1000);
-            if (atomic_load(&g_rz_hdone) >= want) got++; usleep(2000); }
+        int got = pr_cycle(h);
         atomic_store(&g_rz_stop, 1);
         for (int k = 0; k < 2000 && !atomic_load(&g_rz_loops); k++) usleep(1000);
-        CHECK(got == 40 && atomic_load(&g_rz_bad) == 0, "⑲ 抢占 %d / 40 次成功；sp 下方标记被改 %llu 次（应 0，共转 %llu 圈）", got, (unsigned long long)atomic_load(&g_rz_bad), (unsigned long long)atomic_load(&g_rz_loops));
+#if defined(__APPLE__)
+        CHECK(got >= 40, "⑲ 40 次恢复应各发一次 SIGURG 进 tramp → 到达 %d 次", got);
+#endif
+        CHECK(atomic_load(&g_rz_loops) > 0 && atomic_load(&g_rz_bad) == 0, "⑲ sp 下方标记被改 %llu 次（应 0，共转 %llu 圈；SIGURG 到达 %d 次）", (unsigned long long)atomic_load(&g_rz_bad), (unsigned long long)atomic_load(&g_rz_loops), got);
     }
     {   // ⑲b
-        g_case = "⑲b 抢占不碰被抢线程 sp 下方 4 KB";
-        void s2a_core_leave(void);
-        spawn_prio_arg(bz_spin, 0, 48); s2a_core_leave();
+        g_case = "⑲b 恢复信号不碰被暂停线程 sp 下方 4 KB";
+        void s2a_core_leave(void); uint32_t h;
+        spawn(bz_spin, 0, &h); s2a_core_leave();
         CHECK(wait_flag(&g_bz_ready, WAIT_LONG), "⑲b L 没起来");
-        int got = 0;
-        for (int i = 0; i < 40; i++) { int want = i + 1; spawn_prio_arg(bz_hi, 0, 40); s2a_core_leave();
-            for (int k = 0; k < 3000 && atomic_load(&g_bz_hdone) < want; k++) usleep(1000);
-            if (atomic_load(&g_bz_hdone) >= want) got++; usleep(2000); }
+        int got = pr_cycle(h);
         atomic_store(&g_bz_stop, 1);
         for (int k = 0; k < 2000 && !atomic_load(&g_bz_loops); k++) usleep(1000);
-        CHECK(got == 40 && atomic_load(&g_bz_bad) == 0, "⑲b 抢占 %d / 40 次成功；sp 下方 4 KB 标记被改 %llu 个（应 0，共转 %llu 圈）", got, (unsigned long long)atomic_load(&g_bz_bad), (unsigned long long)atomic_load(&g_bz_loops));
+#if defined(__APPLE__)
+        CHECK(got >= 40, "⑲b 40 次恢复应各发一次 SIGURG 进 tramp → 到达 %d 次", got);
+#endif
+        CHECK(atomic_load(&g_bz_loops) > 0 && atomic_load(&g_bz_bad) == 0, "⑲b sp 下方 4 KB 标记被改 %llu 个（应 0，共转 %llu 圈；SIGURG 到达 %d 次）", (unsigned long long)atomic_load(&g_bz_bad), (unsigned long long)atomic_load(&g_bz_loops), got);
     }
     {   // ⑳
         g_case = "⑳ 空闲核迁移不看优先级";
@@ -2139,6 +2076,13 @@ int main(void) {
         CHECK(a4 == 200, "x19 每次都变、同一调用点、每次 +10 µs（≤ 20 µs）：仍是轮询，应睡 200 次，实 %llu", (unsigned long long)a4);
         uint64_t a4b = YLOOPS(400, 30000, r[19] = k);
         CHECK(a4b == 0, "x19 每次都变、每次 +30 µs（> 20 µs，循环在干活）：不应睡，实 %llu", (unsigned long long)a4b);
+        // ㊴ 等核不算游戏代码（D-E2KY 12-27，大型开放世界游戏 A/B k 臂让步 +82%、退避睡 −94%）：每核一条之后让步在出口重新取核，核被占就等。
+        //   模拟：第 k 次让步在 k × 40 µs，返回后等核 30 µs、在 (k+1) × 40 − 10 µs 取回核（s2a_test_core_regained = core_acquire 慢路径同一函数），
+        //   再跑 10 µs 游戏代码到下一次让步；x19 每次变、同一调用点。游戏代码间隔 10 µs ≤ 20 µs → 同一轮，第 k 次已连续 k × 40 µs，
+        //   k ≥ 50 起满 2 ms 都睡：400 次 → 350。改前把等核 30 µs 算进间隔（40 µs > 20 µs）→ 每次新一轮、0
+        void s2a_test_core_regained(void);
+        uint64_t a4c = YLOOPS(400, 40000, { if (k) { s2a_test_mono_set((int64_t)(k * 40000 - 10000)); s2a_test_core_regained(); s2a_test_mono_set((int64_t)(k * 40000)); } r[19] = k; });
+        CHECK(a4c == 350, "㊴ 让步后等核 30 µs、游戏代码 10 µs、x19 每次变：等核不算游戏代码，同一轮，应睡 350 次，实 %llu", (unsigned long long)a4c);
         uint64_t a5 = YLOOP(400, { uint64_t g[31] = {0}; svc_thread(0x25, g); });
         CHECK(a5 == 200, "让步之间夹不阻塞的系统调用（GetThreadId）、寄存器不变：仍是同一轮轮询，应睡 200 次，实 %llu", (unsigned long long)a5);
         uint64_t a7 = YLOOP(400, { uint64_t w[31] = {0}; w[1] = (uint64_t)&yevr; w[2] = 1; w[3] = 1000; svc_thread(0x18, w); });
@@ -2161,6 +2105,10 @@ int main(void) {
                   lev.fflags, (unsigned long long)lev.ext[1]); }
         q0 = s2a_test_sleep_bo(); YLOOP(400, { r[0] = 50000; r[19] = k; }); uint64_t q4 = s2a_test_sleep_bo() - q0;
         q0 = s2a_test_sleep_bo(); YLOOP(400, { r[0] = 50000; uint64_t g[31] = {0}; svc_thread(0x25, g); }); uint64_t q2 = s2a_test_sleep_bo() - q0;
+        // ㊴b（放在 2 ms 真睡那组之前：那组的真阻塞把让步的轮切开，后面「有进展即返回」的手算依赖它）短睡同理：第 k 次 SleepThread(50 µs) 在 k × 40 µs，出口等核到 (k+1) × 40 − 10 µs 取回核，再 10 µs 到下一次 → 同一轮，k ≥ 50 起满 2 ms 都拉长：350。改前间隔 40 µs → 0
+        q0 = s2a_test_sleep_bo(); YLOOPS(400, 40000, { if (k) { s2a_test_mono_set((int64_t)(k * 40000 - 10000)); s2a_test_core_regained(); s2a_test_mono_set((int64_t)(k * 40000)); } r[0] = 50000; });
+        uint64_t q5 = s2a_test_sleep_bo() - q0;
+        CHECK(q5 == 350, "㊴b 短睡 50 µs 后等核 30 µs、游戏代码 10 µs：等核不算游戏代码，应拉长 350 次，实 %llu", (unsigned long long)q5);
         q0 = s2a_test_sleep_bo(); YLOOP(250, r[0] = 2000000); uint64_t q3 = s2a_test_sleep_bo() - q0;
         CHECK(q1 == 200 && q4 == 200 && q2 == 0 && q3 == 0, "短睡轮询退避：50 µs×400 拉长 %llu（应 200）/ x19 每次变 %llu（应 200）/ 夹系统调用 %llu（应 0）/ 2 ms×250 %llu（应 0）",
               (unsigned long long)q1, (unsigned long long)q4, (unsigned long long)q2, (unsigned long long)q3);
@@ -2195,6 +2143,10 @@ int main(void) {
         CHECK(b2 == 0, "两次过闸间隔 50 µs（游戏代码在干活）：不应睡，实 %llu", (unsigned long long)b2);
         uint64_t b3 = SLOOP(400, 10000, { uint64_t g[31] = {0}; svc_thread(0x25, g); });
         CHECK(b3 == 0, "过闸之间夹系统调用：不应睡，实 %llu", (unsigned long long)b3);
+        // ㊴c 过闸后被挤下核、等核 30 µs 再取回（(k+1) × 40 − 10 µs），游戏代码 10 µs 再过闸 → 同一轮，k ≥ 50 起都睡：350。改前间隔 40 µs → 0
+        void s2a_test_core_regained(void);
+        uint64_t b5 = SLOOP(400, 40000, { s2a_test_mono_set((int64_t)((k + 1) * 40000 - 10000)); s2a_test_core_regained(); });
+        CHECK(b5 == 350, "㊴c 过闸后等核 30 µs、游戏代码 10 µs：等核不算游戏代码，应睡 350 次，实 %llu", (unsigned long long)b5);
         s2a_test_spin(0);
         uint64_t b4 = SLOOP(400, 10000, (void)0);
         CHECK(b4 == 0, "开关关：不应睡，实 %llu", (unsigned long long)b4);
@@ -2216,6 +2168,10 @@ int main(void) {
         CHECK(c3 == 0, "两次读间隔 50 µs（游戏代码在干活）：不应睡，实 %llu", (unsigned long long)c3);
         uint64_t c4 = TLOOP(400, 10000, 0x200, { uint64_t g[31] = {0}; svc_thread(0x25, g); });
         CHECK(c4 == 0, "两次读之间夹系统调用：不应睡，实 %llu", (unsigned long long)c4);
+        // ㊴d 读时钟后被挤下核、等核 30 µs 再取回，游戏代码 10 µs 再读 → 同一轮，k ≥ 50 起都睡：350。改前 0
+        void s2a_test_core_regained(void);
+        uint64_t c6 = TLOOP(400, 40000, 0x200, { s2a_test_mono_set((int64_t)((k + 1) * 40000 - 10000)); s2a_test_core_regained(); });
+        CHECK(c6 == 350, "㊴d 读时钟后等核 30 µs、游戏代码 10 µs：等核不算游戏代码，应睡 350 次，实 %llu", (unsigned long long)c6);
         s2a_test_tick_wait(0);
         uint64_t c5 = TLOOP(400, 10000, 0x200, (void)0);
         CHECK(c5 == 0, "开关关：不应睡，实 %llu", (unsigned long long)c5);

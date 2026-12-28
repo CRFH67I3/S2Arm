@@ -55,7 +55,7 @@ static void *backing_pinger(void *arg) {
         pthread_mutex_unlock(&test_backing_lock);usleep(200000);
     }return NULL;
 }
- static uint64_t request_result; static int busy_owner_error, active_svc=0x2C, core_mode; static _Atomic int serial_busy_seen; static unsigned observed_epoch;
+ static uint64_t request_result; static int busy_owner_error, active_svc=0x2C; static _Atomic int serial_busy_seen; static unsigned observed_epoch;
 static uint8_t *target,*source; static const uint64_t ret_pc=0x12344, orig_pc=0x12340;
 // 只在本夹具里模拟 16 KiB 宿主页与实际分配失败；生产 svc_mem.c 仍走真实 plat_page_size/mmap。
 size_t __real_plat_page_size(void);
@@ -117,7 +117,6 @@ static void *worker(void *arg){
     thread_bind_host(t); // 生产入口屏障、TSD 与 guest TLS 初始化。
     sw_xstack_thread_init(((uintptr_t)__builtin_frame_address(0)-0x400)&~15ull,0);
     if(s2a_android_fault_probe())_exit(111);
-    check(core_part(t)==core_mode,"full/off/ondemand participation matches fixture");
     core_acquire(t); // 即使不参与虚拟核也必须执行 Android VM 返回屏障。
     atomic_store(&job->phase,1);
     while(!atomic_load(&busy_go))usleep(100);
@@ -135,7 +134,7 @@ static void *worker(void *arg){
     check(request_result==(job->rejected?0xD401:svc==3?0xCC01:0),"actual gate retains correct guest result");
     check(!android_vm_active&&!android_vm_beginning&&!android_vm_memory_scope&&!t->vm_admission_wait,"no leaked thread admission state");
     check(!atomic_load(&android_vm_epoch),"own epoch ended before guest return");
-    if(core_mode)check(atomic_load(&t->held_core)!=0,"normal return reacquired virtual core");
+    check(atomic_load(&t->held_core)!=0,"normal return reacquired core");
     if(svc==3||svc==6||job->rejected)check(!s2a_mem_mapped((uintptr_t)dst,length),"non-mapping or rejected SVC leaves metadata unchanged");
     else if(svc==0x2D)check(!s2a_mem_mapped((uintptr_t)dst,length),"actual physical unmap metadata");
     else {check(s2a_mem_mapped((uintptr_t)dst,length),"actual mapped metadata");if(job->mode==2)check(dst[7]==0,"new physical page is zero");else {dst[7]=0x6b;check(dst[7]==0x6b,"actual target writable");}}
@@ -161,7 +160,6 @@ static void *callback_worker(void *arg){
     thread_bind_host(t);
     sw_xstack_thread_init(((uintptr_t)__builtin_frame_address(0)-0x400)&~15ull,0);
     if(s2a_android_fault_probe())_exit(111);
-    check(core_part(t)==core_mode,"callback core participation");
     core_acquire(t);
     s2a_core_leave();   // 生产回调入口：off_guest=1 且不持虚拟核
     if(ipc_mode)s2a_thread_ipc_now(0x1234,7);   // 句柄没经 sm 登记：服务名应为「?」
@@ -396,7 +394,7 @@ static int run_busy(int published){
     check(!atomic_load(&android_vm_epoch)&&!android_vm_pin_count,"epoch and pins retired");
     check(!pthread_mutex_trylock(&android_vm_serial),"serial unlocked");pthread_mutex_unlock(&android_vm_serial);
     check(!s2a_android_guest_writers_begin(),"later independent owner succeeds");check(s2a_android_guest_writers_begin()==EDEADLK,"nested owner still refused");s2a_android_guest_writers_end();
-    printf("PASS actual-gate svc=%#x window=%s cores=%d result=%#llx real-metadata/readwrite checks=%d\n",active_svc,published?"epoch-published":"before-epoch",core_mode,(unsigned long long)request_result,checks);
+    printf("PASS actual-gate svc=%#x window=%s result=%#llx real-metadata/readwrite checks=%d\n",active_svc,published?"epoch-published":"before-epoch",(unsigned long long)request_result,checks);
     return 0;
 }
 
@@ -456,7 +454,7 @@ static int run_two_stack(void) {
     printf("PASS actual-gate two memory SVCs: svc=%#x result=%#llx/%#llx; second blocked during unlocked callback\n",active_svc,(unsigned long long)first.result,(unsigned long long)second.result); return 0;
 }
 int main(int argc,char**argv){
- check(argc==2||argc==3,"window argument");if(!strcmp(argv[1],"renew-budget"))return run_renew_budget();core_mode=argc==3&&!strcmp(argv[2],"cores");if(argc==3&&!strcmp(argv[2],"default"))unsetenv("S2A_CORES");else setenv("S2A_CORES",argc==3&&!strcmp(argv[2],"ondemand")?"ondemand":core_mode?"1":"0",1);ipc_mode=!strcmp(argv[1],"callback-ipc-stuck");active_svc=!strcmp(argv[1],"callback-unmap")||!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode?0x2D:!strcmp(argv[1],"callback-map")?0x2C:!strcmp(argv[1],"race-heap")?1:!strcmp(argv[1],"race-unmap")?5:(!strcmp(argv[1],"race-stack")||!strcmp(argv[1],"diag-race-stack")||!strncmp(argv[1],"diag-",5))?4:!strncmp(argv[1],"unmap",5)?0x2D:!strncmp(argv[1],"stack",5)?4:!strncmp(argv[1],"query",5)?6:!strncmp(argv[1],"invalid",7)?3:0x2C;timeout_mode=!strncmp(argv[1],"timeout",7);progress_mode=!strncmp(argv[1],"progress-stall",14)?2:!strncmp(argv[1],"progress",8)?1:0;stop_mode=!strncmp(argv[1],"stop-acquired",13)?2:(!strncmp(argv[1],"stop",4)||strstr(argv[1],"-stop"))?1:0;
+ check(argc==2||argc==3,"window argument");if(!strcmp(argv[1],"renew-budget"))return run_renew_budget();ipc_mode=!strcmp(argv[1],"callback-ipc-stuck");active_svc=!strcmp(argv[1],"callback-unmap")||!strcmp(argv[1],"callback-unmap-stuck")||ipc_mode?0x2D:!strcmp(argv[1],"callback-map")?0x2C:!strcmp(argv[1],"race-heap")?1:!strcmp(argv[1],"race-unmap")?5:(!strcmp(argv[1],"race-stack")||!strcmp(argv[1],"diag-race-stack")||!strncmp(argv[1],"diag-",5))?4:!strncmp(argv[1],"unmap",5)?0x2D:!strncmp(argv[1],"stack",5)?4:!strncmp(argv[1],"query",5)?6:!strncmp(argv[1],"invalid",7)?3:0x2C;timeout_mode=!strncmp(argv[1],"timeout",7);progress_mode=!strncmp(argv[1],"progress-stall",14)?2:!strncmp(argv[1],"progress",8)?1:0;stop_mode=!strncmp(argv[1],"stop-acquired",13)?2:(!strncmp(argv[1],"stop",4)||strstr(argv[1],"-stop"))?1:0;
  if(!strncmp(argv[1],"diag-",5) || (argc==3 && !strcmp(argv[2],"diag"))) setenv("S2A_MAP_DIAG","1",1);
  if(!strncmp(argv[1],"external",8)){
    const char *path=getenv("S2A_BACKING_SHARED");check(path!=NULL,"external shared page path");

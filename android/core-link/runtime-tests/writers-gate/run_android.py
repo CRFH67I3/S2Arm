@@ -33,7 +33,7 @@ CASES = host.CASES
 W3_CASES = [
     "race-stack", "race-unmap", "race-heap",
     "busy-before", "busy-published", "unmap-before", "unmap-published",
-    "stack-before", "stack-published", "query-default", "query-ondemand",
+    "stack-before", "stack-published", "query-published",
     "invalid-published", "timeout-published", "nested-fatal",
     "stop-published", "stop-acquired-published", "query-stop-published",
     "callback-map", "callback-unmap", "callback-unmap-stuck", "callback-ipc-stuck",

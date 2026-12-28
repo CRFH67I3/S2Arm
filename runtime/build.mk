@@ -50,6 +50,7 @@ $(VAGUARD): macos/vaguard.c
 $(BUILD)/s2arm-host: platform/plat.h platform/plat_asm.h $(VAGUARD)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(NATIVE_INC) -o $@.tmp.$$$$ $(HOST_SRCS) $(HOST_LIBS) -Wl,-weak_library,$(VAGUARD) $(S2A_HOST_WEAK) && mv -f $@.tmp.$$$$ $@ && { [ ! -d $@.tmp.$$$$.dSYM ] || { rm -rf $@.dSYM && mv $@.tmp.$$$$.dSYM $@.dSYM; }; } || { rm -rf $@.tmp.$$$$ $@.tmp.$$$$.dSYM; exit 1; }   # 弱引用：链了就取，没链为空指针
+	@bash tools/hl_strong_check.sh $@ || { rm -f $@; exit 1; }   # 宿主阻塞原语慢路径要落在 thread.c 强定义上（D-E2KY）；红了删产物，下次不会当成已构建跳过
 
 # 单测：runtime/tests/t_<名>.c 编成一个可执行文件，只链被测的 runtime/src/<名>.c，跑一遍。
 # 逐个展开成显式规则（make 3.81 不对 .PHONY 目标找模式规则：写成模式规则时 `make test` 什么都不跑却报通过）
@@ -239,6 +240,7 @@ ios: ios-ns2pro
 	@$(call ios_objs_cached,$(BUILD)/ios/obj_app,-fobjc-arc $(NATIVE_INC) -Iruntime/src -Iruntime/ns2pro/include,$(IOS_SRCS))
 	$(IOS_LD_REPRO) $(IOS_CC) -fobjc-arc $(IOS_LD_DET) -Wl,-oso_prefix,$(IOS_BUILD_ABS)/ -o $(IOS_APP)/S2Arm $(call ios_objlist,$(BUILD)/ios/obj_app,$(IOS_SRCS)) $(IOS_LIBS) \
 	  -framework UIKit -framework Foundation -framework CoreGraphics $(IOS_SHELLUI_LINK) $(call S2A_WEAK_U,ios) $(IOS_ONPHONE_LD) -Wl,-S
+	@bash tools/hl_strong_check.sh $(IOS_APP)/S2Arm || { rm -f $(IOS_APP)/S2Arm; exit 1; }   # 同 s2arm-host：慢路径要落在 thread.c 强定义上（D-E2KY）
 	@rm -rf $(BUILD)/ios/S2Arm.dSYM $(IOS_APP)/S2Arm.dSYM   # 主程序链接带 -Wl,-S（不留调试映射），没有调试符号包可出；函数符号表照留，atos / 宿主 dladdr 照常符号化
 	@[ "$(S2A_SHELLUI)" != 1 ] || cp -R $(SHELLUI_PRODUCTS)/S2ArmShellUI_ShellUI.bundle $(IOS_APP)/   # 游戏库界面资源包（本地化 + 字体）
 	@[ "$(S2A_SHELLUI)" != 1 ] || python3 pack/feature_bundle.py docs/site $(IOS_APP)/Feature   # 新功能介绍（iPhone 两页，和电脑共用 docs/site/feature.json 与图）

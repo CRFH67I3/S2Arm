@@ -1,6 +1,7 @@
 // NVN host-side object layout and command record format: shared by hle_nvn.c (interface layer, writes) and nvn_mtl.m (Metal replay layer, reads).
 // Objects are stored in place in the NVN object memory allocated by the game, with size not exceeding the reserved size in nvn.h (FITS static assertion).
 // State objects (Blend / Color / ... 4–0x18 bytes) are small structs the game copies by value; their layout is packed in place with bit-fields.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #pragma once
 #include <pthread.h>
 #include <stdint.h>
@@ -122,7 +123,7 @@ static inline void sync_put_locked(const void *a, uint32_t gen) {
 }
 // nvnSyncInitialize（及其它初始化入口）：登记，回新代号（同一地址再登记 = 新对象，旧代号作废）。表扩不了 0：不登记，此后对它的发布都拦下并报红
 static inline uint32_t sync_reg(const void *a) {
-    pthread_mutex_lock(&g_synct.mu);
+    hl_mutex_lock(&g_synct.mu);
     sync_slot_t *e = sync_find_locked(a);
     if (!e && (g_synct.n + 1) * 2 > g_synct.cap) {   // 半满就扩一倍、全部重插
         const uint32_t oc = g_synct.cap, nc = oc ? oc * 2 : 256; sync_slot_t *ot = g_synct.t, *nt = (sync_slot_t *)calloc(nc, sizeof *nt);
@@ -138,7 +139,7 @@ static inline uint32_t sync_reg(const void *a) {
 }
 // nvnSyncFinalize：摘掉（后移删除，保持探测链）
 static inline void sync_unreg(const void *a) {
-    pthread_mutex_lock(&g_synct.mu);
+    hl_mutex_lock(&g_synct.mu);
     sync_slot_t *e = sync_find_locked(a);
     if (e) {
         uint32_t i = (uint32_t)(e - g_synct.t); g_synct.t[i].a = NULL; g_synct.n--;
@@ -149,11 +150,11 @@ static inline void sync_unreg(const void *a) {
     pthread_mutex_unlock(&g_synct.mu);
 }
 // 录发布时取当前代号（0 = 不在表里）
-static inline uint32_t sync_gen(const void *a) { pthread_mutex_lock(&g_synct.mu); const sync_slot_t *e = sync_find_locked(a); const uint32_t g = e ? e->gen : 0; pthread_mutex_unlock(&g_synct.mu); return g; }
+static inline uint32_t sync_gen(const void *a) { hl_mutex_lock(&g_synct.mu); const sync_slot_t *e = sync_find_locked(a); const uint32_t g = e ? e->gen : 0; pthread_mutex_unlock(&g_synct.mu); return g; }
 // 迟到写：地址在表里且代号 = gen 才写（gen = SYNC_GEN_NOW：游戏线程当场发布，只要求还在表里）。1 = 写了
 #define SYNC_GEN_NOW UINT32_MAX
 static inline int sync_publish_gen(sync_t *s, uint32_t gen, uint64_t fence, void *ev, uint64_t v, int src) {
-    pthread_mutex_lock(&g_synct.mu);
+    hl_mutex_lock(&g_synct.mu);
     const sync_slot_t *e = sync_find_locked(s);
     const int ok = e && gen && (gen == SYNC_GEN_NOW || e->gen == gen);
     if (ok) sync_publish_ext(s, fence, ev, v);

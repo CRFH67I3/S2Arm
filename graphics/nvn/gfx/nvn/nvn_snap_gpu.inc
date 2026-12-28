@@ -14,6 +14,7 @@
 // 只在即时存档时挑（nvn_snap_save_body 置 g_snap_gpu_pick）；帧录、恢复后的诊断重存（nvn_snap_redump）照旧全存。S2A_SNAP_GPU_ALL=1：只记账、不挑（对照用）。
 
 // 读档时这个序号能不能按地址把贴图建出来（nvn_snap_restore_body 的判定，存档时同一句挑）：地址表里有对象、对象里的序号还是它、内存池还在
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 static int snap_gpu_addr_ok(const tex_t *t, uint64_t ser) { return t && t->serial == ser && snap_tex_live(t); }
 // 一张贴图读回多少字节（同 fr_dump_gpu 的算法，只记账用）
 static uint64_t snap_gpu_bytes(id<MTLTexture> t) {
@@ -31,7 +32,7 @@ static void snap_gpu_pick(NSMutableArray *objs, NSMutableArray<NSNumber *> *sers
     memset(&g_snap_gpu_stat, 0, sizeof g_snap_gpu_stat);
     NSUInteger n = objs.count; const tex_t **ta = calloc(n + 1, sizeof *ta); uint8_t *fl = calloc(n + 1, 1);
     if (!ta || !fl) { free(ta); free(fl); MLOG("【红】 即时存档：GPU 私有贴图挑选的表分不出，这次照旧全存"); return; }
-    pthread_mutex_lock(&g_smu);   // 只查表；读对象、判池在锁外（游戏线程已冻结）
+    hl_mutex_lock(&g_smu);   // 只查表；读对象、判池在锁外（游戏线程已冻结）
     for (NSUInteger k = 0; k < n; k++) { uint64_t s = sers[k].unsignedLongLongValue;
         ta[k] = g_snap_texaddr.klen ? nvn_hm_get(&g_snap_texaddr, &s) : NULL;
         fl[k] = (uint8_t)((nvn_hm_get(&g_tex_live, &s) ? 1 : 0) | (nvn_hm_get(&g_pool_held, &s) ? 2 : 0) | (alias_has(objs[k]) ? 4 : 0)); }

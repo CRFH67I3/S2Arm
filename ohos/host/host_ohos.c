@@ -586,14 +586,6 @@ static void load_debug_env(const char *state) {
         pthread_t th;
         if (pthread_create(&th, NULL, pcsample_thread, NULL) == 0) pthread_detach(th);
     }
-    // Expose the existing scheduler control for bounded device A/B only.
-    // Absent/invalid values preserve its production default; no new policy.
-    const char *cores_probe = getenv("DEBUG_S2A_CORES");
-    if (cores_probe && (!strcmp(cores_probe, "0") || !strcmp(cores_probe, "1") ||
-                        !strcmp(cores_probe, "ondemand"))) {
-        setenv("S2A_CORES", cores_probe, 1);
-        fprintf(stderr, "[OHOS scheduler probe] S2A_CORES=%s\n", cores_probe);
-    }
     const char *dmabuf_probe = getenv("DEBUG_S2A_DMABUF_PROBE");
     if (dmabuf_probe && !strcmp(dmabuf_probe, "1")) {
         pthread_t th;

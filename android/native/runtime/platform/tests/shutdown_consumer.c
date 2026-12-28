@@ -210,12 +210,11 @@ int main(int argc, char **argv) {
     vk_kind = !strcmp(mode, "vk-svc") ? 1 : !strcmp(mode, "vk-core") ? 2 : !strcmp(mode, "vk-passthrough") ? 3 :
         !strncmp(mode, "guest-owner", 11) ? 4 : 0;
     check(vk_kind || touch_mode() || !strcmp(mode, "zero"), "known mode");
-    setenv("S2A_CORES", vk_kind == 4 ? "1" : "0", 1);
     s2a_shutdown_test_begin_services(0x1234, strcmp(mode, "zero") != 0);
     check(!s2a_android_guest_writers_init(), "actual writers installation");
     s2a_crash_install();
     if (vk_kind == 4) {
-        // Guest shutdown owner holding a virtual core, as in ExitProcess / Break.
+        // Guest shutdown owner holding its core, as in ExitProcess / Break.
         owner = enroll();
         core_acquire(owner);
         check(atomic_load(&owner->held_core) != 0, "owner holds a virtual core");

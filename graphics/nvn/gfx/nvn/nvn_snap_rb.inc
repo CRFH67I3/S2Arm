@@ -11,6 +11,7 @@
 //   逐张的那四个函数原样留着：S2A_SNAP_RB=0 走它们（关掉这里）；单测拿它们当对照。改了它们的文件格式，单测变红，照着改这里。
 //   读不成的处理同逐张：记 g_fr_read_lost（这份存档判没存成、上一份原样保留），之后不再读回。一批共用的那条命令缓冲没交 / 报错：这一批都算没读成。
 //   会被系统清掉内容的贴图（预排布、已销毁环里的预排布）：问「内容还在不在」、钉住、读回、标回，这一批全程持 g_bg_purge_mu（逐张时是逐张持）；压缩、写文件在锁外。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 enum { FR_RB_GPU = 0, FR_RB_TEX = 1, FR_RB_AL = 2 };   // 判定照哪个逐张函数：fr_dump_gpu（认多重采样）/ snap_dump_tex / snap_al_dump（不存缓冲视图、父贴图视图，记录里不带序号）
 enum { FR_RB_MAX_N = 256 };
 typedef struct { uint8_t *c; uint32_t *cl; uint32_t nc; int good; compression_algorithm algo; } fr_ctex;   // 一张贴图压好的分块体（good = 0：压不小，原样存）
@@ -108,7 +109,7 @@ static int fr_rb_batches(fr_rb *v, int n, int lock, int (^emit)(int i, fr_rb *r)
     int ok = 1;
     for (int i0 = 0; ok && i0 < n;) { @autoreleasepool {   // 一批一个自动释放池：读回缓冲、命令缓冲当批放（同逐张时每张一个池的用意）
         int i1 = i0; uint64_t sum = 0;
-        if (lock) pthread_mutex_lock(&g_bg_purge_mu);
+        if (lock) hl_mutex_lock(&g_bg_purge_mu);
         for (; i1 < n && i1 - i0 < FR_RB_MAX_N; i1++) { fr_rb *r = &v[i1];
             fr_rb_plan(r);
             if (r->st == 2 && sum && sum + r->tot > g_rb_cap) { r->st = 0; break; }   // 放不进这一批：留给下一批（那时重新定）
@@ -150,7 +151,7 @@ static int fr_dump_gpu_rb(const char *path, uint64_t *bytes, int *skipped) {
     FILE *f = fopen(path, "wb"); if (!f) return -1;
     uint32_t mg = FR_GPU_MAGIC; if (!fr_w(f, &mg, 4)) { fclose(f); return -1; }
     __attribute__((objc_precise_lifetime)) NSMutableArray *objs = [NSMutableArray array]; NSMutableArray<NSNumber *> *sers = [NSMutableArray array];   // objs 持住贴图到函数末尾：v[].t 不持有（不加这句，优化后可能在分批之前就放掉）
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { uint64_t s; memcpy(&s, nvn_hm_key_at_c(&g_by_serial, i), 8); [sers addObject:@(s)]; [objs addObject:(__bridge id)nvn_hm_val_at(&g_by_serial, i)]; }
     pthread_mutex_unlock(&g_smu);
     if (g_snap_gpu_pick) snap_gpu_pick(objs, sers, g_snap_gpu_pick == 1);   // 同 fr_dump_gpu：即时存档只存读档会写回的（nvn_snap_gpu.inc，#3016）
@@ -172,7 +173,7 @@ static int fr_dump_gpu_rb(const char *path, uint64_t *bytes, int *skipped) {
 static int snap_dump_plain_rb(const char *path, uint64_t *bytes, int *skipped) {
     FILE *f = fopen(path, "wb"); if (!f) return -1; *bytes = 0; *skipped = 0;
     __attribute__((objc_precise_lifetime)) NSMutableArray *objs = [NSMutableArray array]; NSMutableArray<NSNumber *> *sers = [NSMutableArray array];   // objs 持住贴图到函数末尾：v[].t 不持有（不加这句，优化后可能在分批之前就放掉）
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i);
         if (![o conformsToProtocol:@protocol(MTLTexture)]) continue; id<MTLTexture> t = o;
         if ((t.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) || t.buffer || t.parentTexture || t.storageMode != MTLStorageModePrivate) continue;
@@ -190,7 +191,7 @@ static int snap_dump_plain_rb(const char *path, uint64_t *bytes, int *skipped) {
 static int snap_dump_pkg_rb(const char *path, uint64_t *bytes) {
     FILE *f = fopen(path, "wb"); if (!f) return -1; *bytes = 0; g_snap_pkg_gone = 0;
     __attribute__((objc_precise_lifetime)) NSMutableArray *objs = [NSMutableArray array]; NSMutableArray<NSNumber *> *sers = [NSMutableArray array];   // objs 持住贴图到函数末尾：v[].t 不持有（不加这句，优化后可能在分批之前就放掉）
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     { uint64_t c[3] = {0}, b[3] = {0};   // 统计：预排布贴图 全部 / 稀疏池 / GPU 写过（张数、显存字节）
       for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i); if (![o isKindOfClass:[NvPkg class]] || !((NvPkg *)o)->tex) continue;
           NvPkg *pk = o; uint64_t sz = pk->tex.allocatedSize; c[0]++; b[0] += sz; if (pk->sparse) { c[1]++; b[1] += sz; } if (pk->pgpu) { c[2]++; b[2] += sz; } }
@@ -210,7 +211,7 @@ static int snap_dump_pkg_rb(const char *path, uint64_t *bytes) {
 static int snap_alias_save_rb(const char *path) {
     FILE *f = fopen(path, "wb"); if (!f) return -1;
     __attribute__((objc_precise_lifetime)) NSMutableArray *objs = [NSMutableArray array]; NSMutableData *keys = [NSMutableData data]; __attribute__((objc_precise_lifetime)) NSMutableArray *gobj = [NSMutableArray array]; NSMutableData *gser = [NSMutableData data];
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_alias.cap; i++) if (nvn_hm_val_at(&g_alias, i)) { [keys appendBytes:nvn_hm_key_at_c(&g_alias, i) length:sizeof(alias_key)]; [objs addObject:(__bridge id)nvn_hm_val_at(&g_alias, i)]; }
     for (unsigned r = 0; r < NGHOST; r++) { uint64_t k = g_ghost_ring[(g_ghost_next + r) % NGHOST]; id o = k ? hm_get_id(&g_ghost, &k) : nil; if (o) { [gser appendBytes:&k length:8]; [gobj addObject:o]; } }   // 由旧到新
     pthread_mutex_unlock(&g_smu);

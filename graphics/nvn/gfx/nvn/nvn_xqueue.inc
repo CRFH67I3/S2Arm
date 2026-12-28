@@ -1,3 +1,4 @@
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "mono_wait.h"   // owed 等待截止按单调钟
 // ---------- Cross-queue event ordering (nvn_be_submit; included by nvn_mtl.m after nvn_be_exec) ----------
 // NVN has several queues that run side by side; a command buffer orders itself after another queue's work with WaitEvent, and the other queue's SignalEvent may be submitted later.
@@ -36,7 +37,7 @@ __attribute__((weak)) void nvn_hle_piece_begun(void) {}   // hle_nvn.c: texture 
 static void xq_state_free(void *p);
 static xq_t *xq_find(void *q) { for (int i = 0; i < g_nxq; i++) if (g_xq[i].q == q) return &g_xq[i]; return NULL; }
 static int xq_busy_q(void *q) { xq_t *e = xq_find(q); return e && e->ncont; }
-static void xq_drop(xq_t *e) { pthread_mutex_lock(&g_xq_mu); free(e->cont); xq_state_free(e->state); free(e->owed); *e = g_xq[--g_nxq]; pthread_mutex_unlock(&g_xq_mu); }   // g_xq_mu: owed lookups from other threads
+static void xq_drop(xq_t *e) { hl_mutex_lock(&g_xq_mu); free(e->cont); xq_state_free(e->state); free(e->owed); *e = g_xq[--g_nxq]; pthread_mutex_unlock(&g_xq_mu); }   // g_xq_mu: owed lookups from other threads
 // Does the command stream from p (to its END, through CALLs and JUMPs) signal val from the GPU?
 static int xq_signals(const uint8_t *p, volatile uint32_t *val, int depth) {
     for (int steps = 0; p && steps < 1000000; steps++) {
@@ -90,7 +91,7 @@ static const xq_vbuf *xq_vbuf_find(const xq_state *x, uint64_t lo, uint64_t hi) 
 static void xq_vbuf_save(xq_state *x, int slot) {
     NVNbufferRange v = S.vbuf[slot]; uint64_t lo = nvn_ga2ca(v.address), hi;
     if (!v.address || !xq_range_end(lo, v.size, &hi)) return;
-    pthread_mutex_lock(&g_mu);
+    hl_mutex_lock(&g_mu);
     int i = pool_find(lo, 1);
     if (i >= 0) {
         pool_res(i);
@@ -149,7 +150,7 @@ static int xq_may_park_(const uint8_t *p, volatile uint32_t *val, uint32_t mode,
 static void xq_unwind_push(const uint8_t *p) { if (g_xq_nuc < XQ_UNWIND_MAX) g_xq_uc[g_xq_nuc++] = p; else g_xq_ucover = 1; }
 static void xq_publish_owed(xq_t *e, uint64_t fence) {
     if (!e->nowed) return;
-    pthread_mutex_lock(&g_xq_mu); for (int i = 0; i < e->nowed; i++) sync_publish_gen(e->owed[i].s, e->owed[i].gen, fence, NULL, 0, SYNC_SRC_XQ); e->nowed = 0; pthread_cond_broadcast(&g_xq_cv); pthread_mutex_unlock(&g_xq_mu);
+    hl_mutex_lock(&g_xq_mu); for (int i = 0; i < e->nowed; i++) sync_publish_gen(e->owed[i].s, e->owed[i].gen, fence, NULL, 0, SYNC_SRC_XQ); e->nowed = 0; pthread_cond_broadcast(&g_xq_cv); pthread_mutex_unlock(&g_xq_mu);
 }
 // One piece: replay streams h[0..n) of queue q as a submission; returns 1 if it parked (the rest is in q's entry)
 static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
@@ -170,7 +171,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
     if (!g_xq_unwind) { if (e) { xq_publish_owed(e, xq2_solo ? fence | NVN_FENCE_SOLO : fence); if (!e->ncont && !e->parked) xq_drop(e); } return 0; }
     g_xq_unwind = 0;
     if (g_xq_ucover) MDIE("cross-queue park: CALL nesting deeper than %d", XQ_UNWIND_MAX);
-    if (!e) { if (g_nxq == XQ_MAX) MDIE("cross-queue park: more than %d queues", XQ_MAX); pthread_mutex_lock(&g_xq_mu); e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); }
+    if (!e) { if (g_nxq == XQ_MAX) MDIE("cross-queue park: more than %d queues", XQ_MAX); hl_mutex_lock(&g_xq_mu); e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); }
     uint64_t *rest = e->cont; int nrest = e->ncont; e->cont = NULL; e->ncont = e->ccap = 0; e->nsig = e->sigall = 0;   // work queued behind (none on the first park)
     for (int k = 0; k < g_xq_nuc; k++) xq_push(e, (uint64_t)(uintptr_t)g_xq_uc[k]);
     for (int k = i + 1; k < n; k++) xq_push(e, h[k]);
@@ -181,7 +182,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
     return 1;
 }
 static int xq_ready(const xq_t *e) {
-    if (e->parked == 1) { pthread_mutex_lock(&g_evw_mu); int ok = ev_cond(ev_now_locked(e->val), e->mode, e->v); pthread_mutex_unlock(&g_evw_mu); return ok; }
+    if (e->parked == 1) { hl_mutex_lock(&g_evw_mu); int ok = ev_cond(ev_now_locked(e->val), e->mode, e->v); pthread_mutex_unlock(&g_evw_mu); return ok; }
     if (e->parked == 2) return !xq_busy_q(e->dep);
     return e->ncont > 0;
 }
@@ -235,7 +236,7 @@ void nvn_be_xq_finalize(void *q) {
 }
 // nvnEventSignal (hle ev_signal): any thread asks first without the submit lock; a park registered after this read is checked by its own submission's xq_drain_ready,
 //   which reads the event under g_evw_mu after this write
-int nvn_be_xq_any(void) { pthread_mutex_lock(&g_xq_mu); int n = g_nxq; pthread_mutex_unlock(&g_xq_mu); return n; }
+int nvn_be_xq_any(void) { hl_mutex_lock(&g_xq_mu); int n = g_nxq; pthread_mutex_unlock(&g_xq_mu); return n; }
 // After the CPU wrote an event (caller holds the submit lock): parked queues it satisfies are replayed now, not at the next submission (ev_wait parks on CPU-written events too)
 void nvn_be_xq_resume_ready(void) { if (g_nxq) xq_drain_ready(); }
 // 本后端照旧在打信号的线程上当场接着回放（回放在异步回放线程上、提交锁只护入队，不挡上屏）；
@@ -246,7 +247,7 @@ int nvn_be_xq_signal_pending(void) { return 0; }
 // QueueFenceSync on q: 1 = q has parked work, the fence is owed (published when that work is replayed)
 int nvn_be_xq_fence(void *q, void *sv) {
     sync_t *s = sv; xq_t *e = xq_find(q); if (!e || !(e->ncont || e->parked)) return 0;
-    pthread_mutex_lock(&g_xq_mu);
+    hl_mutex_lock(&g_xq_mu);
     if (e->nowed == e->ocap) { e->ocap = e->ocap ? e->ocap * 2 : 8; e->owed = realloc(e->owed, sizeof *e->owed * e->ocap); if (!e->owed) MDIE("no memory for owed fences"); }
     s->fenced = 0; s->ext_ev = NULL; e->owed[e->nowed].s = s; e->owed[e->nowed++].gen = sync_gen(s); pthread_mutex_unlock(&g_xq_mu); g_xq_owed_n++;
     return 1;
@@ -254,18 +255,18 @@ int nvn_be_xq_fence(void *q, void *sv) {
 // nvnSyncFinalize：从所有欠表撤掉。真写前还有活表核代号（xq_publish_owed）；这里撤是为了等待一侧——同一地址再初始化后，
 //   SyncWait / QueueWaitSync 查欠表（xq_owed_locked）不会把旧欠账当成新对象的、去等一笔永远不来的发布
 void nvn_be_xq_sync_forget(const void *s) {
-    pthread_mutex_lock(&g_xq_mu); int hit = 0;
+    hl_mutex_lock(&g_xq_mu); int hit = 0;
     for (int i = 0; i < g_nxq; i++) for (int k = 0; k < g_xq[i].nowed; ) if ((const void *)g_xq[i].owed[k].s == s) { g_xq[i].owed[k] = g_xq[i].owed[--g_xq[i].nowed]; hit = 1; } else k++;
     if (hit) pthread_cond_broadcast(&g_xq_cv);
     pthread_mutex_unlock(&g_xq_mu);
 }
 // Is s owed by parked work? (any thread)
 static int xq_owed_locked(const void *s, void **q) { for (int i = 0; i < g_nxq; i++) for (int k = 0; k < g_xq[i].nowed; k++) if ((const void *)g_xq[i].owed[k].s == s) { if (q) *q = g_xq[i].q; return 1; } return 0; }
-int nvn_be_xq_owed(const void *s, void **q) { pthread_mutex_lock(&g_xq_mu); int r = xq_owed_locked(s, q); pthread_mutex_unlock(&g_xq_mu); return r; }
+int nvn_be_xq_owed(const void *s, void **q) { hl_mutex_lock(&g_xq_mu); int r = xq_owed_locked(s, q); pthread_mutex_unlock(&g_xq_mu); return r; }
 // SyncWait on an owed fence: wait up to ns for it to be published; 1 = published
 int nvn_be_xq_owed_wait(const void *s, uint64_t ns) {
     const uint64_t dl = mono_now_ns() + ns;   // 单调钟（mono_wait.h）
-    pthread_mutex_lock(&g_xq_mu); int r = 0;
+    hl_mutex_lock(&g_xq_mu); int r = 0;
     while ((r = !xq_owed_locked(s, NULL)) == 0) if (mono_cond_wait_until(&g_xq_cv, &g_xq_mu, dl)) { r = !xq_owed_locked(s, NULL); break; }
     pthread_mutex_unlock(&g_xq_mu); return r;
 }
@@ -275,6 +276,6 @@ void nvn_be_xq_wait_queue(void *q, void *owner, const void *sync) {
     if (q == owner || !xq_busy_q(owner)) return;
     xq_t *e = xq_find(q);
     if (e && (e->ncont || e->parked)) return;   // already behind its own parked work, which is replayed in order
-    if (!e) { if (g_nxq == XQ_MAX) MDIE("cross-queue park: more than %d queues", XQ_MAX); pthread_mutex_lock(&g_xq_mu); e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); }
+    if (!e) { if (g_nxq == XQ_MAX) MDIE("cross-queue park: more than %d queues", XQ_MAX); hl_mutex_lock(&g_xq_mu); e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); }
     e->parked = 2; e->dep = owner; e->since = g_xq_subs; g_xq_deps++;
 }

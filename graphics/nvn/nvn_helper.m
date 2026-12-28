@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 // 内部辅助着色器登记 / 离线库 / 后台预编 / 现编记数（说明见 nvn_helper.h）。单独一个编译单元、不碰直连层内部状态：
 //   GL 层单测只编 gfx/gl/*.m 加本文件也能链（直连层 / Vulkan 层经 libnvn 一起链）
+#include "host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #import "nvn_helper.h"
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -61,10 +62,10 @@ static void helper_settle(s2a_helper *h, id<MTLLibrary> lib, int offline, uint64
 id<MTLLibrary> s2a_helper_lib(s2a_helper *h, id<MTLDevice> dev, NSError **e) {
     if (!__atomic_load_n(&h->done, __ATOMIC_ACQUIRE)) {
         void *g = __atomic_load_n(&h->grp, __ATOMIC_ACQUIRE);
-        if (g) { uint64_t t0 = helper_now(); dispatch_group_wait((__bridge dispatch_group_t)g, DISPATCH_TIME_FOREVER);   // 会话开头后台在载 / 在编：等它（不在本线程现编）
+        if (g) { uint64_t t0 = helper_now(); hl_group_wait((__bridge dispatch_group_t)g, DISPATCH_TIME_FOREVER);   // 会话开头后台在载 / 在编：等它（不在本线程现编）
             uint64_t d = helper_now() - t0; if (d >= 1000000) MLOG("内部辅助库「%s」首用时后台预编还没完，等了 %.1f ms", h->name, d / 1e6); }
         else {
-            pthread_mutex_lock(&g_helper_mu);
+            hl_mutex_lock(&g_helper_mu);
             if (!h->done) { uint64_t t0 = helper_now(); id<MTLDevice> d = dev; id<MTLLibrary> lib = helper_offline_nvn(h, d); int off = lib != nil;
                 if (!lib) { char what[96]; snprintf(what, sizeof what, "内部辅助库「%s」（没有离线库、也没预编）", h->name); lib = s2a_src_lib_counted(d, @(s2a_helper_src(h)), helper_opts(h), e, 1, what); }
                 helper_settle(h, lib, off, helper_now() - t0); }

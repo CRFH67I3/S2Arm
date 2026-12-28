@@ -112,7 +112,7 @@ def main():
         log, _ = run([binary, mode], mode)
         assert drained in log and "vk-terminal-clean" in log and "终止清场完成" in log, log
         assert "vk-callback-parked-in-svc" not in log and "优雅退出完成" in log, log
-    log, _ = run([binary, "guest-owner"], "guest-owner")  # S2A_CORES=1 owner + concurrent non-terminal epoch
+    log, _ = run([binary, "guest-owner"], "guest-owner")  # core-holding owner + concurrent non-terminal epoch
     assert "vk-concurrent-epoch-ok" in log and drained in log and "优雅退出完成" in log, log
     log, _ = run([binary, "vk-passthrough"], "vk-passthrough", 125)  # untokened frame frozen in its callback
     assert "vk-callback-parked-in-svc" in log and "vk-terminal-busy" in log and "冻结在驱动帧里" in log, log

@@ -24,7 +24,7 @@ python3 android/core-link/runtime-tests/writers-gate/run.py --out <仓库外私�
 
 线程生命周期增量：`lifetime-peer` 与 `lifetime-wake` 调用真实 CreateThread、StartThread、ExitThread、CloseHandle 和 wake。仅把该线程对象的 calloc 放到独立页，实际 thr_free 执行 free 时用 mprotect(PROT_NONE) 延迟回收；对象释放后若生产 peer 消费再读它，SIGSEGV 必须落在这块页并退出 87。未知崩溃退出 89，不算已复现。`lifetime-publication` 包装真实 pthread_create，拒绝其输出参数直接指向共享 pt（退出 86），并观察调用者在 G 内发布实际 pthread 标识；没有以假 pthread 替代真实创建。`lifetime-reused-handle` 仅将句柄代际计数置到回绕窗口，再用真实 h_new 分配同号不同 id，旧 peer 必须立即失效，不能等待新线程。
 
-这几个用例的 guest 入口是显式 authored host 函数；runtime 准入 provider 只允许该测试模式，不证明完整 runtime 加载。对象以真实线程退出路径释放，pthread 仍走当前 Android 尾栈缺失时的 detached 回退；测试不声称执行了 Apple 尾栈 join 回收。default 用例取消 S2A_CORES 环境变量，ondemand 用例用 mask=7/percore=0 的真实非参与者；两者仍须停在实际 Android epoch，停止不能返回 guest。显式 full（S2A_CORES=1）用例保留。
+这几个用例的 guest 入口是显式 authored host 函数；runtime 准入 provider 只允许该测试模式，不证明完整 runtime 加载。对象以真实线程退出路径释放，pthread 仍走当前 Android 尾栈缺失时的 detached 回退；测试不声称执行了 Apple 尾栈 join 回收。12-26 起每个 Switch 核同时只跑一条游戏线程（全部线程参与，没有档位），原 default / ondemand / full 三组合并为一组：每例返回 guest 前都须重新持核。
 
 另两个私有负控分别去掉 peer 的 id 校验、去掉 Android 父线程的 G 发布，必须分别由同号不同线程用例、真实发布观察用例以具体断言拒绝（退出 1）；崩溃不能代替正确断言。
 

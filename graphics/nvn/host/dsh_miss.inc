@@ -1,4 +1,5 @@
 // 由 host_adapt.m 包含；纯 C 现编接点便于主机用真实实现测依赖边界，不引入另一份实现。
+#include "dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include <stdatomic.h>
 #include "../gfx/nvn/dmsh_chain.h"
 static _Atomic uint64_t g_dsh_ok, g_dsh_failed, g_dsh_skipped, g_dsh_reused, g_dsh_typed;
@@ -244,7 +245,7 @@ void s2a_dsh_crash_dump(void) {
     fd = open(g_dsh_fly.pd, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) { ssize_t w = write(fd, g_dsh_fly.cd, g_dsh_fly.ncode); (void)w; close(fd); }
 }
 static int dsh_comp_locked(dsh_comp_fn comp, const char *k, int st, const void *cd, size_t ncode, const void *ctl, size_t nctl, const char *out) {
-    pthread_mutex_lock(&g_dsh_comp_mu); dsh_fly_set(out, k, ctl, nctl, cd, ncode);
+    hl_mutex_lock(&g_dsh_comp_mu); dsh_fly_set(out, k, ctl, nctl, cd, ncode);
     int rc = comp(k, st, cd, ncode, ctl, nctl, out);
     if (!rc) dsh_guest_put(out, k, ctl, (uint32_t)nctl, cd, (uint32_t)ncode);
     dsh_fly_clear(); pthread_mutex_unlock(&g_dsh_comp_mu); return rc;
@@ -252,7 +253,7 @@ static int dsh_comp_locked(dsh_comp_fn comp, const char *k, int st, const void *
 // 变体要的那份源码（审计 #1646 P1-123：输出类型 / 采样器归约 / 顶点补齐三处原先直接调 comp，不拿 g_dsh_comp_mu，后台预编在编时会并发进 C# 现编入口）：
 //   锁里再查一次「兜底目录里已有本键源码」——锁外查过没有、等锁期间后台预编刚编完同一个键的，直接用，不重编。返回同 comp（0 = 成功）
 static int dsh_comp_src_locked(dsh_comp_fn comp, const char *k, int st, const void *cd, size_t ncode, const void *ctl, size_t nctl, const char *out) {
-    pthread_mutex_lock(&g_dsh_comp_mu); int rc = 0;
+    hl_mutex_lock(&g_dsh_comp_mu); int rc = 0;
     if (!dsh_have(out, k)) { dsh_fly_set(out, k, ctl, nctl, cd, ncode); rc = comp(k, st, cd, ncode, ctl, nctl, out); if (!rc) dsh_guest_put(out, k, ctl, (uint32_t)nctl, cd, (uint32_t)ncode); dsh_fly_clear(); }
     pthread_mutex_unlock(&g_dsh_comp_mu); return rc;
 }
@@ -273,7 +274,7 @@ static void dsh_eager_start(const uint8_t key[8], int st, const uint8_t *cd, uin
     memcpy(j->key, key, 8); j->st = st; j->nctl = nctl; j->ncode = ncode; memcpy(j->ctl, ctl, nctl); memcpy(code, cd, ncode); j->code = code;   // 代码区拷一份：后台开编时游戏可能已换掉那块内存
     j->done = dispatch_semaphore_create(0); atomic_store(&j->ref, 2); atomic_store(&j->state, DSH_JOB_QUEUED);   // 一份给表、一份给后台块
     unsigned b = dsh_bucket(key);
-    pthread_mutex_lock(&g_dsh_job_mu); j->next = g_dsh_job[b]; g_dsh_job[b] = j; pthread_mutex_unlock(&g_dsh_job_mu);
+    hl_mutex_lock(&g_dsh_job_mu); j->next = g_dsh_job[b]; g_dsh_job[b] = j; pthread_mutex_unlock(&g_dsh_job_mu);
     static dispatch_queue_t q; static dispatch_once_t once;
     dispatch_once(&once, ^{ q = dispatch_queue_create("s2a.dsh.eager", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0)); });
     char *o = strdup(out);
@@ -292,7 +293,7 @@ static void dsh_eager_start(const uint8_t key[8], int st, const uint8_t *cd, uin
     });
 }
 static dsh_job *dsh_job_take(const uint8_t key[8]) {   // 从表里取走这个键的后台任务（取走的引用归调用方）
-    unsigned b = dsh_bucket(key); pthread_mutex_lock(&g_dsh_job_mu);
+    unsigned b = dsh_bucket(key); hl_mutex_lock(&g_dsh_job_mu);
     dsh_job **pp = &g_dsh_job[b]; while (*pp && memcmp((*pp)->key, key, 8)) pp = &(*pp)->next;
     dsh_job *j = *pp; if (j) *pp = j->next;
     pthread_mutex_unlock(&g_dsh_job_mu); return j;
@@ -312,7 +313,7 @@ void dm_shader_miss(const uint8_t key[8], uint64_t code, const void *control) {
     if (dsh_have(out, k)) { if (!dsh_guest_has(out, k)) dsh_guest_put(out, k, ctl, nctl, cd, ncode);   // 回填：在没有 <键>_b.guest 的版本上现编的键，这时控制段 / 代码区有效，补存一份（下次翻译器更新时预热能重译）
         mtl_shmap_rt_add(k, dsh_nm[st]); atomic_fetch_add_explicit(&g_dsh_reused, 1, memory_order_relaxed); return; }   // 10-24 异度3：第二局把上局编过的键又全编了一遍
     unsigned b = dsh_bucket(key);
-    pthread_mutex_lock(&g_dsh_pend_mu);
+    hl_mutex_lock(&g_dsh_pend_mu);
     dsh_pend *e = g_dsh_pend[b]; while (e && memcmp(e->key, key, 8)) e = e->next;
     int fresh = 0;
     if (!e && (e = malloc(sizeof *e + nctl))) { memcpy(e->key, key, 8); e->st = st; e->nctl = nctl; e->ncode = ncode; memcpy(e->ctl, ctl, nctl); e->next = g_dsh_pend[b]; g_dsh_pend[b] = e; atomic_fetch_add_explicit(&g_dsh_pend_n, 1, memory_order_relaxed); fresh = 1; }
@@ -351,7 +352,7 @@ static pthread_mutex_t g_dsh_rf_mu = PTHREAD_MUTEX_INITIALIZER;   // 预热几�
 static int dsh_refresh_locked(const char *k);
 int dm_shader_refresh(const char *k16) {
     char k[17]; snprintf(k, sizeof k, "%.16s", k16);
-    pthread_mutex_lock(&g_dsh_rf_mu); int r = dsh_refresh_locked(k); pthread_mutex_unlock(&g_dsh_rf_mu);
+    hl_mutex_lock(&g_dsh_rf_mu); int r = dsh_refresh_locked(k); pthread_mutex_unlock(&g_dsh_rf_mu);
     return r;
 }
 static int dsh_refresh_locked(const char *k) {
@@ -406,7 +407,7 @@ static int dsh_nvn2_pend(const uint8_t key[8], const char *k, uint64_t code, con
 static int dsh_nvn2_first(const uint8_t key[8]) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t *seen; static size_t nseen, cap;
     uint64_t kk; memcpy(&kk, key, 8); int first = 1;
-    pthread_mutex_lock(&mu);
+    hl_mutex_lock(&mu);
     for (size_t i = 0; i < nseen; i++) if (seen[i] == kk) { first = 0; break; }
     if (first && nseen == cap) { size_t nc = cap ? cap * 2 : 256; uint64_t *ns = realloc(seen, nc * sizeof *ns); if (ns) { seen = ns; cap = nc; } else first = 0; }
     if (first) seen[nseen++] = kk;
@@ -417,7 +418,7 @@ int dm_shader_miss_late(const char *k16, uint64_t code, const void *control) {
     uint8_t key[8]; for (int i = 0; i < 8; i++) { unsigned v; if (sscanf(k16 + 2 * i, "%2x", &v) != 1) return 0; key[i] = (uint8_t)v; }
     char k[17]; snprintf(k, sizeof k, "%.16s", k16);
     unsigned b = dsh_bucket(key);
-    pthread_mutex_lock(&g_dsh_pend_mu);
+    hl_mutex_lock(&g_dsh_pend_mu);
     dsh_pend **pp = &g_dsh_pend[b]; while (*pp && memcmp((*pp)->key, key, 8)) pp = &(*pp)->next;
     dsh_pend *e = *pp; if (e) *pp = e->next;   // 取出：同一键只编一次，失败也不再试（失败照旧报红、画面缺这支）
     pthread_mutex_unlock(&g_dsh_pend_mu);
@@ -435,7 +436,7 @@ int dm_shader_miss_late(const char *k16, uint64_t code, const void *control) {
         int want = DSH_JOB_QUEUED; uint64_t w0 = now_ns();
         if (atomic_compare_exchange_strong(&j->state, &want, DSH_JOB_CANCELLED)) atomic_fetch_add(&g_dsh_eager_cancel, 1);
         else {
-            if (atomic_load(&j->state) == DSH_JOB_RUNNING) { dispatch_semaphore_wait(j->done, DISPATCH_TIME_FOREVER); atomic_fetch_add(&g_dsh_eager_waited, 1); }
+            if (atomic_load(&j->state) == DSH_JOB_RUNNING) { hl_sem_wait(j->done, DISPATCH_TIME_FOREVER); atomic_fetch_add(&g_dsh_eager_waited, 1); }
             int ok = atomic_load(&j->state) == DSH_JOB_OK && out && *out && dsh_have(out, k);
             if (ok) {
                 int st = e->st; free(e); dsh_job_put(j);
@@ -701,7 +702,7 @@ int dm_shader_pkg_retrans(const char *k16, int nvn_stage) {
     dsh_comp_fn comp = dsh_comp();
     if (!comp) return 0;
     mkdir(out, 0755);
-    pthread_mutex_lock(&g_dsh_rf_mu);
+    hl_mutex_lock(&g_dsh_rf_mu);
     int ok = dsh_have(out, k);
     if (!ok) {
         uint8_t *buf = NULL; uint32_t nctl = 0, ncode = 0, c2 = 0, n2 = 0;

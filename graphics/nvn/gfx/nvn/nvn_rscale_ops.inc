@@ -1,6 +1,7 @@
 // S2Arm 内部分辨率的动作（状态与判定见 nvn_rscale.inc）：换存储（缩放 / 退回原尺寸）、开遍前定比例、待退回队列、片元支持缓冲的倍率副本、计算派发前的检查。
 // 另有绘制 / 派发前的存储图像槽检查（rs_pre_draw / rs_pre_images）与覆盖面读数（rs_report）。
 // 由 nvn_mtl.m 在 widen_glue.inc 之后 #include（要用回放层的 R / S / g_pass / arena_alloc 与宽屏胶水的 wd_tex_scales / g_wd_rs_gpu）。比例为 1 时每个入口第一句返回。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsigned ss, unsigned dl, unsigned ds, const NVNcopyRegion *sr, const NVNcopyRegion *dr, int linear, int mirror);
 static uint64_t g_rs_up, g_rs_down, g_rs_fail;   // 缩了 / 退回原尺寸 / 换存储失败的存储数（日志）
 // 覆盖面读数（rs_report）：「不缩」与「退回原尺寸」按原因累计次数。原因是少数几个字符串常量，按内容认；满了并进最后一格「其它」。
@@ -14,7 +15,7 @@ static void rs_why_put(rs_why_t *tb, const char *why) {   // 调用方持 g_rs_w
     if (k == RS_WHYN - 1 && tb[k].why && strcmp(tb[k].why, why)) why = "其它";
     tb[k].why = why; tb[k].n++;
 }
-static void rs_why_note(rs_why_t *tb, const char *why) { pthread_mutex_lock(&g_rs_why_mu); rs_why_put(tb, why); pthread_mutex_unlock(&g_rs_why_mu); }
+static void rs_why_note(rs_why_t *tb, const char *why) { hl_mutex_lock(&g_rs_why_mu); rs_why_put(tb, why); pthread_mutex_unlock(&g_rs_why_mu); }
 
 // 把存储 base 换成按画布 × s（to_scaled）或画布原尺寸的新存储，内容用缩放拷贝带过去（Ryujinx SetScale：GetScaledHostTexture(copy) + ReplaceStorage），
 //   所有表里指向旧存储的项换成新的（tex_swap_storage）。只在没有开着的渲染遍时调（copy_t2t_draw 自己收遍）。失败 = 旧存储不动、记成不缩（以后不再试）。返回新存储
@@ -23,7 +24,7 @@ static void rs_why_note(rs_why_t *tb, const char *why) { pthread_mutex_lock(&g_r
 //   放大的方向另查设备贴图上限（rs_eligible 已挡在前面，这里是换存储这一处自己的底线：超过上限 Metal 直接断言退出）
 static int g_rs_fail_test;   // 单测开关（t_nvn_rscale 第 22 组）：非 0 = 新存储当作建不出
 static void rs_rescale_failed(id<MTLTexture> base, NvRsInfo *i) {
-    pthread_mutex_lock(&g_rs_why_mu); g_rs_fail++; pthread_mutex_unlock(&g_rs_why_mu);   // 计数与 rs_report_line 的快照同一把锁
+    hl_mutex_lock(&g_rs_why_mu); g_rs_fail++; pthread_mutex_unlock(&g_rs_why_mu);   // 计数与 rs_report_line 的快照同一把锁
     if (!(i && i->state == RS_SCALED)) rs_set_info(base, RS_BLACK, 0, 0, 1.0);
     else i->fails++;   // 满 RS_FAIL_MAX 次不再试（rs_stuck）
 }
@@ -59,7 +60,7 @@ static id<MTLTexture> rs_rescale_to(id<MTLTexture> base, double s, const char *w
     }
     rs_set_info(n, to_scaled ? RS_SCALED : RS_BLACK, cw, ch, s);
     tex_swap_storage(base, n);
-    pthread_mutex_lock(&g_rs_why_mu);   // 覆盖面读数：份数与原因在同一把锁里一起加（rs_report_line 取快照用同一把）
+    hl_mutex_lock(&g_rs_why_mu);   // 覆盖面读数：份数与原因在同一把锁里一起加（rs_report_line 取快照用同一把）
     uint64_t k = to_scaled ? g_rs_up++ : g_rs_down++;
     if (!to_scaled) rs_why_put(g_rs_back_why, why);
     pthread_mutex_unlock(&g_rs_why_mu);
@@ -81,17 +82,17 @@ static void rs_bad(id<MTLTexture> t, const char *why) {
     if (!t || !rs_on()) return;
     id<MTLTexture> r = rs_root(t);
     if (rs_state(r) != RS_SCALED) return;
-    pthread_mutex_lock(&g_rs_mu);
+    hl_mutex_lock(&g_rs_mu);
     int k = 0; while (k < g_rs_nbad && g_rs_bad[k] != r) k++;
     if (k == g_rs_nbad && g_rs_nbad < g_rs_badq) { g_rs_bad[g_rs_nbad] = r; g_rs_bad_why[g_rs_nbad++] = why; }   // 容量走 g_rs_badq
     else if (k == g_rs_nbad) g_rs_bad_drop = 1;   // 满了没进队：rs_pre_draw / rs_pre_images 清完队列再扫一遍
     pthread_mutex_unlock(&g_rs_mu);
 }
-static int rs_bad_dropped(void) { pthread_mutex_lock(&g_rs_mu); int d = g_rs_bad_drop; g_rs_bad_drop = 0; pthread_mutex_unlock(&g_rs_mu); return d; }
+static int rs_bad_dropped(void) { hl_mutex_lock(&g_rs_mu); int d = g_rs_bad_drop; g_rs_bad_drop = 0; pthread_mutex_unlock(&g_rs_mu); return d; }
 static void rs_flush(void) {
     if (!rs_on() || !g_rs_nbad) return;
     __strong id<MTLTexture> q[RS_BADQ]; const char *w[RS_BADQ]; int n;
-    pthread_mutex_lock(&g_rs_mu); n = g_rs_nbad; for (int k = 0; k < n; k++) { q[k] = g_rs_bad[k]; w[k] = g_rs_bad_why[k]; g_rs_bad[k] = nil; } g_rs_nbad = 0; pthread_mutex_unlock(&g_rs_mu);
+    hl_mutex_lock(&g_rs_mu); n = g_rs_nbad; for (int k = 0; k < n; k++) { q[k] = g_rs_bad[k]; w[k] = g_rs_bad_why[k]; g_rs_bad[k] = nil; } g_rs_nbad = 0; pthread_mutex_unlock(&g_rs_mu);
     for (int k = 0; k < n; k++) if (rs_state(q[k]) == RS_SCALED) rs_rescale(q[k], 0, w[k]);
 }
 
@@ -322,7 +323,7 @@ static size_t rs_report_why(char *line, size_t o, size_t cap, const rs_why_t *tb
 static int rs_report_line(uint64_t frame, char *out, size_t cap, uint64_t *sum) {
     if (!rs_on() || cap < 2) return 0;
     rs_why_t skip[RS_WHYN], back[RS_WHYN];
-    pthread_mutex_lock(&g_rs_why_mu); memcpy(skip, g_rs_skip_why, sizeof skip); memcpy(back, g_rs_back_why, sizeof back); uint64_t up = g_rs_up, down = g_rs_down, fail = g_rs_fail; pthread_mutex_unlock(&g_rs_why_mu);
+    hl_mutex_lock(&g_rs_why_mu); memcpy(skip, g_rs_skip_why, sizeof skip); memcpy(back, g_rs_back_why, sizeof back); uint64_t up = g_rs_up, down = g_rs_down, fail = g_rs_fail; pthread_mutex_unlock(&g_rs_why_mu);
     if (sum) { *sum = up + down + fail; for (int k = 0; k < RS_WHYN; k++) *sum += skip[k].n + back[k].n; }
     size_t o = (size_t)snprintf(out, cap, "内部分辨率：到第 %llu 帧 %s %llu / 退回原尺寸 %llu / 换存储失败 %llu 份；不缩（按原因）：", (unsigned long long)frame,
                                 g_rs > 1.0 ? "放大了" : "缩了", (unsigned long long)up, (unsigned long long)down, (unsigned long long)fail);

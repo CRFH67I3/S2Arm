@@ -41,7 +41,7 @@ int s2a_touch_brk(void *ctx) {   // SIGTRAP 里调：是跳板的 brk 就恢复�
     uc->uc_mcontext->__ss = ts->ss; uc->uc_mcontext->__ns = ts->ns;
     ts->active = 0; return 1;
 }
-// 回写要经 C# 让 Ryujinx 当场读回 GPU 数据（几～几十 ms）：期间放开虚拟核（S2A_CORES，thread.c），回游戏前取回——
+// 回写要经 C# 让 Ryujinx 当场读回 GPU 数据（几～几十 ms）：期间放开所在核（每核一条，thread.c），回游戏前取回——
 // 跳板已把线程改道到宿主正常上下文（不在信号处理里），放 / 取核可以照常加锁（修干净清单 #12，原生层线 10-20 指出）
 void s2a_core_leave(void), s2a_core_enter(void);
 void s2a_touch_body(uint64_t addr) {

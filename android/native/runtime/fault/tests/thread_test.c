@@ -375,7 +375,7 @@ static int callback_stuck_release(void){
     printf("PASS callback-stuck-release: 0x2D retried past the old 4-round cap and completed after release (%d checks)\n",checks);return 0;
 }
 #endif
-static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(argv[1],"cores")?"1":"0",1);
+static int thread_modes(int argc,char**argv){
 #ifdef S2A_THREAD_SVC_MEM
     if(argc>1&&!strcmp(argv[1],"callback-stuck-release"))svc_setup();
 #endif
@@ -391,6 +391,8 @@ static int thread_modes(int argc,char**argv){setenv("S2A_CORES",argc>1&&!strcmp(
     if(argc>1&&!strcmp(argv[1],"pause-waits")) {s2a_thread_main_init();return pause_wait_suite();}
     if(argc>1&&!strcmp(argv[1],"deadline-scope")) {s2a_thread_main_init();return pw_scope_suite();}
     if(argc>1&&!strcmp(argv[1],"pause-vm-orders")) {s2a_thread_main_init();return pw_vm_orders_suite();}
+    // 每核一条只在苹果上开：非苹果编译下取核是空操作（12-27；开着时游戏线程持核等宿主锁，放核那一半只接了苹果）
+    {thr_t probe={0};probe.prio=44;probe.mask=7;probe.core=-1;core_acquire(&probe);check(!atomic_load(&probe.held_core),"non-Apple build: core_acquire takes no Switch core");core_release(&probe);}
     struct job spinning;pthread_t spin=start(&spinning,0);uint64_t before;
     for(int i=0;i<16;i++){check(!s2a_android_guest_writers_begin(),"guest PC quiesces");before=atomic_load(&spinning.count);usleep(2000);check(before==atomic_load(&spinning.count),"guest writes stopped");check(s2a_android_guest_writers_begin()==EDEADLK,"nested rejected");s2a_android_guest_writers_end();}
     before=atomic_load(&spinning.count);check(advances(&spinning.count,before),"guest resumes");
