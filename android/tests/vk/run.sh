@@ -68,6 +68,12 @@ if [ "$vk_part" != main ]; then
     fi
 fi
 part_main() { case "$vk_part" in fixtures:*) return 1 ;; esac; }   # 本次默认档含主套件
+# 默认档收尾的分母行（12-28）：S2A_VK_PART=main 名字像全量、其实不跑独立夹具，曾被当成「vk 全绿」报出去（漏 124 个夹具里的 4 红）。
+#   报 vk 绿必须带这一行：主套件跑没跑、独立夹具共几个 / 本次跑几个 / 跳过几个。红了也先打它再退
+vk_tally() {
+    local all=("$repo"/android/tests/vk/standalone/*.sh) n=${#vk_fixtures[@]}
+    echo "【vk 分母】主套件$(part_main && echo 跑了 || echo 没跑)；独立夹具共 ${#all[@]} 个，本次跑 $((n - vk_fixture_na)) 个、不适用 ${vk_fixture_na} 个、跳过 $(( ${#all[@]} - n )) 个$([ "$vk_part" = main ] && echo "（S2A_VK_PART=main 不跑独立夹具；要全量不设 S2A_VK_PART）")"
+}
 part_has() { case " ${vk_fixtures[*]-} " in *"/standalone/$1.sh "*) return 0 ;; esac; return 1; }   # 本次默认档含这个独立夹具
 if [ "$mode" = --list ]; then
     if part_main; then echo main; fi
@@ -385,6 +391,7 @@ if [ -z "$mode" ]; then
 fi
 if [ -z "$mode" ] && ! part_main; then   # 只跑独立夹具的那几份到此为止，主套件由 S2A_VK_PART=main 那份跑
     echo "独立夹具 ${vk_part#*:}：跑了 $((${#vk_fixtures[@]} - vk_fixture_na)) 个，红 ${#vk_fixture_reds[@]} 个$([ "$vk_fixture_na" = 0 ] || echo "，不适用 ${vk_fixture_na} 个")"
+    vk_tally
     if [ ${#vk_fixture_reds[@]} -gt 0 ]; then echo "【红】独立夹具红 ${#vk_fixture_reds[@]} 个：${vk_fixture_reds[*]}" >&2; exit 1; fi
     exit 0
 fi
@@ -1438,6 +1445,7 @@ if [ -z "$mode" ]; then
     S2A_TEST_NVK_DQ=1 bash "$repo/android/tests/vk/run.sh" --present-only
 fi
 
+if [ -z "$mode" ]; then vk_tally; fi
 if [ ${#vk_fixture_reds[@]} -gt 0 ]; then echo "【红】独立夹具红 ${#vk_fixture_reds[@]} 个：${vk_fixture_reds[*]}" >&2; exit 1; fi
 
 # 计算读回未证（见上）：其余全部跑完且没有红，整步仍按「环境验不了这一项」退 75
