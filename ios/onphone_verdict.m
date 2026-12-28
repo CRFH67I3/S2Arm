@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 // 手机出包的段结论行与降级提示，说明见 ios/onphone_verdict.h。
 #import <Foundation/Foundation.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include "onphone_verdict.h"
@@ -162,6 +163,23 @@ double s2a_opp_s7_rem(const char *phase, double frac, double rate, long keys, do
 }
 
 static NSString *rot_name(const char *prev, int k) { return k <= 1 ? @(prev) : [NSString stringWithFormat:@"%s%d", prev, k]; }
+int s2a_opp_adopt_inbox(const char *src, const char *dir, int idx, char *out, size_t cap) {
+    @autoreleasepool {
+        if (out && cap) out[0] = 0;
+        if (!src || !*src || !dir || !*dir) return 0;
+        NSArray<NSString *> *c = @(src).pathComponents; BOOL inbox = NO;
+        for (NSUInteger i = 0; i + 1 < c.count; i++)   // 只看目录层：文件本身叫 x-Inbox 不算
+            if ([c[i] hasSuffix:@"-Inbox"]) inbox = YES;
+        if (!inbox) return 0;
+        NSString *d = [@(dir) stringByAppendingPathComponent:[NSString stringWithFormat:@"%d", idx]], *dst = [d stringByAppendingPathComponent:c.lastObject];
+        NSError *e = nil; NSFileManager *fm = NSFileManager.defaultManager;
+        if (![fm createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:&e]) { put([NSString stringWithFormat:@"建 %@ 失败：%@", d, e.localizedDescription], out, cap); return -1; }
+        [fm removeItemAtPath:dst error:nil];   // 同一单重开（上次挪了一半）
+        if (rename(src, dst.fileSystemRepresentation)) { put([NSString stringWithFormat:@"rename → %@：%s", dst, strerror(errno)], out, cap); return -1; }
+        put(dst, out, cap);
+        return 1;
+    }
+}
 int s2a_opp_rotate(const char *cur, const char *prev, int keep) {
     if (!cur || !prev) return 0;
     if (keep < 1) keep = 1;
