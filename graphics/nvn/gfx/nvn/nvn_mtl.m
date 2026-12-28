@@ -2524,12 +2524,13 @@ static void rt_since_add(const tex_t *t) {
     if (g_rt_since_n < 64) g_rt_since[g_rt_since_n] = id;
     if (g_rt_since_n <= 64) g_rt_since_n++;
 }
+static int px_split_pending(void); static id px_split_begin(MTLRenderPassDescriptor *d);   // nvn_px_split.inc：颜色目标超像素存储上限拆两遍（Metal 3）
 static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {   // the draw passes (rp_begin_ex); see enc_r_end_pass and the note above nvn_be_barrier_stats
     if (!g_rlane) geo_run_flush();
     enc_close_blit();
     g_half_mask_sent = -1;
     gp_pre(d, 'R');   // Metal 3: the sample points go on the pass descriptor before the encoder is made (no-op elsewhere)
-    id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; fault_enc_pass(e, d);
+    id<MTL4RenderCommandEncoder> e = g_m3 && px_split_pending() ? px_split_begin((MTLRenderPassDescriptor *)d) : [g_cb renderCommandEncoderWithDescriptor:d]; fault_enc_pass(e, d);   // 要拆：A 组编码器的代录对象（px_split_begin）
     int frag_only = g_game_barrier && !(g_game_barrier & ~BAR_FRAG_ONLY_BITS);   // fragment-only NVN bits are covered by the end barrier of the pass before (40d24f6d6c)
     int relaxed = g_last_end_relaxed && (!g_game_barrier || frag_only);
     g_pass_relaxed = relaxed; if (!relaxed) g_rt_since_n = g_mem_since = 0;
@@ -10310,6 +10311,8 @@ static void wd_pclr_apply(const tex_t *t) {   // no pass is open (wd_widen_rts):
     }
 }
 static void ixc_prefetch(void);
+#include "nvn_px_split.inc"   // 颜色目标超像素存储上限：拆两遍（D-R6AZ）
+static int px_split_pending(void) { return g_px_pend.on; }
 static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     if (g_enc) return g_enc;
     // Clears still waiting (lc_push) land before any pass opens: they are older than whatever this pass writes. Only a draw used to collect them (lc_take), so a pass opened
@@ -10558,6 +10561,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     { void td_note(id pd, NSUInteger nc); td_note(pd, (NSUInteger)R.rt.n);
       void ts_note(id pd, NSUInteger nc); ts_note(pd, (NSUInteger)R.rt.n);
       void ms_note(id pd, NSUInteger nc); ms_note(pd, (NSUInteger)R.rt.n); }
+    if (g_m3) px_split_prepare((MTLRenderPassDescriptor *)pd);   // 颜色目标超像素存储上限：定组、拷深度（拷贝进下面收尾的拷贝编码器），开遍时拆（nvn_px_split.inc）
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // the copy encoder the shadows' blocks were moved in with (bcrt_attach)
     ser_gate();
     g_enc = enc_r_begin_pass(pd);
@@ -14018,7 +14022,7 @@ static void swrite_note(NvProg *pr) {
     if (!pr || g_pass_swrite) return;
     for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
         if (!sh->fb_tex) shader_bind_index(sh);
-        if (sh->any_write) g_pass_writes = 1;
+        if (sh->any_write) { g_pass_writes = 1; if (g_px_open) { static int n; if (n++ < 4) MLOG("【红】 colour-target split: shader %s writes memory in a split pass: it runs once per pass, so its writes happen twice", sh->key); } }
         if (sh->storage_write) { g_pass_swrite = 1; return; }
     }
 }
@@ -15318,7 +15322,6 @@ static void spec_probe(MTLRenderPipelineDescriptor *d, NvShader *vs, NvShader *f
 //   绘制首遇超限的那条另行拆成两遍处理（不在这里）；表核到后按格式与设备收紧
 //   只在不支持 Apple7 族的设备（apple6 及更老，A13 及更早）上判：64 字节上限是那台 apple6 自己报的；apple7 及以上和改前完全一样照建——
 //   全设备一律判时全库 2199 款里 378 款、38 万条管线（12.6%）不预建，是全体玩家的首遇卡顿退步（12-28 全库扫描）；apple7+ 至今 0 单超限报修
-enum { PX_STORE_TARGET_MAX = 16, PX_STORE_LIMIT_MIN = 64 };
 static _Atomic uint64_t g_px_store_skipped;   // 投机建因可能超上限跳过的条数（单测 t_nvn_px_store 读）
 static int g_px_store_fam_test = -1;   // 单测：1 = 当作支持 Apple7 族、0 = 当作 apple6 及更老；生产恒 -1（问 g_dev）
 static int px_store_limited(void) {   // 这台设备在 64 字节像素存储上限的范围里（不支持 Apple7 族）
@@ -15334,7 +15337,7 @@ static unsigned px_store_est(MTLRenderPipelineDescriptor *d) {   // 这组颜色
 }
 // 投机建之前判：apple6 及更老、又可能超上限就不建、记一行（前 8 次和之后每个 2 的幂次），回 1；否则回 0
 static int px_store_skip(MTLRenderPipelineDescriptor *d, const char *who, NvShader *vs, NvShader *fs) {
-    if (!px_store_limited()) return 0;
+    if (!px_store_limited() || px_split_on()) return 0;   // Metal 3 上超限的组合建成两组（px_pso_a），照常预建
     unsigned b = px_store_est(d); if (b <= PX_STORE_LIMIT_MIN) return 0;
     uint64_t n = ++g_px_store_skipped;
     if (n <= 8 || !(n & (n - 1)))
@@ -15772,7 +15775,7 @@ static void *pso_get_vs_ptr(NvProg *pr, NvShader *vs) {   // borrowed: g_pso hol
     }
     atomic_fetch_sub(&g_fu_waiting, 1);
     if (!ps && fs && !ms_fn && !g_pso_fsfn && pso_fout_variant(pr, fs, &k, g_pso_lmap != NULL)) {   // S2Arm: integer attachments the library's entry points do not match
-        e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:pso_desc(&k, vs, fs, nil, g_pso_lmap != NULL) error:&e];
+        e = nil; ps = px_rps(pso_desc(&k, vs, fs, nil, g_pso_lmap != NULL), &e);
     }
     { uint64_t d_ = bp_now() - bt; g_bp_pso_n++; g_bp_pso_ns += d_; fe_sync_note(d_);
       // 首遇等待诊断（11-02 怪猎真机第 63 / 65 秒整帧 180 ms：5 条管线不在归档、首遇跳过判不安全，提交线程等后台编完）：每次这样等过就记一行——
@@ -23294,7 +23297,7 @@ static void *tf_pso_ptr(NvShader *vs) {
     __unsafe_unretained id<MTLRenderPipelineState> cached = hm_get_id(&g_pso, &k);
     if (cached) return (__bridge void *)cached;
     if (hm_get_id(&g_pso_fail, &k)) return NULL;
-    NSError *e = nil; id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:pso_desc(&k, vs, nil, nil, 0) error:&e];
+    NSError *e = nil; id<MTLRenderPipelineState> ps = px_rps(pso_desc(&k, vs, nil, nil, 0), &e);
     if (!ps) { MLOG("【红】 failed to create the transform feedback pipeline (vertex %s): %s", vs->key, e.localizedDescription.UTF8String); hm_put_id(&g_pso_fail, &k, NSNull.null); return NULL; }
     hm_put_id(&g_pso, &k, ps); pb_built_r(&k);
     return (__bridge void *)ps;
@@ -23963,7 +23966,7 @@ static void draw_tex(const p_draw_tex *t) {
     NSData *kd = [NSData dataWithBytes:&k length:sizeof k];
     id<MTLRenderPipelineState> ps = psos[kd];
     if (!ps) {
-        NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:pso_desc(&k, g_dt_vs, g_dt_fs, nil, 0) error:&e];
+        NSError *e = nil; ps = px_rps(pso_desc(&k, g_dt_vs, g_dt_fs, nil, 0), &e);
         if (!ps) { if (!once[3]++) MLOG("【红】 DrawTexture: pipeline for target format %u failed: %s (first case)", g_pass.cfmt[0], e.localizedDescription.UTF8String); return; }
         psos[kd] = ps;
     }
@@ -24096,7 +24099,7 @@ static id<MTLRenderPipelineState> wide_pipeline(NvShader *vs, NvShader *fs) {
         // 部分顶点程序还输出点大小。沿用普通管线的未指定拓扑，明确的三角形类会被 Metal 拒绝。
         // 光栅化图元由本笔 drawPrimitives 指定。
         NSError *err = nil;
-        ps = [g_dev newRenderPipelineStateWithDescriptor:desc error:&err];
+        ps = px_rps(desc, &err);
         if (!ps) MLOG("【红】 wide line pipeline for %s: %s", vs->key, err.localizedDescription.UTF8String);
     }
     hm_put_id(&g_pso_hy, &k, ps ? (id)ps : NSNull.null);
@@ -26071,7 +26074,7 @@ static id<MTLRenderPipelineState> clr_pso(const clr_key *k) {
         ca.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
     }
     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->dfmt; d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->sfmt; d.rasterSampleCount = k->samples ? k->samples : 1;
-    NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:d error:&e];
+    NSError *e = nil; ps = px_rps(d, &e);
     if (!ps) { static int n; if (n++ < 4) MLOG("【红】 cannot create the clear-triangle pipeline (slot %d color format %u depth %u stencil %u samples %u): %s; this clear is skipped", k->slot, k->slot >= 0 ? k->cfmt[k->slot] : 0, k->dfmt, k->sfmt, k->samples, e.localizedDescription.UTF8String); return nil; }
     cache[kd] = ps; return ps;
 }
@@ -26301,7 +26304,7 @@ static void wd_preblit_draw(id en, id<MTLTexture> sm) {
         for (int i = 0; i < 8; i++) if (g_pass.cfmt[i]) { d.colorAttachments[i].pixelFormat = (MTLPixelFormat)g_pass.cfmt[i]; d.colorAttachments[i].writeMask = i == 0 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone; }
         if (g_pass.dfmt) d.depthAttachmentPixelFormat = (MTLPixelFormat)g_pass.dfmt;
         if (g_pass.sfmt) d.stencilAttachmentPixelFormat = (MTLPixelFormat)g_pass.sfmt;
-        NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:d error:&e];
+        NSError *e = nil; ps = px_rps(d, &e);
         if (!ps) return;
         psos[kd] = ps;
     }
