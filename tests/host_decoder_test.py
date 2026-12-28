@@ -75,6 +75,23 @@ def case(files, aoc=None):
 chk('① pak 版本 11 有 Oodle → 要', 1, case({'Game/Paks/a.pak': pak_v11(['Oodle'])}))
 chk('① pak 版本 11 只有 Zlib → 不要', 0, case({'Game/Paks/a.pak': pak_v11(['Zlib'])}))
 chk('② 旧版 pak 版本 4 → 要', 2, case({'J/Paks/pakchunk0-Switch.pak': pak_v4(), 'J/Paks/pakchunk1-Switch.pak': pak_v4()}))
+# ⑰ 认不出的 Unreal pak 一律按要算（12-28 #3387：Windows 出包没判出 MK12-Switch.pak 要解码器，抽取到 ue_pak 才红「没有宿主」、直连库 0 支）；
+#   只有正面证明全是不压缩或本仓库自己能解的方式（Zlib / Gzip / Zstd、空槽）才判不要。每个 pak 都在 host_decoder.paks 里留一行（版本 / 方法名表 / 判定）
+chk('⑰ pak 文件尾认不出（没有魔数）→ 要', 1, case({'MK/Paks/MK12-Switch.pak': b'\x01' * 512}))
+chk('⑰ pak 版本 11 方法名不以 Oodle / LZ5 开头、也不是自解的（Kraken）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Kraken'])}))
+chk('⑰ pak 版本 11 方法名混了一个认不出的（Zlib + Custom）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Zlib', 'Custom'])}))
+chk('⑰ 负对照：pak 版本 11 方法表全空（不压缩）→ 不要', 0, case({'Game/Paks/a.pak': pak_v11([])}))
+chk('⑰ 负对照：pak 版本 11 只有 Zlib / Gzip / Zstd → 不要', 0, case({'Game/Paks/a.pak': pak_v11(['Zlib', 'Gzip', 'Zstd'])}))
+chk('⑰ 空文件 .pak（读不出文件尾）→ 要', 1, case({'Game/Paks/empty.pak': b''}))
+_of = host_decoder.romfs_list.open_file
+def _boom(*a, **k): raise OSError(5, 'Input/output error')
+host_decoder.romfs_list.open_file = _boom
+try: chk('⑰ pak 打不开（读文件出错）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Zlib'])}))
+finally: host_decoder.romfs_list.open_file = _of
+case({'Game/Paks/a.pak': pak_v11(['Zlib']), 'Game/Paks/b.pak': pak_v11(['Oodle']), 'Game/Paks/c.pak': b'\x01' * 64})
+chk('⑰ 判定日志：三个 pak 各一行', 3, len(host_decoder.paks))
+chk('⑰ 判定日志：Zlib 那个写「版本 11、Zlib、不要」', True, any(l.startswith('Game/Paks/a.pak：版本 11，方法名表 Zlib → 不要') for l in host_decoder.paks))
+chk('⑰ 判定日志：认不出那个写「文件尾认不出、要」', True, any(l.startswith('Game/Paks/c.pak：版本 -') and '文件尾认不出' in l and '→ 要' in l for l in host_decoder.paks))
 chk('③ .utoc 有 Oodle → 要', 1, case({'Game/Paks/g.utoc': utoc(['Zlib', 'Oodle'])}))
 chk('③ .utoc 只有 Zlib → 不要', 0, case({'Game/Paks/g.utoc': utoc(['Zlib'])}))
 chk('④ Trinity .trpfs + .trpfd → 要', 1, case({'arc/data.trpfs': b'ONEPACK\0' + b'\0' * 24, 'arc/data.trpfd': b'\0' * 32}))

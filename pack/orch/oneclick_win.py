@@ -534,7 +534,9 @@ def host_decoder_gate(run, x):
     gamedec 拿不到才退 75（环境缺件，gamedec_must），Windows 出包机道落回 Mac 出包"""
     from pack.orch import host_decoder
     why = run.step('判游戏解码器', lambda: host_decoder.need([str(x / 'romfs'), *sorted(str(d) for d in (x / 'aoc').glob('*') if d.is_dir())]))
-    if not why: return
+    for l in host_decoder.paks: print(f'[游戏解码器] {l}', flush=True)   # 每个 Unreal pak 读到的版本 / 方法名表 / 判定（#3387：漏判时日志里看不出读到了什么）
+    if not why:
+        print(f'[游戏解码器] 不要（看了 {len(host_decoder.paks)} 个 Unreal pak）', flush=True); return
     print(f'[游戏解码器] 要（{why[0]}{f" 等 {len(why)} 处" if len(why) > 1 else ""}）：用 gamedec 在本机执行游戏自带解码器', flush=True)
     exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
     os.environ['DM_OODLE_HOST'] = str(exe); os.environ['DM_OODLE_MODULES'] = str(x)
