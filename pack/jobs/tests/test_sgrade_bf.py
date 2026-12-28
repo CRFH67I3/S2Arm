@@ -282,6 +282,58 @@ class IosInputsImage(unittest.TestCase):
             self.assertEqual((root / "aoc/1/data").read_bytes(), b"dlc payload")
 
 
+class UpdateSpaceEstimate(unittest.TestCase):
+    """12-28 #3387：「更新这款」开工前的空间预估（sgrade_bf.update_space / note_update_space）。合成真 game.img：RomFS 段 70001 字节、
+    追加内容 11 字节；直连缓存已在盘上 1 GB（桩 tree_bytes），内容 < 3 GB 那一档 5 GB。期望手写：
+      Windows：拷 RomFS 70001 + aoc 11 + 直连还要 5e9 − 1e9 = 4e9 → 4000070012
+      Mac、真 game.img（段在 IMG 里，_copy_range 整段拷）：同上
+    余量 3 GB < 4 GB → 一条黄字「预计需要约 4 GB 空余，当前 3 GB」、照常继续；余量 5 GB → 不出黄字。
+    负对照：改前没有预估 → update_space / note_update_space 不存在，本类红"""
+    def setUp(self):
+        import os
+        self.t = tempfile.TemporaryDirectory(); self.addCleanup(self.t.cleanup)
+        t = Path(self.t.name); engine = Path(sgrade_bf.__file__).resolve().parents[2]
+        self.diags = []
+        self.c = types.SimpleNamespace(engine=engine, diagnostic=lambda m, **k: self.diags.append((m, k)))
+        img = sgrade_bf._img(self.c)
+        seg, aoc = os.urandom(70001), b"dlc payload"
+        ro = img.PAGE; ao = img.up(ro + len(seg)); toc = img.toc_bytes([("aoc/1/data", ao, len(aoc))]); to = img.up(ao + len(aoc))
+        self.pack = t / "pack"; self.pack.mkdir()
+        with open(self.pack / "game.img", "wb") as f:
+            f.write(img.HDR.pack(img.MAGIC, img.FORMAT, 0, b"0100AAAA00000000", b"pk", ro, len(seg), to, len(toc), to + len(toc)))
+            f.seek(ro); f.write(seg); f.seek(ao); f.write(aoc); f.seek(to); f.write(toc)
+
+    def est(self, win, free):
+        import collections, library, space_rule
+        du = collections.namedtuple("du", "total used free")
+        with patch.object(sgrade_bf, "WIN", win), patch.object(sgrade_bf.layout, "ios_pack", lambda c, g: self.pack), \
+                patch.object(library, "direct_cache_dir", lambda c, g: self.pack / "no-such-cache"), patch.object(space_rule, "tree_bytes", lambda p: 1_000_000_000), \
+                patch.object(sgrade_bf, "_scratch", lambda c, g: self.t.name), patch("shutil.disk_usage", lambda p: du(0, 0, free)):
+            return sgrade_bf.note_update_space(self.c, "0100AAAA00000000")
+
+    def test_windows_counts_full_romfs_copy(self):
+        e = self.est(True, 5_000_000_000)
+        self.assertEqual((e["copy"], e["aoc"], e["direct"], e["need"]), (70001, 11, 4_000_000_000, 4_000_070_012))
+        self.assertEqual(self.diags, [], "够就不出黄字")
+
+    def test_real_img_on_mac_also_copies(self):
+        e = self.est(False, 5_000_000_000)
+        self.assertEqual(e["copy"], 70001, "段在 IMG 里：_copy_range 整段拷，各平台都占")
+
+    def test_short_warns_and_continues(self):
+        e = self.est(True, 3_000_000_000)
+        self.assertEqual(e["need"], 4_000_070_012)
+        self.assertEqual(len(self.diags), 1)
+        msg, kw = self.diags[0]
+        self.assertEqual(msg, "磁盘空间可能不够：更新这款预计需要约 4 GB 空余，当前 3 GB。这是预估，照常继续；真写满时会停下并说明缺多少，释放空间后重试即可。")
+        self.assertEqual(kw, dict(code="disk_full", severity="warning"))
+
+    def test_no_img_no_estimate(self):
+        (self.pack / "game.img").unlink()
+        self.assertIsNone(self.est(True, 1))
+        self.assertEqual(self.diags, [])
+
+
 class CopyRangeDiskFull(unittest.TestCase):
     """12-15：从 game.img 拷 RomFS 段写满盘 → 不预检、写满当场报缺多少 / 哪块盘 / 哪个文件，并删掉半截文件；
     虚拟 IMG 的 romfs.std 克隆不了（exFAT）→ 软链源，不整份拷。期望手写"""
@@ -436,10 +488,12 @@ class RechainIos(unittest.TestCase):
     BUILT = {"version": "9.9.9", "display": "9.9.9"}   # 本版启动器（桩）：重编后记进 builtBy
     ENGINE_ID = "xfp1 lock1 in1"   # 本引擎出库的印章三项（桩，sgrade_bf.engine_lib_id）
 
-    def run_rechain(self, chain="new", src=True, rebuilt=None, ios_miss=0, cur="9.9.9", mode="now", stub_rebuild=True):
+    def run_rechain(self, chain="new", src=True, rebuilt=None, ios_miss=0, cur="9.9.9", mode="now", stub_rebuild=True, tools=True):
         calls = []
         self.spawned = getattr(self, "spawned", [])
+        self.order = []   # 开工前各步的先后（12-28 #3387：先判工具、再估空间、最后才拷原料）
         def inputs(c, gid, work):
+            self.order.append("inputs")
             return (Path(work) / "root", "game.img") if src else (None, "none")
         def build(c, gid, s, plat, work, **k):
             calls.append(plat); self.old_seed = k.get("old_manifest"); return rebuilt or self.new
@@ -452,6 +506,8 @@ class RechainIos(unittest.TestCase):
                 patch.object(sgrade_bf, "rebuild_background", lambda c, g: self.spawned.append(g) or True), \
                 patch.object(sgrade_bf, "engine_lib_id", lambda c, g: self.ENGINE_ID), \
                 patch.object(sgrade_bf, "_install_lock", lambda c, g, m: contextlib.nullcontext()), \
+                patch.object(sgrade_bf, "_metal_here", lambda c: self.order.append("tools") or tools), \
+                patch.object(sgrade_bf, "note_update_space", lambda c, g: self.order.append("space"), create=True), \
                 patch.object(sgrade_bf, "ios_inputs", inputs), (patch.object(sgrade_bf, "rebuild", build) if stub_rebuild else contextlib.nullcontext()):
             return sgrade_bf.rechain_ios(self.c, "0100AAAA00000000", mode=mode), calls
 
@@ -465,6 +521,24 @@ class RechainIos(unittest.TestCase):
             if host_update.shader_hint(self.c, "0100AAAA00000000"):
                 why.append("shaderMiss")
         return why
+
+    def test_no_tools_stops_before_copying_romfs(self):
+        """12-28 #3387（没装工具就直接给「准备这台电脑」的提示，不先拷）：Windows 没装 Metal 开发工具时，原先先把 game.img 的 RomFS
+        整段拷进临时目录（ios_inputs，45 GB 的游戏拷 45 GB），拷完 rebuild 才判出编不了、返回 None。期望手写：没工具 → 'no_tools'，
+        ios_inputs 一次没调、rebuild 没调、空间预估也不做（编不了就不用估）。负对照：改前不先判工具 → order 里有 inputs，本条红"""
+        ran, calls = self.run_rechain(tools=False)
+        self.assertEqual(ran, "no_tools")
+        self.assertEqual(self.order, ["tools"], "只判了工具，没拷原料、没估空间")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.info["ios"]["dmshChain"], "old", "没编：链号不动，「建议更新」照旧显示")
+
+    def test_tools_then_space_then_copy(self):
+        """有工具：先判工具、再估空间（只提示不拦）、再拷原料重编。期望手写：order = tools → space → inputs，照常 'updated'。
+        负对照：改前没有工具判断与空间预估 → order 只有 inputs，本条红"""
+        ran, calls = self.run_rechain()
+        self.assertEqual(ran, "updated")
+        self.assertEqual(self.order, ["tools", "space", "inputs"])
+        self.assertEqual(calls, ["ios"])
 
     def test_judgment_and_update_are_one_definition(self):
         """11-21 走查红（杀戮尖塔，只走 GL、没有直连库、记录里没有 libGen）：判定标「建议更新」、更新却跳过 → 点完还在。
@@ -803,11 +877,9 @@ class RechainIos(unittest.TestCase):
         self.lost_pipelines(); before = (self.pack / "index.tsv").read_text(encoding="utf-8")
         with patch.object(sgrade_bf, "pipelines", lambda *a: []), patch.object(sgrade_bf, "_scratch", lambda c, g: self.tmp.name):
             self.assertEqual(self.run_rechain(mode="push"), ("background", []))
-            with patch.object(sgrade_bf, "_metal_here", lambda c: False):
-                self.assertEqual(self.run_rechain(), ("no_tools", []))
+            self.assertEqual(self.run_rechain(tools=False), ("no_tools", []))
             self.assertEqual(self.reasons("new"), ["basePipelines"])
-            with patch.object(sgrade_bf, "_metal_here", lambda c: True):
-                self.assertEqual(self.run_rechain(), ("kept", []))
+            self.assertEqual(self.run_rechain(tools=True), ("kept", []))
         self.assertEqual(self.reasons("new"), [])
         self.assertEqual((self.pack / "index.tsv").read_text(encoding="utf-8"), before)
 
@@ -817,8 +889,9 @@ class RechainIos(unittest.TestCase):
         with patch.object(sgrade_bf, "rebuild", lambda *a, **k: None), patch("host_update.engine_compat", lambda c: dict(hostAbi=1, dmshChain="new")), \
                 patch("host_update.shader_misses", lambda c, g: dict(ios=0, mac=0)), \
                 patch.object(sgrade_bf.layout, "game_info", lambda c, g: self.info), patch.object(sgrade_bf.layout, "ios_pack", lambda c, g: self.pack), \
+                patch.object(sgrade_bf, "_metal_here", lambda c: True), patch.object(sgrade_bf, "note_update_space", lambda c, g: None, create=True), \
                 patch.object(sgrade_bf, "ios_inputs", lambda c, g, w: (Path(w) / "root", "game.img")):
-            r = sgrade_bf.rechain_ios(self.c, "0100AAAA00000000")
+            r = sgrade_bf.rechain_ios(self.c, "0100AAAA00000000")   # 工具判断过了（_metal_here 真）、重出仍给 None 的那条兜底
         self.assertEqual(r, "no_tools")
         self.assertEqual((self.pack / "index.tsv").read_text(encoding="utf-8"), before)
         self.assertEqual(self.info["ios"]["dmshChain"], "old")

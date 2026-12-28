@@ -458,6 +458,47 @@ def _mount_of(path):
     return p
 
 
+UPDATE_SPACE_SHORT = "磁盘空间可能不够：更新这款预计需要约 {0} GB 空余，当前 {1} GB。这是预估，照常继续；真写满时会停下并说明缺多少，释放空间后重试即可。"
+
+
+def update_space(c, gid):
+    """「更新这款」重编 iPhone 着色器库开工前的空间预估（12-28 #3387：原先没有，玩家只能写满才知道）→ dict(need, free, copy, aoc, direct)；
+    原料不是 game.img（散文件 / 借 Mac 版：只建链接，不拷）→ None。各项与 ios_inputs / rebuild 实际写盘一一对应：
+      copy   RomFS 段：Windows 一律真拷（_clone_file 在 Windows 上是 shutil.copy2，NTFS 不能克隆）；真 game.img（段在 IMG 里）各平台都整段
+             拷出（_copy_range）；Mac 上的虚拟 IMG 同卷克隆、克隆不了就软链（share_std）→ 0
+      aoc    追加内容条目，各平台都拷（_copy_range）
+      direct 直连编译缓存还要涨多少：出包同一档（space_rule.pack_direct_bytes：内容 < 3 GB 记 5 GB、其余 15 GB）减去这款已在盘上的那份
+             （library.direct_cache_dir，出包时留下的，重编复用）
+    写在哪：临时目录与直连缓存都在这款存放位置的 tool-cache 下（library.scratch_root / direct_cache_dir），按临时目录那块盘取余量"""
+    import library, space_rule
+    img = _img(c)
+    gimg = str(Path(layout.ios_pack(c, gid)) / "game.img")
+    if not img.img_exists(gimg):
+        return None
+    romfs = img.header(gimg)["romfs"][1]
+    src, _ = img.romfs_source(gimg)
+    aoc = sum(size for rel, _off, size in img.entries(gimg) if rel.startswith("aoc/") or rel == "aoc.tsv")
+    copy = romfs if romfs and (WIN or src == gimg) else 0
+    direct = max(0, space_rule.pack_direct_bytes(romfs + aoc) - space_rule.tree_bytes(library.direct_cache_dir(c, gid)))
+    return dict(need=copy + aoc + direct, free=shutil.disk_usage(_scratch(c, gid)).free, copy=copy, aoc=aoc, direct=direct)
+
+
+def note_update_space(c, gid):
+    """update_space 不够 → 一条黄字（disk_full / warning），照常继续（不许堵门，11-14：预估偏保守，玩家盘可能其实够）；估不出照常继续、记一行"""
+    try:
+        est = update_space(c, gid)
+    except Exception as e:  # noqa: BLE001 —— 预估本身出错不挡更新
+        print(f"【黄】{gid} 更新前空间预估没算成：{type(e).__name__}: {str(e)[:160]}", file=sys.stderr)  # 非玩家句
+        return None
+    if est is None:
+        return None
+    print(f"{gid} 更新前空间预估：RomFS 拷出 {est['copy'] / 1e9:.1f} GB + 追加内容 {est['aoc'] / 1e9:.1f} GB + 直连缓存还要 {est['direct'] / 1e9:.1f} GB"
+          f" = {est['need'] / 1e9:.1f} GB，这块盘剩 {est['free'] / 1e9:.1f} GB", file=sys.stderr)  # 非玩家句
+    if est["free"] < est["need"]:
+        c.diagnostic(UPDATE_SPACE_SHORT.format(f"{est['need'] / 1e9:.0f}", f"{est['free'] / 1e9:.0f}"), code="disk_full", severity="warning")
+    return est
+
+
 def _copy_range(f, off, size, dst):
     """game.img 里的一段拷成独立文件。不预检空间（不许堵门：物理上做得下就做）；写满了当场报缺多少、哪块盘、哪个文件，并删掉写了一半的文件。
     12-15：一款 16 GB RomFS 的游戏在 exFAT 上「更新 iPhone 程序」这里写满，原先只有英文原句、半截文件留在盘上"""
@@ -760,6 +801,11 @@ def rechain_ios(c, gid, mode="now"):
     if why == ["basePipelines"]:
         return fill_pipelines(c, gid, mode)
     if hit is None:
+        # 12-28 #3387：先判这台电脑能不能编，再拷原料。原先 Windows 没装 Metal 开发工具时，先把 game.img 的 RomFS 整段拷进临时目录
+        #   （45 GB 的游戏拷 45 GB），拷完 rebuild 才判出编不了、返回 None（_rebuild_win）。没工具直接回 no_tools，调用方给「准备这台电脑」那句
+        if not _metal_here(c):
+            return "no_tools"
+        note_update_space(c, gid)   # 开工前的空间预估：只提示、不拦（不许堵门），真写满由 _copy_range / 出包阶段报真原因
         with tempfile.TemporaryDirectory(dir=_scratch(c, gid)) as tmp:
             src, where = ios_inputs(c, gid, Path(tmp))
             if src is None:
