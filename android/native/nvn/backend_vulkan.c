@@ -9976,6 +9976,12 @@ static void pipe_fatal_note(const char *kind, const nvn_gpu_stage_desc *st, unsi
     if (d && o > 0 && (size_t)o + 1 < sizeof b) { b[o++] = ' '; nvk_pipe_state_note(b + o, sizeof b - (size_t)o, d); }
     memcpy(t_pipe_note, b, sizeof t_pipe_note);
     if (s2a_fatal_note) s2a_fatal_note(b);
+    // 调试开关 nvk_pipe_note_log（缺省关）：每次建管线把这条注记原文打进日志。Mali 族「同一对 vs / fs 建管线崩」要拿不崩的机器（vivo）跑到同一处，
+    //   取这一对建管线时的完整状态作对照；致命行只在崩的机器上有。玩家包开关恒取缺省，不打
+    if (nvn_plat_flag("nvk_pipe_note_log", 0)) {
+        char line[680]; snprintf(line, sizeof line, "建管线注记：%s", b);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "pipe", line);
+    }
 }
 // 程序键 8 字节按日志里的写法（逐字节十六进制，同 pipe_fatal_note）拼成一个 64 位数
 static uint64_t sh_key64(const struct nvn_gpu_shader_s *sh) {
@@ -10923,6 +10929,14 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     pipe_creation_note(0, wall_ns, gvr == VK_SUCCESS && want_feedback ? &feedback : NULL);
     if (gvr != VK_SUCCESS) {
         nvn_gpu_rc bad = fail(err, pipe_vk_res_code(gvr, create_error), "%s 失败（%s %d）", create_op, pipe_vk_res_name(gvr), (int)gvr);
+        {   // 建失败（驱动返回错误、没崩）也带出是哪一对、交给驱动的什么状态：t_pipe_note 是本线程本次建管线前 pipe_fatal_note 记下的同一条注记。
+            //   与崩溃时的致命行同一格式，失败 / 崩溃两种卡可按列比。每进程前 16 条
+            static _Atomic unsigned fail_logs;
+            if (atomic_fetch_add_explicit(&fail_logs, 1, memory_order_relaxed) < 16) {
+                char line[720]; snprintf(line, sizeof line, "【红】建图形管线失败（%s %s %d）：%s", create_op, pipe_vk_res_name(gvr), (int)gvr, t_pipe_note);
+                nvn_plat_log(NVN_PLAT_LOG_RED, "pipe", line);
+            }
+        }
         destroy_pipe_objects(p);
         return bad;
     }
