@@ -4,7 +4,7 @@
 // local, explicit and build-pinned; this source contains no game-specific facts.
 // Strict all-or-nothing parsing precedes writable-page changes or data writes.
 #include "fps_ohos.h"
-#ifndef S2A_OHOS_FPS_CORE_TEST
+#ifndef S2A_FPS_CORE_TEST
 #include "../../runtime/src/native.h"
 #include <errno.h>
 #include <sys/mman.h>
@@ -258,7 +258,7 @@ void s2a_ohos_fps_digest(const void *input, size_t size, char out[65]) {
     for(unsigned i=0;i<32;++i){unsigned v=(h[i/4]>>(24-(i%4)*8))&255;out[i*2]=hex[v>>4];out[i*2+1]=hex[v&15];}out[64]=0;
 }
 
-#ifndef S2A_OHOS_FPS_CORE_TEST
+#ifndef S2A_FPS_CORE_TEST
 // Upstream runtime/src/fps.c slot writes (via android/native/fps_provider.c): a key-page
 // address is written in place; the page is host memory made writable by fps.c key_rw.
 int s2a_ohos_key_page_store32(uint64_t address, uint32_t value) {

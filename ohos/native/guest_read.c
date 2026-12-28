@@ -5,7 +5,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#ifdef S2A_OHOS_GUEST_READ_TEST
+#ifdef S2A_GUEST_READ_TEST
 #include "guest_read_test_platform.h"
 #else
 #include "../../runtime/include/s2a_native.h"
@@ -57,7 +57,7 @@ static int copy_readonly(uint64_t address, void *destination, uint64_t size, siz
         uint64_t next = info.base + info.size;
         cursor = next < end ? next : end;
     }
-#ifndef S2A_OHOS_GUEST_READ_TEST
+#ifndef S2A_GUEST_READ_TEST
     if (!g_read_alias_always) { s2a_track_read_untracked(address, destination, size); return 0; }
 #endif
 
