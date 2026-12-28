@@ -722,7 +722,10 @@ def require_local(path):
 
 FOREIGN_MESSAGE = ("这个文件夹里已有别的文件。S2Arm 只在自己建的文件和子文件夹里读写，不改也不删它们；"
                    "以后「搬游戏库」时它们会跟着一起搬到新位置。仍要用这个文件夹吗？不想这样就选一个空文件夹。")
-MOVE_SKIP = {".DS_Store", ".catalog.lock", ".execution.lock", ".store-meta.lock", ".s2arm-moving"}   # 锁文件要留到搬完；.DS_Store 系统会再生成
+TRASH = ".s2a-trash"   # 每个存放位置根下：删除 / 清缓存 / 启动清扫先把要删的整块挪进来（锁内，同盘改名），真删交后台（trash_background）
+TRASH_LOCK = ".trash-sweep.lock"   # 私有目录下：后台删回收站（trash_bg.py）同一时刻只跑一个
+# 回收站不搬（里面全是要删的；后台可能正在删它）：搬完在旧位置当场删掉
+MOVE_SKIP = {".DS_Store", ".catalog.lock", ".execution.lock", ".store-meta.lock", ".s2arm-moving", TRASH}   # 锁文件要留到搬完；.DS_Store 系统会再生成
 
 
 def _looks_like_library(root):
@@ -1051,6 +1054,8 @@ def move_library(c, source):
         (source / name).unlink(missing_ok=True)
     with contextlib.suppress(OSError):
         _discard(source / ".s2arm-work")   # 工作目录回私有目录后剩的，都是能重新生成的
+    with contextlib.suppress(OSError):
+        _discard(source / TRASH)   # 没搬的回收站（MOVE_SKIP）：后台同时在删也无妨（删到已不在的项当删完）
     with contextlib.suppress(OSError):
         source.rmdir()
     return info
@@ -2250,6 +2255,8 @@ def catalog(c):
     c.begin("读取游戏库")
     startup = c.r.get("startup") is True   # 启动器打开后的第一次刷新（两端前端带 startup: true）
     if startup:
+        from core import mark_interrupted
+        mark_interrupted(c.private)   # 上次被杀、没写终态的任务记录标成 interrupted（12-28 D-Z7AW：诊断里不再当成「在跑」）
         sweep_residue(c)   # 崩溃 / 断电 / 被杀留下的解包与中间产物：启动时扫一次（剃刀 H14：原先每次刷新都扫两遍；正常失败与取消由 clean_after_stop 当场清）
         sweep_trash(c)   # 删除时挪进 .s2a-trash 而当时没删干净的：同在启动时清一次（玩家反馈 11-11 删除先挪再删）
         sweep_shared_due(c)   # 删除时有别的款在出包、没清成的共用编译缓存：启动时补清（#2916）
@@ -3012,13 +3019,7 @@ def sweep_residue(c):
     锁内只改名挪进 .s2a-trash，真删放锁外（同 delete）：出包打断留下的几十 GB 在慢盘上删好几分钟，期间开游戏等满 30 秒报忙（D-E4ZS：
     占锁的是刷新游戏库）。没删完的下次启动 sweep_trash 接着删"""
     trashed = []
-
-    def aside(c, root, p):
-        if _is_link(Path(p)) or not Path(p).is_dir():   # 链接与单个文件删得快（链接也不许进回收站），当场删
-            return _rm(c, root, p)
-        moved = _to_trash(c, root, p, "residue")
-        if moved:
-            trashed.append((root, moved))
+    aside = _aside(trashed, "residue")
     try:
         low = any(_kept_mark(c, g["id"]).is_file() and _disk_free(layout.root_of(c, g["id"])) < KEEP_EXTRACT_RESERVE for g in c.catalog()["games"])
         if not low and not _residue(c):
@@ -3035,9 +3036,8 @@ def sweep_residue(c):
                 evict_extracts(c, rm=aside)
     except (Failure, OSError, ValueError):
         pass   # 清不掉不影响读游戏库，下次再扫
-    for root, p in trashed:
-        with contextlib.suppress(Failure, OSError, ValueError):
-            _rm(c, root, p)
+    with contextlib.suppress(Failure, OSError, ValueError):
+        _purge(c, trashed)
 
 
 def prune_build(c, gid, *, retain_compiler=True, record=True, rm=None):
@@ -3086,7 +3086,7 @@ def prune_build(c, gid, *, retain_compiler=True, record=True, rm=None):
                     elif not re.fullmatch(r"direct(_p\d+)?", q.name):
                         _rm_entry(c, q); n += 1
                 continue
-            _rm(c, layout.root_of(c, gid), p); n += 1
+            rm(c, layout.root_of(c, gid), p); n += 1
     # 直连缓存跟 game_caches 取同一处（direct_cache_dir）：游戏在别的盘时它在这款文件夹的 direct-cache/，不在工具缓存下，
     #   删它按 _direct_base 取托管根（诊断#0f1c42 D-CMJ7：「清理缓存」原先拿工具缓存当根删它，报「操作路径不属于托管目录」）
     direct = direct_cache_dir(c, gid)
@@ -3166,21 +3166,13 @@ def delete(c):
         atomic(c.library / "catalog.json", cat)
     trashed += delete_shared_caches(c, gid, tool)
     # 真正删文件放在锁外（诊断#dab32d：一款 100 GB 级的游戏在慢盘上删了 53 分钟，整段占着执行锁，期间开别的款 6 次全 library_busy）。
-    #   上面已经挪进 .s2a-trash、从清单去掉，别的任务看不到也碰不到这堆文件，不需要锁
-    left = []
-    for root, p in trashed:
-        try:
-            _rm(c, root, p)
-        except (Failure, OSError) as e:
-            if p.exists() or p.is_symlink():   # 删的过程中被别处（启动时的 sweep_trash）删完了，不算没删掉
-                left.append(f"{p.name}（{e}）")
+    #   上面已经挪进 .s2a-trash、从清单去掉，别的任务看不到也碰不到这堆文件，不需要锁；
+    #   12-28 D-Z7AW：锁外删也不在作业里删——作业不结束，启动器就一直「游戏库忙」、停在 0%，玩家以为卡死关掉。交后台进程删，作业到这里就结束
+    left = _purge(c, trashed)
     if left:
         c.diagnostic("这款已从游戏库删掉；有几个文件当时删不掉（可能正被别的程序打开），S2Arm 空闲时会再删：" + "；".join(left)[:400],  # 非玩家句
                      code="job_failed", severity="warning")
     return {}
-
-
-TRASH = ".s2a-trash"   # 每个存放位置根下：删除时先把这款整块挪进来再删（delete），删不干净的空闲时清（sweep_trash）
 
 
 def _to_trash(c, root, item, gid):
@@ -3203,6 +3195,78 @@ def _to_trash(c, root, item, gid):
     except OSError as e:
         raise Failure(f"删不掉「{item.name}」：{e.strerror or e}。确认这块盘没被设成只读、文件没被别的程序锁住，再删一次。", code="job_failed") from e
     return dest
+
+
+def _aside(trashed, tag):
+    """→ rm(c, 托管根, 路径)：真目录改名挪进托管根的回收站、记进 trashed（锁内只改名，快）；链接与单个文件删得快（链接也不许进回收站），当场删"""
+    def aside(c, root, p):
+        if _is_link(Path(p)) or not Path(p).is_dir():
+            return _rm(c, root, p)
+        moved = _to_trash(c, root, p, tag)
+        if moved:
+            trashed.append((root, moved))
+    return aside
+
+
+def _trash_items(root):
+    t = Path(root) / TRASH
+    try:
+        return [] if _is_link(t) or not t.is_dir() else sorted(t.iterdir())
+    except OSError:
+        return []
+
+
+def purge_trash(roots, progress=None):
+    """删掉各托管根 .s2a-trash/ 下的全部（后台进程 trash_bg.py 用）；删不掉的留着下次再删 → [(路径, 错误)]"""
+    items = [(Path(r), p) for r in roots for p in _trash_items(r)]
+    left = []
+    for n, (root, p) in enumerate(items, 1):
+        try:
+            _rm(None, root, p)
+        except (Failure, OSError) as e:
+            if os.path.lexists(p):   # 删的过程中被别处删完了，不算没删掉
+                left.append((p, e))
+        if progress:
+            progress(n, len(items))
+    return left
+
+
+def trash_background(c, roots):
+    """起脱离本作业的后台进程删这些托管根的回收站（trash_bg.py，起法同 store_meta_background）：作业不等真删，启动器「游戏库忙」随作业结束放掉。
+    起不来（系统拒绝）/ S2A_TRASH_BG=0（作业层单测）→ False，调用方在作业里删"""
+    if os.environ.get("S2A_TRASH_BG", "1") == "0" or not roots:
+        return False
+    import subprocess
+    args = [sys.executable, "-I", "-X", "utf8", "-B", str(Path(__file__).with_name("trash_bg.py")), str(c.private), *[str(r) for r in roots]]
+    common = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    try:
+        if os.name == "nt":
+            flags = 0x00000200 | 0x08000000   # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            try:
+                subprocess.Popen(args, creationflags=flags | 0x01000000, **common)   # CREATE_BREAKAWAY_FROM_JOB：作业结束不带走它
+            except OSError:
+                subprocess.Popen(args, creationflags=flags, **common)
+        else:
+            subprocess.Popen(args, start_new_session=True, **common)
+        return True
+    except OSError:
+        return False
+
+
+def _purge(c, trashed):
+    """删掉挪进回收站的 [(托管根, 路径)]：交后台删 → []；后台起不来就在作业里删、报进度 → 删不掉的 [「名字（错误）」]"""
+    if not trashed or trash_background(c, sorted({str(r) for r, _ in trashed})):
+        return []
+    c.begin("删除文件")
+    left = []
+    for n, (root, p) in enumerate(trashed, 1):
+        try:
+            _rm(c, root, p)
+        except (Failure, OSError) as e:
+            if p.exists() or p.is_symlink():
+                left.append(f"{p.name}（{e}）")
+        c.progress(n, len(trashed))
+    return left
 
 
 # 私有目录里作业建的临时目录：TemporaryDirectory(dir=c.private) 的缺省名 tmp + 8 位，装机 / 下游装机的 mkdtemp 前缀。只认这几种名字（我们自己建的）
@@ -3249,16 +3313,12 @@ def sweep_private_tmp(c, now=None):
 
 
 def sweep_trash(c):
-    """删掉各存放位置 .s2a-trash/ 里上次没删干净的（delete 挪进来的、已不在游戏库里）；删不掉下次再试，不影响读游戏库"""
-    for root, ok in [(r, ok) for _, root, ok in layout.locations(c) for r in (root, root / "tool-cache")] + [(c.work_root, True)]:   # 工具缓存根（每个存放位置各一份，#2660；库没建好时 = 私有目录那份）：delete 挪进来的这款自己的缓存
-        t = root / TRASH
-        if not ok or not t.is_dir():
-            continue
-        for p in t.iterdir():
-            try:
-                _rm(c, root, p)
-            except (Failure, OSError):
-                pass
+    """删掉各存放位置 .s2a-trash/ 里上次没删干净的（delete 挪进来的、已不在游戏库里）；删不掉下次再试，不影响读游戏库。
+    12-28：交后台进程删（启动时的「读取游戏库」不再等它删完）；起不来才当场删"""
+    roots = [r for _, root, ok in layout.locations(c) if ok for r in (root, root / "tool-cache")] + [c.work_root]   # 工具缓存根（每个存放位置各一份，#2660；库没建好时 = 私有目录那份）：delete 挪进来的这款自己的缓存
+    roots = [r for r in roots if _trash_items(r)]
+    if roots and not trash_background(c, roots):
+        purge_trash(roots)
 
 
 def remove(c):
@@ -3272,17 +3332,22 @@ def remove(c):
 
 
 def clean(c):
+    """清理：kind=cache 清这款的出包缓存与着色器缓存；kind=sources 删旧版复制进库的托管副本。
+    12-28 D-Z7AW：清缓存同删除游戏——锁内只把要删的整块改名挪进回收站（同盘改名，快），锁外交后台删；原先锁内当场删 10 GB 级的
+    出包中间产物，慢盘上好几分钟停在 0%、游戏库一直忙，玩家以为卡死关掉"""
+    trashed = []
+    aside = _aside(trashed, "clean")
     with c.lock("execution"), c.lock():
         game = c.game()
         kind = c.r.get("kind")
         if kind == "cache":
             c.begin("清理构建缓存")
             for target in _build_entries(c, game["id"]):   # 出包日志 build/ios/logs 留着
-                _rm(c, layout.root_of(c, game["id"]), target)
+                aside(c, layout.root_of(c, game["id"]), target)
             shader = layout.path(c, game["id"], "shader-cache", create=False)   # 清缓存 = 本款出包缓存 + 运行时着色器缓存（游戏库结构双端统一「清缓存」）
             if shader.is_dir():
-                _rm(c, layout.root_of(c, game["id"]), shader)
-            prune_build(c, game["id"], retain_compiler=False)   # 用户显式清缓存保留原有全清语义，不套用 Q15 自动保留策略
+                aside(c, layout.root_of(c, game["id"]), shader)
+            prune_build(c, game["id"], retain_compiler=False, rm=aside)   # 用户显式清缓存保留原有全清语义，不套用 Q15 自动保留策略
             from cache_retention import engine_installed_at, prune_tool_keys
             prune_tool_keys(c.work_root, engine_installed_at(c.engine))   # 顺带清当前引擎用不到的工具缓存旧键
             from cache_retention import trim_build_caches
@@ -3296,6 +3361,10 @@ def clean(c):
         else:
             raise Failure("未知清理类型。")
         sizes.refresh(c, game["id"])
+    left = _purge(c, trashed)
+    if left:
+        c.diagnostic("缓存已清；有几个文件当时删不掉（可能正被别的程序打开），S2Arm 空闲时会再删：" + "；".join(left)[:400],  # 非玩家句
+                     code="job_failed", severity="warning")
     return {}
 
 

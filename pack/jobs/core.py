@@ -1887,6 +1887,32 @@ def describe(private, task):
                 lastEvent=events[-1] if events else None, canResume=not terminal)
 
 
+def mark_interrupted(private, now=None):
+    """启动器起来时把上次被杀 / 断电、没写终态的任务记录标成 interrupted（12-28 D-Z7AW：记录一直停在 running，
+    诊断包按「在跑」收进去、读的人当成卡死的任务）。只改 state=running、没有 ended、进程确已不在（进程号不在，或在但已是别的进程）的；
+    不写 ended、也不进 TERMINAL_STATES：resume 照样认它是没跑完的、能接着跑。→ 改了几份"""
+    now = time.time() if now is None else now
+    import layout
+    n = 0
+    for d in (d for d in _job_dirs(private) if d.is_dir()):
+        for path in layout.entries(d, "*.json"):
+            if path.name.endswith(".request.json") or path.is_symlink():
+                continue
+            record, reason = _scan_job_record(path)
+            if reason or not isinstance(record, dict) or record.get("state") != "running" or record.get("ended"):
+                continue
+            pid = record.get("pid")
+            if pid_alive(pid) and process_identity(pid, record.get("pidStart"), record.get("pidBirth", "")) != "other":
+                continue
+            fresh = read(path, {})
+            if not isinstance(fresh, dict) or fresh.get("pid") != pid or fresh.get("state") != "running":   # 读到写之间换成了新一次运行：不动
+                continue
+            fresh.update(state="interrupted", interruptedAt=now)
+            atomic(path, fresh)
+            n += 1
+    return n
+
+
 def _scan_job_record(path):
     """Missing journals are normal while queued; bad journals stay isolated."""
     missing = object()
