@@ -20,6 +20,19 @@
 #pragma weak rp_gm_span_merge
 #pragma weak rp_gm_mix_add
 #pragma weak rp_gm_mix_end
+#pragma weak nvn_dirty_tracked
+#pragma weak rp_xq_gate_active
+#pragma weak rp_xq_gate_pre_cmd
+#pragma weak rp_xq_gate_write_touched
+#pragma weak rp_xq_gate_defer_copy
+#pragma weak rp_xq_gate_wait_early
+#pragma weak rp_buf_gpu_pending
+#pragma weak rp_buf_resolve
+int rp_xq_gate_active(void) __attribute__((weak));
+nvn_gpu_cmd rp_xq_gate_pre_cmd(void) __attribute__((weak));
+int rp_xq_gate_write_touched(uint64_t addr, uint64_t len) __attribute__((weak));
+void rp_xq_gate_defer_copy(void *dst, const void *src, uint64_t len) __attribute__((weak));
+void rp_xq_gate_wait_early(void) __attribute__((weak));
 
 enum {
     GM_ENTRIES = 1 << 13, GM_WORDS = 8, GM_TABLE = GM_ENTRIES * GM_WORDS * 4,
@@ -64,6 +77,7 @@ static pthread_mutex_t gm_mu = PTHREAD_MUTEX_INITIALIZER;
 //   gen：累计记过几条，log 里是最后 log.n 条；lost：这个次序之前的槽账不全。
 static struct { struct rp_gm_spans log; uint64_t gen, lost; } gm_up;
 static struct gm_slot gm_slots[GM_SLOTS_MAX], *gm_current;
+static unsigned g_gm_gate_mask;   // 本次门控期间触碰过的池表槽位图（rp_gmem_gate_resync 按它补脏）
 static struct gm_slot *gm_keep;   // gm_mu：底本还要被下一槽继承的槽。别的槽写回一完就放底本
 static int gm_nslots = GM_SLOTS;   // 在用的槽数：起步 4 个，全被本次提交占着时 gm_grow 加到至多 GM_SLOTS_MAX
 static struct gm_piece *gm_history;
@@ -200,7 +214,7 @@ static void gm_reset(void) {
         gm_clear_base(&gm_slots[i]);
         free(gm_slots[i].own.v); free(gm_slots[i].pieces);
     }
-    memset(gm_slots, 0, sizeof gm_slots); gm_nslots = GM_SLOTS;
+    memset(gm_slots, 0, sizeof gm_slots); gm_nslots = GM_SLOTS; g_gm_gate_mask = 0;
     free(gm_history); gm_history = NULL; gm_count = 0; gm_current = gm_keep = NULL; gm_serial = 0;
     free(gm_ranges); gm_ranges = NULL;
     free(gm_tmp); gm_tmp = NULL; gm_tmp_cap = 0;
@@ -379,8 +393,23 @@ static int gm_page_dirty(uint64_t lo, uint64_t n, const void *ctx) {
 // 把游戏内存 [lo, hi)（在片 v 内）安全取快照，录成对本片表内偏移的有序更新。
 static const char *gm_copy_run(nvn_gpu_cmd c, struct gm_slot *s, const struct gm_piece *v, uint64_t lo, uint64_t hi, int *flushed) {
     const uint64_t n = hi - lo;
+    const void *src = (const void *)(uintptr_t)lo;
+    if (rp_xq_gate_active && rp_xq_gate_active()) {
+        if (nvn_dirty_tracked && nvn_dirty_tracked(src, (size_t)n) && rp_xq_gate_defer_copy) {
+            // 门控期间的客体 CPU 写发生在 CPU_SIG 之前，延拷落进前置段 g_pre（严格先于 g_cmd 首笔派发，且紧随 gm_inherit 之后）。
+            nvn_gpu_cmd dst_c = rp_xq_gate_pre_cmd ? rp_xq_gate_pre_cmd() : NULL;
+            if (!dst_c) { dst_c = c; if (!*flushed) { rp_pass_flush(c); *flushed = 1; } }
+            nvn_gpu_slice sl = {0}; nvn_gpu_err err = {0};
+            if (nvn_gpu_ok(nvn_gpu_arena_alloc(dst_c, n, 4, &sl, &err)) && sl.cpu) {
+                rp_xq_gate_defer_copy(sl.cpu, src, n);
+                nvn_gpu_copy_buf(dst_c, sl.buf, sl.off, s->buf, v->offset + (lo - v->r.cpu), n);
+                return NULL;
+            }
+        }
+        if (rp_xq_gate_wait_early) rp_xq_gate_wait_early();
+    }
     void *tmp = gm_scratch((size_t)n);
-    if (!tmp || !rp_cpu_peek((const void *)(uintptr_t)lo, tmp, (size_t)n)) return "pool_map_cpu_unreadable";
+    if (!tmp || !rp_cpu_peek(src, tmp, (size_t)n)) return "pool_map_cpu_unreadable";
     if (!*flushed) { rp_pass_flush(c); *flushed = 1; }
     nvn_gpu_buf_write(c, s->buf, v->offset + (lo - v->r.cpu), tmp, n);
     return NULL;
@@ -499,6 +528,40 @@ static int gm_base_new(struct gm_piece *v) {
 static void gm_put(nvn_gpu_cmd c, struct gm_slot *s, const struct gm_piece *v, struct gm_pass *p, const uint8_t *now, const uint32_t *bits, uint64_t runs) {
     const uint64_t words = v->r.bytes / 4;
     if (!p->flushed) { rp_pass_flush(c); p->flushed = 1; }
+    if (rp_xq_gate_active && rp_xq_gate_active()) {
+        const int tracked = nvn_dirty_tracked && nvn_dirty_tracked((const void *)(uintptr_t)v->r.cpu, (size_t)v->r.bytes);
+        if (tracked && rp_xq_gate_defer_copy) {
+            // 门控期间的客体 CPU 写发生在 CPU_SIG 之前：延拷进前置段 g_pre（严格先于 g_cmd 首笔派发，
+            // 避免本段前序派发读到旧值，同时与 gm_inherit 的 g_pre 拷贝保序）。
+            nvn_gpu_cmd dst_c = rp_xq_gate_pre_cmd ? rp_xq_gate_pre_cmd() : NULL;
+            if (!dst_c) dst_c = c;
+            for (uint64_t k = 0, e; (k = gm_bits_next(bits, k, words, 1)) < words; k = e) {
+                e = gm_bits_next(bits, k, words, 0);
+                const uint64_t bytes = (e - k) * 4;
+                const void *gsrc = (const void *)(uintptr_t)(v->r.cpu + k * 4);
+                nvn_gpu_slice sl = {0}; nvn_gpu_err err = {0};
+                if (nvn_gpu_ok(nvn_gpu_arena_alloc(dst_c, bytes, 4, &sl, &err)) && sl.cpu) {
+                    rp_xq_gate_defer_copy(sl.cpu, gsrc, bytes);
+                    nvn_gpu_copy_buf(dst_c, sl.buf, sl.off, s->buf, v->offset + k * 4, bytes);
+                } else {
+                    if (rp_xq_gate_wait_early) rp_xq_gate_wait_early();
+                    nvn_gpu_buf_write(c, s->buf, v->offset + k * 4, gsrc, bytes);
+                }
+                gms[GMS_RUN]++; gms[GMS_RUN_B] += bytes;
+            }
+            return;
+        }
+        if (rp_xq_gate_wait_early) rp_xq_gate_wait_early();
+        for (uint64_t k = 0, e; (k = gm_bits_next(bits, k, words, 1)) < words; k = e) {
+            e = gm_bits_next(bits, k, words, 0);
+            const uint64_t bytes = (e - k) * 4;
+            void *tmp = gm_scratch((size_t)bytes);
+            const void *gsrc = tmp && gm_peek(v->r.cpu + k * 4, tmp, bytes) ? tmp : (const void *)(now + k * 4);
+            nvn_gpu_buf_write(c, s->buf, v->offset + k * 4, gsrc, bytes);
+            gms[GMS_RUN]++; gms[GMS_RUN_B] += bytes;
+        }
+        return;
+    }
     if (runs > GM_RUNS && rp_gm_mix_add) {
         const uint64_t lo = gm_bits_next(bits, 0, words, 1) & ~31ull;
         uint64_t hi = words;
@@ -525,6 +588,14 @@ static const char *gm_merge(nvn_gpu_cmd c, struct gm_slot *s, struct gm_piece *v
         if (!gm_peek(a, old, size)) return "pool_map_cpu_unreadable";
         if (p->first && !v->inherit) {   // 本槽还没有命令读它，整片直写
             gms[GMS_FULL]++; gms[GMS_FULL_B] += size;
+            if (rp_xq_gate_active && rp_xq_gate_active()) {
+                if (nvn_dirty_tracked && nvn_dirty_tracked((const void *)(uintptr_t)a, (size_t)size) && rp_xq_gate_defer_copy) {
+                    rp_xq_gate_defer_copy(nvn_gpu_buf_cpu(s->buf) + v->offset, (const void *)(uintptr_t)a, size);
+                    return NULL;
+                }
+                if (rp_xq_gate_wait_early) rp_xq_gate_wait_early();
+                if (!gm_peek(a, old, size)) return "pool_map_cpu_unreadable";
+            }
             memcpy(nvn_gpu_buf_cpu(s->buf) + v->offset, old, (size_t)size);
             return NULL;
         }
@@ -581,6 +652,21 @@ static int gm_identify(struct gm_piece *v) {
 }
 // arm：本笔会写池表，做完要写回
 static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first, int arm) {
+    if (rp_xq_gate_active && rp_xq_gate_active()) {
+        if (rp_xq_gate_write_touched && rp_xq_gate_wait_early) {
+            for (int j = 1; j <= s->count; j++) {
+                const struct gm_piece *v = &s->pieces[j];
+                if (v->offset && rp_xq_gate_write_touched(v->r.cpu, v->r.bytes)) {
+                    rp_xq_gate_wait_early();
+                    break;
+                }
+            }
+        }
+        if (rp_xq_gate_active()) {
+            const ptrdiff_t idx = s - gm_slots;
+            if (idx >= 0 && idx < GM_SLOTS_MAX) g_gm_gate_mask |= (1u << (unsigned)idx);
+        }
+    }
     uint64_t dirty = nvn_dirty_now(), mapping = nvn_dirty_mapping_generation();
     uint64_t gen = rp_buf_epoch(), cpu_gen = rp_cpu_write_gen;
     const uint64_t wmark = rp_write_mark();
@@ -679,6 +765,13 @@ static const char *gm_sync(nvn_gpu_cmd c, struct gm_slot *s, int first, int arm)
             }
             if (pf) {
                 gms[GMS_FULL]++; gms[GMS_FULL_B] += size;
+                if (rp_xq_gate_active && rp_xq_gate_active()) {
+                    if (nvn_dirty_tracked && nvn_dirty_tracked(src, (size_t)size) && rp_xq_gate_defer_copy) {
+                        rp_xq_gate_defer_copy(nvn_gpu_buf_cpu(s->buf) + v->offset, src, size);
+                        continue;
+                    }
+                    if (rp_xq_gate_wait_early) rp_xq_gate_wait_early();
+                }
                 if (!rp_cpu_peek(src, nvn_gpu_buf_cpu(s->buf)+v->offset, size)) return "pool_map_cpu_unreadable";
                 continue;
             }
@@ -715,6 +808,9 @@ static int gm_inherit(nvn_gpu_cmd c, struct gm_slot *s, struct gm_slot *prev) {
     const int warm = gm_serial - prev->armed_at <= 12;   // 久不可写的一支不再养底本：早先的 store 都已写回
     int n = 0, k = 1, flushed = 0;
     uint64_t rs = 0, rd = 0, rl = 0;
+    const int use_pre = rp_xq_gate_active && rp_xq_gate_active() && prev->sub != rp_sub_serial() && rp_xq_gate_pre_cmd;
+    nvn_gpu_cmd ic = use_pre ? rp_xq_gate_pre_cmd() : c;
+    if (!ic) ic = c;
     for (int j = 1; j <= s->count; j++) {
         struct gm_piece *v = &s->pieces[j];
         if (!v->offset) continue;
@@ -729,10 +825,10 @@ static int gm_inherit(nvn_gpu_cmd c, struct gm_slot *s, struct gm_slot *prev) {
         if (warm && pv->base) { v->base = pv->base; s->based++; }
         gms[GMS_INH]++; gms[GMS_INH_B] += v->r.bytes;
         if (rl && rs + rl == pv->offset && rd + rl == v->offset) { rl += v->r.bytes; continue; }
-        if (rl) { if (!flushed) { rp_pass_flush(c); flushed = 1; } nvn_gpu_copy_buf(c, prev->buf, rs, s->buf, rd, rl); gms[GMS_INH_CP]++; }
+        if (rl) { if (!flushed && ic == c) { rp_pass_flush(c); flushed = 1; } nvn_gpu_copy_buf(ic, prev->buf, rs, s->buf, rd, rl); gms[GMS_INH_CP]++; }
         rs = pv->offset; rd = v->offset; rl = v->r.bytes;
     }
-    if (rl) { if (!flushed) rp_pass_flush(c); nvn_gpu_copy_buf(c, prev->buf, rs, s->buf, rd, rl); gms[GMS_INH_CP]++; }
+    if (rl) { if (!flushed && ic == c) rp_pass_flush(c); nvn_gpu_copy_buf(ic, prev->buf, rs, s->buf, rd, rl); gms[GMS_INH_CP]++; }
     if (s->based) {   // 更早的槽写回完也在减同一批引用
         pthread_mutex_lock(&gm_mu);
         for (int j = 1; j <= s->count; j++) if (s->pieces[j].base) s->pieces[j].base->refs++;
@@ -744,6 +840,91 @@ static int gm_inherit(nvn_gpu_cmd c, struct gm_slot *s, struct gm_slot *prev) {
         prev->fence = s->fence;
     }
     return n;
+}
+
+// CPU_SIG 落地后补脏：门控期间检查时还干净、随后才被写事件线程改写的 GMEM 热片页，经前置段 g_pre 补写进 s->buf（严格先于 g_cmd 执行）。
+// 逐脏段检查 rp_buf_gpu_pending：只对真正与在途 GPU 写重叠的子段改走镜像拷贝（rp_buf_gate_resync 已先更新镜像），不跳过整片；
+// 有客体底本（v->base）的片同时在 gm_mu 下把最新字节收进底本，保证后续写回与逐字比对一致。
+void rp_gmem_gate_resync(uint64_t dirty0, uint64_t *out_n, uint64_t *out_b) {
+    unsigned mask = g_gm_gate_mask;
+    g_gm_gate_mask = 0;
+    if (!mask || !rp_xq_gate_pre_cmd || !nvn_dirty_since) return;
+    const uint64_t now_d = nvn_dirty_now();
+    const uint64_t ps = nvn_dirty_page_size();
+    if (!ps || (ps & (ps - 1))) return;
+    nvn_gpu_cmd pc = NULL;
+    for (int idx = 0; idx < GM_SLOTS_MAX; idx++) {
+        if (!(mask & (1u << (unsigned)idx))) continue;
+        struct gm_slot *s = &gm_slots[idx];
+        if (!s->buf || !s->count || !s->pieces) continue;
+        if (!s->unarmed && s->dirty >= now_d && dirty0 >= now_d) continue;
+        uint64_t floor = 0, older_ser = UINT64_MAX;
+        const int older = gm_older(s, &floor, &older_ser);
+        for (int j = 1; j <= s->count; j++) {
+            struct gm_piece *v = &s->pieces[j];
+            if (!v->offset) continue;
+            const uint64_t a = v->r.cpu, size = v->r.bytes;
+            if (!a || !size || !rp_pool_find(a, size, NULL, NULL)) continue;
+            const void *src = (const void *)(uintptr_t)a;
+            if (!nvn_dirty_since(src, (size_t)size, dirty0)) continue;
+            uint64_t rlo[GM_RUNS], rhi[GM_RUNS];
+            const struct gm_dirty_ctx x = {dirty0, rp_write_mark(), 0, 0};
+            int nr = gm_dirty_runs(a, size, ps, gm_page_dirty, &x, rlo, rhi, GM_RUNS);
+            if (nr < 0) { rlo[0] = a; rhi[0] = a + size; nr = 1; }
+            if (!nr) continue;
+            const int gwp_any = rp_buf_gpu_pending && rp_buf_gpu_pending(a, size);
+            if (!gwp_any) v->unarmed = !nvn_dirty_protect_armed || !nvn_dirty_protect_armed(src, (size_t)size);
+            if (!pc) pc = rp_xq_gate_pre_cmd();
+            if (!pc) return;
+            for (int k = 0; k < nr; k++) {
+                const uint64_t n = rhi[k] - rlo[k];
+                if (gwp_any && rp_buf_gpu_pending(rlo[k], n)) {
+                    nvn_gpu_buf mbuf; uint64_t moff;
+                    if (rp_buf_resolve && rp_buf_resolve(pc, rlo[k], n, &mbuf, &moff) && !(moff & 3)) {
+                        nvn_gpu_copy_buf(pc, mbuf, moff, s->buf, v->offset + (rlo[k] - a), n);
+                        if (out_n) (*out_n)++;
+                        if (out_b) (*out_b) += n;
+                    }
+                    continue;
+                }
+                const void *p = (const void *)(uintptr_t)rlo[k];
+                if (!nvn_dirty_tracked || !nvn_dirty_tracked(p, (size_t)n)) {
+                    void *tmp = gm_scratch((size_t)n);
+                    if (!tmp || !gm_peek(rlo[k], tmp, n)) continue;
+                    p = tmp;
+                }
+                if (v->base) {
+                    // 有客体底本的可写片：只补「客体与底本不同」的 4 字节字，绝不整页覆写，
+                    // 否则会把 gm_inherit 从上一槽继承来的在途 GPU GMEM store（尚未写回客体）盖回旧值；
+                    // 且遵守 gm_mu 锁规矩：持 gm_mu 不录 GPU 命令。
+                    const uint64_t words = n / 4;
+                    uint32_t *const bits = gm_bits_get(words);
+                    if (!bits) continue;
+                    pthread_mutex_lock(&gm_mu);
+                    uint8_t *oldp = v->base->data + (rlo[k] - a);
+                    gm_bits_diff(bits, (const uint8_t *)p, oldp, 0, words);
+                    const uint64_t runs = gm_bits_runs(bits, words);
+                    if (runs) {
+                        gm_take_in(oldp, (const uint8_t *)p, bits, words);
+                        if (older) gm_up_add(bits, words, runs, rlo[k], s->serial);
+                    }
+                    pthread_mutex_unlock(&gm_mu);
+                    for (uint64_t wk = 0, we; runs && (wk = gm_bits_next(bits, wk, words, 1)) < words; wk = we) {
+                        we = gm_bits_next(bits, wk, words, 0);
+                        const uint64_t wlen = (we - wk) * 4;
+                        nvn_gpu_buf_write(pc, s->buf, v->offset + (rlo[k] - a) + wk * 4, (const uint8_t *)p + wk * 4, wlen);
+                        if (out_n) (*out_n)++;
+                        if (out_b) (*out_b) += wlen;
+                    }
+                } else {
+                    nvn_gpu_buf_write(pc, s->buf, v->offset + (rlo[k] - a), p, n);
+                    if (out_n) (*out_n)++;
+                    if (out_b) (*out_b) += n;
+                }
+            }
+        }
+        s->dirty = nvn_dirty_now();
+    }
 }
 
 
