@@ -795,6 +795,9 @@ static void fps_link(int on) {   // on = 选中档高于 60（开高刷）；包
 //   游戏逻辑按 120 帧推进、机器只跑得到 59.5 帧，玩家看到的是半速慢动作。120 档要机器真跑得满 120，交给玩家自己选。
 //   11-25 #502 重判：只带 120 档补丁的款（原生 60 的派对游戏、重制版射击游戏），自动档原先按「都超过取最低一档」照样开了 120——60 Hz 屏上出图 60 → 120、
 //   游戏逻辑跟着快一倍。自动档不再兜底到高于上限的档：不开补丁，60 帧开关照常走补帧（fi_wanted）
+//   12-28 #3339：自动档只认高于 30 帧的档。目标 ≤ 30 的帧率补丁（社区的「30FPS」一类）是把原生 60 帧的游戏锁到 30，不是抬到 60 的来源；
+//   原先「不超过 60 的最高一档」在只带 30 + 120 档的款（原生 60 帧的格斗游戏）上取到 30：帧率来源判「有补丁」、档位梯子跑起来，
+//   压档时撤补丁、游戏停在补丁设的交换间隔 2，整局半速（同款不带补丁 / 帧率归游戏的局心跳每 10 秒约 600 帧，压档后 300）。玩家自己选的档照旧
 __attribute__((weak)) int front_screen_max_fps(void) { return 0; }   // macos/front_mac.m 强定义（只 Mac 宿主有）；单测 / iOS 用这个弱的（0 = 不知道，按 60）
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 int s2a_ios_screen_max_fps(void);
@@ -814,7 +817,7 @@ static int fps_pick(void) {
     for (int i = 0; i < g_nfu; i++) {
         if (!g_fu[i].allow || !g_fu[i].slot) continue;
         int t = tgt(&g_fu[i]);
-        if (t <= cap && t > best) best = t;
+        if (t <= cap && t > best && (want > 0 || t > 30)) best = t;   // 自动不取 ≤ 30 的锁帧档（#3339）
         if (!low || t < low) low = t;
     }
     return best ? best : want > 0 ? low : 0;
