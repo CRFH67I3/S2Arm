@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -843,9 +844,25 @@ def adhoc_entitle(c, app, ents, log):
         c.run([devcert.rcodesign_path(c), "sign", *eargs, str(Path(exe).resolve())], log, cwd=ecwd)
 
 
+def img_files(pack):
+    """IMG 形态资源包（0.6.0 起：index.tsv 只有 game.img 一行 + 着色器库等派生件，exefs/main.npdm 等小文件只在 game.img 里）里机上要解出来的小文件
+    → [(相对路径, 偏移, 长度)]：同宿主 runtime/src/pack_apply.c img_toc_file + img_extract_at（目录表里除 romfs.list 以外的每一项）。没有 game.img → []"""
+    if not (pack / "game.img").is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("s2a_pack_img", Path(__file__).resolve().parents[1] / "img.py")   # 同一棵 pack/（本文件在 pack/jobs/）
+    img = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(img)
+    try:
+        return [(rel, off, n) for rel, off, n in img.entries(str(pack / "game.img")) if rel != "romfs.list"]
+    except Exception as e:   # 本体坏 / 格式不认：电视上同样解不出，这里说清
+        raise Failure("这款的 Apple TV 资源包本体（game.img）读不出目录：请重新出 Apple TV 包后再导出。", code="pack_missing", internal=f"{pack / 'game.img'}: {e}") from e
+
+
 def write_tv_ipa(c, app, gid, pack, ipa, log):
     """容器 App（不带资源）→ ipa（pack/app_bundle.py write_ipa，同 iPhone 口径）→ 追加这款资源包（流式、不压缩、包内路径 Payload/S2Arm.app/Games/<号>/资源包/）
-    → (总字节, 是不是 zip64)"""
+    → (总字节, 是不是 zip64)。
+    包内只读，电视上解不了：打进去的必须是机上「推好、解好」的样子（#3599：原先只带 game.img 本体，小文件与 .img_extracted 不在，
+    宿主 applied_ready 判不就绪 → 游戏库去解 → 只读区写不进、起不来）。IMG 形态的小文件在这里从 game.img 解出来一并打进，再写 .img_extracted = 清单号"""
     import zipfile
     import ipa as packer
     packer.write_container_ipa(c, app, ipa, log)
@@ -853,18 +870,35 @@ def write_tv_ipa(c, app, gid, pack, ipa, log):
     sha = (read(pack / "manifest.json", {}) or {}).get("index_sha256") or ""
     if not sha:
         raise Failure("这款的 Apple TV 资源包清单没写资源包号：请重新出 Apple TV 包后再导出。", code="pack_missing")
+    inner = img_files(pack)
+    taken = {rel for rel, _, _ in inner}
+    entries = [(rel, f) for rel, f in entries if rel not in taken]   # 同一路径机上以 game.img 里那份为准（img_extract 按内容覆盖）
     root = f"Payload/S2Arm.app/Games/{gid}/资源包/"  # 非玩家句
-    total = sum(f.stat().st_size for _, f in entries)
+    total = sum(f.stat().st_size for _, f in entries) + sum(n for _, _, n in inner)
     done = 0
     with zipfile.ZipFile(ipa, "a", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
         for rel, f in entries:
             z.write(f, root + rel)   # 按块读写，不整份读进内存
             done += f.stat().st_size
             c.progress(done, total)   # 也核取消
+        if inner:
+            with open(pack / "game.img", "rb") as src:
+                for rel, off, n in inner:
+                    src.seek(off)
+                    with z.open(root + rel, "w", force_zip64=n > ZIP32_MAX) as dst:
+                        left = n
+                        while left:
+                            b = src.read(min(left, 1 << 20))
+                            if not b:
+                                raise Failure("这款的 Apple TV 资源包本体（game.img）比目录表短：请重新出 Apple TV 包后再导出。", code="pack_missing", internal=f"{rel} @ {off}+{n}")
+                            dst.write(b); left -= len(b)
+                    done += n
+                    c.progress(done, total)
+            z.writestr(root + ".img_extracted", sha + "\n")
         z.writestr(root + "index.applied.tsv", (pack / "index.tsv").read_bytes())
         z.writestr(root + ".applied", sha + "\n")
     size = Path(ipa).stat().st_size
-    big = size > ZIP32_MAX or any(f.stat().st_size > ZIP32_MAX for _, f in entries)
+    big = size > ZIP32_MAX or any(f.stat().st_size > ZIP32_MAX for _, f in entries) or any(n > ZIP32_MAX for _, _, n in inner)
     return size, big
 
 

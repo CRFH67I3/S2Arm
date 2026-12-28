@@ -471,9 +471,31 @@ int s2a_pack_apply(const char *docs) {
     pthread_mutex_unlock(&g_apply_mu);
     return rc;
 }
+// 包内资源包为什么不算就绪（逐项同 applied_ready）→ out：缺的那几件，用「；」隔开
+static void bundle_not_ready(const char *root, char *out, size_t n) {
+    char p[2300], want[200] = "", got[200] = ""; struct stat st; size_t k = 0; out[0] = 0;
+    snprintf(p, sizeof p, "%s/manifest.json", root); int mf = !manifest_sha(p, want, sizeof want);
+    snprintf(p, sizeof p, "%s/.applied", root); FILE *f = fopen(p, "r");
+    if (f) { size_t r = fread(got, 1, sizeof got - 1, f); fclose(f); got[r] = 0; got[strcspn(got, "\r\n")] = 0; }
+#define NR_ADD(...) do { if (k < n) { int w = snprintf(out + k, n - k, "%s", k ? "；" : ""); if (w > 0) k += (size_t)w; } if (k < n) { int w = snprintf(out + k, n - k, __VA_ARGS__); if (w > 0) k += (size_t)w; } } while (0)
+    if (!mf) NR_ADD("manifest.json 读不出资源包号");
+    else if (!got[0]) NR_ADD(".applied 不在");
+    else if (strcmp(got, want)) NR_ADD(".applied（%.16s）≠ 清单（%.16s）", got, want);
+    snprintf(p, sizeof p, "%s/exefs/main.npdm", root); if (stat(p, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) NR_ADD("exefs/main.npdm 不在或是空的");
+    if (!img_whole_or_absent(root)) NR_ADD("game.img 不完整或不在（清单写着本体是它）");
+    if (mf && !img_extracted_current(root, want)) NR_ADD(IMG_EXTRACTED " 不在或不等于清单（game.img 里的小文件没解出来）");
+#undef NR_ADD
+    if (!k) snprintf(out, n, "各项就绪件都在（不该走到这里）");
+}
 static int pack_apply_locked(const char *docs) {
     char root[2048], inc[2100], logp[2100]; s2a_pack_root(root, sizeof root, docs); snprintf(inc, sizeof inc, "%s/.incoming", root); snprintf(logp, sizeof logp, "%s/unpack.log", docs);
-    if (pack_in_bundle(root, "解开资源包")) return -12;   // 同「目录写不进」的码
+    if (pack_in_bundle(root, "解开资源包")) {   // 包内只读、解不了：说清它缺哪一件就绪件（#3599：原先直接回 -12、不给码，屏上「未知原因」、日志「没成（）」）
+        char why[1200]; bundle_not_ready(root, why, sizeof why);
+        snprintf(g_apply_code, sizeof g_apply_code, "%s", s2a_install_code(-8, 0, 0, 0));   // 包里缺件：同「游戏文件不全，重新装」（重新导出、重装这个安装包）
+        snprintf(g_apply_fail, sizeof g_apply_fail, "资源包在 App 包内（只读，Apple TV 安装包），没有解好的样子、电视上也解不了：%s", why);
+        LOG("资源包收推送：失败（%s）：%s", g_apply_code, g_apply_fail);
+        return 1;
+    }
     // 多款容器第一次装一款时本款文档根 Documents/games/<游戏号>/ 还不在（资源包在 Library 下）：先建出来，解包日志才写得下。
     //   原先建不了日志、解开了也没有完成行，电脑端（tools/push_pack.py 只认日志完成行）白等 180 秒后误报「解包没有开始」。建不了时 mkdirs 记的现场由下一行清掉，失败照旧走下面「unpack.log 建不了」那句
     mkdirs(logp);
