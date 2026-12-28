@@ -22,6 +22,8 @@ struct LauncherTipContent {
     var answers = false
     /// 一题一段：题目粗体在上、说明在下，段间一条线
     var topics = false
+    /// 收尾和上面的对照列之间画线
+    var footRule = true
     /// 说明句前面加上标题。每行都是「名目：内容」（开着 / 关着）时排成左右两栏，折行也对得齐
     init(title: String, note: String) {
         self.title = title
@@ -54,7 +56,10 @@ struct LauncherTipView: View {
                 if !content.lead.isEmpty { Text(content.lead).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.text).lineSpacing(LauncherTheme.Space.xSmall) }
             } }
             if content.topics { topics } else if content.answers { rule; answers } else if !content.rows.isEmpty { fields }
-            if !content.foot.isEmpty { rule; Text(content.foot).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary) }
+            if !content.foot.isEmpty {
+                if content.footRule { rule }
+                Text(content.foot).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineSpacing(LauncherTheme.Space.xSmall)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -189,6 +194,8 @@ final class LauncherTooltipAnchor: NSView {
     var shown = false
     var note = false
     var content: LauncherTipContent?
+    /// false = 别人决定什么时候出（一面头像墙共用一个），自己不看鼠标
+    var tracks = true
     weak var presenter: LauncherTooltipPresenter?
     private var tracking: NSTrackingArea?
     override init(frame: NSRect) {
@@ -200,7 +207,8 @@ final class LauncherTooltipAnchor: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
+        if let tracking { removeTrackingArea(tracking) }; tracking = nil
+        guard tracks else { return }
         let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
@@ -348,7 +356,7 @@ final class LauncherTooltipBubble: NSView {
         let label = NSTextField(labelWithString: "")
         self.label = label
         label.textColor = .white; label.attributedStringValue = styled(.left)
-        label.maximumNumberOfLines = 6
+        label.maximumNumberOfLines = 0   // 长译文也整段显示，不截
         label.lineBreakMode = .byWordWrapping
         if let content {
             // 说明有多宽气泡就多宽，长了才在上限折行；一问一答的左右对照固定宽
@@ -361,7 +369,7 @@ final class LauncherTooltipBubble: NSView {
             return
         }
         // 直接问文字格子要多大：它自己带边距，按字形量会差一两点，短短两个字也折成两行
-        func measure(_ width: CGFloat) -> CGSize { label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 140)) ?? .zero }
+        func measure(_ width: CGFloat) -> CGSize { label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 10_000)) ?? .zero }
         var room = maxWidth - 24
         var measured = measure(room)
         let single = measured.height < 24

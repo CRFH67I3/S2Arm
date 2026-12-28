@@ -1,5 +1,4 @@
-// S2Arm（不是上游文件）：出包页「签名方式」一栏 + 导入开发者证书弹窗（v0.2.4，作业层 pack/jobs/devcert.py）。
-//   一栏（SignChoiceList，设置和导出确认页共用）：Apple ID / 我的证书 / 自签 三选一；团队、到期、包名、设备列表在「详情」子弹窗，问题黄字（不挡）、根本签不了红字。
+// S2Arm（不是上游文件）：导入开发者证书弹窗和证书详情（v0.2.4，作业层 pack/jobs/devcert.py）。签名方式三选一在 SigningMethods。
 //   弹窗：拖进或选 .p12 与 .mobileprovision，输密码，点导入；失败原因留在弹窗里，成了自动关。
 //   选证书窗（#487）：一台设备第一次连上、几张证书里没给它选过时，问这台用哪张；也可当场导入一张新的给它。
 //   描述文件缺权限（分发证书的 devcert_distribution 拒导入；只缺内核两项的 devcert_entitlements 照常导入）：逐条列缺项，同一页直接给
@@ -13,128 +12,6 @@ import NXLauncher
 import S2ArmAppleAdapter
 
 private func sx(_ loc: Localizer, _ id: String) -> String { BackendText.launcherText("export.sign." + id, language: loc.lang.sharedCode) }
-
-/// 签名方式三选一（Apple ID / 我的证书 / 自签）：设置和导出确认页共用。每种一行，账号、证书的状态和按钮就在自己那一行；
-///   证书没导入时点这一项直接开始导入，导好才算选上。证书的明细在「详情」子弹窗里，有问题在这里直接写出来
-struct SignChoiceList: View {
-    @ObservedObject var model: S2ArmLauncherModel
-    @EnvironmentObject var loc: Localizer
-    /// appleId / devCert / none
-    let selection: String
-    /// 控件号开头；也是登录面板挂在哪一层
-    let id: String, host: String
-    /// 这次要装到设备：选了 Apple ID 却没登录，用黄字说
-    var installing = false
-    let choose: (String) -> Void
-    private enum Panel: String, Identifiable { case importing, details; var id: String { rawValue } }
-    @State private var panel: Panel?
-    /// 弹窗里点了「改用 Apple ID 登录」：等弹窗收起再开登录面板（同一层同一时刻只能弹一个）
-    @State private var loginAfter = false
-    @State private var importedBefore = false
-
-    private func t(_ key: String) -> String { BackendText.launcherText(key, language: loc.lang.sharedCode) }
-
-    var body: some View {
-        let signedIn = model.appleAccount?.signedIn == true, imported = model.devCert?.imported == true
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            option("appleId", "Apple ID", note: accountNote, color: installing && selection == "appleId" && !signedIn ? LauncherPalette.warning : nil) {
-                button(signedIn ? "switch" : "login") { model.openAppleLogin(host: host) }
-            }
-            option("devCert", loc.t("s2arm.sign.cert"), note: certNote.text, color: certNote.color) {
-                if imported { button("details") { open(.details) } } else { button("importCert") { startImport() } }
-            }
-            option("none", loc.t("exportsheet.sign.none.title"), note: loc.t(selection == "none" ? "s2arm.sign.externalNote" : "exportsheet.sign.none.note")) { EmptyView() }
-        }
-        .sheet(item: $panel, onDismiss: closed) { p in
-            Group {
-                switch p {
-                case .importing: DevCertSheet(model: model, onAppleLogin: { loginAfter = true })
-                case .details: DevCertDetailsSheet(model: model, onAppleLogin: { loginAfter = true })
-                }
-            }
-            .environmentObject(loc)
-        }
-        .onChange(of: panel) { model.showDevCertImport = $0 != nil }
-    }
-
-    private func startImport() { open(.importing) }
-    private func open(_ p: Panel) { importedBefore = model.devCert?.imported == true; panel = p }
-
-    private func closed() {
-        if loginAfter { loginAfter = false; choose("appleId"); model.openAppleLogin(host: host); return }
-        let imported = model.devCert?.imported == true
-        if !importedBefore, imported, selection != "devCert" { choose("devCert") }   // 刚导好：选上它
-        if !imported, selection == "devCert" { choose("appleId") }                   // 证书删光了
-    }
-
-    private var accountNote: String {
-        guard let a = model.appleAccount, a.signedIn else { return installing && selection == "appleId" ? t("exportsheet.sign.notSignedIn") : loc.t("s2arm.sign.noAccount") }
-        return [a.account, a.teamName.isEmpty ? a.team : a.teamName].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    /// 证书那一行：签不了写红字，有提醒写黄字，都没有写团队和到期日
-    private var certNote: (text: String, color: Color?) {
-        guard model.devCert?.imported == true, let c = model.devCert?.cert else { return (loc.t("s2arm.sign.noCert"), nil) }
-        if let why = c.blocking.first { return (loc.backend(why), LauncherPalette.danger) }
-        if c.deviceListed == false, !c.allDevices { return (loc.t("s2arm.sign.notThisDevice"), LauncherPalette.warning) }
-        if let why = c.warnings.first { return (loc.backend(why), LauncherPalette.warning) }
-        let until = [c.certExpires, c.profileExpires].filter { !$0.isEmpty }.min() ?? ""   // 先到期的那个
-        return ([c.teamName.isEmpty ? c.teamId : c.teamName, until.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: until)]
-            .filter { !$0.isEmpty }.joined(separator: " · "), nil)
-    }
-
-    private static let labels = ["login", "switch", "importCert", "details"]
-    private func label(_ key: String) -> String { ["login", "importCert"].contains(key) ? t("exportsheet.sign." + key) : loc.t("s2arm.sign." + key) }
-    /// 几颗按钮同宽（取最长的那句），左右边都对齐
-    private func button(_ key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            ZStack { ForEach(Self.labels, id: \.self) { Text(label($0)).opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) } }
-        }
-        .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID(id + "." + key).accessibilityLabel(label(key))
-    }
-
-    /// 名字在上，说明在它下面、和名字的字对齐，按钮在右
-    private func option<Action: View>(_ value: String, _ title: String, note: String, color: Color? = nil, @ViewBuilder action: () -> Action) -> some View {
-        HStack(spacing: LauncherTheme.Space.medium) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                LauncherRadioRow(selected: selection == value, action: {
-                    if value == "devCert", model.devCert?.imported != true { startImport() } else if value != selection { choose(value) }
-                }) { Text(title).font(LauncherTheme.TypeStyle.body) }
-                    .controllerID(id + "." + value)
-                Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(color ?? LauncherTheme.Colors.secondary)
-                    .launcherWrap().padding(.leading, 16 + LauncherTheme.Space.small).accessibilityIdentifier(id + "." + value + ".note")
-            }
-            action()
-        }
-    }
-}
-
-/// 设置「一键装到 iPhone」里的签名方式
-struct DevCertRow: View {
-    @ObservedObject var model: S2ArmLauncherModel
-    @EnvironmentObject var loc: Localizer
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                HStack(spacing: LauncherTheme.Space.info) {
-                    Text(loc.t("s2arm.sign.title")).font(LauncherTheme.TypeStyle.section)
-                    LauncherInfoTip(text: loc.t("s2arm.env.identity.info"), id: "export.sign.info",
-                                    content: LauncherTipContent(title: loc.t("s2arm.sign.title"), note: loc.t("s2arm.env.identity.info"))).frame(height: LauncherTheme.IconSize.button)
-                }
-                .launcherGroupLine()
-                Text(loc.t("s2arm.env.identity.detail")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
-            }
-            SignChoiceList(model: model, selection: selection, id: "export.sign", host: "settings") {
-                model.setSignChoice($0 == "devCert" ? "certificate" : $0 == "none" ? "external" : "apple")
-            }
-        }
-        .onAppear { model.refreshDevCert(); model.refreshInstallMode(silent: true); model.refreshAppleAccount() }
-        .onChange(of: model.selectedDevice?["udid"] as? String) { _ in model.refreshDevCert() }
-    }
-
-    private var selection: String { model.installMode.signChoice == "external" ? "none" : model.devCert?.active == true ? "devCert" : "appleId" }
-}
 
 /// 「我的证书」详情：团队、包名、到期、设备，换 / 加 / 删都在这里
 struct DevCertDetailsSheet: View {
@@ -159,11 +36,11 @@ struct DevCertDetailsSheet: View {
             LauncherSheetFooter {
                 // 这台还没选证书（几张里挑不出）：上面显示的是缺省那张，不在这里换 / 删它，免得动到别的设备在用的
                 if model.devCert?.needsChoice != true {
-                    Button(sx(loc, "delete")) { confirmDelete = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))
+                    Button(sx(loc, "delete"), icon: "trash") { confirmDelete = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))
                         .controllerID("export.sign.delete")
                 }
                 Spacer()
-                Button(loc.t("action.close")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("export.sign.close")
             }
         }
@@ -237,7 +114,7 @@ struct DevCertDetailsSheet: View {
     private func action(_ key: String, id: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             ZStack {
-                ForEach(["s2arm.cert.use.action", "s2arm.cert.replace.action", "s2arm.cert.add.action"], id: \.self) { Text(loc.t($0)).opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) }
+                ForEach(["s2arm.cert.use.action", "s2arm.cert.replace.action", "s2arm.cert.add.action"], id: \.self) { Label(loc.t($0), systemImage: $0 == "s2arm.cert.use.action" ? "checkmark" : $0 == "s2arm.cert.add.action" ? "plus" : "arrow.left.arrow.right").opacity($0 == key ? 1 : 0).accessibilityHidden($0 != key) }
             }
         }
         .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.sign." + id).accessibilityLabel(loc.t(key))
@@ -298,12 +175,12 @@ struct DevCertSheet: View {
                 }
                 Spacer()
                 if adopted != nil {   // 已交给 Apple ID 签名、证书已存好：只留「完成」，免得「取消」看着像撤销、「导入」灰着不知道还要干嘛
-                    Button(loc.t("action.close")) { dismiss() }
+                    Button(loc.t("action.close"), icon: "xmark") { dismiss() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.rightTrigger, .back)
                         .accessibilityIdentifier("export.sign.sheet.done")
                 } else {
-                    Button(sx(loc, "sheet.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                    Button(sx(loc, "sheet.import")) { start() }
+                    Button(sx(loc, "sheet.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
+                    Button(sx(loc, "sheet.import"), icon: "square.and.arrow.down") { start() }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                         .disabled(working || p12.isEmpty)
                         .accessibilityIdentifier("export.sign.sheet.import")
@@ -481,7 +358,7 @@ struct DevCertChooseSheet: View {
                     HStack(spacing: LauncherTheme.Space.medium) {
                         Text(loc.t("s2arm.cert.imported")).font(LauncherTheme.TypeStyle.card)
                         Spacer(minLength: 0)
-                        Button(loc.t("s2arm.cert.import")) { importing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(loc.t("s2arm.cert.import"), icon: "square.and.arrow.down") { importing = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .accessibilityIdentifier("export.sign.choose.import")
                     }
                     VStack(spacing: 0) { ForEach(certs) { c in if c.id != certs.first?.id { CardDivider() }; row(c) } }.launcherList()
@@ -495,15 +372,15 @@ struct DevCertChooseSheet: View {
             }
             LauncherSheetFooter {
                 Spacer()
-                Button(sx(loc, "choose.later")) { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(sx(loc, "choose.later"), icon: "clock") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(sx(loc, "choose.use")) { if current?.deviceListed == false { confirmUnlisted = true } else { use() } }
+                Button(sx(loc, "choose.use"), icon: "checkmark") { if current?.deviceListed == false { confirmUnlisted = true } else { use() } }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                     .disabled(working || current == nil)
                     .accessibilityIdentifier("export.sign.choose.use")
             }
         }
-        .launcherSheet(.compact, height: 223 + CGFloat(max(1, certs.count)) * 68 + (differs ? 58 : 0) + (failure == nil ? 0 : 40))   // 几张证书就几行；多到放不下时表单内滚
+        .launcherSheet(.compact, height: 223 + CGFloat(max(1, certs.count)) * 68 + (differs ? 58 : 0) + 40)   // 几张证书就几行；多到放不下时表单内滚
         .onAppear { picked = picked ?? choice.status.chosen ?? (certs.first { $0.installedHere } ?? certs.first { $0.deviceListed == true } ?? certs.first)?.entry }
         .onChange(of: model.connectedDevices.contains { $0["udid"] as? String == choice.udid }) { here in if !here { finish() } }   // 这台拔走了：不再问
         .alert(sx(loc, "choose.notListed"), isPresented: $confirmUnlisted) {
@@ -562,13 +439,13 @@ struct DevCertFixActions: View {
     var body: some View {
         HStack(spacing: 8) {
             if !request.isEmpty {
-                Button(sx(loc, copied ? "copied" : "copyRequest")) {
+                Button(sx(loc, copied ? "copied" : "copyRequest"), icon: "doc.on.doc") {
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(loc.backend(request), forType: .string); copied = true
                 }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".copyRequest")
             }
-            Button(sx(loc, "useAppleId")) { onAppleLogin() }
+            Button(sx(loc, "useAppleId"), icon: "person.crop.circle") { onAppleLogin() }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .accessibilityIdentifier(idPrefix + ".useAppleId")
         }

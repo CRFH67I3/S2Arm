@@ -68,6 +68,10 @@ final class LauncherPadInputTests: XCTestCase {
         // 玩家 2（两只 Joy-Con 2 拆开的第二只）也收，poll 再跟玩家 1 合起来；别组的玩家（≥ 2）不收
         bytes[103] = 1
         XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.player, 1); XCTAssertEqual(sample.buttons, 1)
+        XCTAssertEqual(sample.sideways, 0, "Pro 不是单只横握")
+        bytes[100] = 3; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 1, "单只 Joy-Con 2 横握，提示用位置")
+        bytes[100] = 4; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 0, "左右拼成一对")
+        bytes[100] = 1
         bytes[103] = 2
         XCTAssertEqual(decode(), 0); XCTAssertEqual(sample.buttons, 0)
         bytes[103] = 0; bytes[4] = 2

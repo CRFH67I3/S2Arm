@@ -49,6 +49,7 @@ struct SGradeUpgradeView: View {
                           close: { dismiss() },
                           upgrading: Set(model.games.map(\.id).filter(model.sgradeUpgrading)),
                           batch: model.sgradeBatch, stop: { model.stopSGrade() },
+                          retry: { games = nil; failure = nil; Task { await scan() } },
                           states: Dictionary(uniqueKeysWithValues: model.games.compactMap { g in model.sgradeState(g.id).map { (g.id, $0) } }),
                           progress: Dictionary(uniqueKeysWithValues: model.games.compactMap { g in model.sgradeProgress(g.id).map { (g.id, $0) } }))
             .task { await model.readSGradeStatus(); model.resumeSGradeWatch() }
@@ -77,9 +78,12 @@ struct SGradeUpgradeBody: View {
     /// 作业层队列这一批：第 index 款 / 共 count 款；nil = 没在升
     var batch: SGradeBatch? = nil
     var stop: () -> Void = {}
+    /// 没找完时再找一次
+    var retry: () -> Void = {}
     /// 各款在作业层队列里的状态（queued / running / done / skipped / incomplete）与在升的进度
     var states: [String: String] = [:]
     var progress: [String: Double] = [:]
+    @EnvironmentObject private var loc: Localizer
     @State private var selected: Set<String> = []
     var sImage: NSImage = SGradeCardView.sGold
 
@@ -90,42 +94,50 @@ struct SGradeUpgradeBody: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(x("title")).font(LauncherTheme.TypeStyle.panelTitle)
                         .foregroundStyle(LinearGradient(colors: [SGradeCardView.goldHi, SGradeCardView.gold, SGradeCardView.rose], startPoint: .leading, endPoint: .trailing))
-                    if !upgrades.isEmpty {   // 整页的说明跟着标题走，正文从列表开始
-                        Text(LauncherCopy.note(x("macNote"))).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).launcherWrap()
-                    }
+                    // 整页的说明跟着标题走，每个状态都在：找完时标题那一行不长高
+                    Text(LauncherCopy.note(x("macNote"))).font(LauncherTheme.TypeStyle.sheetNote).foregroundStyle(.secondary).launcherWrap()
                 }
+                Spacer(minLength: LauncherTheme.Space.medium)
+                if failure != nil { LauncherSheetStatus(text: loc.t("sgrade.find.failed"), id: "sgrade.upgrade.status") }
+                else if allDone { LauncherSheetStatus(text: loc.t("sgrade.all.done"), ok: true, id: "sgrade.upgrade.status") }
             }
-            .launcherSheetHeader(upgrades.isEmpty ? .title : .note)
+            .launcherSheetHeader(.note)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.large) { content }.launcherSheetBody()
-            if games != nil || failure != nil {
+            Spacer(minLength: 0)
                 LauncherSheetFooter {
-                    if failure == nil, !upgrades.isEmpty {
+                    if failure != nil {
+                        Spacer()
+                        closeButton
+                        Button(loc.t("fail.retry"), icon: "arrow.clockwise") { retry() }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                            .controllerID("sgrade.upgrade.retry").controllerShortcut(.rightTrigger)
+                    } else if !upgrades.isEmpty, !allDone {
                         if let b = batch {   // 走到哪放最左，动作都在右边
                             Text(x("batchProgress").replacingOccurrences(of: "{0}", with: String(b.index)).replacingOccurrences(of: "{1}", with: String(b.count)))
                                 .font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing().accessibilityIdentifier("sgrade.upgrade.batchProgress")
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton
-                            Button(x("stop")) { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
+                            Button(x("stop"), icon: "stop.fill") { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
                         } else {
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton
-                            Button(chosen.isEmpty ? x("selected") : x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count))) { upgrade(chosen); selected = [] }
+                            Button(chosen.isEmpty ? x("selected") : x("batch").replacingOccurrences(of: "{0}", with: String(chosen.count)), icon: "arrow.up.circle") { upgrade(chosen); selected = [] }
                                 .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(chosen.isEmpty)
                                 .controllerID("sgrade.upgrade.batch").controllerShortcut(.rightTrigger)
                         }
                     } else {
                         Spacer()
-                        Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                        Button(x("close"), icon: "xmark") { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                             .keyboardShortcut(.cancelAction).controllerID("sgrade.upgrade.ok").controllerShortcut(.rightTrigger, .back)
                     }
                 }
-            }
         }
-        .launcherSheet(.form, height: nil)
+        .launcherSheet(.form, height: nil, minHeight: 372)   // 查找、升级、做完是同一页换内容
         .accessibilityIdentifier("sgrade.upgrade")
     }
 
     private var upgrades: [SGradeScanGame] { (games ?? []).filter { $0.found && (($0.total > 0 && !$0.off) || $0.bfDue) } }
+    /// 能升的都升好了：只留关闭
+    private var allDone: Bool { failure == nil && batch == nil && !upgrades.isEmpty && upgrades.allSatisfy { upgraded($0.id) } }
     /// 可升级的款（页面顺序）
     var upgradeIDs: [String] { upgrades.map(\.id) }
     /// 这一行不能点也不能勾：在升 / 排队、刚做完，或作业层说已没有要补的段（被停 / 轮到时在玩的除外，可再点）
@@ -139,7 +151,8 @@ struct SGradeUpgradeBody: View {
 
     @ViewBuilder private var content: some View {
         if let failure {
-            Text(failure).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
+            Text(loc.t("sgrade.find.failed.note")).launcherLabel()
+            Text(failure).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
         } else if let games {
             let found = games.filter(\.found)
             let yes = upgrades, off = found.filter { $0.total > 0 && $0.off && !$0.bfDue }
@@ -150,7 +163,7 @@ struct SGradeUpgradeBody: View {
             } else if yes.isEmpty {
                 LauncherReadingPane {
                     VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
-                        if !no.isEmpty { Text(x("none")).font(LauncherTheme.TypeStyle.body); list(no.map { ($0.name, "") }) }
+                        if !no.isEmpty { Text(x("none")).launcherLabel(); list(no.map { ($0.name, "") }) }
                         if !noVer.isEmpty { group(x("no.version"), noVer.map { ($0.name, versions($0)) }) }
                         if !off.isEmpty { group(x("off"), off.map { ($0.name, "") }) }
                     }
@@ -235,22 +248,22 @@ struct SGradeUpgradeBody: View {
     /// 「可以升级」组：每行 名字 · 能补什么 · 「升级」（升级中写「正在升级…」不可点）
     private func upgradeGroup(_ rows: [SGradeScanGame]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(x("yes")) · \(rows.filter { !upgraded($0.id) }.count)").launcherLabel().padding(.bottom, LauncherTheme.Space.small)
-            HStack(spacing: LauncherTheme.Space.large) {   // 全选挨着各行的勾选框，不放到另一头
+            Text(allDone ? "\(x("done")) · \(rows.count)" : "\(x("yes")) · \(rows.filter { !upgraded($0.id) }.count)").launcherLabel().padding(.bottom, LauncherTheme.Space.small)
+            if !allDone { HStack(spacing: LauncherTheme.Space.large) {   // 全选挨着各行的勾选框，不放到另一头
                 let free = rows.map(\.id).filter { !locked($0) }
                 let picks = free.map { id in Binding(get: { selected.contains(id) }, set: { if $0 { selected.insert(id) } else { selected.remove(id) } }) }
-                Toggle(x("selectAll"), sources: picks, isOn: \.self)   // 只勾了一部分时画一横，同批量出包
+                Toggle(x("selectAll"), sources: free.isEmpty ? [.constant(false)] : picks, isOn: \.self)   // 只勾了一部分时画一横，同批量出包
                     .toggleStyle(PadToggleStyle(.checkbox)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).disabled(free.isEmpty).controllerID("sgrade.upgrade.selectAll")
                 Spacer(minLength: 0)
             }.padding(.vertical, LauncherTheme.Space.small)
-            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
+            Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1) }
             Grid(alignment: .leading, horizontalSpacing: LauncherTheme.Space.large, verticalSpacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, g in
                     GridRow(alignment: .center) {
                         let busy = locked(g.id)
                         HStack(spacing: 6) {   // 和「全选」同一个间距：勾选框、文字各成一条左缘
-                        Toggle("", isOn: Binding(get: { selected.contains(g.id) && !busy }, set: { if $0 { selected.insert(g.id) } else { selected.remove(g.id) } }))
-                            .toggleStyle(PadToggleStyle(.checkbox)).labelsHidden().disabled(busy).opacity(busy ? 0 : 1).controllerID("sgrade.upgrade.pick." + g.id)
+                        if !allDone { Toggle("", isOn: Binding(get: { selected.contains(g.id) && !busy }, set: { if $0 { selected.insert(g.id) } else { selected.remove(g.id) } }))
+                            .toggleStyle(PadToggleStyle(.checkbox)).labelsHidden().disabled(busy).opacity(busy ? 0 : 1).controllerID("sgrade.upgrade.pick." + g.id) }
                         Text(g.name).font(LauncherTheme.TypeStyle.body).lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, LauncherTheme.Space.small)
                         }
@@ -267,7 +280,7 @@ struct SGradeUpgradeBody: View {
                                     .foregroundStyle(upgraded(g.id) ? LauncherPalette.ready : running ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                             }
                             else {
-                                Button(rowTitle(g.id)) { upgrade([g.id]); selected.remove(g.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                                Button(rowTitle(g.id), icon: "arrow.up.circle") { upgrade([g.id]); selected.remove(g.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                                     .controllerID("sgrade.upgrade.row." + g.id)
                             }
                         }
@@ -279,27 +292,8 @@ struct SGradeUpgradeBody: View {
         }
     }
     private var closeButton: some View {
-        Button(x("close")) { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+        Button(x("close"), icon: "xmark") { close() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
             .controllerID("sgrade.upgrade.close").controllerShortcut(.back)
-    }
-}
-
-/// 升级中的进度（开始按钮底部的细条）：有百分比画实条，没有（排队 / 作业还没给出）画来回走的不定条
-struct SGradeUpgradeBar: View {
-    let progress: Double?
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule(style: .circular).fill(.black.opacity(0.18))
-                if let p = progress {
-                    Capsule(style: .circular).fill(SGradeCardView.gold).frame(width: max(4, g.size.width * p)).animation(.easeOut(duration: 0.3), value: p)
-                } else {
-                    LauncherLoop(image: LauncherLoop.band(SGradeCardView.gold, solid: true), motion: .slide(band: 0.3, rests: true), period: 1.4, decorative: false)
-                        .clipShape(Capsule(style: .circular))
-                }
-            }
-        }
-        .frame(height: 3).accessibilityHidden(true)
     }
 }
 
@@ -315,7 +309,7 @@ struct SGradeUpgradeOverlay: View {
                 if let queuedText {
                     Text(queuedText).font(LauncherTheme.TypeStyle.detailStrong).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
                 } else {
-                    if let progress { Text("\(Int((progress * 100).rounded(.down)))%").font(LauncherTheme.TypeStyle.card).monospacedDigit() }
+                    if let progress { Text("\(Int((progress * 100).rounded(.down)))%").font(LauncherTheme.TypeStyle.card).monospacedDigit().launcherProcessing() }
                     LauncherProgressBar(value: progress, tint: SGradeCardView.gold)
                 }
             }

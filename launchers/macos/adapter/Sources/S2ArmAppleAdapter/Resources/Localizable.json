@@ -11786,5 +11786,109 @@
  {
   "source": "手机上装着同一个包名、别的签名的 {0}，装不上。先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新发送」。",
   "en": "The phone already has {0} with the same package name but a different signature, so it can't be installed. Open it and back up your saves in the app, uninstall that version from the phone's Settings, then click Send again."
+ },
+ {
+  "source": "找回游戏原件",
+  "en": "Locate original files"
+ },
+ {
+  "source": "设备断开了连接，等了 2 分钟没有重新连上。",
+  "en": "The device disconnected and didn't reconnect within 2 minutes."
+ },
+ {
+  "source": "把同一台设备重新连上这台电脑并解锁，再点「重试」：会从断开的那一步接着做。",
+  "en": "Reconnect the same device to this computer and unlock it, then click Retry: it continues from the step that was interrupted."
+ },
+ {
+  "source": "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。",
+  "en": "{0} disconnected. Plug the cable back in or join the same Wi-Fi, then try again."
+ },
+ {
+  "source": "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。",
+  "en": "This backup has no save index or player data. Another device could not read it, so it can only go back to the device it came from."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，原来的存档已经放回去了，再试一次。",
+  "en": "Could not restore the save to {0}. The original save is back in place. Try again."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，设备上的存档可能不完整。重新连上并保持解锁，再试一次。",
+  "en": "Could not restore the save to {0}. The save on the device may be incomplete. Reconnect it, keep it unlocked and try again."
+ },
+ {
+  "source": "删除存档备份",
+  "en": "Delete save backups"
+ },
+ {
+  "source": "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。",
+  "en": "Nothing was restored because the current save on {0} couldn't be backed up first. Make sure it's connected and unlocked, then try again."
+ },
+ {
+  "source": "{1} 的存档没有备份成功，{0} 上的东西都还没删。",
+  "en": "{1}’s save wasn’t backed up. Nothing on the {0} was deleted."
+ },
+ {
+  "source": "备份存档到这台电脑",
+  "en": "Backing up saves to this computer"
+ },
+ {
+  "source": "没能从 {0} 上删掉 S2Arm：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t delete S2Arm from the {0}. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "删除手机上的 S2Arm",
+  "en": "Deleting S2Arm from the device"
+ },
+ {
+  "source": "删除 Apple TV 上的 S2Arm",
+  "en": "Deleting S2Arm from the Apple TV"
+ },
+ {
+  "source": "从清单移除",
+  "en": "Removing it from the list"
+ },
+ {
+  "source": "先在 {0} 上退出 S2Arm，再删。",
+  "en": "Quit S2Arm on the {0}, then delete it."
+ },
+ {
+  "source": "要移除的这台 {0} 没连着：连上它再试。",
+  "en": "This {0} isn’t connected. Connect it and try again."
+ },
+ {
+  "source": "要移除的这台 Apple TV 没连着：连上它再试。",
+  "en": "This Apple TV isn’t reachable. Connect to it and try again."
+ },
+ {
+  "source": "读不出这台 {0} 上有哪些游戏，什么都没删：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t read the games on this {0}, so nothing was deleted. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "找 Apple TV",
+  "en": "Looking for the Apple TV"
+ },
+ {
+  "source": "读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the apps on this Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t delete S2Arm from the Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the games on this Apple TV, so nothing was deleted. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。",
+  "en": "This backup can only go back to the device it came from. Choose another backup, or choose that device and restore again."
+ },
+ {
+  "source": "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。",
+  "en": "Don’t open this game on the device yet. Reconnect it, keep it unlocked and restore again."
+ },
+ {
+  "source": "设备上的存档没有变：重新连上、保持解锁，再恢复一次。",
+  "en": "The save on the device is unchanged. Reconnect it, keep it unlocked and restore again."
  }
 ]

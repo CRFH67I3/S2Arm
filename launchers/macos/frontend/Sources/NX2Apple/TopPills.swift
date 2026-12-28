@@ -21,6 +21,7 @@ struct TopPill: Identifiable {
     var lit = false
     var identifier: String?
     let action: () -> Void
+    var moving: Bool { if case .running = look { return true }; return false }
 
     static let nameWidth: CGFloat = 150
     private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -76,7 +77,7 @@ struct TopPillButton: View {
             case .done: Image(systemName: "checkmark").foregroundStyle(LauncherPalette.ready)
             case .failed: Image(systemName: "exclamationmark.triangle").foregroundStyle(LauncherPalette.danger)
             }
-            Text(pill.title).lineLimit(1)
+            Text(pill.title).lineLimit(1).launcherProcessing(pill.moving, idle: LauncherTheme.Colors.text)
             if !pill.trailing.isEmpty { Text(pill.trailing).font(LauncherTheme.TypeStyle.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1) }
         }
     }

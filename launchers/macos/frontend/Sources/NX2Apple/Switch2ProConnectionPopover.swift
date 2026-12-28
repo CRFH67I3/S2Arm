@@ -145,7 +145,7 @@ struct Switch2ProConnectionPopover: View {
 
                 // 主按钮（连接 / 停止 / 断开 / 重新连接）在左、齿轮在右，不论状态都一样；两个开关收进齿轮选单（之后新设定也加进去，面板不再变高）
                 HStack(spacing: 8) {
-                    let main = Button(NS2LauncherController.mainButton(status, lang: lang, bluetoothDenied: controller.bluetoothDenied)) { controller.mainAction() }
+                    let main = Button(NS2LauncherController.mainButton(status, lang: lang, bluetoothDenied: controller.bluetoothDenied), icon: "gamecontroller") { controller.mainAction() }
                     Group {   // 没连时「连接」「重新连接」是要点的那颗，用主按钮；停止、断开是次要动作
                         if status == .failed || status == .notConnected { main.buttonStyle(LauncherPrimaryButtonStyle(fill: true)) } else { main.buttonStyle(LauncherSecondaryButtonStyle(fill: true)) }
                     }
@@ -194,7 +194,7 @@ struct Switch2ProConnectionPopover: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("controller.system.status")
                     // 四键布局的按钮挪到玩家那一行最右边（11-20：Switch 2 也能自定按键，每位玩家各开各的）
-                    Button(t("openBluetooth")) { SystemControllers.openBluetoothSettings() }
+                    Button(t("openBluetooth"), icon: "gearshape") { SystemControllers.openBluetoothSettings() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(fill: true))
                         .controllerID("controller.system.settings")
                 }
@@ -232,9 +232,9 @@ struct Switch2ProConnectionPopover: View {
                     }
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
-                        Button(t("cancel")) { controller.cancelAssign() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.back)   // B
+                        Button(t("cancel"), icon: "xmark") { controller.cancelAssign() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerShortcut(.back)   // B
                             .controllerID("controller.assign.cancel")
-                        Button(t("done")) { controller.finishAssign() }.controllerButtonStyle(LauncherPrimaryButtonStyle())
+                        Button(t("done"), icon: "checkmark") { controller.finishAssign() }.controllerButtonStyle(LauncherPrimaryButtonStyle())
                             // A 才通用（单只 Joy-Con 没有 ZR）：分配中焦点先落在「应用」，提示也显示 A；R2 / ZR 照样能按
                             .controllerShortcut(.primary, .rightTrigger).controllerPreferredFocus(true)
                             .controllerID("controller.assign.done")
@@ -309,7 +309,7 @@ struct Switch2ProConnectionPopover: View {
                     //   键盘只能在分配画面按任一键加入成 P1–P8（登记过的跨次保留）；以前两只以上才显示时，
                     //   只接一只手柄就进不了分配画面、键盘加不进来，键盘 + 一只手柄时列表有 P1 + P2 也没有按钮，换不了顺序、也 × 不掉。
                     //   只有键盘时不显示：键盘本来就并进 P1，没有可分配的
-                    Button(t("assignPlayers")) { controller.startAssign() }
+                    Button(t("assignPlayers"), icon: "person.2") { controller.startAssign() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(fill: true))
                         .controllerID("controller.assign")
                 }
@@ -370,7 +370,7 @@ struct Switch2ProConnectionPopover: View {
                 }
             }
         }
-        .background(LauncherWindowMaterial(raised: true))
+        .background(LauncherSheetGlass())
         .launcherText()
         .launcherDropdownHost()
         .preferredColorScheme(.dark)

@@ -46,13 +46,13 @@ private struct DeviceSheetFrame<Badge: View, Content: View, Footer: View>: View 
             LauncherSheetFooter {
                 leading
                 Spacer(minLength: 0)
-                Button(loc.t("s2arm.job.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                Button(loc.t("s2arm.job.cancel"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("devicesheet.cancel")
                 footer
             }
         }
         .onExitCommand { dismiss() }
-        .launcherSheet(.form, height: nil)
+        .launcherSheet(.form, height: nil, minHeight: 404)   // 找设备、没找到、选好是同一页换内容
         .font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark).tint(LauncherPalette.cream)
     }
 }
@@ -64,7 +64,7 @@ extension S2ArmLauncherModel.AndroidGameState {
     func look(_ loc: Localizer) -> (text: String, symbol: String, color: Color) {
         switch self {
         case .same: return (loc.t("console.android.same"), "checkmark", LauncherPalette.ready)
-        case .old: return (loc.t("console.android.old"), "", LauncherTheme.Colors.secondary)
+        case .old: return (loc.t("console.android.old"), "exclamationmark.triangle", LauncherPalette.warning)
         case .changed: return (loc.t("console.android.changed"), "exclamationmark.triangle", LauncherPalette.warning)
         case .present: return (BackendText.launcherText("console.game.present", language: loc.lang.sharedCode), "checkmark", LauncherPalette.ready)
         case .notSent: return (loc.t("console.android.notSent"), "", LauncherTheme.Colors.secondary)

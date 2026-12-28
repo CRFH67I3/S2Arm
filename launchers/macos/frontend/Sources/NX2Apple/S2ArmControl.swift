@@ -45,6 +45,7 @@ import S2ArmAppleAdapter
             switch b {
             case .noPlatform: return .bad("没选平台")
             case .game(let why): return .bad(why)
+            case .originals: return .bad(game().map(S2ArmLauncherModel.requirementsText) ?? "找不到原件")
             case .keys: return .bad("还没放密钥：s2armctl keys <prod.keys>")
             case .busy: return .bad("有作业在跑：等它结束或 cancel 再来", code: 409)
             case .alreadyQueued: return .bad("这款已在出包或排队，没有新建任务：等它结束再发", code: 409)
@@ -121,11 +122,14 @@ import S2ArmAppleAdapter
                 want[id] = ps
             }
             if let loc = str("location") { model.batchLocation = loc }
-            model.openBatch(rows.compactMap { $0["gameId"] as? String })
-            for i in model.batchDraft.indices { let ps = want[model.batchDraft[i].id] ?? []; model.batchDraft[i].iphone = ps.contains("iphone"); model.batchDraft[i].mac = ps.contains("mac"); model.batchDraft[i].android = ps.contains("android") }
-            let skipped = model.batchDraft.filter { $0.problem != nil }.map { ["gameId": $0.id, "reason": $0.problem ?? ""] }
+            let picked = rows.compactMap { r in model.games.first { $0.id == r["gameId"] as? String } }
+            let skipped = picked.compactMap { g -> [String: String]? in
+                let why = !g.buildable ? S2ArmLauncherModel.requirementsText(g) : g.needsKeys && model.provider.library.keysReady == false ? "keys" : nil
+                return why.map { ["gameId": g.id, "reason": $0] }
+            }
             // 一款都不能出 / 建批次失败：回 409、ok false（同 Windows），不先回成功让 s2armctl 空等或读上一批（审计 P1-166）
-            if let why = await model.createBatch() { return ControlReply(code: 409, body: ControlReply.json(["ok": false, "error": why, "skipped": skipped])) }
+            let ready = picked.filter { g in !skipped.contains { $0["gameId"] == g.id } }
+            if let why = await model.createBatch(ready.map { BatchItem(id: $0.id, name: $0.name, platforms: ["iphone", "mac", "android"].filter((want[$0.id] ?? []).contains), androidSerial: model.androidPhone ?? "") }) { return ControlReply(code: 409, body: ControlReply.json(["ok": false, "error": why, "skipped": skipped])) }
             return .object(["ok": true, "skipped": skipped])
         case ("POST", "/build"):
             guard let g = game() else { return .bad("没有这个 gameId") }

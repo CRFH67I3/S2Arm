@@ -80,6 +80,7 @@ struct UpdatePopupView: View {
         .onReceive(model.$updatePopup) { if let next = $0 { shown = next } }
     }
 
+    @State private var notesHeight: CGFloat = 0
     private var updateBody: some View {
         VStack(spacing: 0) {
             header("S2Arm v" + version, subtitle: t("update.popup.meta"), link: !failed) { LauncherBadge(t("update.popup.kicker")) }
@@ -93,6 +94,8 @@ struct UpdatePopupView: View {
                     .padding(.leading, Self.indent)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !failed { notesHeight = $0 } }
+            .frame(minHeight: failed ? notesHeight : 0, alignment: .top)   // 没下成时弹窗不缩，底栏不跳
             .launcherSheetBody()
             updateStatus
             if model.updateGate != nil { gateFooter } else { updateFooter }
@@ -193,10 +196,10 @@ struct UpdatePopupView: View {
                 Text(title).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(model.updateState != .ready)
                 Spacer(minLength: LauncherTheme.Space.small)
                 if !detail.isEmpty {
-                    Text(detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
+                    Text(detail).font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing(model.updateState != .ready, idle: LauncherTheme.Colors.secondary)
                 }
             }
-            LauncherProgressBar(value: percent.map { Double($0) / 100 }, tint: tint)
+            LauncherProgressBar(value: percent.map { Double($0) / 100 }, tint: tint, moving: model.updateState != .ready)
                 .accessibilityLabel(title)
         }
         .padding(.horizontal, LauncherTheme.Space.page).padding(.top, LauncherTheme.Space.large).padding(.bottom, LauncherTheme.Space.xLarge)
@@ -220,10 +223,10 @@ struct UpdatePopupView: View {
     private var gateFooter: some View {
         LauncherSheetFooter {
             Spacer()
-            Button(t("update.gate.confirm.restart")) { model.restartToUpdate(confirmed: true) }
+            Button(t("update.gate.confirm.restart"), icon: "arrow.clockwise") { model.restartToUpdate(confirmed: true) }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))   // 会退出正在玩的游戏：和「先不重启」分得开
                 .accessibilityIdentifier("update.gate.restart").controllerID("update.gate.restart")
-            Button(loc.t("update.gate.notNow")) { model.updateGate = nil }
+            Button(loc.t("update.gate.notNow"), icon: "clock") { model.updateGate = nil }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back)
@@ -242,11 +245,11 @@ struct UpdatePopupView: View {
                 }
             }
             if failed {   // 自动下不下来时的另一条路
-                Button(t("update.download_page")) { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
+                Button(t("update.download_page"), icon: "arrow.up.right.square") { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("update.popup.page").controllerShortcut(.secondary)
             }
             Spacer(minLength: LauncherTheme.Space.medium)
-            Button(t(actions.secondary)) { model.closeUpdatePopup() }
+            Button(t(actions.secondary), icon: "clock") { model.closeUpdatePopup() }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
                 .keyboardShortcut(.cancelAction).controllerID("update.popup.later").controllerShortcut(.back)
             Button {
@@ -256,6 +259,8 @@ struct UpdatePopupView: View {
                 HStack(spacing: LauncherTheme.Space.small) {
                     if !actions.primaryEnabled {
                         LauncherSpinner().accessibilityHidden(true)
+                    } else {
+                        Image(systemName: model.updateState == .ready ? "arrow.clockwise" : "arrow.down").accessibilityHidden(true)
                     }
                     Text(t(actions.primary))
                 }
@@ -279,7 +284,7 @@ struct UpdatePopupView: View {
             if showsNotes { releaseNotes.padding(.leading, Self.indent).launcherSheetBody() }
             LauncherSheetFooter {
                 Spacer()
-                Button(t("update.after.ok")) { model.closeUpdatePopup() }
+                Button(t("update.after.ok"), icon: "checkmark") { model.closeUpdatePopup() }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .controllerID("update.after.ok").controllerPreferredFocus(true).controllerShortcut(.rightTrigger, .back)
@@ -325,7 +330,7 @@ struct MessagesPanel: View {
             .frame(maxHeight: 420)
         }
         .padding(.horizontal, LauncherTheme.Space.small).padding(.top, LauncherTheme.Space.xLarge).padding(.bottom, LauncherTheme.Space.small).frame(width: 440)
-        .launcherText().background(LauncherWindowMaterial(raised: true))
+        .launcherText().background(LauncherSheetGlass())
         .environment(\.colorScheme, .dark)
         .controllerBackAction("messages.close") { dismiss() }
         .accessibilityIdentifier("messages.panel")

@@ -23,15 +23,15 @@ struct MissingGameSheet: View {
                 Text(txt("library.missing.body")).font(LauncherTheme.TypeStyle.section).launcherWrap()
             }
             LauncherSheetFooter {
-                Button(txt("library.missing.forget")) { forget() }
+                Button(txt("library.missing.forget"), icon: "trash") { forget() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger))
                     .controllerID("missing.forget")
                 Spacer()
-                Button(txt("game.cancel")) { cancel() }
+                Button(txt("game.cancel"), icon: "xmark") { cancel() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerShortcut(.back)
                     .controllerID("missing.cancel")
-                Button(txt("library.missing.relink")) { relink() }
+                Button(txt("library.missing.relink"), icon: "folder") { relink() }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
                     .controllerID("missing.relink")

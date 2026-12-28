@@ -70,7 +70,11 @@ import TestPixels
 
     private func home(_ name: String) throws { try shot(S2ArmAppleRootView(model: model, brand: "S2Arm"), name) }
     private func sheet(_ name: String, sign: String, layout: String = "shell", picked: Set<String> = [], results: Bool = false, preselect: String? = nil) throws {
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: Self.gid, preselect: preselect, results: results), refreshOnAppear: false,
+        if results {   // 结果在任务页看
+            model.openTasks(kind: .install, gameID: Self.gid)
+            return try shot(TaskPage(model: model, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: "zh-Hans"), name)
+        }
+        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: Self.gid, preselect: preselect), refreshOnAppear: false,
                                  sign: sign, layout: layout, picked: picked), name, sheet: true)
     }
 

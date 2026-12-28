@@ -68,20 +68,26 @@ public struct StorageOverview: Equatable {
         public let isDefault: Bool
         /// 没连上时为 nil
         public let totalBytes: Int64?
-        public let freeBytes: Int64?
-        public let usedBytes: Int64?
+        public var freeBytes: Int64?
+        /// 没量过（第一次统计）也为 nil
+        public var usedBytes: Int64?
     }
     public struct Game: Identifiable, Equatable {
         public var id: String { gameId }
         public let gameId: String
         public let name: String
         public let state: String
-        public let sizes: GameSizes
+        public var sizes: GameSizes
+        public init(gameId: String, name: String, state: String = "ok", sizes: GameSizes) { self.gameId = gameId; self.name = name; self.state = state; self.sizes = sizes }
     }
-    public let locations: [Location]
+    public var locations: [Location]
     /// hosts / ipa / toolCache / temp / logs（作业层顺序）
-    public let shared: [SpacePart]
-    public let games: [Game]
+    public var shared: [SpacePart]
+    public var games: [Game]
+    /// 有没有任何量过的数字（第一次统计还没量完时没有）
+    public var counted: Bool { !shared.isEmpty || games.contains { $0.sizes.measured } }
+
+    public init(locations: [Location] = [], shared: [SpacePart] = [], games: [Game] = []) { self.locations = locations; self.shared = shared; self.games = games }
 
     public init(json r: [String: Any]) {
         func n(_ v: Any?) -> Int64? { (v as? NSNumber)?.int64Value }
@@ -91,11 +97,51 @@ public struct StorageOverview: Equatable {
                             isDefault: l["default"] as? Bool ?? false, totalBytes: n(l["totalBytes"]), freeBytes: n(l["freeBytes"]), usedBytes: n(l["usedBytes"]))
         }
         shared = (r["shared"] as? [[String: Any]] ?? []).compactMap(SpacePart.init(json:))
-        games = (r["games"] as? [[String: Any]] ?? []).compactMap { g in
-            guard let id = g["gameId"] as? String, !id.isEmpty else { return nil }
-            return Game(gameId: id, name: g["name"] as? String ?? id, state: g["state"] as? String ?? "none",
-                        sizes: GameSizes(catalog: g["sizes"] as? [String: Any] ?? [:]))
-        }
+        games = (r["games"] as? [[String: Any]] ?? []).compactMap(Game.init(json:))
+    }
+}
+
+extension StorageOverview.Game {
+    init?(json g: [String: Any]) {
+        guard let id = g["gameId"] as? String, !id.isEmpty else { return nil }
+        self.init(gameId: id, name: g["name"] as? String ?? id, state: g["state"] as? String ?? "none", sizes: GameSizes(catalog: g["sizes"] as? [String: Any] ?? [:]))
+    }
+}
+
+/// 统计途中的一步（storage 事件）：开头一条 last 是上次记下的公共文件与各位置合计（各款不在里面，直接用游戏清单的 sizes），之后量完一款来一条 game。
+public struct StorageStep {
+    public let index: Int, count: Int
+    public let last: StorageOverview?
+    public let game: StorageOverview.Game?
+    public init?(_ e: EngineEvent) {
+        guard e.ev == "storage", let index = e.fields["index"] as? Int, let count = e.fields["count"] as? Int else { return nil }
+        self.index = index; self.count = count
+        last = (e.fields["last"] as? [String: Any]).map(StorageOverview.init(json:))
+        game = (e.fields["game"] as? [String: Any]).flatMap(StorageOverview.Game.init(json:))
+    }
+}
+
+/// 释放空间途中的一步（freed 事件）：一项开始删、删完、没删完各一条。删完那条带扣过的大小：这款四类、剩下几项各多少、磁盘剩余。
+public struct SpaceStep {
+    public enum State: String { case deleting, done, failed }
+    public let part: String, state: State
+    /// 已经处理完几项 / 一共几项
+    public let index: Int, count: Int
+    /// 这一项多大（正在删）/ 实际腾出多少（删完）
+    public let bytes: Int64
+    /// 到现在一共腾出多少
+    public let freedBytes: Int64
+    public let location: String
+    public let diskFreeBytes: Int64?
+    public let sizes: GameSizes?
+    public let game: GameSpace?
+    public init?(_ e: EngineEvent) {
+        func n(_ k: String) -> Int64? { (e.fields[k] as? NSNumber)?.int64Value }
+        guard e.ev == "freed", let part = e.fields["part"] as? String, let state = (e.fields["partState"] as? String).flatMap(State.init(rawValue:)) else { return nil }
+        self.part = part; self.state = state
+        index = Int(n("partIndex") ?? 0); count = Int(n("partCount") ?? 0); bytes = n("bytes") ?? 0; freedBytes = n("freedBytes") ?? 0
+        location = e.fields["location"] as? String ?? ""; diskFreeBytes = n("diskFreeBytes")
+        sizes = (e.fields["sizes"] as? [String: Any]).map(GameSizes.init(catalog:)); game = (e.fields["game"] as? [String: Any]).flatMap(GameSpace.init(json:))
     }
 }
 
@@ -117,9 +163,9 @@ public final class SpaceService {
     }
 
     /// 存储总览（storageOverview）。没配游戏库直接抛错，不起作业。
-    public func overview() async throws -> StorageOverview {
+    public func overview(events: EventSink = .discard) async throws -> StorageOverview {
         guard !client.environment.library.isEmpty else { throw JobClientError(LibraryProvider.noLibraryMessage) }
-        return StorageOverview(json: try await client.perform("storageOverview").result)
+        return StorageOverview(json: try await client.perform("storageOverview", events: events).result)
     }
 
     /// 删这款勾选的部件。没勾 / 没配游戏库不起作业。作业层拒绝（另一个任务在用游戏库）抛 JobFailure，message 是作业层原话。

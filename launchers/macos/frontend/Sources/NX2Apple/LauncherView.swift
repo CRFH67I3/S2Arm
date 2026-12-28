@@ -1,12 +1,12 @@
 // Derived from NX2Apple frontend/Sources/NX2Apple/LauncherView.swift (908e4e84, MIT; see ../../UPSTREAM.md).
 // S2Arm changes: one page, the Library (the Builds and Settings pages, engine sync banner, artwork editor, Manage menu, console mode
 // are not taken); the state is S2ArmLauncherModel (adapter services) instead of LauncherStores; while a game runs
-// the library gives way to JobSessionView (the launch job's events and Stop), and Back returns to the library. Second cut: the top bar
+// the library gives way to PlaySessionView (the launch job's events and Stop), and Back returns to the library. Second cut: the top bar
 // adds Add games (open panel, or drop files on the window → import job) and the environment check (EnvironmentView); the options
-// sheet is joined by the install-to-iPhone sheet (InstallView); any job (prepare, install, import) runs in JobSessionView. Export
+// sheet is joined by the install-to-iPhone sheet (InstallView); every other job is a row of TaskPage. Export
 // (11-07): a game's Export opens ExportView in place of the library (platforms, options, start), and an export runs in
 // ExportSessionView (platform queue, steps, time left, per-platform results); the free-up-space sheet (FreeSpaceView) and
-// change library (JobSessionView, setup job) sit beside them.
+// change library (setup job) sit beside them.
 // Switch 2 Pro: the top bar adds the controller button and popover (Switch2ProConnectionPopover), and the library starts the
 //   controller connection on appear when the user enabled it (NS2LauncherController).
 // Console Home: selected banners fill the window behind the titlebar; toolbar actions use compact, labeled icons.
@@ -33,14 +33,14 @@ struct LauncherView: View {
     @State var restoreAsk: String?
     @State var spaceFor: String?
     @State var moreFor: String?
-    @State var saveFor: String?
-    /// 拖到卡片上的存档：随存档窗口一起打开、先检查（SaveManageSheet.source）
+    /// 储存空间打开时停在哪一页
+    @State var spaceTab = FreeSpaceView.Tab.game
+    /// 拖到卡片上的存档：随存档分页一起打开、先检查
     @State var saveDrop: URL?
     /// 拖动经过的那张卡片（描边提示）
     @State var dropCard: String?
     @State var displayFor: String?
     @State var inputFor: String?
-    @State var deleteFor: GameSummary?
     @State var clearFor: GameSummary?   // 清除缓存：先说清会连带清掉什么
     @State var removeFor: GameSummary?   // 从 iPhone 删除：先问
     /// 「找不到游戏文件」的那款（点了卡片）：重新指定文件夹 / 从游戏库移除
@@ -60,6 +60,10 @@ struct LauncherView: View {
     @State private var returnToInstallFromEnv: String?
     @State private var returnToDisplayFromInput: String?
     @State private var returnToEnvFromSpace = false
+    /// 从存档分页去设置的那款：关掉设置就回来
+    @State private var returnToSaves: String?
+    /// 导航停在顶栏的致谢名单上
+    @State private var creditsFocused = false
     let brand: String
 
     init(model: S2ArmLauncherModel, brand: String) {
@@ -88,19 +92,13 @@ struct LauncherView: View {
     private var presentedContent: some View {
         VStack(spacing: 0) {
             topBar
-            if !homeVisible { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
-            if model.batchShown {
-                BatchExportView(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let result = model.viewingResult, let run = result.export {
-                ExportSessionView(model: model, covers: covers, session: result, run: run, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let play = model.playSession, !model.playHidden {   // 一局（游戏槽）：盖在出包等主槽作业页上面，收起或关掉后露出下面那页
+            if !showingHome { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
+            if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
                 PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
-            } else if let session = model.session, let run = session.export, !model.sessionHidden {
-                ExportSessionView(model: model, covers: covers, session: session, run: run, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let session = model.session, session.export == nil, !model.sessionHidden, !model.isInline(session) {
-                JobSessionView(model: model, covers: covers, session: session)
-            } else if let phone = model.phoneSession, phone.wholePage, !model.phoneHidden {   // 更新 iPhone 上的 S2Arm / 更新所选没走成（手机槽）：主槽没占着整页时整页显示
-                JobSessionView(model: model, covers: covers, session: phone)
+            } else if model.tasksOpen {
+                TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
+            } else if model.batchShown {
+                BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
             } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
                 ExportView(model: model, covers: covers, game: game)
             } else {
@@ -124,13 +122,12 @@ struct LauncherView: View {
         .animation(.easeOut(duration: 0.2), value: model.updateState)
         .animation(.easeOut(duration: 0.2), value: model.checkError)
         .onChange(of: model.updateState) { _ in updateErrorDismissed = false }
-        .onChange(of: showingPhonePage && model.dynamicFailed != nil) { if $0 { model.dynamicFailed = nil } }   // 失败页就在眼前：算看过
         .padScope("main", padFocus)
         .environmentObject(padFocus)
         .launcherDropdownHost()
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if homeVisible {   // 清晰的封面只给首页；别的整页（手机作业也是）用柔光，字才看得清
+            if showingHome {   // 清晰的封面只给首页；别的整页（手机作业也是）用柔光，字才看得清
                 HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork).ignoresSafeArea()
             } else {
                 LauncherWindowMaterial(); DriftingGlow.quiet.ignoresSafeArea()
@@ -159,25 +156,26 @@ struct LauncherView: View {
         .sheet(item: $model.deviceExport) { request in
             DeviceExportSheet(model: model, request: request).environmentObject(loc)
         }
-        .onChange(of: model.spaceRequest) { id in if let id { spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
+        .onChange(of: model.spaceRequest) { id in if let id { spaceTab = .game; spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
         .onChange(of: model.displayRequest) { id in if let id { displayFor = id; model.displayRequest = nil } }   // 控制口打开启动设置
         .sheet(item: Binding(get: { spaceFor.map(OptionsTarget.init) }, set: {
             spaceFor = $0?.id
+            if $0 == nil { saveDrop = nil }
             if $0 == nil, returnToEnvFromSpace {
                 returnToEnvFromSpace = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.showEnvironment = true }
             }
         })) { target in
-            FreeSpaceView(model: model, entry: target.id).environmentObject(loc)
+            FreeSpaceView(model: model, entry: target.id, tab: spaceTab, file: saveDrop, openCloudSettings: {
+                returnToSaves = target.id; spaceFor = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.settingsFocus = EnvironmentView.cloudFocus; model.showEnvironment = true }
+            }).environmentObject(loc)
         }
         .sheet(item: Binding(get: { displayFor.map(OptionsTarget.init) }, set: { displayFor = $0?.id })) { target in
             LaunchSettingsSheet(model: model, gameID: target.id, openInput: {
                 returnToDisplayFromInput = target.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { inputFor = target.id }
             }).environmentObject(loc)
-        }
-        .sheet(item: Binding(get: { saveFor.map(OptionsTarget.init) }, set: { saveFor = $0?.id; if $0 == nil { saveDrop = nil } })) { target in
-            SaveManageSheet(model: model, gameID: target.id, source: saveDrop).environmentObject(loc)
         }
         .sheet(item: Binding(get: { inputFor.map(OptionsTarget.init) }, set: {
             inputFor = $0?.id
@@ -193,20 +191,19 @@ struct LauncherView: View {
         }
         .background(DownstreamPromptHost(model: model))   // 下游深度方案确认页（DownstreamConfirmSheet.swift）
         .background(CrashPromptHost(model: model))
-        .background(PhoneRestoreHost(model: model, ask: $restoreAsk))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
+        .background(PhoneRestoreHost(model: model, ask: $restoreAsk).background(Color.clear.signingSheet(model, host: "main")))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
         .background(CloudConflictHost(model: model))   // iCloud 和这台 Mac 的存档都改过：选一份
         .background(PreviousSavePromptHost(model: model))   // 上一局读存档出事：开始前问要不要回到上一份存档；回过去后提示可以换回来       // 上次开着金手指 / 补丁时异常退出：已当场关掉，开局时通知关了哪几条
-        .alert(txt("game.delete.title").replacingOccurrences(of: "{0}", with: deleteFor?.name ?? ""), isPresented: Binding(get: { deleteFor != nil }, set: { if !$0 { deleteFor = nil } })) {
-            Button(txt("game.cancel"), role: .cancel) { deleteFor = nil }
-            Button(txt("game.delete.confirm"), role: .destructive) { if let g = deleteFor { model.deleteGame(g) }; deleteFor = nil }
-        } message: { Text(loc.t("home.delete.body") + (deleteFor?.onPhone == true ? "\n\n" + loc.t("home.delete.onPhone") : "")) }
+        .sheet(item: $model.deleteFor) { game in
+            DeleteGameSheet(model: model, game: game).environmentObject(loc)
+        }
         .alert(loc.t("home.clear.title").replacingOccurrences(of: "{0}", with: clearFor?.name ?? ""), isPresented: Binding(get: { clearFor != nil }, set: { if !$0 { clearFor = nil } }), presenting: clearFor) { game in
             Button(txt("game.cancel"), role: .cancel) {}
             Button(loc.t("home.clear.confirm"), role: .destructive) { model.clearCache(game) }
         } message: { _ in Text(loc.t("home.clear.body")) }
         .alert(txt("install.remove_title"), isPresented: Binding(get: { removeFor != nil }, set: { if !$0 { removeFor = nil } }), presenting: removeFor) { game in
             Button(txt("game.cancel"), role: .cancel) {}
-            Button(txt("install.remove_confirm"), role: .destructive) { model.removeFromPhone(game) }
+            Button(txt("install.remove_confirm"), role: .destructive) { model.removeFromPhone(game); model.openTasks(kind: .installRemove, gameID: game.id) }
         } message: { _ in Text(txt("install.remove_body")) }
         .sheet(item: $missingFor) { game in
             MissingGameSheet(
@@ -222,6 +219,7 @@ struct LauncherView: View {
             Button(txt("install.drop_confirm")) { if let c = model.libraryConfirm { model.libraryConfirm = nil; model.changeLibrary(to: c.url, move: c.move, accept: c.accept) } }
             Button(txt("phone.drop.cancel"), role: .cancel) { model.declineLibraryConfirm() }
         } message: { Text(loc.t(libraryConfirmKey + ".body")) }
+        .sheet(isPresented: $model.showCredits) { CreditsSheet().environmentObject(loc) }
         .sheet(isPresented: $model.showAddGames) { ImportSheet(model: model, kind: .games).environmentObject(loc) }
         // 打开时最多一个更新弹窗（有新版 / 这版更新了什么），只给最新一期；关掉（含 Esc）= 这一版不再弹
         .sheet(isPresented: Binding(get: { isUpdatePopupPresented }, set: { if !$0, model.updatePopup != nil { model.closeUpdatePopup() } })) {
@@ -246,6 +244,10 @@ struct LauncherView: View {
             EnvironmentView(model: model, onOpenSpace: { returnToEnvFromSpace = true }).environmentObject(loc)
         }
         .onChange(of: model.showEnvironment) { shown in
+            if !shown, let back = returnToSaves {
+                returnToSaves = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openSaves(back) }
+            }
             if !shown, !returnToEnvFromSpace, let back = returnToInstallFromEnv {
                 returnToInstallFromEnv = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { installFor = back }
@@ -258,16 +260,15 @@ struct LauncherView: View {
         VStack(alignment: .trailing, spacing: 12) {
             announcementToast
             if showingHome { staleToast }
-            if !showingPhonePage { phoneUpdateToast }
-            sideJobToasts
-            libraryNoticeToast
+            if !model.tasksOpen { phoneUpdateToast }
+            if !model.tasksOpen { sideJobToasts; libraryNoticeToast }   // 任务页里那一列已经写着
             updateErrorToast
         }
         // 能按 × 关的，点别处、按手柄 B 也关（规则只在 closeToasts 一处；公告例外：点别处不收，到时间自己收）。点别处那一下照样交给底下的按钮
         .background(ClickAwayDismissal(active: resultsClosable, onResign: false, inside: ToastRegion.holds) { closeToasts(click: true) })
         .background { if toastsClosable { Color.clear.controllerBackAction("notice.back") { closeToasts(click: false) }.controllerScope("notice") } }
         .onChange(of: toastState) { _ in toastSince = Date() }
-        .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.top, homeVisible ? 140 : 68)   // 标题栏 52；首页再加筛选那一排，和封面上缘齐平
+        .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.top, showingHome ? 140 : 68)   // 标题栏 52；首页再加筛选那一排，和封面上缘齐平
         .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82), value: toastState)
     }
 
@@ -300,23 +301,10 @@ struct LauncherView: View {
     private var toastState: [AnyHashable] {
         var updateFailure = ""
         if case .failed(let code) = model.updateState { updateFailure = code }
-        return [shownNotice == nil, showingHome, model.showingSnapshot, model.libraryError ?? "", model.phoneUpdatePercent == nil, showingPhonePage,
+        return [shownNotice == nil, showingHome, model.showingSnapshot, model.libraryError ?? "", model.phoneUpdatePercent == nil, model.tasksOpen,
                 model.sideJobs.map(\.id), model.libraryNotice.map { "\($0.kind)" + $0.key + $0.name } ?? "",
                 model.checkError ?? "", updateFailure, updateErrorDismissed, model.updatePopup == nil]
     }
-
-    /// 整页就是更新 iPhone 的进度（presentedContent 里排在它前面的页都没占着）：不再叠一张同样的进度卡片，免得盖住那页的「取消」
-    private var showingPhonePage: Bool {
-        guard let phone = model.phoneSession, phone.wholePage, !model.phoneHidden else { return false }
-        let playing = model.playSession != nil && !model.playHidden
-        let working = model.session.map { !model.sessionHidden && !model.isInline($0) } ?? false
-        return !model.batchShown && model.viewingResult?.export == nil && !playing && !working
-    }
-
-    /// 眼前真的是首页，没有被手机作业的整页占着
-    private var homeVisible: Bool { showingHome && !showingPhonePage }
-    /// 顶栏要亮红点的那一单；失败页正开着就是在看，不用亮
-    private var phoneFailed: JobSession? { showingPhonePage ? nil : model.dynamicFailed }
 
     /// 只有玩家发起更新后才显示进度。可用更新由顶栏的按钮提示。
     @ViewBuilder private var phoneUpdateToast: some View {
@@ -334,7 +322,7 @@ struct LauncherView: View {
 
     /// 删除游戏 / 清除缓存的进行中与结果。
     @ViewBuilder private var libraryNoticeToast: some View {
-        if let n = model.libraryNotice {
+        if let n = model.libraryNotice, n.gameID == nil || n.kind == .queued || n.gameID != model.deleteFor?.id {   // 删除窗口开着时，那款的进度和结果写在窗口里
             let text = n.kind == .waiting ? waitTitle(n) : loc.t(n.key + "." + { switch n.kind { case .running: "running"; case .done: "done"; case .failed: "failed"; case .queued: "queued"; case .waiting: "title" } }())
                 .replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: loc.backend(n.detail))
             HStack(spacing: 12) {
@@ -347,13 +335,18 @@ struct LauncherView: View {
                 }
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     Text(text).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(n.kind == .running)
+                    if n.key == "s2arm.notice.already" { Text(loc.t("s2arm.notice.already.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
                     if n.kind == .waiting { Text(loc.t(n.key + "." + n.action)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
                 }
                 if n.kind == .queued {   // 排着等出完包再删：能取消（不删了）
-                    Button(loc.t("s2arm.job.cancel")) { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                    Button(loc.t("s2arm.job.cancel"), icon: "xmark") { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .accessibilityIdentifier("notice.library.cancel")
                 } else if n.kind != .running {
-                    ToastCloseButton(label: txt("notice.close")) { model.libraryNotice = nil }
+                    if n.kind == .failed, let id = n.gameID, model.deleteRuns[id] != nil {
+                        Button(loc.t("s2arm.import.show"), icon: "list.bullet") { model.openDelete(id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                            .accessibilityIdentifier("notice.library.open")
+                    }
+                    ToastCloseButton(label: txt("notice.close")) { model.closeLibraryNotice() }
                         .accessibilityIdentifier("notice.library.close")
                 }
             }
@@ -384,12 +377,12 @@ struct LauncherView: View {
                 case .finished: ToastIcon("xmark", LauncherPalette.danger)
                 }
                 Text(s.name + " · " + (running ? loc.t(s.phase == .stopping ? "s2arm.job.stopping" : s.kind == .moveGame ? "s2arm.job.running.moveGame" : s.kind == .delete ? "s2arm.job.running.delete" : "s2arm.job.running")
-                                       : JobSessionView.text(loc, "s2arm.job.done." + s.kind.rawValue, fallback: "s2arm.job.done"))
+                                       : loc.t("s2arm.job.done." + (s.kind.rawValue), or: "s2arm.job.done"))
                      + (s.message.isEmpty ? "" : " · " + loc.backend(s.message)))
-                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2)
+                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2).launcherProcessing(running)
                 if let f = s.progress.fraction, running { LauncherProgressBar(value: f).frame(width: 120) }
                 if running {
-                    Button(loc.t("s2arm.job.cancel")) { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
+                    Button(loc.t("s2arm.job.cancel"), icon: "stop.fill") { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
                 } else {
                     ToastCloseButton(label: txt("notice.close")) { model.dismissSide(side.id) }
                 }
@@ -408,35 +401,20 @@ struct LauncherView: View {
     private var wordmark: some View {
         Image(nsImage: BrandArt.wordmark).resizable().interpolation(.high).frame(width: 108, height: 28)
     }
-    // 界面作者署名；名字带作者主页链接，不加提示，当小彩蛋
-    private var credit: some View {
-        Text(Self.uiCredit).font(LauncherTheme.TypeStyle.micro).foregroundStyle(LauncherTheme.Colors.secondary).tint(LauncherTheme.Colors.secondary)
-            .lineLimit(1).fixedSize().accessibilityIdentifier("topbar.credit")
+    private var credits: some View {
+        Button(loc.t("credits.open")) { model.showCredits = true }
+            .controllerButtonStyle(TopBarTextButtonStyle(focused: creditsFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("top.credits")
+            .background { LauncherFocusWatch(navigation: navigation, id: "top.credits", focused: $creditsFocused) }.accessibilityIdentifier("top.credits")
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
             .lineLimit(1).fixedSize().textSelection(.enabled).help(Self.displayVersion).accessibilityIdentifier("topbar.version")
     }
-    /// 「UI by NX2Apple, SkyRiN & shenxianmq」：两位界面作者的名字各自链到主页，样式与正文一样（shenxianmq：11-17 首页 / 出包页 / 更新流程交互设计，#1498）。
-    static let uiCredit: AttributedString = {
-        var text = AttributedString("UI by NX2Apple, ")
-        var skyrin = AttributedString("SkyRiN")
-        skyrin.link = URL(string: "https://x.com/skyrin1008")
-        text.append(skyrin)
-        text.append(AttributedString(" & "))
-        var shen = AttributedString("shenxianmq")
-        shen.link = URL(string: "https://github.com/shenxianmq")
-        text.append(shen)
-        return text
-    }()
-
     /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
         let id: String?
-        if model.batchShown { id = model.batchSeed }
-        else if let result = model.viewingResult, result.export != nil { id = result.gameID }
-        else if let session = model.session, !model.sessionHidden, !model.isInline(session) { id = session.gameID }
-        else if showingPhonePage { id = model.phoneSession?.gameID }
+        if model.tasksOpen { id = model.selectedTask(model.tasks)?.gameID }
+        else if model.batchShown { id = model.batchSeed }
         else if let idExport = model.exportFor { id = idExport }
         else { id = nil }
         return id.flatMap { gid in model.games.first { $0.id == gid } } ?? homeSelected
@@ -451,7 +429,7 @@ struct LauncherView: View {
     private var topBarRow: some View {
         HStack(spacing: 12) {
             // 点品牌字标回欢迎页（社区贡献者补丁 #2）
-            HStack(alignment: .center, spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .center, spacing: LauncherTheme.Space.small) {
                 Button { installFor = nil; model.goToLibrary(); model.welcomeHome = true } label: {
                     // 字标 957×247，左边 247×247 是 S 图标：右侧按钮太宽（法语窄窗口）时只留图标，不被挤到红绿灯上
                     ViewThatFits(in: .horizontal) {
@@ -459,11 +437,11 @@ struct LauncherView: View {
                         wordmark.frame(width: 28, alignment: .leading).clipped()
                     }
                 }
-                .controllerButtonStyle(.plain).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
-                // 窄窗口先收版本号、再收署名，不压右侧按钮
+                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
+                // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: LauncherTheme.Space.medium) { credit; version }
-                    credit
+                    HStack(spacing: LauncherTheme.Space.small) { version; credits }
+                    credits
                     Color.clear.frame(width: 0, height: 0)
                 }
             }
@@ -481,7 +459,7 @@ struct LauncherView: View {
 
     /// 顶栏右侧的按钮放进标题栏本身：工具栏盖在窗口内容上，内容里的按钮收不到真实点击（11-08 维护者）。
     private var topActions: some View {
-        let pills = topPills, collapsed = pillsCollapsed
+        let pills = [playPill].compactMap { $0 }, collapsed = pillsCollapsed
         let restartIsCapsule = restartReady && !collapsed
         return HStack(spacing: 8) {
                 if model.loading { LauncherSpinner() }
@@ -490,13 +468,7 @@ struct LauncherView: View {
                 if restartIsCapsule { updateButton }
                 if collapsed, !pills.isEmpty || PhoneUpdateButton.shows(model) { Rectangle().fill(LauncherTheme.Colors.borderStrong).frame(width: 1, height: 18).accessibilityHidden(true) }
                 HStack(spacing: 4) {   // 圆图标都在这一组，排在最右；上面的胶囊一件作业一颗
-                    // 手机作业没走成：手机图标 + 红点，点它看原因（原因页正开着时不出）
-                    if consoleEnabled, model.dynamicJob == nil, let failed = phoneFailed {
-                        let what = loc.t("s2arm.phoneFailed." + failed.kind.rawValue)
-                        Button { installFor = nil; model.openPhoneFailure() } label: { Image(systemName: "iphone").modifier(StatusDot(on: true, color: LauncherPalette.danger)) }
-                            .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true)).launcherTooltip(what, placement: .below)
-                            .accessibilityLabel(what).controllerID("top.library")
-                    }
+                    TaskToolbarButton(model: model, title: loc.t("task.title"))   // 最左边，每一页都在
                     if !restartIsCapsule { updateButton }
                     PlayerToolbarButton(loc: loc)   // 标题栏另起视图树，显式传入本地化对象。
                     ControllerToolbarButton(controller: model.controller, show: $showController,
@@ -640,7 +612,7 @@ struct LauncherView: View {
                     Button { model.restartToUpdate() } label: { Image(systemName: "arrow.down.circle").modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
                         .controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
                 } else {
-                    Button { model.restartToUpdate() } label: { Text(title) }
+                    Button { model.restartToUpdate() } label: { Label(title, systemImage: "arrow.clockwise") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
                 }
             }
@@ -749,110 +721,18 @@ struct LauncherView: View {
     /// 更新下载好了、等着重启：那时是写字的胶囊，和胶囊排在一起；其余状态是圆图标
     private var restartReady: Bool { model.updateState == .ready && model.showRestartUpdateButton }
 
-    /// 顶栏的作业胶囊，从左到右；点了都回到那一件的页面
-    private var topPills: [TopPill] {
-        [exportPill, taskPill, playPill, batchPill, phonePill, phoneTaskPill, restorePill].compactMap { $0 }
-    }
-
-    private func pillTitle(_ key: String, _ name: String) -> String { loc.t("s2arm.pill." + key).replacingOccurrences(of: "{0}", with: TopPill.short(name)) }
-
     /// 放不下就全部收成圆图标
     private var pillsCollapsed: Bool {
-        var widths = topPills.map { TopPill.estimatedWidth($0.title, trailing: $0.trailing) }
+        var widths = [playPill].compactMap { $0 }.map { TopPill.estimatedWidth($0.title, trailing: $0.trailing) }
         if PhoneUpdateButton.shows(model) { widths.append(TopPill.estimatedWidth(loc.t("s2arm.pill.phoneUpdate"))) }
         if restartReady { widths.append(TopPill.estimatedWidth(txt("update.top.restart"))) }
-        return TopPill.collapses(window: barWidth, widths: widths, icons: 6 + (phoneFailed == nil ? 0 : 1))
-    }
-
-    /// 主槽的任务收起了、或被一局的页面压着：回到它的进度页（一局收起，顶栏留它自己那颗）
-    private var taskPill: TopPill? {
-        guard let session = model.session, session.export == nil, !session.isPhoneJob, !model.isInline(session), model.sessionHidden || model.playVisible else { return nil }
-        let title = loc.t("home.currentTask")
-        return TopPill(id: "top.currentTask", look: .plain, symbol: "list.bullet.rectangle", title: title, tip: title + " · " + session.name) { model.sessionHidden = false; model.playHidden = true }
+        return TopPill.collapses(window: barWidth, widths: widths, icons: 7)
     }
 
     /// 收起的一局：回到它的页面（写游戏名，和主槽那颗分得清）
     private var playPill: TopPill? {
         guard let play = model.playSession, model.playHidden else { return nil }
         return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.currentTask") + " · " + play.name, lit: true) { model.playHidden = false }
-    }
-
-    /// 手机上的作业（更新 S2Arm、推送所选…）一颗：在做写进度，做完写 ✓。有自己进度页的回到那一页（正看着就不出），其余到总控台
-    private var phoneTaskPill: TopPill? {
-        let page = model.phoneSession.flatMap { $0.wholePage && (phoneFailed == nil || model.phoneBusy) ? $0 : nil }   // 没走成的由红点带回去
-        let job = model.dynamicJob
-        guard !showingPhonePage, page != nil || job != nil || (consoleEnabled && model.dynamicDone) else { return nil }
-        let whole = page?.name ?? job?.label ?? loc.t("s2arm.nav.library")
-        let name = page?.kind == .installUpdate ? loc.t("s2arm.phonePill.update") : job?.label ?? page?.name ?? ""
-        let fraction = job?.fraction ?? (model.phoneBusy ? page?.progress.overall : nil)
-        return TopPill(id: "top.library", look: model.phoneBusy ? .running(fraction) : .done, symbol: "iphone", title: name,
-                       trailing: fraction.map { "\(Int($0 * 100))%" } ?? "", tip: whole, steady: true) { installFor = nil; model.openPhoneTask() }
-    }
-
-    /// 批量出包（v0.2.4）：清单页没开着时，这批正在出 / 上次还有没出完的 → 顶部胶囊回到清单页
-    private var batchPill: TopPill? {
-        guard !model.batchShown, model.batchRunning || model.batchState != nil else { return nil }
-        let left = model.batchUnfinished, total = model.batchItems.count, done = total - model.batchPendingIDs.count
-        let title = model.batchRunning ? txt("batch.title") : left == 0 ? loc.t("batch.result") : loc.t("s2arm.pill.batchLeft").replacingOccurrences(of: "{0}", with: "\(left)")
-        let count = model.batchRunning && total > 0 ? "\(done)/\(total)" : ""
-        return TopPill(id: "top.batch", look: model.batchRunning ? .running(total > 0 ? Double(done) / Double(total) : nil) : left == 0 ? .done : .plain,
-                       symbol: "list.bullet.rectangle", title: title, trailing: count,
-                       tip: model.batchRunning || left == 0 ? title : txt("batch.unfinished").replacingOccurrences(of: "{0}", with: "\(left)")) { model.batchShown = true }
-    }
-
-    /// 收起运行页、或还有排队时：顶部这颗胶囊回到出包页。
-    private var exportPill: TopPill? {
-        guard let session = model.session, session.export != nil, model.sessionHidden || model.playVisible else { return nil }   // 被一局的页面压着也给入口
-        let queued = model.exportQueue.count
-        let tip = txt(model.mainBusy ? "export.pill.running" : "export.pill.done").replacingOccurrences(of: "{0}", with: session.name)
-        return TopPill(id: "top.export", look: model.mainBusy ? .running(session.progress.overall) : .done, symbol: "shippingbox",
-                       title: pillTitle(model.mainBusy ? "building" : "built", session.name), trailing: queued == 0 ? "" : "+\(queued)",
-                       tip: queued == 0 ? tip : tip + " · " + txt("export.pill.queue").replacingOccurrences(of: "{0}", with: "\(queued)")) { model.sessionHidden = false; model.playHidden = true }
-    }
-
-    /// 装机弹窗关着时：手机作业在跑 → 写进度，点了回到同一个作业（弹窗显示 model.session，不新起安装）；
-    /// 跑完还没回去看 → 写结果（#308，Mac 与 Windows 同一套入口）。
-    private var phonePill: TopPill? {
-        guard installFor == nil else { return nil }
-        func whole(_ template: String, _ name: String, _ target: String) -> String {
-            TopPill.sentence(template).replacingOccurrences(of: "{1}", with: target).replacingOccurrences(of: "{0}", with: name)
-        }
-        if let s = model.phoneSession, S2ArmLauncherModel.phoneKinds.contains(s.kind), let id = s.gameID {
-            let removing = s.kind == .installRemove, exporting = model.selfSigning && s.kind == .install
-            return TopPill(id: "top.phone", look: .running(s.progress.fraction), symbol: "iphone",
-                           title: pillTitle(removing ? "removing" : exporting ? "exporting" : "installing", s.name),
-                           trailing: s.progress.fraction.map { "\(Int($0 * 100))%" } ?? "",
-                           tip: whole(removing ? loc.t("install.pill.removing") : txt(exporting ? "install.pill.exporting" : "install.pill.running"), s.name, pillTarget(id)),
-                           identifier: "install.pill") { openPhoneResult(id) }
-        }
-        guard let r = model.phoneResult else { return nil }
-        let removed = model.lastPhoneSession.map { $0.kind == .installRemove && $0.gameID == r.gameID } == true
-        let exported = r.ok ? !(model.phoneOutcome?.exportFolder ?? "").isEmpty : model.selfSigning
-        let title = removed ? (r.ok ? "removed" : "removeFailed") : exported ? (r.ok ? "exported" : "exportFailed") : r.ok ? "installed" : "installFailed"
-        let template = removed ? loc.t(r.ok ? "install.pill.removed" : "install.pill.removeFailed")
-            : txt(exported ? (r.ok ? "install.pill.exported" : "install.pill.exportFailed") : r.ok ? "install.pill.done" : "install.pill.failed")
-        return TopPill(id: "top.phone", look: r.ok ? .done : .failed, symbol: "iphone", title: pillTitle(title, r.name),
-                       tip: whole(template, r.name, r.ok && !removed && !model.installedTo.isEmpty ? model.installedTo : model.installTargetLabel),
-                       identifier: "install.pill") { openPhoneResult(r.gameID) }
-    }
-
-    /// 装回上一版收起后的入口：在装写进度，装完写结果
-    private var restorePill: TopPill? {
-        guard let restore = model.phoneRestore, !restore.shown, let s = model.restoreSession else { return nil }
-        let running = model.phoneSession?.kind == .installRestore, ok = s.phase == .finished(.completed), state = running ? "running" : ok ? "done" : "failed"
-        return TopPill(id: "top.restore", look: running ? .running(s.progress.whole) : ok ? .done : .failed, symbol: "iphone",
-                       title: loc.t("s2arm.pill.restore." + state), trailing: running ? "\(Int(s.progress.whole * 100))%" : "",
-                       tip: loc.t("restore." + state).replacingOccurrences(of: "{0}", with: "S2Arm " + restoreLabel(restore.version, loc))) { model.phoneRestore?.shown = true }
-    }
-
-    /// 胶囊点了：这款是从导出确认页开始的 → 回到那一页看逐台结果；否则照旧开装机窗
-    private func openPhoneResult(_ id: String) {
-        if model.exportFlows[id] != nil { model.openExportSheet(id, results: true) } else { installFor = id }
-    }
-    /// 胶囊里正在导入的那台：导出确认页逐台导入时写那一行的设备，不写界面上选中的那台
-    private func pillTarget(_ id: String) -> String {
-        guard let row = model.exportFlows[id]?.rows.first(where: { $0.state == .running }) else { return model.installTargetLabel }
-        return ExportSheetView.deviceLabel(kind: row.kind, name: row.name, language: uiLanguage)
     }
 
     /// The file URLs of a drop, delivered together on the main queue.

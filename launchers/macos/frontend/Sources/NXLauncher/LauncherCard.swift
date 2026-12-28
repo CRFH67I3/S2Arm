@@ -96,12 +96,21 @@ package struct CardGroup<Content: View>: View {
 /// A card row: title, optional status/disclosure indicator, description, and one trailing control column.
 /// Rows without status indicators keep the full reading width instead of reserving an empty icon slot.
 /// Its buttons are as wide as their label, its dropdowns LauncherControl.width; all of them end at the card inset.
+/// 一行现在怎样：图标加两三个字，写在说明前面。没好的一律黄字
+package struct CardRowStatus {
+    let text: String, ok: Bool, id: String
+    package init(_ text: String, ok: Bool, id: String) { self.text = text; self.ok = ok; self.id = id }
+    var color: Color { ok ? LauncherPalette.ready : LauncherPalette.warning }
+    var symbol: String { ok ? "checkmark" : "exclamationmark.triangle" }
+}
+
 package struct CardRow<Trailing: View>: View {
     let title: String
     let detail: String
     let tone: Color
     let detail2: String
     let warning: String
+    let ready: String
     let dot: Color?
     let help: String
     let open: Bool?
@@ -110,17 +119,23 @@ package struct CardRow<Trailing: View>: View {
     let pressable: Bool
     let symbol: String?
     let path: [String]?
+    let status: CardRowStatus?
+    let oneLine: Bool
     let trailing: Trailing
     @Environment(\.launcherPlainRows) private var plain
 
     /// `symbol`：有 `dot` 时用这个线条图标代替圆点；`path`：说明是一条路径，各层文件夹分开给，放不下时省略中间
+    /// `status`：说明前面的状态，中间用 · 隔开；`oneLine`：说明是一条路径，放不下时省略中间（状态不省略）
     /// `tone`：说明的颜色（没存成时用黄字）
     /// `warning`：说明下面一行黄字提醒，带三角图标
+    /// `ready`：说明下面一行绿字状态，带打勾
     /// `accessory`：行名旁的 ⓘ；`toggles`：右边是开关，开关对齐行名那一行，按钮和下拉则对齐整行的中线
-    package init(_ title: String, detail: String = "", tone: Color = .secondary, detail2: String = "", warning: String = "", dot: Color? = nil, help: String = "", open: Bool? = nil,
-                 symbol: String? = nil, path: [String]? = nil, accessory: AnyView? = nil, toggles: Bool = false, pressable: Bool = false, @ViewBuilder trailing: () -> Trailing) {
+    package init(_ title: String, detail: String = "", tone: Color = .secondary, detail2: String = "", warning: String = "", ready: String = "", dot: Color? = nil, help: String = "", open: Bool? = nil,
+                 symbol: String? = nil, path: [String]? = nil, accessory: AnyView? = nil, toggles: Bool = false, pressable: Bool = false, status: CardRowStatus? = nil, oneLine: Bool = false, @ViewBuilder trailing: () -> Trailing) {
         self.symbol = symbol
         self.path = path
+        self.status = status
+        self.oneLine = oneLine
         self.accessory = accessory
         self.toggles = toggles
         self.pressable = pressable
@@ -129,6 +144,7 @@ package struct CardRow<Trailing: View>: View {
         self.tone = tone
         self.detail2 = detail2
         self.warning = warning
+        self.ready = ready
         self.dot = dot
         self.help = help
         self.open = open
@@ -159,7 +175,7 @@ package struct CardRow<Trailing: View>: View {
                 }
                 .launcherGroupLine()
                 Group {
-                    if !detail.isEmpty {
+                    if let status { line(status) } else if oneLine { cut } else if !detail.isEmpty {
                         // A path is technical text: the system's monospaced face, on one line, cut in the middle when
                         // too long. Everything else is prose in Manrope and wraps, so no word is ever cut.
                         if detail.hasPrefix("/") || detail.hasPrefix("~") {
@@ -174,17 +190,33 @@ package struct CardRow<Trailing: View>: View {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
                         else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(detail2) }
                     }
-                    if !warning.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {   // 折成两行时图标对着第一行
-                            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
-                            Text(warning).launcherWrap()
-                        }
-                            .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning)
-                    }
+                    if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
+                    if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
                 }
                 .padding(.leading, dot == nil || symbol != nil ? 0 : Self.dotSize + 6)   // 说明和标题的字对齐，不对齐前面的状态点
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var cut: some View {
+        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).help(detail)
+    }
+    private func line(_ status: CardRowStatus) -> some View {
+        let word = Text(status.text).font(LauncherTheme.TypeStyle.captionStrong).foregroundColor(status.color), dot = Text(verbatim: " · ").font(LauncherTheme.TypeStyle.caption).foregroundColor(tone)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {   // 折成两行时图标对着第一行
+            Image(systemName: status.symbol).font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(status.color).frame(width: LauncherTheme.IconSize.small + 2).accessibilityHidden(true)
+            if oneLine { HStack(alignment: .firstTextBaseline, spacing: 0) { (word + dot).fixedSize(); cut } }
+            else { (detail.isEmpty ? word : word + dot + Text(LauncherCopy.note(detail)).font(LauncherTheme.TypeStyle.caption).foregroundColor(tone)).launcherWrap() }
+        }
+        .accessibilityElement(children: .combine).accessibilityIdentifier(status.id)
+    }
+
+    private func note(_ text: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {   // 折成两行时图标对着第一行
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(text).launcherWrap()
+        }
+        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(color)
     }
 }
 

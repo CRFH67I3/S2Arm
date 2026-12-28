@@ -73,7 +73,7 @@ struct LocalPlayersPanel: View {
                 .padding(.top, LauncherTheme.Space.medium)
             }
         }
-        .frame(width: 320).padding(LauncherTheme.Space.xLarge).launcherText().background(LauncherWindowMaterial(raised: true))
+        .frame(width: 320).padding(LauncherTheme.Space.xLarge).launcherText().background(LauncherSheetGlass())
         .preferredColorScheme(.dark)   // 弹出面板是独立窗口，不跟主窗口的深色；不写时输入框的提示字按浅色画，看不清
         .controllerButtonStyle(LauncherSecondaryButtonStyle())
         .controllerBackAction("players.back") { if editing != .none { finish() } else { close() } }
@@ -129,7 +129,7 @@ struct LocalPlayersPanel: View {
 
     private func field(_ confirm: String, prompt: String, _ action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            TextField(loc.t("s2arm.players.name"), text: $text, prompt: Text(prompt).foregroundColor(LauncherTheme.Colors.secondary))
+            TextField(loc.t("s2arm.players.name"), text: $text, prompt: Text(prompt).foregroundColor(LauncherTheme.Colors.placeholder))
                 .textFieldStyle(LauncherTextFieldStyle()).onSubmit(action).accessibilityLabel(loc.t("s2arm.players.name"))
             if let error { Text(error).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap() }
             actions(confirm, ready: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, action)
@@ -140,12 +140,12 @@ struct LocalPlayersPanel: View {
     private func actions(_ confirm: String, form: Bool = true, ready: Bool = true, _ action: @escaping () -> Void) -> some View {
         HStack(spacing: LauncherTheme.Space.small) {
             Spacer(minLength: 0)
-            Button(loc.t("s2arm.players.cancel")) { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerShortcut(.back)
+            Button(loc.t("s2arm.players.cancel"), icon: "xmark") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerShortcut(.back)
             if form {
-                Button(confirm, action: action).controllerButtonStyle(LauncherPrimaryButtonStyle(size: .compact)).disabled(!ready)
+                Button(confirm, icon: "checkmark", action: action).controllerButtonStyle(LauncherPrimaryButtonStyle(size: .compact)).disabled(!ready)
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
             } else {
-                Button(confirm, action: action).controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerShortcut(.rightTrigger)
+                Button(confirm, icon: "trash", action: action).controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerShortcut(.rightTrigger)
             }
         }
     }

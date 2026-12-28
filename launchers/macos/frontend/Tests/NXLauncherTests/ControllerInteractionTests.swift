@@ -40,7 +40,7 @@ import TestPixels
         _ = NSApplication.shared
         let navigation = LauncherPadNavigation()
         let host = NSHostingView(rootView: ShortcutHintPreview().environment(\.padControls, navigation))
-        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 140), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 180), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
         navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
         navigation.source.isActive = { true }
@@ -55,9 +55,11 @@ import TestPixels
             let plain = try XCTUnwrap(targets.first { $0.id == "hint.plain" }).frame.width
             let single = try XCTUnwrap(targets.first { $0.id == "hint.single" }).frame.width
             let aliases = try XCTUnwrap(targets.first { $0.id == "hint.aliases" }).frame.width
+            let icon = try XCTUnwrap(targets.first { $0.id == "hint.icon" }).frame.width, iconPlain = try XCTUnwrap(targets.first { $0.id == "hint.icon.plain" }).frame.width
+            XCTAssertEqual(icon, iconPlain, accuracy: 0.5, "有图标的按钮由键的图示顶掉图标，宽度不变")
             XCTAssertEqual(targets.contains { $0.id == "hint.footer" }, connected, "首页类型的整组手柄提示也要随连接状态显隐")
             if connected {
-                XCTAssertGreaterThan(single - plain, 12, "连接后在按钮内显示按键图标")
+                XCTAssertGreaterThan(single - plain, 12, "没有图标的按钮，在文字前面加键的图示")
                 XCTAssertEqual(aliases, single, accuracy: 0.5, "同一按钮即使接受两个按键，也只显示一个图标")
             } else {
                 XCTAssertEqual(single, plain, accuracy: 0.5, "未连接时应隐藏图标且不留空白")
@@ -72,6 +74,7 @@ import TestPixels
     }
 
     func testConnectionNotificationsHandleStaleSnapshotsWithoutForegroundInput() async throws {
+        _ = NSApplication.shared
         let center = NotificationCenter()
         let source = LauncherPadSource(notifications: center)
         let snapshot = GCController.withExtendedGamepad()
@@ -390,10 +393,14 @@ private struct ShortcutHintPreview: View {
                 Button("Original action") {}.controllerID("hint.single").controllerShortcut(.rightTrigger)
                 Button("Original action") {}.controllerID("hint.aliases").controllerShortcut(.rightTrigger, .back)
             }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+            HStack(spacing: 24) {
+                Button("Close", icon: "xmark") {}.controllerID("hint.icon.plain")
+                Button("Close", icon: "xmark") {}.controllerID("hint.icon").controllerShortcut(.back)
+            }.controllerButtonStyle(LauncherSecondaryButtonStyle())
             Text("Controller navigation")
                 .controllerControl(id: "hint.footer", activate: {})
                 .controllerConnectedOnly()
-        }.padding(24).frame(width: 680, height: 140)
+        }.padding(24).frame(width: 680, height: 180)
     }
 }
 

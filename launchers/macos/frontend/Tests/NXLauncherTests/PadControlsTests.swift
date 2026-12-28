@@ -34,6 +34,42 @@ import NXLauncher
         XCTAssertEqual(state.invocations, 1, "默认样式按钮也必须接收手柄确认")
     }
 
+    /// 窗口不在前面时：鼠标指着的边框照样绕，没指着的（手柄焦点框）停住省电
+    func testHoverEdgeKeepsMovingWhenWindowIsNotInFront() async throws {
+        LauncherMotion.still = false
+        defer { LauncherMotion.still = true }
+        func speeds(_ view: some View) async throws -> Set<Float> {
+            let host = NSHostingView(rootView: view.frame(width: 120, height: 40).environment(\.controlActiveState, .inactive))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 120, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            defer { window.close() }
+            func loops(_ view: NSView) -> [Float] {
+                (view.layer?.sublayers ?? []).filter { $0.animation(forKey: "loop") != nil }.map(\.speed) + view.subviews.flatMap(loops)
+            }
+            try await waitForUI { host.layoutSubtreeIfNeeded(); return !loops(host).isEmpty }
+            return Set(loops(host))
+        }
+        let pointed = try await speeds(Color.clear.launcherHoverEdge(Capsule(), on: true)), focused = try await speeds(LauncherFocusRing(radius: 8))
+        XCTAssertEqual(pointed, [1])
+        XCTAssertEqual(focused, [0])
+    }
+
+    /// 带颜色的按钮：焦点框用按钮自己的颜色；一般按钮不带颜色，照旧奶油色
+    func testFocusRingTakesTheButtonsOwnColour() async throws {
+        let navigation = LauncherPadNavigation()
+        let window = host(HStack {
+            Button("Stop") {}.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("stop")
+            Button("Show") {}.controllerButtonStyle(LauncherTintTextButtonStyle(tint: LauncherPalette.warning)).controllerID("show")
+            Button("Close") {}.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("close")
+        }.padding(50), navigation: navigation)
+        defer { navigation.detach(); window.close() }
+        try await settledUI(window, navigation)
+        let tint = Dictionary(uniqueKeysWithValues: navigation.controlTargets(in: window).map { ($0.id, $0.ringTint) })
+        XCTAssertEqual(tint["stop"], LauncherPalette.danger)
+        XCTAssertEqual(tint["show"], LauncherPalette.warning)
+        XCTAssertEqual(tint["close"], .some(nil))
+    }
+
     func testDropdownOwnsControllerFocusAndReturnsToItsButton() async throws {
         let state = ControlsState()
         let navigation = LauncherPadNavigation()

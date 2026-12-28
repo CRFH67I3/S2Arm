@@ -259,6 +259,9 @@ def main():
     # 内置 Python 一律带 -B：-I 会忽略 PYTHONDONTWRITEBYTECODE，不带 -B 就往 App 包里写 __pycache__，签名封存被破坏（11-02 beta.4 走查：
     #   AI 用 s2armctl 后 codesign 报「a sealed resource is missing or invalid」，系统按新身份看待 App，文件访问授权可能失效）
     shutil.copy2(ROOT / "launchers/macos/Branding/wordmark-transparent.png", resources / "wordmark-transparent.png")   # 没封面时的字标
+    shutil.copy2(ROOT / "launchers/macos/Branding/contributors.json", resources / "contributors.json")   # 致谢卡的名单（tools/thanks_list.py）
+    for name in ("NOTICE", "THIRD_PARTY_LICENSES.md"):   # 归属和第三方许可清单随包带
+        shutil.copy2(ROOT / name, resources / name)
     shutil.copy2(ROOT / "launchers/macos/Branding/s-gold.png", resources / "s-gold.png")   # 出包页 S 级优化卡片的金色 S（make_s_gold.py 由应用图标生成）
     # App 图标（#882 定稿 D「交错双柄」）
     subprocess.run(["bash", str(ROOT / "launchers/macos/make_icns.sh"), str(resources / "S2Arm.icns")], check=True)

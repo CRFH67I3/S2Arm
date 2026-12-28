@@ -31,6 +31,7 @@ from pathlib import Path
 from core import Failure, atomic, read, make_dirs
 import install
 import layout
+import signing
 
 PLATFORM = "tvos"   # 游戏库 image/<平台>、game.json 里本平台出包记录的字段名（同 iPhone 的 "ios"）
 TV_DOCS = "Library/Caches/S2Arm"   # 电视上宿主的文档根（iOS 的 Documents 换到这里：tvOS App 只能长期写 Library/Caches）；同 diag.TV_DOCS
@@ -129,9 +130,133 @@ def pick(c, want=""):
 
 
 def devices_job(c):
-    """作业 tvDevices：连着（配对过）的 Apple TV → {devices: [{id, udid, name, model, os, kind, online}]}；读不到 / 没有 = 空表，不报错"""
+    """作业 tvDevices：连着（配对过）的 Apple TV → {devices: [{id, udid, name, model, os, kind, online, free, games}]}；读不到 / 没有 = 空表，不报错。
+    free = 上次装它时用的签名团队是不是免费的（没装过 = None）；games = 这台电脑往它装过的款 [{gameId, matchesLibrary}]（matchesLibrary：装的就是现在这一包）。只看这台电脑的安装记录，没去问电视：
+    别的电脑装的、在电视上删掉的看不出来"""
     tvs, _ = tv_list(c, retry=False)
-    return dict(devices=[row(d) for d in tvs])
+    try:
+        sid = tv_shell(c)[1]
+    except (Failure, OSError, subprocess.SubprocessError):
+        sid = None
+    out = []
+    for d in tvs:
+        rec = load_rec(c, tv_key(d))
+        r = row(d)
+        if rec.get("removedAt"):   # 玩家从清单移除过：关掉再连上才回来（signing.forget）
+            new = signing.seen_again(rec, r["online"])
+            if new is not None:
+                save_rec(c, tv_key(d), new)
+            if (new or rec).get("removedAt"):
+                continue
+        out.append(dict(r, **recorded(c, d), **about(c, rec, sid)))
+    return dict(devices=out)
+
+
+def about(c, rec, sid):
+    """总控台要的（只看这台电脑的安装记录）：装没装、版本、是不是本版、签名什么时候到期、哪个团队、上次备份存档的时刻"""
+    signed = rec.get("signed") if isinstance(rec.get("signed"), dict) else {}
+    at, ready = signed.get("at"), bool(rec.get("shellId"))
+    import host_update
+    until = at + host_update.SIGN_LIFETIME["free" if signed.get("free", True) else "paid"] if ready and isinstance(at, (int, float)) else None
+    team = device_team(rec)
+    return dict(installed=ready, version=rec.get("appVersion") or "", current=ready and sid is not None and rec.get("shellId") == sid, expiresAtEstimate=until,
+                team=team, teamName=(rec.get("signing") or {}).get("teamName") or signed.get("team") or "", backupAt=rec.get("savesAt"),
+                pending=ready and bool(team) and rec.get("bundleId") != tv_bundle_id(team))
+
+
+# ---- 这台电视用哪个团队（总控台「签署管理」）----
+
+def device_team(rec):
+    """玩家给这台选过的团队 > 电视上那份 S2Arm 的团队（包名里就是）；没装过、没选过 → None"""
+    mine = (rec.get("signing") or {}).get("team")
+    if mine:
+        return mine
+    m = re.fullmatch(r"io\.s2arm\.tv\.([a-z0-9]{10})", str(rec.get("bundleId") or ""))
+    return m[1].upper() if m else None
+
+
+def needs_paid(c, rec):
+    """这台电视上哪几款免费团队签不了（要扩展虚拟寻址的新一代主机游戏）"""
+    return sorted(g for g in rec.get("games") or {} if is_switch2(tv_kit(c, g) / "main.npdm"))
+
+
+def signing_info(c, key):
+    rec = load_rec(c, key)
+    teams = install.xcode_teams(c.env())
+    team = device_team(rec) or c.r.get("teamId") or next((t["id"] for t in sorted(teams, key=lambda t: t["free"])), None)
+    return dict(device=key, team=team, teams=teams, needsPaid=needs_paid(c, rec), installed=bool(rec.get("shellId")), pending=about(c, rec, None)["pending"])
+
+
+def signing_set(c, key):
+    team = str(c.r.get("team") or "").upper()
+    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+        raise Failure("Team ID 要是 10 位大写字母或数字，可以在 Xcode 的账户页或 Apple 开发者网站查到。", code="xcode_account_missing")
+    rec = dict(load_rec(c, key), signing=dict(team=team, teamName=c.r.get("teamName") or "", at=time.time()))
+    save_rec(c, key, rec)
+    return dict(device=key, pending=about(c, rec, None)["pending"])
+
+
+def forget_tv(c, key):
+    """从清单移除这台电视（signing.forget 的电视那半）。uninstall：先把各款存档拉回电脑，再删掉电视上的 S2Arm，最后连记录一起删"""
+    rec = load_rec(c, key)
+    if c.r.get("uninstall") is not True:
+        from diag import reachable
+        tvs, _ = tv_list(c, retry=False)
+        save_rec(c, key, signing.mark_removed(rec, any(tv_key(d) == key and reachable(d) for d in tvs)))
+        return dict(device=key, uninstalled=[])
+    from diag import devicectl
+    with install.packer_phone_lock(c):
+        c.begin("找 Apple TV", 1, 4)
+        dev = pick(c, key)
+        if tv_key(dev) != key:
+            raise Failure("要移除的这台 Apple TV 没连着：连上它再试。", code="device_not_connected")
+        rc, data, err = devicectl(c, "device", "info", "apps", "--device", dev["identifier"], timeout=120)
+        if rc:
+            raise Failure("读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。", code="device_not_ready", internal=err[-300:])
+        bids = sorted(b for b in (a.get("bundleIdentifier") or "" for a in (data.get("result") or {}).get("apps") or []) if b.startswith("io.s2arm.tv."))
+        c.begin("备份存档到这台电脑", 2, 4, key="phone_save_backup")
+        saves = _backup_before_removal(c, dev, bids, rec)
+        with install.install_guard(c, final=True):
+            install.install_started(c)
+            c.begin("删除 Apple TV 上的 S2Arm", 3, 4, key="phone_app_remove")
+            for b in bids:
+                rc, _, err = devicectl(c, "device", "uninstall", "app", "--device", dev["identifier"], b, timeout=300)
+                if rc:
+                    raise Failure("没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。", code="container_purge_failed", internal=err[-300:])
+            c.begin("从清单移除", 4, 4, key="device_forget")
+            rec_path(c, key).unlink(missing_ok=True)
+    return dict(device=key, uninstalled=bids, backups=saves)
+
+
+def _backup_before_removal(c, dev, bids, rec):
+    skip, names = {str(g).upper() for g in c.r.get("skipBackup") or []}, signing._names(c)
+    todo = []
+    for b in bids:
+        seen = _listing(c, dev["identifier"], b, TV_DOCS + "/games")
+        if seen is None:
+            raise Failure("读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。", code="device_not_ready")
+        todo += [(b, g) for g in sorted({p.split("/")[0].upper() for p in seen} | (set(rec.get("games") or {}) if b == rec.get("bundleId") else set())) if install.GID_RE.fullmatch(g)]
+    done = 0
+    for n, (b, g) in enumerate(todo):
+        c.check()
+        c.emit("progress", names.get(g) or g, current=g, done=n, total=len(todo), unit="games")
+        try:
+            got = backup_game(c, dev["identifier"], b, g)
+            why = "" if got["state"] in ("backed-up", "unchanged", "none") else got["state"]
+            done += got["state"] in ("backed-up", "unchanged")
+        except Failure as e:
+            why = str(e)
+        if why and g not in skip:
+            c.check()
+            raise Failure(signing.NO_BACKUP.replace("{0}", KIND).replace("{1}", names.get(g) or g), code="save_backup_failed", facts=dict(gameId=g, locked=False), internal=why)
+    return done
+
+
+def recorded(c, d):
+    rec = load_rec(c, tv_key(d))
+    games = rec.get("games")
+    return dict(free=(rec.get("signed") or {}).get("free"), games=[dict(gameId=gid.upper(), matchesLibrary=tv_ready(c, gid) and g["pack"] == install.pack_id(tv_pack(c, gid)))
+            for gid, g in sorted((games if isinstance(games, dict) else {}).items()) if isinstance(g, dict) and g.get("pack")])
 
 
 # ---- 临时错误重试（TVPort backend.py:1331 with_retries）----
@@ -662,6 +787,8 @@ def autobackup(c):
             except Failure as e:
                 entry["games"][g] = dict(state="failed", message=str(e))
                 out["state"] = "partial"
+        if entry["games"] and all(r.get("state") in ("backed-up", "unchanged", "none") for r in entry["games"].values()):   # 内容没变也算备份过这一轮
+            save_rec(c, tv_key(d), dict(load_rec(c, tv_key(d)), savesAt=time.time()))
     return out
 
 
@@ -911,6 +1038,7 @@ def push_programs(c, dev_id, bid, games, rec, team, udid, work, sid):
 def install_tv(c):
     """作业 tvInstall（0.6.0 起 Apple TV 也走通用壳）：电视上的 S2Arm 只装一次壳（本版、同包名、签名还新鲜就不重装），
     这款的程序包与资源包推进电视；电视上已有的别的款缺程序包 / 程序包旧了一并补推（0.5.x 整包装过的老款、换了壳的）。见本文件开头"""
+    import cheats
     import ipa as packer
     gid = (c.r.get("gameId") or "").upper()
     pack = require_pack(c, gid)
@@ -919,8 +1047,12 @@ def install_tv(c):
     tid = team["id"]
     dev = pick(c, (c.r.get("device") or "").strip())
     key, name, udid = tv_key(dev), tv_name(dev), dev.get("hardwareProperties", {}).get("udid") or ""
+    rec = {k: v for k, v in load_rec(c, key).items() if k not in ("removedAt", "removedOnline")}   # 又往这台装了：从清单移除过也算回来了
+    mine, teams = device_team(rec), install.xcode_teams(c.env())
+    if mine and mine != tid and ((rec.get("signing") or {}).get("team") or mine in {t["id"] for t in teams}):   # 这台自己的团队；没选过、又已经登不进原来那个团队，才照上面挑的
+        team = install.pick_team(teams, mine)
+        tid = team["id"]
     bid = tv_bundle_id(tid)
-    rec = load_rec(c, key)
     shell, sid = tv_shell(c)
     moved = rec.get("bundleId") not in (None, "", bid)
     if moved:   # 换了团队 = 换包名 = 电视上另一个 App：原来那个 App 里的各款这里都没有，按没推过算（原来的 App 和存档留在电视上不动）
@@ -954,7 +1086,8 @@ def install_tv(c):
         finally:
             shutil.rmtree(out, ignore_errors=True)
         installed = True
-        rec = dict(rec, shellId=sid, bundleId=bid, eva=eva, signed=dict(at=time.time(), free=bool(team.get("free")), device=name))
+        rec = dict(rec, shellId=sid, bundleId=bid, eva=eva, signed=dict(at=time.time(), free=bool(team.get("free")), device=name, team=team.get("name") or ""),
+                   appVersion=cheats.app_version(c) or "")
         save_rec(c, key, dict(rec, at=time.time()))
     c.begin("把游戏的程序推进 Apple TV", 6, 6)
     progs = {}

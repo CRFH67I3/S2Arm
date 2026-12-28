@@ -19,7 +19,7 @@ import community
 import host_update
 import layout
 from core import Cancelled, Failure, atomic, clone, contained, digest, display_version, read, resolve_path, tree_hash, make_dirs
-from library import effective_input, input_identity, require_game, selected_packages, source_path, stage_sources, validate_input
+from library import absent_sources, effective_input, input_identity, require_game, selected_packages, source_path, stage_sources, validate_input
 import milestones as ms
 import toolchain
 
@@ -423,6 +423,9 @@ def launch(c):
         seed = claim_seed(c, game["id"])
         if seed:
             env["S2A_SAVE_DIR"] = str(seed)   # 玩家导入过存档、这是第一次启动：运行时建好存档再灌入
+        else:
+            import save_swap
+            save_swap.guard(c, game, env)   # 存档位置里放了新存档：宿主整份换上之前先备份现在的
         import cheats   # 上次崩溃自动关掉的：启动器换了版本就重开一次（多半已修），要在算启动开关之前
         back = cheats.restore_after_update(c, game)
         if back:
@@ -1351,6 +1354,11 @@ def rewrite_marks(c, gid, root):
                 **({"sgradeKey": mark["sgradeKey"]} if mark else {}))
 
 
+def lacks_dlc(root, extraction):
+    """解包里有追加内容清单、产物根里没有"""
+    return (Path(extraction) / "aoc.tsv").is_file() and not (Path(root) / "aoc.tsv").is_file()
+
+
 def prepare(c):
     with produce_locks(c):
         c.begin("检查游戏输入")
@@ -1411,8 +1419,14 @@ def prepare(c):
         env["S2A_NRO_KEPT_DIR"] = str(layout.nro_kept(c, game["id"]))   # 运行时留下的 NRO（#8be819），没有 = 改写阶段当无
         # The memory table is collected from the repository table and the recent run logs only; the previously
         # installed table is not fed back (its values would never age out once the host stops needing them)
-        if layout.current_root(c, root / "roots" / (game["id"] + layout.CURRENT)) is None and not seed_from_sibling(c, game, root / "roots", game["id"]):
-            c.run(["bash", c.engine / "pack/seed_root.sh", game["id"], "import-" + key, extraction], logs / "seed.log", env)
+        # 原件不在（require_game 认过解包能用）：追加内容改从解包播种，产物根里没有的话重新播一次——追加内容阶段没有原件只会跳过，不播就悄悄少掉 DLC
+        absent = absent_sources(c, game)
+        product = lambda: layout.current_root(c, root / "roots" / (game["id"] + layout.CURRENT))
+        if product() is None:
+            seed_from_sibling(c, game, root / "roots", game["id"])
+        if product() is None or (absent and lacks_dlc(product(), extraction)):
+            c.run(["bash", c.engine / "pack/seed_root.sh", game["id"], "import-" + key, extraction], logs / "seed.log",
+                  dict(env, S2A_SEED_AOC="1") if absent else env)
         # 出包同一条流水线（10-26 维护者 / 维护者「iOS 和 macOS 不要这儿新那旧的」）：和一键出包 --target mac 一样调 pack/refresh.sh——改写 ‖ 系统数据 ‖ 宽屏布局 ‖
         #   追加内容 → 直连配置推导 → RomFS 索引 → 抽取 → 直连库 → 直连出成则通用 lazy（C.3：不翻译 / 编译 / 预建管线，首遇安全网兜底）。
         #   原先这里自己逐段调、只出通用全量：侍魂晓预建 13187 条管线 38 分钟、「备用快速版本」是通用函数体动态库，直连库一个都不出。
@@ -1424,7 +1438,7 @@ def prepare(c):
         #   原始包 = 这款选中的原件软链进临时目录（stage_sources；不设就去扫 ~/Downloads：玩家机上弹「访问下载文件夹」授权框，10-26 侍魂晓日志实测扫了）；
         #   nx_unpack = 应用自带的读取工具（toolchain.reader，自包含单文件：发版件 NativeAOT 预编，源码树 prepare 照同一配方编），直接可执行
         src = root / "src"; shutil.rmtree(src, ignore_errors=True)
-        stage_sources(c, packages, src)
+        stage_sources(c, [] if absent else packages, src)   # 缺任何一个就都不给：只给还在的那几个，追加内容阶段会按不全的原件重做一份
         env.update(
             S2A_GAME_SRC=str(src), S2A_KEYS=str(c.keys), S2A_NX_UNPACK=str(toolchain.reader(c))
         )

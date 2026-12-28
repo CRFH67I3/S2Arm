@@ -318,8 +318,8 @@ public final class InstallService {
     /// 登录：密码只经环境变量给这一次作业（S2A_APPLE_PASSWORD），不进请求文件、不进日志。
     ///   要两步验证码时作业发 stageKey = appleLogin.needCode 的事件（AppleLoginPrompt(event:) 认），界面拿到码后调 appleLoginCode 写进去；
     ///   「没收到？再发一次」= 取消这次（外层 Task 取消）再调一次。成功回账号；失败抛 JobFailure（码见作业层文件头）
-    public func appleLogin(account: String, password: String, events: EventSink = .discard) async throws -> AppleAccount {
-        AppleAccount(result: try await client.perform("appleLogin", extra: ["account": account], secrets: [Self.applePasswordEnv: password], events: events).result)
+    public func appleLogin(account: String, password: String, keepSelected: Bool = false, events: EventSink = .discard) async throws -> AppleAccount {
+        AppleAccount(result: try await client.perform("appleLogin", extra: ["account": account, "reportCooldown": true].merging(keepSelected ? ["keepSelected": true] : [:]) { a, _ in a }, secrets: [Self.applePasswordEnv: password], events: events).result)
     }
 
     /// 当前登录的账号（没登录 → account 为空）
@@ -345,6 +345,14 @@ public final class InstallService {
         let dest = dir.appendingPathComponent(taskId + ".code")
         try? fm.removeItem(at: dest)
         try fm.moveItem(at: tmp, to: dest)
+    }
+
+    /// 更新所选里还没轮到的一款不推了：放一个空文件 <私有目录>/push-skip/<作业号>.<游戏号>，作业轮到这款时看到就跳过
+    public func skipPush(_ gameId: String, taskId: String) throws {
+        guard !taskId.isEmpty, !taskId.contains("/"), !gameId.contains("/") else { throw JobClientError("作业还没开始。") }
+        let dir = client.environment.privateRoot.appendingPathComponent("push-skip", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: dir.appendingPathComponent(taskId + "." + gameId.uppercased()))
     }
 
     public static let applePasswordEnv = "S2A_APPLE_PASSWORD"
@@ -469,14 +477,18 @@ public struct AppleAccount: Equatable, Sendable {
     public let account: String
     public let team: String
     public let teamName: String
+    /// 免费团队；nil = 不知道，界面不写
+    public let free: Bool?
     public let enabled: Bool
+    /// 苹果刚拒收过，还要等几秒才能再登录；这次没有送出。0 = 不用等
+    public let wait: Int
     public var signedIn: Bool { !account.isEmpty }
-    public init(account: String = "", team: String = "", teamName: String = "", enabled: Bool = true) {
-        self.account = account; self.team = team; self.teamName = teamName; self.enabled = enabled
+    public init(account: String = "", team: String = "", teamName: String = "", free: Bool? = nil, enabled: Bool = true, wait: Int = 0) {
+        self.account = account; self.team = team; self.teamName = teamName; self.free = free; self.enabled = enabled; self.wait = wait
     }
     init(result r: [String: Any]) {
         self.init(account: r["account"] as? String ?? "", team: r["team"] as? String ?? "", teamName: r["teamName"] as? String ?? "",
-                  enabled: r["enabled"] as? Bool ?? true)
+                  free: r["free"] as? Bool, enabled: r["enabled"] as? Bool ?? true, wait: (r["wait"] as? NSNumber)?.intValue ?? 0)
     }
 }
 

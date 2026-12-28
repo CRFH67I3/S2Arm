@@ -1,0 +1,4895 @@
+{
+"since": "2026-12-28T05:21:18Z",
+"people": [
+{
+"login": "Catnip202X",
+"name": "Dekun David Kong(孔德鲲)",
+"pr": true,
+"first": "2026-11-08T18:17:52Z"
+},
+{
+"login": "kmmao",
+"name": "allen",
+"pr": false,
+"first": "2026-11-08T19:02:59Z"
+},
+{
+"login": "Darcelsan",
+"name": "Romain Darcel",
+"pr": false,
+"first": "2026-11-08T19:31:46Z"
+},
+{
+"login": "lson-lee",
+"name": "Lson Lee",
+"pr": false,
+"first": "2026-11-08T19:41:54Z"
+},
+{
+"login": "neexuan",
+"name": "neexuan",
+"pr": true,
+"first": "2026-11-08T20:59:34Z"
+},
+{
+"login": "cszwdy",
+"name": "Emiaostein",
+"pr": true,
+"first": "2026-11-08T21:10:37Z"
+},
+{
+"login": "Aoldbald",
+"name": "Aoldbald",
+"pr": false,
+"first": "2026-11-08T21:19:30Z"
+},
+{
+"login": "potpot3",
+"name": "potpot3",
+"pr": false,
+"first": "2026-11-08T23:15:48Z"
+},
+{
+"login": "yangxiaofei819",
+"name": "yangxiaofei819",
+"pr": false,
+"first": "2026-11-08T23:37:59Z"
+},
+{
+"login": "wwmogu",
+"name": "wwmogu",
+"pr": true,
+"first": "2026-11-09T00:33:31Z"
+},
+{
+"login": "n06ody",
+"name": "n06ody",
+"pr": true,
+"first": "2026-11-09T01:05:07Z"
+},
+{
+"login": "nevenhsu",
+"name": "Nathan Xu",
+"pr": true,
+"first": "2026-11-09T01:17:00Z"
+},
+{
+"login": "shuangwei-Ye",
+"name": "YeSW",
+"pr": false,
+"first": "2026-11-09T01:23:59Z"
+},
+{
+"login": "IUMonster",
+"name": "iumonster",
+"pr": false,
+"first": "2026-11-09T01:34:45Z"
+},
+{
+"login": "zhanggh126",
+"name": "Aris",
+"pr": false,
+"first": "2026-11-09T01:52:28Z"
+},
+{
+"login": "xiaoweili126",
+"name": "xiaoweili126",
+"pr": false,
+"first": "2026-11-09T01:53:12Z"
+},
+{
+"login": "biglawine",
+"name": "金城伍牛通",
+"pr": true,
+"first": "2026-11-09T02:14:46Z"
+},
+{
+"login": "shenxianmq",
+"name": "千秋",
+"pr": true,
+"first": "2026-11-09T02:16:55Z"
+},
+{
+"login": "rugal7699",
+"name": "rugal7699",
+"pr": false,
+"first": "2026-11-09T02:20:30Z"
+},
+{
+"login": "painkiller2049",
+"name": "TeenX",
+"pr": false,
+"first": "2026-11-09T02:21:14Z"
+},
+{
+"login": "Xc1Ym",
+"name": "Xc1Ym",
+"pr": true,
+"first": "2026-11-09T02:26:32Z"
+},
+{
+"login": "tommy762",
+"name": "tommy762",
+"pr": false,
+"first": "2026-11-09T02:48:24Z"
+},
+{
+"login": "tiannip",
+"name": "tiannip",
+"pr": false,
+"first": "2026-11-09T02:56:45Z"
+},
+{
+"login": "skyezhangF",
+"name": "skyezhangF",
+"pr": false,
+"first": "2026-11-09T03:16:25Z"
+},
+{
+"login": "DDDDEEP",
+"name": "DDDDEEP",
+"pr": false,
+"first": "2026-11-09T03:34:57Z"
+},
+{
+"login": "CJohnSnow",
+"name": "Charlie John Snow",
+"pr": false,
+"first": "2026-11-09T03:35:20Z"
+},
+{
+"login": "shanaiardor",
+"name": "shanaiardor",
+"pr": false,
+"first": "2026-11-09T03:59:35Z"
+},
+{
+"login": "wehnes",
+"name": "Wehnes",
+"pr": false,
+"first": "2026-11-09T04:01:50Z"
+},
+{
+"login": "SantaJiang",
+"name": "jiangshengda",
+"pr": false,
+"first": "2026-11-09T04:17:04Z"
+},
+{
+"login": "orzdesu",
+"name": "orzdesu",
+"pr": false,
+"first": "2026-11-09T04:27:40Z"
+},
+{
+"login": "shengyifan",
+"name": "Yifan Sheng",
+"pr": true,
+"first": "2026-11-09T04:29:37Z"
+},
+{
+"login": "QBYLHQ",
+"name": "Ruan Shijun",
+"pr": false,
+"first": "2026-11-09T04:53:42Z"
+},
+{
+"login": "qidian99",
+"name": "Dian Qi",
+"pr": true,
+"first": "2026-11-09T05:11:02Z"
+},
+{
+"login": "kurtzou1",
+"name": "Kurt",
+"pr": true,
+"first": "2026-11-09T05:21:35Z"
+},
+{
+"login": "TravelC",
+"name": "TravelC",
+"pr": false,
+"first": "2026-11-09T05:27:16Z"
+},
+{
+"login": "fucknima",
+"name": "f*******",
+"pr": false,
+"first": "2026-11-09T05:28:16Z"
+},
+{
+"login": "mizukico",
+"name": "Mizukico",
+"pr": false,
+"first": "2026-11-09T05:46:01Z"
+},
+{
+"login": "turtle4512",
+"name": "turtle4512",
+"pr": false,
+"first": "2026-11-09T05:49:43Z"
+},
+{
+"login": "CrazyBunQnQ",
+"name": "Baojunjie",
+"pr": true,
+"first": "2026-11-09T06:17:20Z"
+},
+{
+"login": "lwjailjq-spec",
+"name": "lwjailjq-spec",
+"pr": false,
+"first": "2026-11-09T06:21:02Z"
+},
+{
+"login": "hkk818",
+"name": "hkk818",
+"pr": false,
+"first": "2026-11-09T06:56:40Z"
+},
+{
+"login": "moongrant",
+"name": "jekae",
+"pr": true,
+"first": "2026-11-09T07:12:15Z"
+},
+{
+"login": "AirEcho825",
+"name": "AirEcho825",
+"pr": false,
+"first": "2026-11-09T07:58:26Z"
+},
+{
+"login": "asdaffeqqr",
+"name": "asdaffeqqr",
+"pr": false,
+"first": "2026-11-09T08:21:06Z"
+},
+{
+"login": "jazz-zzzz",
+"name": "zzzzz",
+"pr": true,
+"first": "2026-11-09T08:23:25Z"
+},
+{
+"login": "Canon329",
+"name": "Canon",
+"pr": false,
+"first": "2026-11-09T08:23:47Z"
+},
+{
+"login": "llpgf",
+"name": "llpgf",
+"pr": true,
+"first": "2026-11-09T08:34:21Z"
+},
+{
+"login": "wyx813562408",
+"name": "wyx_null",
+"pr": false,
+"first": "2026-11-09T08:50:29Z"
+},
+{
+"login": "GirlNet",
+"name": "GirlNet",
+"pr": false,
+"first": "2026-11-09T08:50:48Z"
+},
+{
+"login": "yangliguo7",
+"name": "YangLGggggggggg",
+"pr": false,
+"first": "2026-11-09T08:52:10Z"
+},
+{
+"login": "vuongtqchip",
+"name": "vuongtqchip",
+"pr": false,
+"first": "2026-11-09T09:07:30Z"
+},
+{
+"login": "danielmx98",
+"name": "danielmx98",
+"pr": false,
+"first": "2026-11-09T09:21:48Z"
+},
+{
+"login": "vpromise",
+"name": "vpromise",
+"pr": true,
+"first": "2026-11-09T09:40:54Z"
+},
+{
+"login": "starlighteryuan-rgb",
+"name": "starlighteryuan",
+"pr": false,
+"first": "2026-11-09T09:41:39Z"
+},
+{
+"login": "Jean-Zhang999",
+"name": "Jean-Zhang999",
+"pr": false,
+"first": "2026-11-09T09:45:00Z"
+},
+{
+"login": "devinhurry",
+"name": "Devin Harry",
+"pr": true,
+"first": "2026-11-09T10:10:26Z"
+},
+{
+"login": "zhaobenshan-cmd",
+"name": "zhaobenshan-cmd",
+"pr": false,
+"first": "2026-11-09T10:14:30Z"
+},
+{
+"login": "ethan-unplugged",
+"name": "ethan-unplugged",
+"pr": false,
+"first": "2026-11-09T11:00:28Z"
+},
+{
+"login": "yourmoonlight",
+"name": "yourmoonlight",
+"pr": false,
+"first": "2026-11-09T11:23:48Z"
+},
+{
+"login": "huanhuxilu",
+"name": "huanhuxilu",
+"pr": false,
+"first": "2026-11-09T11:27:45Z"
+},
+{
+"login": "Y2JING",
+"name": "Y2JING",
+"pr": false,
+"first": "2026-11-09T11:35:17Z"
+},
+{
+"login": "lin465",
+"name": "Emmitt Mills",
+"pr": false,
+"first": "2026-11-09T11:37:38Z"
+},
+{
+"login": "ZEERDEER",
+"name": "ZEERDEER",
+"pr": false,
+"first": "2026-11-09T12:04:38Z"
+},
+{
+"login": "Haseenesss",
+"name": "Aoba_d1snet",
+"pr": false,
+"first": "2026-11-09T12:18:39Z"
+},
+{
+"login": "xavierskip",
+"name": "xavier skip",
+"pr": false,
+"first": "2026-11-09T12:50:12Z"
+},
+{
+"login": "DanielZhangyc",
+"name": "Yuchen Zhang",
+"pr": true,
+"first": "2026-11-09T12:56:04Z"
+},
+{
+"login": "Levier007",
+"name": "Levier007",
+"pr": false,
+"first": "2026-11-09T13:19:50Z"
+},
+{
+"login": "XuanLIN0224",
+"name": "XuanLIN0224",
+"pr": false,
+"first": "2026-11-09T13:23:07Z"
+},
+{
+"login": "kaiying1994",
+"name": "kaiying1994",
+"pr": true,
+"first": "2026-11-09T13:30:36Z"
+},
+{
+"login": "YTwsy",
+"name": "YTwsy",
+"pr": true,
+"first": "2026-11-09T14:53:05Z"
+},
+{
+"login": "zhaozhen197",
+"name": "zhaozhen",
+"pr": false,
+"first": "2026-11-09T15:02:19Z"
+},
+{
+"login": "igobypc",
+"name": "PC",
+"pr": false,
+"first": "2026-11-09T15:02:46Z"
+},
+{
+"login": "nimohe",
+"name": "nimo",
+"pr": false,
+"first": "2026-11-09T15:09:54Z"
+},
+{
+"login": "Glaucus-Kwok",
+"name": "Glaucus-Kwok",
+"pr": true,
+"first": "2026-11-09T15:18:07Z"
+},
+{
+"login": "1614912120",
+"name": "像素化创新",
+"pr": true,
+"first": "2026-11-09T15:20:14Z"
+},
+{
+"login": "sofaseakk",
+"name": "sofaseakk",
+"pr": false,
+"first": "2026-11-09T16:01:40Z"
+},
+{
+"login": "Eylock",
+"name": "Eylock",
+"pr": false,
+"first": "2026-11-09T16:03:16Z"
+},
+{
+"login": "tututuhehehe",
+"name": "limoon",
+"pr": true,
+"first": "2026-11-09T16:24:20Z"
+},
+{
+"login": "dovelflab",
+"name": "dovelf",
+"pr": false,
+"first": "2026-11-09T18:03:27Z"
+},
+{
+"login": "daiadong",
+"name": "dai dong",
+"pr": false,
+"first": "2026-11-09T18:56:25Z"
+},
+{
+"login": "l1uvu",
+"name": "l1uvu",
+"pr": false,
+"first": "2026-11-09T18:59:01Z"
+},
+{
+"login": "torg20",
+"name": "torg20",
+"pr": false,
+"first": "2026-11-09T20:35:38Z"
+},
+{
+"login": "2k002",
+"name": "2k002",
+"pr": true,
+"first": "2026-11-09T20:36:57Z"
+},
+{
+"login": "rzhang-tech",
+"name": "rzhang-tech",
+"pr": true,
+"first": "2026-11-10T00:44:57Z"
+},
+{
+"login": "edwardzgy",
+"name": "edwardzgy",
+"pr": false,
+"first": "2026-11-10T01:44:21Z"
+},
+{
+"login": "sevenspan",
+"name": "sevenspan",
+"pr": false,
+"first": "2026-11-10T01:57:49Z"
+},
+{
+"login": "unionpacificy",
+"name": "PACIFICY",
+"pr": false,
+"first": "2026-11-10T02:29:49Z"
+},
+{
+"login": "wendaocode",
+"name": "Wendao",
+"pr": false,
+"first": "2026-11-10T02:44:22Z"
+},
+{
+"login": "zhegemimahaolihai666",
+"name": "zhegemimahaolihai666",
+"pr": false,
+"first": "2026-11-10T02:53:30Z"
+},
+{
+"login": "rhotov",
+"name": "rhotov",
+"pr": true,
+"first": "2026-11-10T03:17:34Z"
+},
+{
+"login": "Arvinnma",
+"name": "Arvin",
+"pr": false,
+"first": "2026-11-10T05:00:45Z"
+},
+{
+"login": "abissa",
+"name": "Aymen",
+"pr": false,
+"first": "2026-11-10T05:49:23Z"
+},
+{
+"login": "ckuffff",
+"name": "ckuffff",
+"pr": true,
+"first": "2026-11-10T06:03:01Z"
+},
+{
+"login": "xiaopebaka",
+"name": "xiaopebaka",
+"pr": true,
+"first": "2026-11-10T06:06:40Z"
+},
+{
+"login": "xiaoxiaocos",
+"name": "xiaoxiaocos",
+"pr": false,
+"first": "2026-11-10T06:06:50Z"
+},
+{
+"login": "BTFKM",
+"name": "BTFKM",
+"pr": false,
+"first": "2026-11-10T06:10:35Z"
+},
+{
+"login": "UKhhh",
+"name": "UKhhh",
+"pr": false,
+"first": "2026-11-10T06:11:22Z"
+},
+{
+"login": "bagasromadon",
+"name": "Bagas",
+"pr": false,
+"first": "2026-11-10T06:19:41Z"
+},
+{
+"login": "wangkoukouX",
+"name": "wangkoukouX",
+"pr": false,
+"first": "2026-11-10T06:34:14Z"
+},
+{
+"login": "Klien-m",
+"name": "Klien-m",
+"pr": false,
+"first": "2026-11-10T06:51:49Z"
+},
+{
+"login": "timmcome",
+"name": "tim",
+"pr": false,
+"first": "2026-11-10T06:54:02Z"
+},
+{
+"login": "CCCGoat",
+"name": "VivaLaVida",
+"pr": false,
+"first": "2026-11-10T06:58:43Z"
+},
+{
+"login": "NJimmi",
+"name": "jimmy",
+"pr": false,
+"first": "2026-11-10T07:15:44Z"
+},
+{
+"login": "qooxxp",
+"name": "qooxxp",
+"pr": false,
+"first": "2026-11-10T07:34:31Z"
+},
+{
+"login": "lhailiang20-hue",
+"name": "lhailiang20-hue",
+"pr": false,
+"first": "2026-11-10T07:52:08Z"
+},
+{
+"login": "lucaAce1024",
+"name": "lucaAce1024",
+"pr": true,
+"first": "2026-11-10T07:58:09Z"
+},
+{
+"login": "dejavuwl",
+"name": "Leo(远风)",
+"pr": true,
+"first": "2026-11-10T08:17:53Z"
+},
+{
+"login": "KANATA23333",
+"name": "KANATA23333",
+"pr": false,
+"first": "2026-11-10T08:51:19Z"
+},
+{
+"login": "wowkiseki",
+"name": "wowkiseki",
+"pr": true,
+"first": "2026-11-10T08:53:45Z"
+},
+{
+"login": "wcashew",
+"name": "Wang",
+"pr": false,
+"first": "2026-11-10T08:53:58Z"
+},
+{
+"login": "Chidober",
+"name": "Chidober",
+"pr": true,
+"first": "2026-11-10T09:06:32Z"
+},
+{
+"login": "Orreroem",
+"name": "Orreroem",
+"pr": false,
+"first": "2026-11-10T09:18:07Z"
+},
+{
+"login": "XIAMI2016",
+"name": "Terence.J",
+"pr": true,
+"first": "2026-11-10T09:28:39Z"
+},
+{
+"login": "StrayDogA8",
+"name": "StrayDogA8",
+"pr": false,
+"first": "2026-11-10T09:38:17Z"
+},
+{
+"login": "HFYKratos",
+"name": "Kratos huang",
+"pr": false,
+"first": "2026-11-10T09:49:15Z"
+},
+{
+"login": "iriotssos",
+"name": "iriotssos",
+"pr": false,
+"first": "2026-11-10T10:23:36Z"
+},
+{
+"login": "oneincase",
+"name": "oneincase",
+"pr": false,
+"first": "2026-11-10T10:44:54Z"
+},
+{
+"login": "smyms6-Ai",
+"name": "smyms6-Ai",
+"pr": false,
+"first": "2026-11-10T10:50:37Z"
+},
+{
+"login": "albionlee",
+"name": "albionlee",
+"pr": true,
+"first": "2026-11-10T11:41:08Z"
+},
+{
+"login": "1092311502-sudo",
+"name": "1092311502-sudo",
+"pr": false,
+"first": "2026-11-10T12:14:19Z"
+},
+{
+"login": "Ruichunjian",
+"name": "Ruichunjian",
+"pr": false,
+"first": "2026-11-10T12:18:07Z"
+},
+{
+"login": "ivanzhangwb",
+"name": "纹波",
+"pr": false,
+"first": "2026-11-10T13:09:11Z"
+},
+{
+"login": "HopLee6",
+"name": "HopLee",
+"pr": true,
+"first": "2026-11-10T13:32:04Z"
+},
+{
+"login": "mimiholi",
+"name": "mimiholi",
+"pr": true,
+"first": "2026-11-10T13:39:49Z"
+},
+{
+"login": "zzzz1357902468",
+"name": "Sherry",
+"pr": false,
+"first": "2026-11-10T13:44:50Z"
+},
+{
+"login": "RogerDislikeMath",
+"name": "Roger",
+"pr": false,
+"first": "2026-11-10T14:01:04Z"
+},
+{
+"login": "Hsoso",
+"name": "Hsoso",
+"pr": false,
+"first": "2026-11-10T14:05:02Z"
+},
+{
+"login": "dennischan7",
+"name": "Dennis",
+"pr": false,
+"first": "2026-11-10T14:11:37Z"
+},
+{
+"login": "zhenn0820",
+"name": "zhenn0820",
+"pr": false,
+"first": "2026-11-10T14:18:51Z"
+},
+{
+"login": "8fgvkk8z24-sys",
+"name": "8fgvkk8z24-sys",
+"pr": false,
+"first": "2026-11-10T14:51:17Z"
+},
+{
+"login": "ha7rock",
+"name": "ha7rock",
+"pr": true,
+"first": "2026-11-10T15:04:55Z"
+},
+{
+"login": "Rechrd",
+"name": "Rechrd",
+"pr": false,
+"first": "2026-11-10T16:15:48Z"
+},
+{
+"login": "TTTAAffy",
+"name": "TTTAAffy",
+"pr": false,
+"first": "2026-11-10T16:42:58Z"
+},
+{
+"login": "AlfredChen0418",
+"name": "Yankun Chen",
+"pr": true,
+"first": "2026-11-10T17:10:34Z"
+},
+{
+"login": "garfieldhy",
+"name": "garfieldhy",
+"pr": false,
+"first": "2026-11-10T17:13:01Z"
+},
+{
+"login": "iBiuBiuBiu",
+"name": "iBiuBiuBiu",
+"pr": false,
+"first": "2026-11-10T17:13:46Z"
+},
+{
+"login": "Jaredtf99",
+"name": "Jaredtf99",
+"pr": true,
+"first": "2026-11-10T19:52:17Z"
+},
+{
+"login": "yyan160",
+"name": "yyan160",
+"pr": true,
+"first": "2026-11-10T21:34:07Z"
+},
+{
+"login": "mrspcx",
+"name": "mrspcx",
+"pr": false,
+"first": "2026-11-10T22:38:01Z"
+},
+{
+"login": "hx23840",
+"name": "Peter",
+"pr": true,
+"first": "2026-11-11T00:43:25Z"
+},
+{
+"login": "soyi",
+"name": "soyi",
+"pr": false,
+"first": "2026-11-11T02:53:30Z"
+},
+{
+"login": "gogoinga",
+"name": "lee",
+"pr": false,
+"first": "2026-11-11T03:10:24Z"
+},
+{
+"login": "skeyboy",
+"name": "skeyboy",
+"pr": false,
+"first": "2026-11-11T03:22:25Z"
+},
+{
+"login": "suansuanru9999",
+"name": "suansuanru9999",
+"pr": false,
+"first": "2026-11-11T03:59:26Z"
+},
+{
+"login": "alanpfx",
+"name": "alanpfx",
+"pr": false,
+"first": "2026-11-11T04:14:31Z"
+},
+{
+"login": "ha1ku11",
+"name": "ha1ku11",
+"pr": false,
+"first": "2026-11-11T04:46:55Z"
+},
+{
+"login": "weiweidounai0131",
+"name": "weiweidounai",
+"pr": false,
+"first": "2026-11-11T06:39:29Z"
+},
+{
+"login": "WrTkss",
+"name": "WkTrs",
+"pr": false,
+"first": "2026-11-11T07:15:21Z"
+},
+{
+"login": "ahearnlam",
+"name": "ahearnlam",
+"pr": true,
+"first": "2026-11-11T07:40:27Z"
+},
+{
+"login": "sagastan",
+"name": "sagastan",
+"pr": false,
+"first": "2026-11-11T07:48:11Z"
+},
+{
+"login": "yanc1333",
+"name": "yanc1333",
+"pr": false,
+"first": "2026-11-11T08:45:15Z"
+},
+{
+"login": "wenb1n-dev",
+"name": "xuwenbin",
+"pr": false,
+"first": "2026-11-11T08:52:22Z"
+},
+{
+"login": "yongliangliu",
+"name": "yongliangliu",
+"pr": false,
+"first": "2026-11-11T08:52:51Z"
+},
+{
+"login": "qqqqcw",
+"name": "qqqcw",
+"pr": false,
+"first": "2026-11-11T08:55:57Z"
+},
+{
+"login": "JY626",
+"name": "JY626",
+"pr": false,
+"first": "2026-11-11T09:07:11Z"
+},
+{
+"login": "Zhangbu",
+"name": "Alex Zhang",
+"pr": true,
+"first": "2026-11-11T09:27:47Z"
+},
+{
+"login": "oop-creator",
+"name": "oop-creator",
+"pr": false,
+"first": "2026-11-11T09:36:55Z"
+},
+{
+"login": "remote-controlled-man",
+"name": "Steven Huang",
+"pr": true,
+"first": "2026-11-11T09:50:09Z"
+},
+{
+"login": "DreamTes",
+"name": "TangHub",
+"pr": false,
+"first": "2026-11-11T11:05:02Z"
+},
+{
+"login": "lostwilly",
+"name": "Willy Liu",
+"pr": false,
+"first": "2026-11-11T11:58:22Z"
+},
+{
+"login": "ypnndpmwyw-pixel",
+"name": "ypnndpmwyw-pixel",
+"pr": false,
+"first": "2026-11-11T12:30:52Z"
+},
+{
+"login": "BigMax900",
+"name": "Max",
+"pr": false,
+"first": "2026-11-11T12:38:28Z"
+},
+{
+"login": "yuebozhang",
+"name": "yuebozhang",
+"pr": false,
+"first": "2026-11-11T13:26:14Z"
+},
+{
+"login": "Moon-light-city-dark",
+"name": "Moon-light-city-dark",
+"pr": false,
+"first": "2026-11-11T13:34:32Z"
+},
+{
+"login": "neoliq86",
+"name": "neoliq86",
+"pr": false,
+"first": "2026-11-11T13:52:46Z"
+},
+{
+"login": "yuanliangliang1013",
+"name": "leeeeeeeon",
+"pr": false,
+"first": "2026-11-11T15:12:54Z"
+},
+{
+"login": "PPPPPPPs",
+"name": "PPPPPPPs",
+"pr": false,
+"first": "2026-11-11T15:44:10Z"
+},
+{
+"login": "showuer",
+"name": "showuer",
+"pr": false,
+"first": "2026-11-11T17:09:03Z"
+},
+{
+"login": "Jenhaoo",
+"name": "Jenhaoo.",
+"pr": false,
+"first": "2026-11-11T17:46:19Z"
+},
+{
+"login": "hsz0707",
+"name": "hsz0707",
+"pr": false,
+"first": "2026-11-11T17:59:00Z"
+},
+{
+"login": "laaacf",
+"name": "laaacf",
+"pr": false,
+"first": "2026-11-11T18:14:44Z"
+},
+{
+"login": "dandibbert",
+"name": "dandibbert",
+"pr": true,
+"first": "2026-11-11T18:15:16Z"
+},
+{
+"login": "MAXR1K3",
+"name": "MAXR1K3",
+"pr": false,
+"first": "2026-11-11T18:28:43Z"
+},
+{
+"login": "WKkCoder",
+"name": "WKkCoder",
+"pr": true,
+"first": "2026-11-12T00:40:05Z"
+},
+{
+"login": "Exynos-8890",
+"name": "Tianlu Zhu",
+"pr": true,
+"first": "2026-11-12T01:56:18Z"
+},
+{
+"login": "BBQ0210",
+"name": "BBQ0210",
+"pr": false,
+"first": "2026-11-12T02:08:10Z"
+},
+{
+"login": "FinnCheung93",
+"name": "Finn",
+"pr": false,
+"first": "2026-11-12T02:31:05Z"
+},
+{
+"login": "judeyang",
+"name": "猪的羊",
+"pr": true,
+"first": "2026-11-12T02:34:55Z"
+},
+{
+"login": "HulkingGiant",
+"name": "HulkingGiant",
+"pr": false,
+"first": "2026-11-12T03:13:12Z"
+},
+{
+"login": "aemthai09-sys",
+"name": "aemthai09-sys",
+"pr": false,
+"first": "2026-11-12T04:30:30Z"
+},
+{
+"login": "vickwv",
+"name": "vickFunWorld",
+"pr": true,
+"first": "2026-11-12T05:05:08Z"
+},
+{
+"login": "wimdoan",
+"name": "Wim Doan",
+"pr": false,
+"first": "2026-11-12T05:57:57Z"
+},
+{
+"login": "CoderOrdinary",
+"name": "Coder_Cabbage",
+"pr": false,
+"first": "2026-11-12T08:22:18Z"
+},
+{
+"login": "imneway",
+"name": "Wei Liu",
+"pr": true,
+"first": "2026-11-12T11:12:36Z"
+},
+{
+"login": "duanweigou-create",
+"name": "duanweigou-create",
+"pr": false,
+"first": "2026-11-12T11:30:07Z"
+},
+{
+"login": "ZgXUxu",
+"name": "ZgXUxu",
+"pr": false,
+"first": "2026-11-12T11:38:55Z"
+},
+{
+"login": "FuckyouBB",
+"name": "F********",
+"pr": false,
+"first": "2026-11-12T12:06:24Z"
+},
+{
+"login": "leolmj",
+"name": "leolmj",
+"pr": false,
+"first": "2026-11-12T12:38:28Z"
+},
+{
+"login": "KongKong970904",
+"name": "KongKong970904",
+"pr": false,
+"first": "2026-11-12T12:55:01Z"
+},
+{
+"login": "Peanutsplus",
+"name": "Peanutsplus",
+"pr": false,
+"first": "2026-11-12T13:26:26Z"
+},
+{
+"login": "pig-demon",
+"name": "pig-demon",
+"pr": false,
+"first": "2026-11-12T14:46:06Z"
+},
+{
+"login": "Polaris-Dhx",
+"name": "Polaris-Dhx",
+"pr": false,
+"first": "2026-11-12T14:50:50Z"
+},
+{
+"login": "Johnny-QZ",
+"name": "Johnny-QZ",
+"pr": false,
+"first": "2026-11-12T15:22:49Z"
+},
+{
+"login": "feidie2222-glitch",
+"name": "feidie2222-glitch",
+"pr": false,
+"first": "2026-11-12T15:30:14Z"
+},
+{
+"login": "Yatbbi",
+"name": "Yatbbi",
+"pr": false,
+"first": "2026-11-12T15:33:52Z"
+},
+{
+"login": "chunlik",
+"name": "chunlik",
+"pr": false,
+"first": "2026-11-12T15:54:13Z"
+},
+{
+"login": "leolai9134",
+"name": "LaioLee",
+"pr": false,
+"first": "2026-11-12T16:14:37Z"
+},
+{
+"login": "dgr527153674",
+"name": "dgr527153674",
+"pr": false,
+"first": "2026-11-12T16:28:46Z"
+},
+{
+"login": "SergioLi0903",
+"name": "SergioLYJ",
+"pr": false,
+"first": "2026-11-12T16:34:02Z"
+},
+{
+"login": "alblcl3485",
+"name": "alblcl3485",
+"pr": false,
+"first": "2026-11-12T16:52:40Z"
+},
+{
+"login": "zzz5888",
+"name": "zzz5888",
+"pr": false,
+"first": "2026-11-12T17:11:04Z"
+},
+{
+"login": "sifengyuan-xiongzhen",
+"name": "sifengyuan-xiongzhen",
+"pr": false,
+"first": "2026-11-12T17:36:54Z"
+},
+{
+"login": "LotusPie",
+"name": "LotusPie",
+"pr": false,
+"first": "2026-11-13T01:44:26Z"
+},
+{
+"login": "Rx-93v-fullarmor",
+"name": "Rx-93v-fullarmor",
+"pr": false,
+"first": "2026-11-13T05:16:55Z"
+},
+{
+"login": "Tony-loading",
+"name": "Tony-loading",
+"pr": false,
+"first": "2026-11-13T06:07:54Z"
+},
+{
+"login": "onwood1",
+"name": "onwood1",
+"pr": false,
+"first": "2026-11-13T06:12:46Z"
+},
+{
+"login": "chenchenxl",
+"name": "chenchenxl",
+"pr": false,
+"first": "2026-11-13T10:50:15Z"
+},
+{
+"login": "Alex-ZhouZiheng",
+"name": "Ziheng Zhou",
+"pr": true,
+"first": "2026-11-13T11:10:23Z"
+},
+{
+"login": "hanpin12",
+"name": "hanpin12",
+"pr": false,
+"first": "2026-11-13T11:14:56Z"
+},
+{
+"login": "realskyrin",
+"name": "skyrin",
+"pr": true,
+"first": "2026-11-13T13:00:56Z"
+},
+{
+"login": "smilemimo",
+"name": "smilemimo",
+"pr": false,
+"first": "2026-11-13T13:15:04Z"
+},
+{
+"login": "qqqkw",
+"name": "qqqkw",
+"pr": false,
+"first": "2026-11-13T13:39:21Z"
+},
+{
+"login": "youknowwho-ai",
+"name": "youknowwho-ai",
+"pr": true,
+"first": "2026-11-13T14:49:02Z"
+},
+{
+"login": "halfrightlab",
+"name": "半对实验室",
+"pr": true,
+"first": "2026-11-13T14:59:28Z"
+},
+{
+"login": "Justintang2003",
+"name": "Justin Tang",
+"pr": false,
+"first": "2026-11-13T15:47:57Z"
+},
+{
+"login": "misteraruls-wq",
+"name": "misteraruls-wq",
+"pr": false,
+"first": "2026-11-13T17:42:53Z"
+},
+{
+"login": "mgao-ctrl",
+"name": "mgao-ctrl",
+"pr": false,
+"first": "2026-11-13T19:03:36Z"
+},
+{
+"login": "matlab09",
+"name": "matlab09",
+"pr": false,
+"first": "2026-11-13T22:29:13Z"
+},
+{
+"login": "dbs-666",
+"name": "dbs-666",
+"pr": false,
+"first": "2026-11-14T01:28:48Z"
+},
+{
+"login": "auranode-dev",
+"name": "auranode-dev",
+"pr": false,
+"first": "2026-11-14T05:26:51Z"
+},
+{
+"login": "ddyblackhat",
+"name": "Dudy",
+"pr": false,
+"first": "2026-11-14T06:22:46Z"
+},
+{
+"login": "sytjohn",
+"name": "sytjohn",
+"pr": false,
+"first": "2026-11-14T07:25:50Z"
+},
+{
+"login": "moliu",
+"name": "moliu",
+"pr": false,
+"first": "2026-11-14T08:08:21Z"
+},
+{
+"login": "Graysonnn606",
+"name": "Graysonnn606",
+"pr": false,
+"first": "2026-11-14T08:09:42Z"
+},
+{
+"login": "zyx75786-sys",
+"name": "zyx75786-sys",
+"pr": false,
+"first": "2026-11-14T09:04:55Z"
+},
+{
+"login": "Battle-l",
+"name": "Battle-l",
+"pr": false,
+"first": "2026-11-14T09:05:02Z"
+},
+{
+"login": "pcsakura23",
+"name": "pcsakura23",
+"pr": false,
+"first": "2026-11-14T09:09:36Z"
+},
+{
+"login": "JerryXU1010",
+"name": "Jerry",
+"pr": false,
+"first": "2026-11-14T10:19:55Z"
+},
+{
+"login": "Jevons-jie",
+"name": "Jevons-jie",
+"pr": false,
+"first": "2026-11-14T11:16:34Z"
+},
+{
+"login": "lunlook996",
+"name": "lunlook",
+"pr": false,
+"first": "2026-11-14T11:44:35Z"
+},
+{
+"login": "c-hui",
+"name": "c-hui",
+"pr": true,
+"first": "2026-11-14T11:58:58Z"
+},
+{
+"login": "3217879091",
+"name": "3217879091",
+"pr": false,
+"first": "2026-11-14T13:13:24Z"
+},
+{
+"login": "Cainiaooo",
+"name": "Surprise233hhh",
+"pr": false,
+"first": "2026-11-14T13:40:25Z"
+},
+{
+"login": "SyunSS",
+"name": "SyunSS",
+"pr": true,
+"first": "2026-11-14T14:18:33Z"
+},
+{
+"login": "onlinedear",
+"name": "steven",
+"pr": false,
+"first": "2026-11-14T16:05:02Z"
+},
+{
+"login": "lliijun",
+"name": "lliijun",
+"pr": false,
+"first": "2026-11-14T16:41:24Z"
+},
+{
+"login": "yunzhe2763991572-byte",
+"name": "yunzhe2763991572-byte",
+"pr": false,
+"first": "2026-11-14T16:54:00Z"
+},
+{
+"login": "lirc572",
+"name": "lirc572",
+"pr": true,
+"first": "2026-11-14T20:18:35Z"
+},
+{
+"login": "sandy-han-dev",
+"name": "sandy-han-dev",
+"pr": false,
+"first": "2026-11-15T03:10:43Z"
+},
+{
+"login": "WinnieJQ",
+"name": "黑猫警长",
+"pr": false,
+"first": "2026-11-15T03:34:33Z"
+},
+{
+"login": "midnitehollywood",
+"name": "midnitehollywood",
+"pr": false,
+"first": "2026-11-15T08:43:36Z"
+},
+{
+"login": "kaellau",
+"name": "Kael",
+"pr": false,
+"first": "2026-11-15T11:09:56Z"
+},
+{
+"login": "xMaybeOne",
+"name": "xMaybeOne",
+"pr": false,
+"first": "2026-11-15T12:16:06Z"
+},
+{
+"login": "blackzero-1-1",
+"name": "blackzero-1-1",
+"pr": false,
+"first": "2026-11-15T13:12:05Z"
+},
+{
+"login": "srsman",
+"name": "srsman",
+"pr": false,
+"first": "2026-11-15T14:23:11Z"
+},
+{
+"login": "Atticus2077",
+"name": "Atticus2077",
+"pr": false,
+"first": "2026-11-15T14:31:31Z"
+},
+{
+"login": "achi507",
+"name": "achi507",
+"pr": false,
+"first": "2026-11-15T14:50:36Z"
+},
+{
+"login": "Kaoz625",
+"name": "MARKUS USECHA",
+"pr": false,
+"first": "2026-11-15T15:25:45Z"
+},
+{
+"login": "Kjfd12345",
+"name": "Kjfd12345",
+"pr": false,
+"first": "2026-11-15T15:40:42Z"
+},
+{
+"login": "lucaszhongsj",
+"name": "Lucas",
+"pr": false,
+"first": "2026-11-15T16:07:41Z"
+},
+{
+"login": "runji380",
+"name": "runji380",
+"pr": false,
+"first": "2026-11-15T16:41:13Z"
+},
+{
+"login": "nkrzero",
+"name": "nkrzero",
+"pr": false,
+"first": "2026-11-15T18:00:39Z"
+},
+{
+"login": "Happy-24H",
+"name": "快乐365",
+"pr": false,
+"first": "2026-11-15T19:43:45Z"
+},
+{
+"login": "Stingraphic",
+"name": "Sting",
+"pr": false,
+"first": "2026-11-15T19:57:58Z"
+},
+{
+"login": "Mathias130703",
+"name": "Mathias130703",
+"pr": false,
+"first": "2026-11-15T21:35:32Z"
+},
+{
+"login": "starcreatorIV",
+"name": "starcreatorIV",
+"pr": false,
+"first": "2026-11-15T21:51:46Z"
+},
+{
+"login": "YWBIAN",
+"name": "YWBIAN",
+"pr": false,
+"first": "2026-11-15T21:58:49Z"
+},
+{
+"login": "feijihuopao",
+"name": "feijihuopao",
+"pr": false,
+"first": "2026-11-15T23:47:05Z"
+},
+{
+"login": "jacklli831",
+"name": "jacklli831",
+"pr": false,
+"first": "2026-11-15T23:53:15Z"
+},
+{
+"login": "kopc1904",
+"name": "kopc1904",
+"pr": false,
+"first": "2026-11-16T00:42:25Z"
+},
+{
+"login": "jackieljy",
+"name": "jackieljy",
+"pr": false,
+"first": "2026-11-16T01:57:54Z"
+},
+{
+"login": "Tianzhen-cn",
+"name": "Tianzhen-cn",
+"pr": false,
+"first": "2026-11-16T01:59:47Z"
+},
+{
+"login": "imariohiro",
+"name": "imariohiro",
+"pr": false,
+"first": "2026-11-16T01:59:51Z"
+},
+{
+"login": "Kamaerge",
+"name": "Yaozheng Xia",
+"pr": false,
+"first": "2026-11-16T02:05:05Z"
+},
+{
+"login": "xiaobestbig",
+"name": "xiaobestbig",
+"pr": false,
+"first": "2026-11-16T02:28:10Z"
+},
+{
+"login": "fujiakang",
+"name": "fujiakang",
+"pr": false,
+"first": "2026-11-16T02:44:49Z"
+},
+{
+"login": "zhongxinli",
+"name": "zhongxinli",
+"pr": false,
+"first": "2026-11-16T05:02:19Z"
+},
+{
+"login": "Zyc20170315",
+"name": "Zyc20170315",
+"pr": false,
+"first": "2026-11-16T05:57:14Z"
+},
+{
+"login": "ViperBling",
+"name": "ArtoriasLeo",
+"pr": false,
+"first": "2026-11-16T07:32:46Z"
+},
+{
+"login": "slrgt",
+"name": "slrgt",
+"pr": false,
+"first": "2026-11-16T07:56:46Z"
+},
+{
+"login": "elricym",
+"name": "Ming Yan",
+"pr": false,
+"first": "2026-11-16T08:02:03Z"
+},
+{
+"login": "williamlovejane",
+"name": "williamlovejane",
+"pr": false,
+"first": "2026-11-16T08:35:06Z"
+},
+{
+"login": "roshanca",
+"name": "Roshan Wu",
+"pr": false,
+"first": "2026-11-16T08:37:17Z"
+},
+{
+"login": "fanglinwei",
+"name": "Fun",
+"pr": false,
+"first": "2026-11-16T09:52:49Z"
+},
+{
+"login": "lcukyOne",
+"name": "lcukyOne",
+"pr": false,
+"first": "2026-11-16T10:58:23Z"
+},
+{
+"login": "PANGPANGDigital",
+"name": "PANGPANG",
+"pr": false,
+"first": "2026-11-16T11:19:32Z"
+},
+{
+"login": "0xCAFEBOY",
+"name": "0xCAFEBOY",
+"pr": false,
+"first": "2026-11-16T11:20:01Z"
+},
+{
+"login": "liyunyu124-beep",
+"name": "liyunyu124-beep",
+"pr": false,
+"first": "2026-11-16T11:35:14Z"
+},
+{
+"login": "Danielguanyao",
+"name": "Danielguanyao",
+"pr": false,
+"first": "2026-11-16T12:45:26Z"
+},
+{
+"login": "bananacheesecake1212",
+"name": "bananacheesecake1212",
+"pr": false,
+"first": "2026-11-16T12:53:12Z"
+},
+{
+"login": "Alphts",
+"name": "Alphts",
+"pr": false,
+"first": "2026-11-16T12:54:44Z"
+},
+{
+"login": "KillerQuin23",
+"name": "KillerQuin23",
+"pr": false,
+"first": "2026-11-16T13:30:55Z"
+},
+{
+"login": "wejay98",
+"name": "Grantasy",
+"pr": false,
+"first": "2026-11-16T13:38:02Z"
+},
+{
+"login": "YAM852",
+"name": "YAM852",
+"pr": false,
+"first": "2026-11-16T13:57:45Z"
+},
+{
+"login": "coderykw",
+"name": "大大王",
+"pr": false,
+"first": "2026-11-16T14:18:15Z"
+},
+{
+"login": "steinshoro",
+"name": "steinshoro",
+"pr": false,
+"first": "2026-11-16T16:33:14Z"
+},
+{
+"login": "ghzdds",
+"name": "ghzdds",
+"pr": false,
+"first": "2026-11-16T17:20:47Z"
+},
+{
+"login": "xiaofeng-han",
+"name": "xiaofeng-han",
+"pr": false,
+"first": "2026-11-16T18:45:51Z"
+},
+{
+"login": "yingmuzeng",
+"name": "yingmuzeng",
+"pr": false,
+"first": "2026-11-17T00:08:52Z"
+},
+{
+"login": "freenadu",
+"name": "那度",
+"pr": false,
+"first": "2026-11-17T01:36:53Z"
+},
+{
+"login": "RishyPa",
+"name": "RishyPa",
+"pr": false,
+"first": "2026-11-17T02:24:26Z"
+},
+{
+"login": "6dog",
+"name": "6dog",
+"pr": false,
+"first": "2026-11-17T02:32:48Z"
+},
+{
+"login": "Yiuman",
+"name": "Yiuman Kam",
+"pr": false,
+"first": "2026-11-17T03:58:22Z"
+},
+{
+"login": "coygeek",
+"name": "Coy Geek",
+"pr": false,
+"first": "2026-11-17T04:06:10Z"
+},
+{
+"login": "7d4fdhy2np-ui",
+"name": "7d4fdhy2np-ui",
+"pr": false,
+"first": "2026-11-17T04:20:09Z"
+},
+{
+"login": "Youko515",
+"name": "Youko515",
+"pr": false,
+"first": "2026-11-17T05:46:51Z"
+},
+{
+"login": "sxt1234",
+"name": "sxt1234",
+"pr": false,
+"first": "2026-11-17T05:53:17Z"
+},
+{
+"login": "lugeke",
+"name": "lugeke",
+"pr": true,
+"first": "2026-11-17T06:38:05Z"
+},
+{
+"login": "charlottebrooke",
+"name": "charlottebrooke",
+"pr": false,
+"first": "2026-11-17T06:54:18Z"
+},
+{
+"login": "serisjam",
+"name": "Jam",
+"pr": true,
+"first": "2026-11-17T08:10:54Z"
+},
+{
+"login": "heizai-cn",
+"name": "heizai-cn",
+"pr": false,
+"first": "2026-11-17T08:22:26Z"
+},
+{
+"login": "kvxunz",
+"name": "vaxis",
+"pr": true,
+"first": "2026-11-17T08:30:17Z"
+},
+{
+"login": "kabeor",
+"name": "Wu ChenXu",
+"pr": true,
+"first": "2026-11-17T08:42:52Z"
+},
+{
+"login": "huangguoboluomi",
+"name": "huangguoboluomi",
+"pr": false,
+"first": "2026-11-17T09:20:10Z"
+},
+{
+"login": "huangyongwei",
+"name": "huangyongwei",
+"pr": false,
+"first": "2026-11-17T09:35:10Z"
+},
+{
+"login": "maolin2501",
+"name": "maolin2501",
+"pr": false,
+"first": "2026-11-17T09:42:11Z"
+},
+{
+"login": "kkpoker",
+"name": "Yizhuo He",
+"pr": false,
+"first": "2026-11-17T10:47:37Z"
+},
+{
+"login": "GeekNOmore",
+"name": "Lawrence Wang",
+"pr": false,
+"first": "2026-11-17T10:52:04Z"
+},
+{
+"login": "sfwjnpw1",
+"name": "rascal",
+"pr": false,
+"first": "2026-11-17T11:06:07Z"
+},
+{
+"login": "lrcstars",
+"name": "lrcstars",
+"pr": true,
+"first": "2026-11-17T12:02:18Z"
+},
+{
+"login": "LRSnowX",
+"name": "LR.Snow",
+"pr": false,
+"first": "2026-11-17T12:57:17Z"
+},
+{
+"login": "Jerry27700",
+"name": "Jerry27700",
+"pr": false,
+"first": "2026-11-17T13:21:02Z"
+},
+{
+"login": "qichong",
+"name": "qichong",
+"pr": false,
+"first": "2026-11-17T15:21:34Z"
+},
+{
+"login": "ggoverseas",
+"name": "White Gore",
+"pr": false,
+"first": "2026-11-17T15:40:26Z"
+},
+{
+"login": "SEAHIVE",
+"name": "SEAHIVE",
+"pr": true,
+"first": "2026-11-17T16:06:27Z"
+},
+{
+"login": "abc39547",
+"name": "abc39547",
+"pr": false,
+"first": "2026-11-17T16:31:02Z"
+},
+{
+"login": "kjasn",
+"name": "kjasn",
+"pr": false,
+"first": "2026-11-17T16:31:13Z"
+},
+{
+"login": "yiwenleo",
+"name": "yiwenleo",
+"pr": false,
+"first": "2026-11-17T16:59:51Z"
+},
+{
+"login": "zbs07",
+"name": "zbs07",
+"pr": false,
+"first": "2026-11-17T17:53:31Z"
+},
+{
+"login": "Cant-endurance",
+"name": "Cant-endurance",
+"pr": false,
+"first": "2026-11-17T18:46:58Z"
+},
+{
+"login": "t82961233",
+"name": "t82961233",
+"pr": false,
+"first": "2026-11-17T20:00:16Z"
+},
+{
+"login": "Abitbol-Gaone",
+"name": "Bruce Banner",
+"pr": false,
+"first": "2026-11-17T21:25:54Z"
+},
+{
+"login": "yidongnan",
+"name": "Michael Zhang",
+"pr": false,
+"first": "2026-11-17T23:35:32Z"
+},
+{
+"login": "Malaixiango",
+"name": "Malaixiango",
+"pr": false,
+"first": "2026-11-17T23:54:28Z"
+},
+{
+"login": "SpiritWindYYDS",
+"name": "SpiritWindYYDS",
+"pr": false,
+"first": "2026-11-18T00:48:12Z"
+},
+{
+"login": "beginor",
+"name": "beginor",
+"pr": false,
+"first": "2026-11-18T01:02:50Z"
+},
+{
+"login": "ljy1993227",
+"name": "ljy1993227",
+"pr": false,
+"first": "2026-11-18T01:07:37Z"
+},
+{
+"login": "UmaruWang",
+"name": "wzs",
+"pr": false,
+"first": "2026-11-18T02:05:14Z"
+},
+{
+"login": "bahnman-187",
+"name": "bahnman-187",
+"pr": false,
+"first": "2026-11-18T03:14:33Z"
+},
+{
+"login": "maiga512",
+"name": "maiga512",
+"pr": true,
+"first": "2026-11-18T03:16:12Z"
+},
+{
+"login": "lulu2595687156-tech",
+"name": "lulu2595687156-tech",
+"pr": false,
+"first": "2026-11-18T04:14:18Z"
+},
+{
+"login": "ryj18526442426-pixel",
+"name": "ryj18526442426-pixel",
+"pr": false,
+"first": "2026-11-18T04:35:05Z"
+},
+{
+"login": "charlessoung-stack",
+"name": "charlessoung-stack",
+"pr": false,
+"first": "2026-11-18T04:36:32Z"
+},
+{
+"login": "zhengmuke",
+"name": "zhengmuke",
+"pr": false,
+"first": "2026-11-18T04:56:35Z"
+},
+{
+"login": "keanu-stitch8",
+"name": "Riski Aditiawarman",
+"pr": true,
+"first": "2026-11-18T05:40:03Z"
+},
+{
+"login": "auddis",
+"name": "auddis",
+"pr": false,
+"first": "2026-11-18T09:08:36Z"
+},
+{
+"login": "liaozi2679",
+"name": "liaozi2679",
+"pr": false,
+"first": "2026-11-18T09:09:58Z"
+},
+{
+"login": "tkhydra",
+"name": "tkhydra",
+"pr": false,
+"first": "2026-11-18T11:16:25Z"
+},
+{
+"login": "taekchef",
+"name": "changfenhuang",
+"pr": true,
+"first": "2026-11-18T11:16:47Z"
+},
+{
+"login": "26032412",
+"name": "26032412",
+"pr": false,
+"first": "2026-11-18T11:42:56Z"
+},
+{
+"login": "Ting2024",
+"name": "Tingting Zhang",
+"pr": true,
+"first": "2026-11-18T13:45:12Z"
+},
+{
+"login": "rheatin",
+"name": "Char ONE",
+"pr": false,
+"first": "2026-11-18T14:25:48Z"
+},
+{
+"login": "562837203",
+"name": "562837203",
+"pr": false,
+"first": "2026-11-18T14:52:53Z"
+},
+{
+"login": "assukaa",
+"name": "assukaa",
+"pr": false,
+"first": "2026-11-18T15:00:23Z"
+},
+{
+"login": "hencechen112",
+"name": "hencechen112",
+"pr": false,
+"first": "2026-11-18T15:25:32Z"
+},
+{
+"login": "SEUNGJU-PARK-KR",
+"name": "SEUNGJU PARK",
+"pr": false,
+"first": "2026-11-18T17:35:46Z"
+},
+{
+"login": "chendayi12",
+"name": "chendayi12",
+"pr": false,
+"first": "2026-11-19T01:39:19Z"
+},
+{
+"login": "aronyfhj",
+"name": "aronyfhj",
+"pr": false,
+"first": "2026-11-19T01:41:50Z"
+},
+{
+"login": "8544swnp2d-spec",
+"name": "8544swnp2d-spec",
+"pr": false,
+"first": "2026-11-19T02:43:43Z"
+},
+{
+"login": "thierryleung1414-a11y",
+"name": "joker",
+"pr": false,
+"first": "2026-11-19T08:25:37Z"
+},
+{
+"login": "fyn1320068837-source",
+"name": "fyn1320068837-source",
+"pr": true,
+"first": "2026-11-19T08:29:50Z"
+},
+{
+"login": "jjjhrl",
+"name": "jjjhrl",
+"pr": true,
+"first": "2026-11-19T09:03:13Z"
+},
+{
+"login": "bdrzswpzj6-oss",
+"name": "bdrzswpzj6-oss",
+"pr": false,
+"first": "2026-11-19T12:21:28Z"
+},
+{
+"login": "zjmzzzzz",
+"name": "zjmzzzzz",
+"pr": false,
+"first": "2026-11-19T12:24:19Z"
+},
+{
+"login": "YongTaiSin",
+"name": "Mr.Yang",
+"pr": false,
+"first": "2026-11-19T14:05:53Z"
+},
+{
+"login": "Mr5111",
+"name": "Yi Wu",
+"pr": false,
+"first": "2026-11-19T16:01:31Z"
+},
+{
+"login": "erict16",
+"name": "Eric Tan",
+"pr": false,
+"first": "2026-11-19T16:45:51Z"
+},
+{
+"login": "ultrabambu",
+"name": "ultrabambu",
+"pr": true,
+"first": "2026-11-19T21:26:55Z"
+},
+{
+"login": "MCkkkjese",
+"name": "Wayne威中",
+"pr": false,
+"first": "2026-11-20T01:03:36Z"
+},
+{
+"login": "comebuch",
+"name": "comebuch",
+"pr": false,
+"first": "2026-11-20T02:55:29Z"
+},
+{
+"login": "roccohrqin-blip",
+"name": "roccohrqin-blip",
+"pr": false,
+"first": "2026-11-20T04:37:05Z"
+},
+{
+"login": "AdisonLin",
+"name": "AdisonLin",
+"pr": false,
+"first": "2026-11-20T08:08:35Z"
+},
+{
+"login": "bjznl",
+"name": "bjznl",
+"pr": false,
+"first": "2026-11-20T08:29:27Z"
+},
+{
+"login": "yjf-ddr",
+"name": "yjf-ddr",
+"pr": false,
+"first": "2026-11-20T10:08:12Z"
+},
+{
+"login": "JerrySixa",
+"name": "JerrySixa",
+"pr": false,
+"first": "2026-11-20T11:59:22Z"
+},
+{
+"login": "codering",
+"name": "Justin",
+"pr": false,
+"first": "2026-11-20T13:35:43Z"
+},
+{
+"login": "pzwsquare",
+"name": "pzwsquare",
+"pr": false,
+"first": "2026-11-20T14:21:00Z"
+},
+{
+"login": "artherlee007-max",
+"name": "artherlee007-max",
+"pr": false,
+"first": "2026-11-20T14:36:49Z"
+},
+{
+"login": "wan903988124",
+"name": "wan903988124",
+"pr": false,
+"first": "2026-11-20T15:23:32Z"
+},
+{
+"login": "miaomimi666",
+"name": "喵喵miao",
+"pr": false,
+"first": "2026-11-20T15:55:45Z"
+},
+{
+"login": "andyzhuangyy",
+"name": "Zhuang Yongyao",
+"pr": false,
+"first": "2026-11-20T16:27:54Z"
+},
+{
+"login": "cb4y",
+"name": "ghzhong",
+"pr": true,
+"first": "2026-11-20T17:04:23Z"
+},
+{
+"login": "Beibaoke94666",
+"name": "Beibaoke94666",
+"pr": false,
+"first": "2026-11-20T17:58:11Z"
+},
+{
+"login": "ymh0701",
+"name": "ymh0701",
+"pr": false,
+"first": "2026-11-20T18:20:12Z"
+},
+{
+"login": "TonoAguilars",
+"name": "Tono",
+"pr": false,
+"first": "2026-11-20T18:56:07Z"
+},
+{
+"login": "qq1571687742-cyber",
+"name": "qq1571687742-cyber",
+"pr": false,
+"first": "2026-11-20T20:40:10Z"
+},
+{
+"login": "flyyangX",
+"name": "flyyangX",
+"pr": false,
+"first": "2026-11-20T20:41:56Z"
+},
+{
+"login": "whiteashes1996",
+"name": "git-whiteashes",
+"pr": false,
+"first": "2026-11-20T20:51:53Z"
+},
+{
+"login": "hky981817195-alt",
+"name": "hky981817195-alt",
+"pr": false,
+"first": "2026-11-21T00:46:32Z"
+},
+{
+"login": "orangdodacode",
+"name": "orangdodacode",
+"pr": false,
+"first": "2026-11-21T01:41:35Z"
+},
+{
+"login": "goodtiger",
+"name": "goodtiger",
+"pr": false,
+"first": "2026-11-21T02:38:23Z"
+},
+{
+"login": "undedz",
+"name": "undedz",
+"pr": false,
+"first": "2026-11-21T03:00:45Z"
+},
+{
+"login": "lijaynan",
+"name": "lijaynan",
+"pr": false,
+"first": "2026-11-21T03:24:30Z"
+},
+{
+"login": "goge1021",
+"name": "goge1021",
+"pr": false,
+"first": "2026-11-21T04:23:29Z"
+},
+{
+"login": "LanePLUS",
+"name": "LanePLUS",
+"pr": false,
+"first": "2026-11-21T04:45:58Z"
+},
+{
+"login": "hiya-x",
+"name": "hiya-x",
+"pr": false,
+"first": "2026-11-21T04:59:50Z"
+},
+{
+"login": "MioPink",
+"name": "MioPink",
+"pr": false,
+"first": "2026-11-21T05:07:44Z"
+},
+{
+"login": "ChuBL",
+"name": "Jiyin Zhang",
+"pr": true,
+"first": "2026-11-21T06:08:58Z"
+},
+{
+"login": "baijincaomei",
+"name": "baijincaomei",
+"pr": false,
+"first": "2026-11-21T06:33:34Z"
+},
+{
+"login": "Morphine6",
+"name": "Morphine6",
+"pr": false,
+"first": "2026-11-21T06:35:01Z"
+},
+{
+"login": "larchsis",
+"name": "larchsis",
+"pr": false,
+"first": "2026-11-21T07:16:35Z"
+},
+{
+"login": "CadenRafael",
+"name": "CadenRafael",
+"pr": false,
+"first": "2026-11-21T07:42:47Z"
+},
+{
+"login": "RamonBeast",
+"name": "RamonBeast",
+"pr": false,
+"first": "2026-11-21T07:48:17Z"
+},
+{
+"login": "danteyo",
+"name": "danteyo",
+"pr": false,
+"first": "2026-11-21T09:20:27Z"
+},
+{
+"login": "conglean1029-bit",
+"name": "conglean1029-bit",
+"pr": false,
+"first": "2026-11-21T09:21:56Z"
+},
+{
+"login": "snakeninja110",
+"name": "Sun Hao",
+"pr": false,
+"first": "2026-11-21T09:32:29Z"
+},
+{
+"login": "iuzoo",
+"name": "iuzoo",
+"pr": false,
+"first": "2026-11-21T10:09:09Z"
+},
+{
+"login": "GigOcean",
+"name": "GigOcean",
+"pr": false,
+"first": "2026-11-21T11:13:00Z"
+},
+{
+"login": "mrdear",
+"name": "Lynq",
+"pr": true,
+"first": "2026-11-21T11:37:33Z"
+},
+{
+"login": "Grayon",
+"name": "Grayon",
+"pr": true,
+"first": "2026-11-21T11:47:27Z"
+},
+{
+"login": "kentchanGDFS",
+"name": "kentchanGDFS",
+"pr": false,
+"first": "2026-11-21T13:07:29Z"
+},
+{
+"login": "zeyu18",
+"name": "盛泽瑜",
+"pr": false,
+"first": "2026-11-21T15:11:20Z"
+},
+{
+"login": "Archie87",
+"name": "Archie",
+"pr": false,
+"first": "2026-11-21T16:01:44Z"
+},
+{
+"login": "SingleTime",
+"name": "姜辽",
+"pr": false,
+"first": "2026-11-21T16:22:42Z"
+},
+{
+"login": "semantic-craft",
+"name": "semantic-craft",
+"pr": false,
+"first": "2026-11-21T18:04:52Z"
+},
+{
+"login": "dmdx125",
+"name": "dmdx125",
+"pr": false,
+"first": "2026-11-21T18:35:35Z"
+},
+{
+"login": "IF-Lawrence",
+"name": "Lawrence",
+"pr": true,
+"first": "2026-11-21T19:48:26Z"
+},
+{
+"login": "solonetanxl",
+"name": "Tan",
+"pr": false,
+"first": "2026-11-21T19:54:48Z"
+},
+{
+"login": "tyzpppp",
+"name": "tyzpppp",
+"pr": false,
+"first": "2026-11-21T23:27:52Z"
+},
+{
+"login": "r6bwphr5vr-beep",
+"name": "r6bwphr5vr-beep",
+"pr": false,
+"first": "2026-11-22T00:12:19Z"
+},
+{
+"login": "keyi0406-dev",
+"name": "keyi0406-dev",
+"pr": false,
+"first": "2026-11-22T03:50:05Z"
+},
+{
+"login": "junrongxie26-ship-it",
+"name": "111",
+"pr": false,
+"first": "2026-11-22T04:07:41Z"
+},
+{
+"login": "alphazzzzz",
+"name": "alphazzzzz",
+"pr": false,
+"first": "2026-11-22T04:50:23Z"
+},
+{
+"login": "dafeix",
+"name": "dafeix",
+"pr": false,
+"first": "2026-11-22T05:12:30Z"
+},
+{
+"login": "wxwxcui",
+"name": "Eudora Williams",
+"pr": false,
+"first": "2026-11-22T06:02:00Z"
+},
+{
+"login": "DengQim",
+"name": "DengQim",
+"pr": false,
+"first": "2026-11-22T06:29:49Z"
+},
+{
+"login": "liang84311-arch",
+"name": "liang84311-arch",
+"pr": false,
+"first": "2026-11-22T08:04:46Z"
+},
+{
+"login": "liuhaoran",
+"name": "liuhaoran",
+"pr": false,
+"first": "2026-11-22T09:10:17Z"
+},
+{
+"login": "Matius-zhen",
+"name": "Matius-zhen",
+"pr": false,
+"first": "2026-11-22T09:28:52Z"
+},
+{
+"login": "wanghao-bot",
+"name": "wanghao-bot",
+"pr": false,
+"first": "2026-11-22T09:49:59Z"
+},
+{
+"login": "MonablueTW",
+"name": "MonablueTW",
+"pr": false,
+"first": "2026-11-22T10:20:28Z"
+},
+{
+"login": "zsdssy-hub",
+"name": "zsdssy-hub",
+"pr": false,
+"first": "2026-11-22T10:33:35Z"
+},
+{
+"login": "udbus",
+"name": "udbus",
+"pr": false,
+"first": "2026-11-22T11:45:28Z"
+},
+{
+"login": "YongzhiWang",
+"name": "YongzhiWang",
+"pr": false,
+"first": "2026-11-22T12:37:49Z"
+},
+{
+"login": "GloryYue",
+"name": "白眼鏡",
+"pr": false,
+"first": "2026-11-22T13:44:01Z"
+},
+{
+"login": "minbox-x",
+"name": "minbox-x",
+"pr": false,
+"first": "2026-11-22T14:46:31Z"
+},
+{
+"login": "psh0201",
+"name": "psh0201",
+"pr": false,
+"first": "2026-11-22T15:00:51Z"
+},
+{
+"login": "jim952711-creator",
+"name": "Jim-9527",
+"pr": false,
+"first": "2026-11-22T15:02:32Z"
+},
+{
+"login": "zwJeff",
+"name": "zwJeff",
+"pr": false,
+"first": "2026-11-22T15:49:38Z"
+},
+{
+"login": "KiteQ8",
+"name": "KiteQ8",
+"pr": false,
+"first": "2026-11-22T18:39:00Z"
+},
+{
+"login": "hujun9876",
+"name": "hujun9876",
+"pr": false,
+"first": "2026-11-23T02:09:57Z"
+},
+{
+"login": "vfp8czw548-dotcom",
+"name": "vfp8czw548-dotcom",
+"pr": false,
+"first": "2026-11-23T02:30:09Z"
+},
+{
+"login": "yk2ch7584n-cpu",
+"name": "yk2ch7584n-cpu",
+"pr": false,
+"first": "2026-11-23T04:32:56Z"
+},
+{
+"login": "lucianzhu",
+"name": "Qiaomaizz",
+"pr": false,
+"first": "2026-11-23T04:41:05Z"
+},
+{
+"login": "y1he2193416612-ctrl",
+"name": "y1he2193416612-ctrl",
+"pr": false,
+"first": "2026-11-23T06:02:56Z"
+},
+{
+"login": "Badape12z",
+"name": "Xiwang Hou",
+"pr": false,
+"first": "2026-11-23T06:34:30Z"
+},
+{
+"login": "stu-work",
+"name": "stu-work",
+"pr": false,
+"first": "2026-11-23T08:04:21Z"
+},
+{
+"login": "mingweiTropicana",
+"name": "mingweiTropicana",
+"pr": false,
+"first": "2026-11-23T08:24:05Z"
+},
+{
+"login": "suzixinGit",
+"name": "suzixinGit",
+"pr": false,
+"first": "2026-11-23T09:48:58Z"
+},
+{
+"login": "MZ-BenWonG",
+"name": "MZ-BenWonG",
+"pr": false,
+"first": "2026-11-23T10:10:44Z"
+},
+{
+"login": "xzchen3438979464-code",
+"name": "xzchen3438979464-code",
+"pr": false,
+"first": "2026-11-23T11:03:44Z"
+},
+{
+"login": "asac123",
+"name": "asac123",
+"pr": false,
+"first": "2026-11-23T11:12:46Z"
+},
+{
+"login": "2793145003",
+"name": "LvTianlei",
+"pr": false,
+"first": "2026-11-23T11:18:10Z"
+},
+{
+"login": "vivi1231123",
+"name": "vivi",
+"pr": false,
+"first": "2026-11-23T12:11:39Z"
+},
+{
+"login": "reborn1840",
+"name": "felix",
+"pr": false,
+"first": "2026-11-23T12:15:31Z"
+},
+{
+"login": "Chichiangsun",
+"name": "Chichiangsun",
+"pr": false,
+"first": "2026-11-23T12:43:33Z"
+},
+{
+"login": "Kleindonzz",
+"name": "Kleindonzz",
+"pr": false,
+"first": "2026-11-23T12:56:30Z"
+},
+{
+"login": "tangyuanwei-lab",
+"name": "tangyuanwei-lab",
+"pr": false,
+"first": "2026-11-23T16:20:29Z"
+},
+{
+"login": "zwy20060204-ux",
+"name": "zhan_zhan",
+"pr": false,
+"first": "2026-11-23T17:39:11Z"
+},
+{
+"login": "PhantomCN88",
+"name": "PhantomCN88",
+"pr": false,
+"first": "2026-11-23T19:53:12Z"
+},
+{
+"login": "YuriGaYa",
+"name": "YuriGaYa",
+"pr": false,
+"first": "2026-11-23T22:32:09Z"
+},
+{
+"login": "zjf1165",
+"name": "zjf1165",
+"pr": false,
+"first": "2026-11-24T02:19:14Z"
+},
+{
+"login": "2410044146",
+"name": "2410044146",
+"pr": false,
+"first": "2026-11-24T04:11:39Z"
+},
+{
+"login": "ouchaofu",
+"name": "ouchaofu",
+"pr": false,
+"first": "2026-11-24T04:32:21Z"
+},
+{
+"login": "7bk5bct429-hue",
+"name": "7bk5bct429-hue",
+"pr": false,
+"first": "2026-11-24T05:36:41Z"
+},
+{
+"login": "CCH0812",
+"name": "CCH0812",
+"pr": false,
+"first": "2026-11-24T12:06:01Z"
+},
+{
+"login": "helloxzp",
+"name": "Helloxzp",
+"pr": false,
+"first": "2026-11-24T13:48:35Z"
+},
+{
+"login": "a900513",
+"name": "a900513",
+"pr": false,
+"first": "2026-11-24T14:04:55Z"
+},
+{
+"login": "xi4oh4o",
+"name": "Howe Yong",
+"pr": false,
+"first": "2026-11-24T14:29:44Z"
+},
+{
+"login": "KHW0210",
+"name": "KHW0210",
+"pr": false,
+"first": "2026-11-24T17:23:37Z"
+},
+{
+"login": "tangjunjie03",
+"name": "tangjunjie",
+"pr": false,
+"first": "2026-11-24T18:05:02Z"
+},
+{
+"login": "amelita2107",
+"name": "Gorey",
+"pr": false,
+"first": "2026-11-24T18:22:30Z"
+},
+{
+"login": "mafiazoy",
+"name": "mafiazoy",
+"pr": false,
+"first": "2026-11-24T23:03:01Z"
+},
+{
+"login": "LanieceFY",
+"name": "LanieceFY",
+"pr": false,
+"first": "2026-11-25T01:12:24Z"
+},
+{
+"login": "StarryVerse",
+"name": "StarryVerse",
+"pr": false,
+"first": "2026-11-25T02:09:17Z"
+},
+{
+"login": "pod2g6",
+"name": "pod2g6",
+"pr": false,
+"first": "2026-11-25T02:25:08Z"
+},
+{
+"login": "patrickhluo",
+"name": "Patrick Luo",
+"pr": false,
+"first": "2026-11-25T02:29:04Z"
+},
+{
+"login": "wannycoco",
+"name": "wannycoco",
+"pr": false,
+"first": "2026-11-25T09:54:58Z"
+},
+{
+"login": "Winn-bmt",
+"name": "Winn-bmt",
+"pr": false,
+"first": "2026-11-25T12:25:21Z"
+},
+{
+"login": "iqbalhaider505",
+"name": "iqbalhaider505",
+"pr": false,
+"first": "2026-11-25T13:19:26Z"
+},
+{
+"login": "jhy18063572196-byte",
+"name": "jhy18063572196-byte",
+"pr": false,
+"first": "2026-11-25T14:38:06Z"
+},
+{
+"login": "Lbvv2434",
+"name": "2434",
+"pr": false,
+"first": "2026-11-25T16:22:11Z"
+},
+{
+"login": "ray23666",
+"name": "RayMo",
+"pr": true,
+"first": "2026-11-26T02:53:19Z"
+},
+{
+"login": "iFlyDiary",
+"name": "iFlyDiary",
+"pr": false,
+"first": "2026-11-26T11:32:20Z"
+},
+{
+"login": "regis961-kr",
+"name": "regis961-kr",
+"pr": false,
+"first": "2026-11-26T15:00:50Z"
+},
+{
+"login": "bowenzhang111",
+"name": "bowenzhang111",
+"pr": false,
+"first": "2026-11-26T16:40:52Z"
+},
+{
+"login": "j79415",
+"name": "Derek Hsieh",
+"pr": false,
+"first": "2026-11-26T19:39:27Z"
+},
+{
+"login": "aihamdzpro-eng",
+"name": "aihamdzpro-eng",
+"pr": false,
+"first": "2026-11-27T00:46:33Z"
+},
+{
+"login": "kakusiki-rm",
+"name": "kakusiki-rm",
+"pr": false,
+"first": "2026-11-27T04:46:03Z"
+},
+{
+"login": "kurikoo23",
+"name": "kurikoo23",
+"pr": false,
+"first": "2026-11-27T11:15:41Z"
+},
+{
+"login": "theohsuan",
+"name": "theohsuan",
+"pr": false,
+"first": "2026-11-27T15:56:27Z"
+},
+{
+"login": "eateeer",
+"name": "Eateeer",
+"pr": true,
+"first": "2026-11-27T16:02:39Z"
+},
+{
+"login": "Rexlolol",
+"name": "Rexlolol",
+"pr": false,
+"first": "2026-11-27T16:12:04Z"
+},
+{
+"login": "HaolinHom",
+"name": "Haolin",
+"pr": false,
+"first": "2026-11-27T16:20:50Z"
+},
+{
+"login": "zxhzxhz",
+"name": "zxhzxhz",
+"pr": false,
+"first": "2026-11-27T16:35:57Z"
+},
+{
+"login": "Burakceliks",
+"name": "Burak Celik",
+"pr": true,
+"first": "2026-11-27T20:00:21Z"
+},
+{
+"login": "Ap1e",
+"name": "Ap1e",
+"pr": false,
+"first": "2026-11-28T03:10:05Z"
+},
+{
+"login": "cxyxlxdm",
+"name": "cxyxl",
+"pr": false,
+"first": "2026-11-28T07:13:50Z"
+},
+{
+"login": "liuyuchen940721",
+"name": "liuyuchen940721",
+"pr": false,
+"first": "2026-11-28T09:06:29Z"
+},
+{
+"login": "steylia",
+"name": "steylia",
+"pr": false,
+"first": "2026-11-28T10:46:50Z"
+},
+{
+"login": "dzkxkmbdjx-cmyk",
+"name": "dzkxkmbdjx-cmyk",
+"pr": false,
+"first": "2026-11-28T16:19:23Z"
+},
+{
+"login": "AsukaTop1",
+"name": "AsukaTop1",
+"pr": false,
+"first": "2026-11-28T17:41:46Z"
+},
+{
+"login": "yfsfan",
+"name": "yfsfan",
+"pr": false,
+"first": "2026-11-29T07:34:13Z"
+},
+{
+"login": "NimaQu",
+"name": "NimaQu",
+"pr": false,
+"first": "2026-11-29T08:09:44Z"
+},
+{
+"login": "dylanfeng",
+"name": "Dylan Feng",
+"pr": false,
+"first": "2026-11-29T09:15:10Z"
+},
+{
+"login": "RookieFlying",
+"name": "RookieFlying",
+"pr": false,
+"first": "2026-11-29T13:34:12Z"
+},
+{
+"login": "jahsjagh",
+"name": "jahsjagh",
+"pr": false,
+"first": "2026-11-29T14:07:41Z"
+},
+{
+"login": "geekopslc",
+"name": "geekops",
+"pr": false,
+"first": "2026-11-29T14:22:12Z"
+},
+{
+"login": "kun152",
+"name": "kun152",
+"pr": false,
+"first": "2026-11-29T14:54:25Z"
+},
+{
+"login": "rrwave",
+"name": "rr",
+"pr": false,
+"first": "2026-11-29T23:45:26Z"
+},
+{
+"login": "aa200944621-alt",
+"name": "aa200944621-alt",
+"pr": false,
+"first": "2026-11-30T00:35:57Z"
+},
+{
+"login": "gmq1990",
+"name": "HAhaHA12",
+"pr": false,
+"first": "2026-11-30T06:21:03Z"
+},
+{
+"login": "masteryifa",
+"name": "masteryifa",
+"pr": false,
+"first": "2026-11-30T06:22:04Z"
+},
+{
+"login": "369559824-ui",
+"name": "369559824-ui",
+"pr": false,
+"first": "2026-11-30T07:45:20Z"
+},
+{
+"login": "mahdikontenkasat",
+"name": "mahdikontenkasat",
+"pr": false,
+"first": "2026-11-30T09:24:52Z"
+},
+{
+"login": "Patrickzzh",
+"name": "Patrickzzh",
+"pr": false,
+"first": "2026-11-30T13:03:36Z"
+},
+{
+"login": "wwayliao-hash",
+"name": "wwayliao-hash",
+"pr": false,
+"first": "2026-11-30T14:05:34Z"
+},
+{
+"login": "weepeeree89-wq",
+"name": "weepeeree89-wq",
+"pr": false,
+"first": "2026-11-30T15:32:02Z"
+},
+{
+"login": "caiiii01",
+"name": "caiiii01",
+"pr": false,
+"first": "2026-11-30T16:13:16Z"
+},
+{
+"login": "fireinright",
+"name": "fireinright",
+"pr": false,
+"first": "2026-11-30T16:51:01Z"
+},
+{
+"login": "Leelinzhen",
+"name": "Leelinzhen",
+"pr": false,
+"first": "2026-12-01T00:34:02Z"
+},
+{
+"login": "thanatip3789-art",
+"name": "thanatip3789-art",
+"pr": false,
+"first": "2026-12-01T02:31:47Z"
+},
+{
+"login": "1109128568-svg",
+"name": "1109128568-svg",
+"pr": false,
+"first": "2026-12-01T05:18:42Z"
+},
+{
+"login": "BsamGamer77",
+"name": "BsamGamer77",
+"pr": false,
+"first": "2026-12-01T06:27:49Z"
+},
+{
+"login": "m63545782-design",
+"name": "m63545782-design",
+"pr": false,
+"first": "2026-12-01T07:44:33Z"
+},
+{
+"login": "gggshine",
+"name": "gggshine",
+"pr": false,
+"first": "2026-12-01T09:54:35Z"
+},
+{
+"login": "huyvinh10012002-lab",
+"name": "huyvinh10012002-lab",
+"pr": false,
+"first": "2026-12-01T11:07:39Z"
+},
+{
+"login": "zexhuang",
+"name": "Zexian Huang",
+"pr": false,
+"first": "2026-12-01T18:48:45Z"
+},
+{
+"login": "Nina-17",
+"name": "Nina-17",
+"pr": false,
+"first": "2026-12-01T18:56:24Z"
+},
+{
+"login": "Zzzzbear",
+"name": "Zzzzbear",
+"pr": false,
+"first": "2026-12-01T19:14:55Z"
+},
+{
+"login": "marshzero",
+"name": "cola",
+"pr": true,
+"first": "2026-12-02T00:28:24Z"
+},
+{
+"login": "sivii",
+"name": "sivii",
+"pr": false,
+"first": "2026-12-02T02:05:07Z"
+},
+{
+"login": "tentacle-pro",
+"name": "Dio",
+"pr": false,
+"first": "2026-12-02T10:31:53Z"
+},
+{
+"login": "Drn168",
+"name": "Drn",
+"pr": false,
+"first": "2026-12-02T11:12:25Z"
+},
+{
+"login": "pz-cre",
+"name": "pz-cre",
+"pr": false,
+"first": "2026-12-02T11:45:14Z"
+},
+{
+"login": "ReEreRye",
+"name": "ReEre",
+"pr": false,
+"first": "2026-12-02T11:53:39Z"
+},
+{
+"login": "Archie817",
+"name": "Archie817",
+"pr": false,
+"first": "2026-12-02T12:01:41Z"
+},
+{
+"login": "zw9286-ctrl",
+"name": "zw9286-ctrl",
+"pr": false,
+"first": "2026-12-02T13:30:48Z"
+},
+{
+"login": "ayuanyuan666-cpu",
+"name": "ayuanyuan666",
+"pr": false,
+"first": "2026-12-02T14:10:29Z"
+},
+{
+"login": "yuandog1",
+"name": "yuandog1",
+"pr": false,
+"first": "2026-12-02T17:32:19Z"
+},
+{
+"login": "CPUwanderer",
+"name": "CPUwanderer",
+"pr": false,
+"first": "2026-12-02T18:54:37Z"
+},
+{
+"login": "cookielxy",
+"name": "cookielxy",
+"pr": false,
+"first": "2026-12-02T23:40:28Z"
+},
+{
+"login": "zFitness",
+"name": "zFitness",
+"pr": true,
+"first": "2026-12-02T23:44:01Z"
+},
+{
+"login": "janusshao",
+"name": "janusshao",
+"pr": false,
+"first": "2026-12-03T00:40:35Z"
+},
+{
+"login": "kksakana77",
+"name": "kksakana77",
+"pr": false,
+"first": "2026-12-03T01:05:29Z"
+},
+{
+"login": "viltar",
+"name": "viltar",
+"pr": false,
+"first": "2026-12-03T01:40:26Z"
+},
+{
+"login": "MrZihan",
+"name": "Zihan Wang",
+"pr": false,
+"first": "2026-12-03T06:59:42Z"
+},
+{
+"login": "calvinyb",
+"name": "calvinyb",
+"pr": false,
+"first": "2026-12-03T11:35:55Z"
+},
+{
+"login": "lok1688",
+"name": "sean",
+"pr": false,
+"first": "2026-12-03T13:47:02Z"
+},
+{
+"login": "Lariya-aa",
+"name": "Lariya",
+"pr": true,
+"first": "2026-12-03T14:51:48Z"
+},
+{
+"login": "cmv5429zt4-dotcom",
+"name": "cmv5429zt4-dotcom",
+"pr": false,
+"first": "2026-12-03T18:10:26Z"
+},
+{
+"login": "wenshunb",
+"name": "wenshunb",
+"pr": true,
+"first": "2026-12-03T21:45:01Z"
+},
+{
+"login": "Flamelovers",
+"name": "Flamelovers",
+"pr": false,
+"first": "2026-12-04T11:21:09Z"
+},
+{
+"login": "sunbambun",
+"name": "sunbambun",
+"pr": false,
+"first": "2026-12-04T17:48:03Z"
+},
+{
+"login": "punkspirit",
+"name": "Ming-yang Lin",
+"pr": false,
+"first": "2026-12-04T18:02:12Z"
+},
+{
+"login": "lavline",
+"name": "Liao Zhengyu",
+"pr": false,
+"first": "2026-12-04T20:17:38Z"
+},
+{
+"login": "KaneiGi",
+"name": "KaneiGi",
+"pr": false,
+"first": "2026-12-05T02:43:47Z"
+},
+{
+"login": "2mauis",
+"name": "Jack",
+"pr": true,
+"first": "2026-12-05T08:06:09Z"
+},
+{
+"login": "yushuang12345",
+"name": "yushuang12345",
+"pr": false,
+"first": "2026-12-05T08:47:06Z"
+},
+{
+"login": "lvchi2024",
+"name": "lvchi2024",
+"pr": false,
+"first": "2026-12-05T09:43:51Z"
+},
+{
+"login": "godfish523-crypto",
+"name": "godfish523-crypto",
+"pr": true,
+"first": "2026-12-05T10:04:22Z"
+},
+{
+"login": "SakuraQC",
+"name": "SakuraQC",
+"pr": false,
+"first": "2026-12-05T10:40:48Z"
+},
+{
+"login": "shadyrispy",
+"name": "shadyrispy",
+"pr": false,
+"first": "2026-12-05T13:35:04Z"
+},
+{
+"login": "894653567",
+"name": "894653567",
+"pr": false,
+"first": "2026-12-05T13:54:36Z"
+},
+{
+"login": "kevinsio",
+"name": "KevinSio",
+"pr": false,
+"first": "2026-12-05T14:47:36Z"
+},
+{
+"login": "ll3472236723-oss",
+"name": "ll3472236723-oss",
+"pr": false,
+"first": "2026-12-05T15:20:57Z"
+},
+{
+"login": "Vampx",
+"name": "Vampx",
+"pr": false,
+"first": "2026-12-05T15:37:04Z"
+},
+{
+"login": "Longguyu",
+"name": "Longguyu",
+"pr": false,
+"first": "2026-12-05T18:18:58Z"
+},
+{
+"login": "767235182-creator",
+"name": "767235182-creator",
+"pr": false,
+"first": "2026-12-06T01:30:13Z"
+},
+{
+"login": "blueche92-lang",
+"name": "blueche92-lang",
+"pr": false,
+"first": "2026-12-06T02:01:30Z"
+},
+{
+"login": "z834485029",
+"name": "zzzht",
+"pr": false,
+"first": "2026-12-06T02:40:04Z"
+},
+{
+"login": "Bokyer",
+"name": "Bokyer",
+"pr": false,
+"first": "2026-12-06T02:52:32Z"
+},
+{
+"login": "linchuyang",
+"name": "linchuyang",
+"pr": false,
+"first": "2026-12-06T04:36:56Z"
+},
+{
+"login": "Dyingyuan",
+"name": "Dyingyuan",
+"pr": false,
+"first": "2026-12-06T04:44:57Z"
+},
+{
+"login": "timyang2005",
+"name": "timyang2005",
+"pr": false,
+"first": "2026-12-06T06:44:12Z"
+},
+{
+"login": "one2740",
+"name": "one2740",
+"pr": false,
+"first": "2026-12-06T06:57:55Z"
+},
+{
+"login": "songchi9",
+"name": "songchi9",
+"pr": false,
+"first": "2026-12-06T08:14:38Z"
+},
+{
+"login": "sumushang",
+"name": "sumushang",
+"pr": false,
+"first": "2026-12-06T09:53:21Z"
+},
+{
+"login": "monange0420",
+"name": "monange0420",
+"pr": false,
+"first": "2026-12-06T09:54:36Z"
+},
+{
+"login": "anyue1983",
+"name": "anyue1983",
+"pr": true,
+"first": "2026-12-06T10:30:21Z"
+},
+{
+"login": "shingo110",
+"name": "梁山伯与伏地魔",
+"pr": false,
+"first": "2026-12-06T10:43:08Z"
+},
+{
+"login": "thecgshow4",
+"name": "thecgshow4",
+"pr": false,
+"first": "2026-12-06T11:20:16Z"
+},
+{
+"login": "huaigutingfeng",
+"name": "huaigutingfeng",
+"pr": false,
+"first": "2026-12-06T11:21:19Z"
+},
+{
+"login": "emberbi965-netizen",
+"name": "emberbi965-netizen",
+"pr": false,
+"first": "2026-12-06T12:17:28Z"
+},
+{
+"login": "tajufeng",
+"name": "tajufeng",
+"pr": false,
+"first": "2026-12-06T12:27:59Z"
+},
+{
+"login": "onedayhjj",
+"name": "onedayhjj",
+"pr": false,
+"first": "2026-12-06T12:55:15Z"
+},
+{
+"login": "StevenLi-codex",
+"name": "StevenLi-codex",
+"pr": false,
+"first": "2026-12-06T13:18:46Z"
+},
+{
+"login": "ppssmm",
+"name": "ppssmm",
+"pr": false,
+"first": "2026-12-06T13:39:07Z"
+},
+{
+"login": "luoyejisi",
+"name": "luoyejisi",
+"pr": false,
+"first": "2026-12-06T15:10:55Z"
+},
+{
+"login": "2330609460",
+"name": "2330609460",
+"pr": false,
+"first": "2026-12-06T15:39:13Z"
+},
+{
+"login": "ChainsawSilver",
+"name": "Silver",
+"pr": false,
+"first": "2026-12-06T15:53:14Z"
+},
+{
+"login": "ehjd",
+"name": "ehjd",
+"pr": false,
+"first": "2026-12-06T15:59:22Z"
+},
+{
+"login": "LJPdream",
+"name": "LJPdream",
+"pr": true,
+"first": "2026-12-06T16:47:11Z"
+},
+{
+"login": "jiwei3932-art",
+"name": "jiwei3932-art",
+"pr": false,
+"first": "2026-12-06T23:54:59Z"
+},
+{
+"login": "xuwenbin19911220-jpg",
+"name": "xuwenbin19911220-jpg",
+"pr": false,
+"first": "2026-12-07T02:29:03Z"
+},
+{
+"login": "tianzhuoer",
+"name": "tianxxxxx",
+"pr": false,
+"first": "2026-12-07T03:33:40Z"
+},
+{
+"login": "36396041-cyber",
+"name": "36396041-cyber",
+"pr": false,
+"first": "2026-12-07T05:03:29Z"
+},
+{
+"login": "lzkmnd",
+"name": "lzkmnd",
+"pr": false,
+"first": "2026-12-07T06:44:50Z"
+},
+{
+"login": "nevershow",
+"name": "nevershow",
+"pr": false,
+"first": "2026-12-07T08:33:45Z"
+},
+{
+"login": "Cold98",
+"name": "Cold98",
+"pr": false,
+"first": "2026-12-07T08:39:47Z"
+},
+{
+"login": "young113432",
+"name": "young113432",
+"pr": false,
+"first": "2026-12-07T08:50:17Z"
+},
+{
+"login": "CrimsonPaw",
+"name": "Alex",
+"pr": false,
+"first": "2026-12-07T10:39:41Z"
+},
+{
+"login": "daddarioo",
+"name": "daddarioo",
+"pr": false,
+"first": "2026-12-07T11:06:51Z"
+},
+{
+"login": "seek-sin",
+"name": "seek-sin",
+"pr": false,
+"first": "2026-12-07T12:40:44Z"
+},
+{
+"login": "BenAlan11",
+"name": "BenAlan11",
+"pr": false,
+"first": "2026-12-07T13:16:56Z"
+},
+{
+"login": "hbtx99099",
+"name": "hbtx99099",
+"pr": false,
+"first": "2026-12-07T14:08:35Z"
+},
+{
+"login": "antai1314",
+"name": "antai1314",
+"pr": false,
+"first": "2026-12-07T15:12:01Z"
+},
+{
+"login": "zeromo124",
+"name": "zeromo124",
+"pr": false,
+"first": "2026-12-07T18:52:42Z"
+},
+{
+"login": "xsxsm",
+"name": "vivivi",
+"pr": false,
+"first": "2026-12-08T00:37:30Z"
+},
+{
+"login": "Icaruszzc",
+"name": "zhuangzechao",
+"pr": false,
+"first": "2026-12-08T00:50:58Z"
+},
+{
+"login": "kyofc040-cyber",
+"name": "kyofc040-cyber",
+"pr": false,
+"first": "2026-12-08T03:12:23Z"
+},
+{
+"login": "cjw123567",
+"name": "cjw123567",
+"pr": false,
+"first": "2026-12-08T03:48:26Z"
+},
+{
+"login": "wy3027138004-sys",
+"name": "wy3027138004-sys",
+"pr": false,
+"first": "2026-12-08T04:29:49Z"
+},
+{
+"login": "wanghuizaq1",
+"name": "wanghuizaq1",
+"pr": false,
+"first": "2026-12-08T04:46:11Z"
+},
+{
+"login": "charmerwk",
+"name": "charmerwk",
+"pr": false,
+"first": "2026-12-08T05:11:01Z"
+},
+{
+"login": "Tyduss",
+"name": "Tyduss",
+"pr": false,
+"first": "2026-12-08T05:11:26Z"
+},
+{
+"login": "Rea-hup",
+"name": "Rea",
+"pr": false,
+"first": "2026-12-08T05:35:04Z"
+},
+{
+"login": "wavesworld123",
+"name": "wavesworld123",
+"pr": false,
+"first": "2026-12-08T05:39:35Z"
+},
+{
+"login": "okkeye",
+"name": "okkeye",
+"pr": false,
+"first": "2026-12-08T06:19:31Z"
+},
+{
+"login": "cero-ss",
+"name": "cero-ss",
+"pr": false,
+"first": "2026-12-08T09:21:59Z"
+},
+{
+"login": "12312sa",
+"name": "12312sa",
+"pr": false,
+"first": "2026-12-08T10:59:49Z"
+},
+{
+"login": "lan526774-hub",
+"name": "lan526774-hub",
+"pr": false,
+"first": "2026-12-08T11:01:41Z"
+},
+{
+"login": "hanxi-p",
+"name": "pHx",
+"pr": false,
+"first": "2026-12-08T12:39:43Z"
+},
+{
+"login": "mofashima",
+"name": "mofashima",
+"pr": false,
+"first": "2026-12-08T13:04:54Z"
+},
+{
+"login": "Big-Cat-Cat",
+"name": "Hal Hessel",
+"pr": false,
+"first": "2026-12-08T13:16:46Z"
+},
+{
+"login": "damonjjj784138-boop",
+"name": "damonjjj784138-boop",
+"pr": false,
+"first": "2026-12-08T13:44:44Z"
+},
+{
+"login": "fdna",
+"name": "fdna",
+"pr": false,
+"first": "2026-12-08T14:53:09Z"
+},
+{
+"login": "myx927-byte",
+"name": "myx927-byte",
+"pr": false,
+"first": "2026-12-08T15:31:49Z"
+},
+{
+"login": "zhoushengyue",
+"name": "zhoushengyue",
+"pr": false,
+"first": "2026-12-08T16:57:13Z"
+},
+{
+"login": "Trfu666",
+"name": "大仁哥",
+"pr": false,
+"first": "2026-12-08T17:36:25Z"
+},
+{
+"login": "gabrielalins16-maker",
+"name": "gabrielalins16-maker",
+"pr": false,
+"first": "2026-12-08T20:01:49Z"
+},
+{
+"login": "racoonqg",
+"name": "racoonqg",
+"pr": false,
+"first": "2026-12-08T21:36:32Z"
+},
+{
+"login": "azsummer",
+"name": "暗组夏天",
+"pr": false,
+"first": "2026-12-08T23:14:20Z"
+},
+{
+"login": "ikk1380",
+"name": "ikk1380",
+"pr": false,
+"first": "2026-12-09T05:56:07Z"
+},
+{
+"login": "eclipsexu-ai",
+"name": "eclipsexu-ai",
+"pr": false,
+"first": "2026-12-09T08:03:27Z"
+},
+{
+"login": "oreziam",
+"name": "oreziam",
+"pr": false,
+"first": "2026-12-09T08:13:23Z"
+},
+{
+"login": "CitricAcidCandy",
+"name": "lemon",
+"pr": false,
+"first": "2026-12-09T09:10:06Z"
+},
+{
+"login": "lansede",
+"name": "lansede",
+"pr": false,
+"first": "2026-12-09T09:25:46Z"
+},
+{
+"login": "luizclsantos2007-cpu",
+"name": "luizclsantos2007-cpu",
+"pr": false,
+"first": "2026-12-09T09:27:04Z"
+},
+{
+"login": "szq1237890",
+"name": "Eddy Nevland",
+"pr": false,
+"first": "2026-12-09T09:47:37Z"
+},
+{
+"login": "liyingwei211985-alt",
+"name": "liyingwei211985-alt",
+"pr": false,
+"first": "2026-12-09T09:59:48Z"
+},
+{
+"login": "Royce-bodyrun",
+"name": "Royce-bodyrun",
+"pr": false,
+"first": "2026-12-09T11:12:33Z"
+},
+{
+"login": "wannasugar1-source",
+"name": "wannasugar1-source",
+"pr": false,
+"first": "2026-12-09T11:19:26Z"
+},
+{
+"login": "Lyf2941845729",
+"name": "Lyf2941845729",
+"pr": false,
+"first": "2026-12-09T13:55:36Z"
+},
+{
+"login": "0x1233333",
+"name": "0x1233333",
+"pr": true,
+"first": "2026-12-09T14:00:32Z"
+},
+{
+"login": "wangyouzi08",
+"name": "wangyouzi08",
+"pr": false,
+"first": "2026-12-09T14:12:47Z"
+},
+{
+"login": "jago53185911-arch",
+"name": "jago53185911-arch",
+"pr": false,
+"first": "2026-12-09T15:08:52Z"
+},
+{
+"login": "Keir9",
+"name": "Keir",
+"pr": true,
+"first": "2026-12-10T00:04:49Z"
+},
+{
+"login": "zelo20000424",
+"name": "zelo20000424",
+"pr": false,
+"first": "2026-12-10T01:32:56Z"
+},
+{
+"login": "a312alex",
+"name": "a312alex",
+"pr": false,
+"first": "2026-12-10T03:13:15Z"
+},
+{
+"login": "space4yyy",
+"name": "space4y",
+"pr": true,
+"first": "2026-12-10T07:25:43Z"
+},
+{
+"login": "WXY114514681",
+"name": "WXY114514681",
+"pr": false,
+"first": "2026-12-10T08:53:14Z"
+},
+{
+"login": "deloxi08",
+"name": "deloxi08",
+"pr": false,
+"first": "2026-12-10T09:20:18Z"
+},
+{
+"login": "BuzzBuzz904",
+"name": "BuzzBuzz904",
+"pr": false,
+"first": "2026-12-10T10:26:13Z"
+},
+{
+"login": "Jerryinthailand",
+"name": "Jerryinthailand",
+"pr": false,
+"first": "2026-12-10T13:22:29Z"
+},
+{
+"login": "gongxun770-lgtm",
+"name": "gongxun770-lgtm",
+"pr": false,
+"first": "2026-12-10T18:25:02Z"
+},
+{
+"login": "1941Zpf",
+"name": "Pengfei Zhao",
+"pr": false,
+"first": "2026-12-11T01:27:51Z"
+},
+{
+"login": "chenyuxiao0715",
+"name": "chenyuxiao0715",
+"pr": false,
+"first": "2026-12-11T01:53:53Z"
+},
+{
+"login": "tonato5826-max",
+"name": "tonato5826-max",
+"pr": false,
+"first": "2026-12-11T01:56:50Z"
+},
+{
+"login": "486plex-ai",
+"name": "486plex-ai",
+"pr": false,
+"first": "2026-12-11T03:52:00Z"
+},
+{
+"login": "Holmose",
+"name": "Holmose",
+"pr": false,
+"first": "2026-12-11T05:33:23Z"
+},
+{
+"login": "Smzdmcn",
+"name": "Viperrr",
+"pr": false,
+"first": "2026-12-11T05:48:58Z"
+},
+{
+"login": "coolciwei",
+"name": "coolciwei",
+"pr": false,
+"first": "2026-12-11T10:17:51Z"
+},
+{
+"login": "dapeng023",
+"name": "dapeng023",
+"pr": false,
+"first": "2026-12-11T10:29:20Z"
+},
+{
+"login": "xuanduoduo",
+"name": "xuan",
+"pr": false,
+"first": "2026-12-11T13:51:55Z"
+},
+{
+"login": "smsbQAQ",
+"name": "Tin",
+"pr": false,
+"first": "2026-12-11T15:42:46Z"
+},
+{
+"login": "wandy680",
+"name": "wandy680",
+"pr": false,
+"first": "2026-12-11T15:49:47Z"
+},
+{
+"login": "tc7rbthndj-sudo",
+"name": "tc7rbthndj-sudo",
+"pr": false,
+"first": "2026-12-11T16:52:21Z"
+},
+{
+"login": "pesggokhjsq-maker",
+"name": "pesggokhjsq-maker",
+"pr": false,
+"first": "2026-12-11T20:20:27Z"
+},
+{
+"login": "qiawulou",
+"name": "qiawulou",
+"pr": false,
+"first": "2026-12-12T01:50:40Z"
+},
+{
+"login": "igfchjg",
+"name": "igfchjg",
+"pr": false,
+"first": "2026-12-12T02:21:58Z"
+},
+{
+"login": "chrisbieber",
+"name": "chrisbieber",
+"pr": false,
+"first": "2026-12-12T04:21:20Z"
+},
+{
+"login": "duannha",
+"name": "duannha",
+"pr": false,
+"first": "2026-12-12T05:17:23Z"
+},
+{
+"login": "LLLammm",
+"name": "LLLammm",
+"pr": true,
+"first": "2026-12-12T06:53:07Z"
+},
+{
+"login": "TrisleF",
+"name": "ruixinSun",
+"pr": false,
+"first": "2026-12-12T20:03:52Z"
+},
+{
+"login": "cli434513-rgb",
+"name": "cli434513-rgb",
+"pr": false,
+"first": "2026-12-13T04:26:24Z"
+},
+{
+"login": "bmcphy088-droid",
+"name": "bmcphy088-droid",
+"pr": false,
+"first": "2026-12-13T05:41:13Z"
+},
+{
+"login": "ecoply",
+"name": "ecoply",
+"pr": false,
+"first": "2026-12-13T07:37:00Z"
+},
+{
+"login": "Gustour",
+"name": "Gustour",
+"pr": false,
+"first": "2026-12-13T07:41:53Z"
+},
+{
+"login": "hyangyt",
+"name": "hyangyt",
+"pr": false,
+"first": "2026-12-13T09:20:00Z"
+},
+{
+"login": "p4dv9wzk7q-cpu",
+"name": "p4dv9wzk7q-cpu",
+"pr": false,
+"first": "2026-12-13T09:26:27Z"
+},
+{
+"login": "KoloSun",
+"name": "东",
+"pr": false,
+"first": "2026-12-13T09:45:18Z"
+},
+{
+"login": "wangqd00",
+"name": "wangqd00",
+"pr": false,
+"first": "2026-12-13T12:09:35Z"
+},
+{
+"login": "mojimojijiujiu",
+"name": "mojimojijiujiu",
+"pr": false,
+"first": "2026-12-13T12:21:59Z"
+},
+{
+"login": "yangjm67",
+"name": "Jamie Yang",
+"pr": false,
+"first": "2026-12-13T12:46:49Z"
+},
+{
+"login": "zhanguangyang",
+"name": "zhanguangyang",
+"pr": false,
+"first": "2026-12-13T13:24:37Z"
+},
+{
+"login": "ireacky",
+"name": "ireacky",
+"pr": false,
+"first": "2026-12-13T13:59:10Z"
+},
+{
+"login": "mikechen1221",
+"name": "mikechen1221",
+"pr": false,
+"first": "2026-12-13T14:18:54Z"
+},
+{
+"login": "Winmer",
+"name": "Winmer",
+"pr": false,
+"first": "2026-12-13T16:08:18Z"
+},
+{
+"login": "calebzky5-debug",
+"name": "calebzky5-debug",
+"pr": false,
+"first": "2026-12-13T16:10:10Z"
+},
+{
+"login": "slamdunkforever",
+"name": "slamdunkforever",
+"pr": false,
+"first": "2026-12-13T17:52:59Z"
+},
+{
+"login": "hvsy",
+"name": "hvsy",
+"pr": false,
+"first": "2026-12-13T18:37:39Z"
+},
+{
+"login": "kedaxia",
+"name": "kedaxia",
+"pr": true,
+"first": "2026-12-13T19:25:26Z"
+},
+{
+"login": "kl2271360-droid",
+"name": "kl2271360-droid",
+"pr": false,
+"first": "2026-12-14T02:38:44Z"
+},
+{
+"login": "mumu19980122",
+"name": "mumu19980122",
+"pr": false,
+"first": "2026-12-14T06:10:22Z"
+},
+{
+"login": "MoyoungY",
+"name": "Ganzhangqin Yuan",
+"pr": false,
+"first": "2026-12-14T06:44:33Z"
+},
+{
+"login": "voidhell2026",
+"name": "voidhell2026",
+"pr": false,
+"first": "2026-12-14T08:46:09Z"
+},
+{
+"login": "Mc2319",
+"name": "Mc2319",
+"pr": false,
+"first": "2026-12-14T09:30:59Z"
+},
+{
+"login": "GimYan",
+"name": "GimYan",
+"pr": false,
+"first": "2026-12-14T09:35:06Z"
+},
+{
+"login": "ssps6210",
+"name": "ssps6210",
+"pr": true,
+"first": "2026-12-14T10:08:04Z"
+},
+{
+"login": "qacjava",
+"name": "qacjava",
+"pr": false,
+"first": "2026-12-14T12:14:33Z"
+},
+{
+"login": "dejay88",
+"name": "dejay88",
+"pr": false,
+"first": "2026-12-14T15:29:42Z"
+},
+{
+"login": "tangobravo5656",
+"name": "tangobravo5656",
+"pr": false,
+"first": "2026-12-14T20:52:33Z"
+},
+{
+"login": "L0op47",
+"name": "L0op47",
+"pr": true,
+"first": "2026-12-15T01:36:30Z"
+},
+{
+"login": "InTheManXG",
+"name": "InTheManXG",
+"pr": true,
+"first": "2026-12-15T02:51:33Z"
+},
+{
+"login": "yv2mwwrd6r-wq",
+"name": "yv2mwwrd6r-wq",
+"pr": false,
+"first": "2026-12-15T05:29:20Z"
+},
+{
+"login": "wangbaxxx",
+"name": "wangbaxxx",
+"pr": false,
+"first": "2026-12-15T06:45:00Z"
+},
+{
+"login": "a769568933",
+"name": "a769568933",
+"pr": false,
+"first": "2026-12-15T07:15:44Z"
+},
+{
+"login": "snow4789",
+"name": "snow4789",
+"pr": false,
+"first": "2026-12-15T09:38:21Z"
+},
+{
+"login": "nagualgod-JW",
+"name": "nagualgod-JW",
+"pr": false,
+"first": "2026-12-15T12:59:03Z"
+},
+{
+"login": "Gwenlita52299",
+"name": "Gwenlita",
+"pr": false,
+"first": "2026-12-15T16:03:49Z"
+},
+{
+"login": "supanat11234-jpg",
+"name": "supanat11234-jpg",
+"pr": false,
+"first": "2026-12-15T16:48:52Z"
+},
+{
+"login": "xleooo",
+"name": "xleo",
+"pr": false,
+"first": "2026-12-16T05:28:10Z"
+},
+{
+"login": "memenim",
+"name": "memenim",
+"pr": false,
+"first": "2026-12-16T08:27:04Z"
+},
+{
+"login": "zyc-stack",
+"name": "zyc-stack",
+"pr": false,
+"first": "2026-12-16T09:43:06Z"
+},
+{
+"login": "Pikarziur",
+"name": "Pikarziur",
+"pr": false,
+"first": "2026-12-16T14:30:51Z"
+},
+{
+"login": "jeff98play-creator",
+"name": "Jeffrey",
+"pr": false,
+"first": "2026-12-16T16:00:47Z"
+},
+{
+"login": "nettoplay",
+"name": "nettoplay",
+"pr": false,
+"first": "2026-12-16T22:57:13Z"
+},
+{
+"login": "JokSmiler",
+"name": "JokSmiler",
+"pr": false,
+"first": "2026-12-17T00:54:13Z"
+},
+{
+"login": "treesan",
+"name": "Hengshan Cui",
+"pr": false,
+"first": "2026-12-17T08:04:49Z"
+},
+{
+"login": "aop1009e",
+"name": "aop1009e",
+"pr": false,
+"first": "2026-12-17T11:28:55Z"
+},
+{
+"login": "iheroz664",
+"name": "iheroz664",
+"pr": false,
+"first": "2026-12-17T14:16:38Z"
+},
+{
+"login": "lxl6125",
+"name": "蛋炒饭",
+"pr": false,
+"first": "2026-12-18T01:01:09Z"
+},
+{
+"login": "easyt0re",
+"name": "easyt0re",
+"pr": false,
+"first": "2026-12-18T06:20:04Z"
+},
+{
+"login": "AugBye",
+"name": "AugBye",
+"pr": false,
+"first": "2026-12-18T07:29:16Z"
+},
+{
+"login": "Ataraxia88",
+"name": "Ataraxia88",
+"pr": false,
+"first": "2026-12-18T10:16:36Z"
+},
+{
+"login": "nazmil1806-del",
+"name": "nazmil1806-del",
+"pr": false,
+"first": "2026-12-18T18:35:59Z"
+},
+{
+"login": "emmanmendozaph",
+"name": "emmanmendozaph",
+"pr": false,
+"first": "2026-12-18T22:01:01Z"
+},
+{
+"login": "MarmiteIsHBB",
+"name": "MarmiteIsHBB",
+"pr": false,
+"first": "2026-12-19T01:36:42Z"
+},
+{
+"login": "weitao970320",
+"name": "xiaoming",
+"pr": false,
+"first": "2026-12-19T03:39:09Z"
+},
+{
+"login": "qrks",
+"name": "qrks",
+"pr": false,
+"first": "2026-12-19T08:36:58Z"
+},
+{
+"login": "LongTran9xx",
+"name": "LongTran9xx",
+"pr": false,
+"first": "2026-12-19T11:04:20Z"
+},
+{
+"login": "put-svg",
+"name": "put-svg",
+"pr": false,
+"first": "2026-12-19T11:31:28Z"
+},
+{
+"login": "kasperplz",
+"name": "kasperplz",
+"pr": false,
+"first": "2026-12-19T15:00:06Z"
+},
+{
+"login": "neyuki778",
+"name": "neyuki",
+"pr": true,
+"first": "2026-12-19T15:22:08Z"
+},
+{
+"login": "dislikeivan86",
+"name": "dislikeivan86",
+"pr": false,
+"first": "2026-12-20T02:25:23Z"
+},
+{
+"login": "Yehengsun",
+"name": "Yehengsun",
+"pr": false,
+"first": "2026-12-20T03:47:40Z"
+},
+{
+"login": "chfhins",
+"name": "Hins",
+"pr": false,
+"first": "2026-12-20T07:20:25Z"
+},
+{
+"login": "keitazoumana693-netizen",
+"name": "keitazoumana693-netizen",
+"pr": false,
+"first": "2026-12-20T08:37:11Z"
+},
+{
+"login": "theywishtobeme-beep",
+"name": "theywishtobeme-beep",
+"pr": false,
+"first": "2026-12-20T10:18:15Z"
+},
+{
+"login": "BBZ-007",
+"name": "BBZ-007",
+"pr": false,
+"first": "2026-12-20T11:31:50Z"
+},
+{
+"login": "BruceLeeX",
+"name": "BruceLeeX",
+"pr": false,
+"first": "2026-12-20T17:30:10Z"
+},
+{
+"login": "DouIce",
+"name": "DouIce",
+"pr": false,
+"first": "2026-12-20T19:59:09Z"
+},
+{
+"login": "mmnnj4694-hash",
+"name": "mmnnj4694-hash",
+"pr": false,
+"first": "2026-12-20T20:29:01Z"
+},
+{
+"login": "mao414414-lab",
+"name": "mao414414-lab",
+"pr": false,
+"first": "2026-12-21T04:45:49Z"
+},
+{
+"login": "ritoma424",
+"name": "Ritoma",
+"pr": false,
+"first": "2026-12-21T05:45:20Z"
+},
+{
+"login": "ihatemathsict-netizen",
+"name": "ihatemathsict-netizen",
+"pr": false,
+"first": "2026-12-21T10:09:07Z"
+},
+{
+"login": "fwdhfbrchg-max",
+"name": "fwdhfbrchg-max",
+"pr": false,
+"first": "2026-12-21T21:42:52Z"
+},
+{
+"login": "fespuen03-crypto",
+"name": "fespuen03-crypto",
+"pr": false,
+"first": "2026-12-21T22:38:25Z"
+},
+{
+"login": "dachoucheng-byte",
+"name": "dachoucheng-byte",
+"pr": false,
+"first": "2026-12-22T00:58:56Z"
+},
+{
+"login": "xlx0814",
+"name": "xlx0814",
+"pr": false,
+"first": "2026-12-22T06:16:01Z"
+},
+{
+"login": "Gligar-sudo",
+"name": "Gligar-sudo",
+"pr": false,
+"first": "2026-12-22T06:50:39Z"
+},
+{
+"login": "zrone",
+"name": "zrone",
+"pr": false,
+"first": "2026-12-22T07:01:07Z"
+},
+{
+"login": "brezzashen",
+"name": "brezza",
+"pr": true,
+"first": "2026-12-22T10:46:36Z"
+},
+{
+"login": "wizclark",
+"name": "wizclark",
+"pr": false,
+"first": "2026-12-22T11:58:10Z"
+},
+{
+"login": "YinanZhaoXometry",
+"name": "Yinan Zhao",
+"pr": false,
+"first": "2026-12-22T12:05:38Z"
+},
+{
+"login": "luolitong",
+"name": "luolitong",
+"pr": false,
+"first": "2026-12-22T13:58:26Z"
+},
+{
+"login": "MrZhou2009",
+"name": "MrZhou2009",
+"pr": false,
+"first": "2026-12-22T14:49:51Z"
+},
+{
+"login": "quietstart-feedback",
+"name": "quietstart-feedback",
+"pr": false,
+"first": "2026-12-22T15:38:32Z"
+},
+{
+"login": "Hekate0112",
+"name": "Hekate0112",
+"pr": false,
+"first": "2026-12-22T20:36:05Z"
+},
+{
+"login": "Journey114",
+"name": "Journey114",
+"pr": false,
+"first": "2026-12-23T01:42:32Z"
+},
+{
+"login": "xu1nan",
+"name": "xu1nan",
+"pr": false,
+"first": "2026-12-23T01:59:18Z"
+},
+{
+"login": "solar-willow85",
+"name": "solar-willow85",
+"pr": false,
+"first": "2026-12-23T03:21:32Z"
+},
+{
+"login": "zsx18620374289-jpg",
+"name": "zsx18620374289-jpg",
+"pr": false,
+"first": "2026-12-23T05:29:17Z"
+},
+{
+"login": "salothaixayatao-ui",
+"name": "salothaixayatao-ui",
+"pr": false,
+"first": "2026-12-23T06:13:14Z"
+},
+{
+"login": "a1072970354-code",
+"name": "louis",
+"pr": false,
+"first": "2026-12-23T09:10:03Z"
+},
+{
+"login": "c787943113",
+"name": "c787943113",
+"pr": false,
+"first": "2026-12-23T11:36:14Z"
+},
+{
+"login": "finef430-ai",
+"name": "finef430-ai",
+"pr": false,
+"first": "2026-12-23T12:39:02Z"
+},
+{
+"login": "Flonger",
+"name": "Flonger",
+"pr": true,
+"first": "2026-12-23T15:11:12Z"
+},
+{
+"login": "xxoxxsxx",
+"name": "Ethan",
+"pr": false,
+"first": "2026-12-23T15:56:28Z"
+},
+{
+"login": "kolayuvan-cmyk",
+"name": "kolayuvan-cmyk",
+"pr": false,
+"first": "2026-12-23T16:02:40Z"
+},
+{
+"login": "huangmqing-alt",
+"name": "huangmqing-alt",
+"pr": false,
+"first": "2026-12-23T17:33:29Z"
+},
+{
+"login": "jbybzkjdr2-prog",
+"name": "jbybzkjdr2-prog",
+"pr": false,
+"first": "2026-12-23T18:43:02Z"
+},
+{
+"login": "jgsmw-source",
+"name": "jgsmw-source",
+"pr": false,
+"first": "2026-12-23T19:28:59Z"
+},
+{
+"login": "Sawadali",
+"name": "Sawadali",
+"pr": false,
+"first": "2026-12-24T02:01:35Z"
+},
+{
+"login": "hkv2077",
+"name": "hkv2077",
+"pr": false,
+"first": "2026-12-24T02:22:06Z"
+},
+{
+"login": "leixinggong",
+"name": "leixinggong",
+"pr": true,
+"first": "2026-12-24T03:03:06Z"
+},
+{
+"login": "cherryuserhe",
+"name": "cherryuserhe",
+"pr": false,
+"first": "2026-12-24T12:10:17Z"
+},
+{
+"login": "UK629",
+"name": "UK629",
+"pr": false,
+"first": "2026-12-24T12:55:07Z"
+},
+{
+"login": "TSnowRock",
+"name": "贾雪岩",
+"pr": false,
+"first": "2026-12-24T16:26:11Z"
+},
+{
+"login": "ngthaikhuong789-maker",
+"name": "ngthaikhuong789-maker",
+"pr": false,
+"first": "2026-12-24T16:57:13Z"
+},
+{
+"login": "fictionworldworld-source",
+"name": "fictionworldworld-source",
+"pr": false,
+"first": "2026-12-24T18:46:06Z"
+},
+{
+"login": "hyh58dnn49-hubou",
+"name": "hyh58dnn49-hubou",
+"pr": false,
+"first": "2026-12-25T05:30:28Z"
+},
+{
+"login": "wangwolfer",
+"name": "wangwolfer",
+"pr": false,
+"first": "2026-12-25T05:30:49Z"
+},
+{
+"login": "souksakhonexyd43-dot",
+"name": "souksakhonexyd43-dot",
+"pr": false,
+"first": "2026-12-25T08:09:47Z"
+},
+{
+"login": "soffits",
+"name": "Sakina",
+"pr": false,
+"first": "2026-12-25T09:25:41Z"
+},
+{
+"login": "b0643590243-source",
+"name": "b0643590243-source",
+"pr": false,
+"first": "2026-12-25T10:25:48Z"
+},
+{
+"login": "an23-jj",
+"name": "an23-jj",
+"pr": false,
+"first": "2026-12-25T14:09:46Z"
+},
+{
+"login": "LinzANDStory",
+"name": "LinzANDStory",
+"pr": false,
+"first": "2026-12-26T02:35:23Z"
+},
+{
+"login": "enockodartey-collab",
+"name": "enockodartey-collab",
+"pr": false,
+"first": "2026-12-26T02:49:43Z"
+},
+{
+"login": "merlinhell",
+"name": "merlinhell",
+"pr": false,
+"first": "2026-12-26T02:58:55Z"
+},
+{
+"login": "Battereamer",
+"name": "Battereamer",
+"pr": false,
+"first": "2026-12-26T05:45:46Z"
+},
+{
+"login": "gongzuo3-star",
+"name": "gongzuo3-star",
+"pr": false,
+"first": "2026-12-26T07:03:02Z"
+},
+{
+"login": "yefg048-pixel",
+"name": "yefg048-pixel",
+"pr": false,
+"first": "2026-12-26T11:07:50Z"
+},
+{
+"login": "arnow117",
+"name": "arnow117",
+"pr": true,
+"first": "2026-12-26T11:30:14Z"
+},
+{
+"login": "pagechou-git",
+"name": "pagechou-git",
+"pr": false,
+"first": "2026-12-26T12:35:31Z"
+},
+{
+"login": "xiaole0074",
+"name": "xiaole0074",
+"pr": false,
+"first": "2026-12-26T12:41:49Z"
+},
+{
+"login": "qmr030427-cyber",
+"name": "qmr030427-cyber",
+"pr": false,
+"first": "2026-12-26T14:09:27Z"
+},
+{
+"login": "qq2438281694",
+"name": "qq2438281694",
+"pr": false,
+"first": "2026-12-26T16:35:34Z"
+},
+{
+"login": "hunter337069-spec",
+"name": "hunter337069-spec",
+"pr": false,
+"first": "2026-12-26T20:48:25Z"
+},
+{
+"login": "HaiYangDong",
+"name": "海洋",
+"pr": false,
+"first": "2026-12-27T05:42:06Z"
+},
+{
+"login": "zpp1103",
+"name": "zpp1103",
+"pr": true,
+"first": "2026-12-27T13:01:52Z"
+},
+{
+"login": "cspsx90031-boop",
+"name": "cspsx90031-boop",
+"pr": false,
+"first": "2026-12-27T13:40:42Z"
+},
+{
+"login": "hajiminanbeiluduo695",
+"name": "hajiminanbeiluduo695",
+"pr": false,
+"first": "2026-12-28T03:05:25Z"
+},
+{
+"login": "1500256797",
+"name": "简简简简",
+"pr": false,
+"first": ""
+},
+{
+"login": "2607563792-crypto",
+"name": "2607563792-crypto",
+"pr": false,
+"first": ""
+},
+{
+"login": "BossaMelon",
+"name": "BossaMelon",
+"pr": false,
+"first": ""
+},
+{
+"login": "GayoZhao",
+"name": "GayoZhao",
+"pr": false,
+"first": ""
+},
+{
+"login": "Tiaoge-tou",
+"name": "Tiaoge-tou",
+"pr": false,
+"first": ""
+},
+{
+"login": "abc09-lab",
+"name": "abc09-lab",
+"pr": false,
+"first": ""
+},
+{
+"login": "fengbird",
+"name": "fengbird",
+"pr": false,
+"first": ""
+},
+{
+"login": "fjack",
+"name": "小新",
+"pr": false,
+"first": ""
+},
+{
+"login": "hycailxy",
+"name": "hycailxy",
+"pr": false,
+"first": ""
+},
+{
+"login": "imyinyx",
+"name": "imyinyx",
+"pr": false,
+"first": ""
+},
+{
+"login": "lcr1017",
+"name": "lcr1017",
+"pr": false,
+"first": ""
+},
+{
+"login": "lcus",
+"name": "lcus",
+"pr": false,
+"first": ""
+},
+{
+"login": "quancunlau",
+"name": "quancunlau",
+"pr": false,
+"first": ""
+},
+{
+"login": "retX0",
+"name": "Xin H.",
+"pr": false,
+"first": ""
+},
+{
+"login": "ruterfu",
+"name": "Ruter Fu",
+"pr": false,
+"first": ""
+},
+{
+"login": "ry13316719983-hub",
+"name": "ry13316719983-hub",
+"pr": false,
+"first": ""
+},
+{
+"login": "s-leeq",
+"name": "Stan Lee",
+"pr": false,
+"first": ""
+},
+{
+"login": "sovaly",
+"name": "sovaly",
+"pr": false,
+"first": ""
+},
+{
+"login": "wdjwxh",
+"name": "wdjwxh",
+"pr": false,
+"first": ""
+},
+{
+"login": "zh0ngtian",
+"name": "Zhongtian Yao",
+"pr": false,
+"first": ""
+},
+{
+"login": "zsakvo",
+"name": "沚水",
+"pr": false,
+"first": ""
+}
+]
+}

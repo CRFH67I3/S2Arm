@@ -65,7 +65,7 @@ import S2ArmAppleAdapter
             let crowded = name.hasPrefix("R11-08") || !DriftingGlow.hidden ? [] : Self.crowdedRings(targets + fixture.model.gamepad.controlTargets(in: window), try XCTUnwrap(TestPixels.render(host)), host, in: window)
             XCTAssertEqual(crowded, [], "\(name)/\(language.code)：选中框压到或贴着旁边的内容")   // R11-08 开着浮层，盖住了下面的控件；存图时画了背景光尘，量不准
             if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
-                let bitmap = try XCTUnwrap(TestPixels.render(host))
+                let bitmap = try XCTUnwrap(TestPixels.render(name.contains("-focus") ? try XCTUnwrap(host.superview) : host))   // 焦点框盖在内容外面
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("\(name)@\(language.code).png"))
             }
             fixture.navigation.detach()
@@ -101,6 +101,8 @@ import S2ArmAppleAdapter
         return targets.compactMap { t in
             // 封面自己画框；按键图照实物排，键和键本来就挨着；分段开关的选项在自己的外壳里
             guard !["card.", "input.map.", "androidsheet.use.", "welcome.platform."].contains(where: t.id.hasPrefix) || t.id.hasSuffix(".info"), let own = t.unclippedFrame, t.clippingFrame.map({ $0.insetBy(dx: -1, dy: -1).contains(own) && (own.minY - $0.minY > 12 || $0.minY <= window.frame.minY + 1) }) ?? true else { return nil }   // 滚动区最下面正在淡出的不算
+            // 备份那一列的垃圾桶：停上去时大小才让开，没停的时候底下是大小那行字。选取时是整列一颗，照样量
+            if t.id.hasPrefix("saves.row."), own.width < 40 { return nil }
             let ring = t.ringRadius == nil ? own.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY) : t.ringFrame.insetBy(dx: -t.ringOutset, dy: -t.ringOutset)
             // 框线本身、往里 1 点、往外 2~3 点都要干净
             var hits = 0, seen = 0
@@ -195,9 +197,12 @@ import S2ArmAppleAdapter
     /// 装回上一版没成、两边存档不同：六种语言都放得下
     func testRestoreFailureAndCloudConflictFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model, restore = S2ArmLauncherModel.PhoneRestore(device: "D1", name: "示例 iPhone", kind: "iPhone", version: "v0.8.5", shown: true)
-        m.lastPhoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.failed), message: "S2Arm 正在 iPhone 上运行", suggestion: "先在手机上关闭 S2Arm，再点重试")
-        try await show("R02-X10-restore-failed", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
+        let m = fixture.model
+        var failed = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.failed), message: "S2Arm 正在 iPhone 上运行", suggestion: "先在手机上关闭 S2Arm，再点重试")
+        failed.device = TaskDevice(id: "D1", name: "示例 iPhone", kind: "iPhone")
+        m.recordTask(failed); m.openTasks()
+        try await show("R02-X10-restore-failed", fixture, size: CGSize(width: 800, height: 630)) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.closeTasks()
         try await show("R12-X08-cloud-conflict", fixture) { AnyView(CloudConflictSheet(conflict: Self.conflict()) { _ in }) }
     }
 
@@ -216,7 +221,6 @@ import S2ArmAppleAdapter
         try await menu("R01-X34-more-missing", ["location": at("missing")])
         try await menu("R01-X30-more", ["location": at("ok"), "iphoneInstall": ["at": 1_766_000_000]])
         m.session = JobSession(kind: .export, gameID: "other", name: "示例赛车")
-        m.sessionHidden = true   // 出包页收起，停在首页
         let game = try XCTUnwrap(m.games.first)
         try await show("R01-X35-wait-notice", fixture, size: CGSize(width: 1440, height: 848), act: { _ in
             m.libraryNotice = nil; XCTAssertTrue(m.menuMustWait("clearCache", game))   // 提示几秒后自动收起，每种语言存图前重新点一次
@@ -229,7 +233,6 @@ import S2ArmAppleAdapter
         let m = fixture.model
         try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
         m.session = JobSession(kind: .export, gameID: "other", name: "示例赛车")
-        m.sessionHidden = true
         try await show("R01-X36-plus-busy", fixture, size: CGSize(width: 1440, height: 848), act: { window in
             XCTAssertTrue(m.gamepad.controlTargets(in: window).contains { $0.id == "top.import" }, "有作业在跑时「＋」要能点")
             m.libraryNotice = nil; m.openAddGames()
@@ -239,125 +242,588 @@ import S2ArmAppleAdapter
         XCTAssertTrue(m.showAddGames, "没有作业时直接打开")
     }
 
-    /// 手机作业没走成：顶栏手机图标带红点，按它打开失败页；失败页开着时不出红点
-    func testPhoneFailureDotFitsInEveryLanguage() async throws {
+    /// 顶栏的任务入口：有几件写几件，窄窗口收成图标；点了打开任务页，手柄走得到
+    func testTaskEntryAndPageFitInEveryLanguage() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"]]]   // 读完库会再读一次手机
-        try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
-        try await waitForUI { m.phoneOverview != nil }
-        for (name, kind) in [("R01-X37-update-failed", JobSession.Kind.installUpdate), ("R01-X38-send-failed", .pushSelected)] {
-            var failed = JobSession(kind: kind, gameID: nil, name: "S2Arm", phase: .finished(.failed))
-            failed.failureCode = kind == .installUpdate ? "device_not_connected" : "device_locked"
-            try await show(name, fixture, size: CGSize(width: 1440, height: 848), act: { window in
-                m.phoneSession = nil; m.dynamicFinished(failed, .failed)
-                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-            try await show(name + "-reason", fixture, size: CGSize(width: 1440, height: 848), act: { window in
-                m.phoneSession = nil; m.dynamicFinished(failed, .failed)
-                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-                m.gamepad.focus("top.library"); m.gamepad.handle(.confirm)
-                try await waitForUI { m.phoneSession?.kind == kind && !m.gamepad.controlTargets(in: window).contains { $0.id == "top.library" } }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        let m = fixture.model, long = "示例冒险：名字很长很长很长的测试游戏", wide = CGSize(width: 1440, height: 848), narrow = CGSize(width: 800, height: 450)
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        try await library(fixture, [Self.game("fixture", long, [:])])
+        m.openTasks()
+        for (tag, size) in [("wide", wide), ("narrow", narrow)] { try await show("R31-empty-" + tag, fixture, size: size, page) }
+        m.closeTasks()
+        var export = JobSession(kind: .export, gameID: "fixture", name: long, log: ["09:41 准备", "09:42 出包"], progress: Self.progress(["出包"], count: 2, overall: 0.4)); export.export = ExportRun(platforms: [.mac, .ios])
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "名字特别长的示例 iPhone 17 Pro Max", kind: "iPhone")
+        push.pushes = [PushItem(id: "fixture", name: long, state: .running)]
+        m.session = export; m.phoneSession = push
+        for (tag, size) in [("wide", wide), ("narrow", narrow)] {
+            m.closeTasks()
+            try await show("R31-entry-" + tag, fixture, size: size, act: { window in
+                try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id == "top.tasks" } }
+            }, page)
+            XCTAssertEqual(m.liveTaskCount, 2)
+            m.openTasks(kind: .export, gameID: "fixture")
+            try await show("R31-pack-" + tag, fixture, size: size, page)
+            m.openTasks(kind: .install)
+            try await show("R31-device-" + tag, fixture, size: size, page)
         }
-        // 失败时那一页就开着：看着呢，不留红点
-        m.phoneSession = nil
-        try await show("R01-X37-seen", fixture, size: CGSize(width: 1440, height: 848), act: { _ in
-            var failed = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm"); m.phoneSession = failed
-            failed.phase = .finished(.failed); m.phoneSession = failed; m.dynamicFinished(failed, .failed)
-            try await waitForUI { m.dynamicFailed == nil }
-            m.phoneSession = nil
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.showTaskPage(.pack)
+        XCTAssertEqual(m.selectedTask(m.tasks)?.kind, .export, "换到出包，右边也换过去")
+        m.showTaskPage(.device)
+        XCTAssertEqual(m.selectedTask(m.tasks)?.page, .device, "换到装置，右边也换过去")
+        for wait in [JobWait.Reason.unlock, .reconnect] {
+            m.phoneSession?.wait = JobWait(reason: wait, until: Date().addingTimeInterval(118))
+            try await show("R31-wait-\(wait.rawValue)", fixture, size: narrow, page)
+        }
+        m.phoneSession = nil; m.closeTasks()
+        let game = try XCTUnwrap(m.games.first)
+        fixture.runner.overrides["deletePlan"] = DeleteGameTests.plan()
+        try await show("R13-delete-with-tasks", fixture) { AnyView(DeleteGameSheet(model: m, game: game)) }
+        m.session = nil
     }
 
-    /// 收起的「更新 iPhone 上的 S2Arm」：顶栏只有一颗胶囊，点了回到它的进度页；胶囊在左、圆图标在右
-    func testPhoneUpdateHasOnePillThatReopensItsPage() async throws {
-        let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"]]]
-        try await library(fixture, [Self.game("fixture", "示例冒险", [:])])
-        try await waitForUI { m.phoneOverview != nil }
-        m.availableUpdate = ["version": "9.9.9"]
-        try await show("R01-X39-one-pill", fixture, size: CGSize(width: 1440, height: 848), act: { window in
-            var job = JobSession(kind: .installUpdate, gameID: nil, name: "正在更新 iPhone 上的 S2Arm"); job.progress = Self.progress(["装到 iPhone"], count: 1, overall: 0.75)
-            m.phoneSession = job; m.phoneHidden = true
-            @MainActor func top() -> [LauncherPadTarget] { m.gamepad.controlTargets(in: window).filter { $0.id.hasPrefix("top.") && !["top.brand", "top.import"].contains($0.id) }.sorted { $0.frame.minX < $1.frame.minX } }
-            try await waitForUI { top().contains { $0.id == "top.library" } }
-            XCTAssertEqual(top().map(\.id), ["top.library", "top.update", "top.player", "top.controller", "top.messages", "top.settings", "top.report"])
-            XCTAssertEqual(m.dynamicJob?.fraction, 0.75); XCTAssertEqual(m.phoneUpdatePercent, 75)
-            m.gamepad.focus("top.library"); m.gamepad.handle(.confirm)
-            try await waitForUI { !m.phoneHidden && !top().contains { $0.id == "top.library" } }
-            XCTAssertEqual(m.phoneSession?.kind, .installUpdate, "回到进度页，不是游戏库")
-            m.phoneHidden = true
-            try await waitForUI { top().contains { $0.id == "top.library" } }
-        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        m.phoneSession = nil
+    /// 删除游戏的窗口：两个都不勾、都勾、原件别款也在用、盘没接上，删的途中、删完、有一项没移成；任务清单的同一件
+    func testDeletingAGameFitsInEveryLanguage() async throws {
+        typealias D = DeleteGameTests
+        func open(_ name: String, plan given: [String: Any]? = nil, tick: [String] = [], run: DeleteRun? = nil, onPhone: Bool = false) async throws {
+            let fixture = try SettingsFixture(), plan = given ?? D.plan(); defer { fixture.remove() }
+            var row = Self.game("fixture", "示例冒险"); if onPhone { row["phones"] = [["device": "P1", "name": "我的 iPhone"]] }
+            try await library(fixture, [row])
+            fixture.runner.overrides["deletePlan"] = plan
+            let m = fixture.model, game = try XCTUnwrap(m.games.first)
+            try await show("R24-" + name, fixture, act: { window in
+                if let run { m.deleteRuns[game.id] = run; try await Task.sleep(for: .milliseconds(100)); return }   // 上一种语言的窗口关掉时已经收走
+                let pad = fixture.navigation
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "delete.go" } }
+                try await Task.sleep(for: .milliseconds(150))
+                for id in tick { pad.focus(id); pad.handle(.confirm) }
+                if !tick.isEmpty { pad.focus("delete.cancel") }
+                XCTAssertEqual(pad.controlTargets(in: window).contains { $0.id == "delete.reveal" }, ((plan["sources"] as? [String: Any])?["paths"] as? [String])?.isEmpty == false)
+            }) { AnyView(DeleteGameSheet(model: m, game: game)) }
+        }
+        try await open("01-choose"); try await open("02-both", tick: ["delete.sources", "delete.saves"])
+        try await open("03-shared", plan: D.plan(shared: ["示例赛车"]), tick: ["delete.sources"])
+        try await open("04-gone", plan: D.plan(missing: 2, saves: 0))
+        try await open("04-unplugged", plan: D.plan(volume: "Games", missing: 1))
+        let probe = try SettingsFixture(); defer { probe.remove() }
+        try await library(probe, [Self.game("fixture", "示例冒险")])
+        let game = try XCTUnwrap(probe.model.games.first)
+        var run = DeleteRun(game: game, options: .init(sources: true, saves: true), bytes: D.gb(22.7))
+        run.steps = [.library: .deleting, .sources: .deleting]; run.index = 0
+        try await open("05-moving", run: run)
+        run.steps = [.library: .deleting, .sources: .done, .saves: .done]; run.index = 2
+        try await open("05-deleting", run: run)
+        let m = probe.model   // 任务清单和详情写同一份项数，没有停止
+        m.deleteRuns[game.id] = run
+        m.session = JobSession(kind: .delete, gameID: game.id, name: game.name); m.openTasks(kind: .delete, gameID: game.id)
+        try await show("R24-08-task", probe, size: CGSize(width: 1440, height: 900)) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        run.steps[.library] = .done; run.running = false; run.freed = D.gb(22.7); run.trashed = D.gb(15.9)
+        try await open("06-done", run: run)
+        run.freed = 0; run.freeing = D.gb(22.7)   // 真删交给后台：还没释放，不写已释放
+        try await open("06-background", run: run)
+        run.options.saves = false; run.steps = [.library: .done, .sources: .failed]; run.reasons = [.sources: .init(kind: "unmounted", volume: "Games")]; run.trashed = 0
+        try await open("07-failed", run: run)
     }
 
-    /// 顶栏胶囊：宽窗口写短句，窄窗口有两颗以上时全部收成圆图标；编号不变，手柄照样点得开
-    func testTopPillsCollapseIntoIconsInNarrowWindows() async throws {
+    /// 「S 级优化升级」从查找到做完是同一扇窗：每个状态一样高，一打开就能关
+    func testUpgradeSheetKeepsItsHeight() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
-        let m = fixture.model, name = "示例冒险：名字很长很长很长的测试游戏"
-        try await library(fixture, [Self.game("fixture", name, [:])])
-        func packing(_ name: String) -> JobSession { var s = JobSession(kind: .export, gameID: "fixture", name: name, progress: Self.progress(["出包"], count: 2, overall: 0.4)); s.export = ExportRun(platforms: [.mac]); return s }
-        let play = JobSession(kind: .play, gameID: "fixture", name: "示例冒险"), wide = CGSize(width: 1440, height: 848), narrow = CGSize(width: 800, height: 630)
-        var shot = 0
-        @MainActor func frames(_ window: NSWindow, _ ids: [String]) async throws -> [CGRect] {
-            try await waitForUI { Set(ids).isSubset(of: m.gamepad.controlTargets(in: window).map(\.id)) }
-            try await Task.sleep(for: .milliseconds(80))
-            if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"], let bar = window.standardWindowButton(.closeButton)?.superview {   // 按钮在系统标题栏里，整页截图拍不到
-                shot += 1
-                try XCTUnwrap(XCTUnwrap(TestPixels.render(bar)).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("R01-X50-bar-\(shot).png"))
+        func game(_ id: String, _ name: String, _ patches: [String: Int], off: Bool = false) -> SGradeScanGame {
+            SGradeScanGame(["id": id, "name": name, "program": "saved", "total": patches.values.reduce(0, +), "patches": patches])
+        }
+        let two = [game("alpha", "示例冒险", ["widescreen": 1, "fps": 1, "gfx": 1, "cheat": 1]), game("beta", "示例赛车", ["widescreen": 1, "fps": 1, "gfx": 1])]
+        let none = [game("alpha", "示例冒险", [:]), game("beta", "示例赛车", [:])]
+        var tries = 0
+        func open(_ name: String, _ games: [SGradeScanGame]?, failure: String? = nil, _ states: [String: String] = [:], batch: SGradeBatch? = nil, buttons: Set<String>) async throws {
+            try await show("R38-" + name, fixture, act: { window in
+                XCTAssertEqual(window.contentView?.fittingSize.height ?? 0, 372, accuracy: 1, name)
+                let ids = Set(fixture.navigation.controlTargets(in: window).map(\.id).filter { !$0.contains(".pick.") && !$0.contains(".row.") && !$0.hasSuffix("selectAll") })
+                XCTAssertEqual(ids, buttons, name)
+                if failure != nil { let before = tries; fixture.navigation.focus("sgrade.upgrade.retry"); fixture.navigation.handle(.confirm); XCTAssertEqual(tries, before + 1) }
+            }) { AnyView(InLanguage { lang in SGradeUpgradeBody(games: games, failure: failure, zh: lang.hasPrefix("zh"), x: { BackendText.launcherText("sgrade.upgrade." + $0, language: lang) }, upgrade: { _ in }, close: {},
+                                                                upgrading: Set(states.filter { ["running", "queued"].contains($0.value) }.keys), batch: batch, retry: { tries += 1 }, states: states, progress: ["alpha": 0.37]) }) }
+        }
+        try await open("1-finding", nil, buttons: ["sgrade.upgrade.ok"])
+        try await open("2-found", two, buttons: ["sgrade.upgrade.close"])
+        try await open("3-upgrading", two, ["alpha": "running", "beta": "queued"], batch: SGradeBatch(running: true, index: 1, count: 2), buttons: ["sgrade.upgrade.close", "sgrade.upgrade.stop"])
+        try await open("4-done", two, ["alpha": "done", "beta": "done"], buttons: ["sgrade.upgrade.ok"])
+        try await open("5-none", none, buttons: ["sgrade.upgrade.ok"])
+        try await open("6-failed", nil, failure: "游戏库所在的磁盘没有连接", buttons: ["sgrade.upgrade.close", "sgrade.upgrade.retry"])
+        try await open("7-partial", two, ["alpha": "done", "beta": "incomplete"], buttons: ["sgrade.upgrade.close"])
+    }
+
+    /// 「检查结果」：全部正常、有缺的、选错 Xcode、检查本身没跑完
+    func testCheckResultsFitInEveryLanguage() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, all = [("macos", "macOS"), ("xcode", "Xcode"), ("metal", "Metal 编译组件"), ("python", "Python"), ("pack_tools", "S2Arm 游戏准备工具"), ("engine", "S2Arm 内置引擎"), ("library_disk", "游戏库所在位置")]
+        func checks(_ missing: Set<String>) async throws {
+            var list: [[String: Any]] = []
+            for (id, name) in all + [("ios_platform", "iOS 平台组件")] {
+                var one: [String: Any] = ["id": id, "name": name, "ok": !missing.contains(id), "group": "system", "requiredFor": ["prepare", "launch"]]
+                if id == "xcode" { one["action"] = "appStoreXcode" } else if id == "ios_platform" { one["action"] = "downloadIosPlatform" }
+                list.append(one)
             }
-            return ids.compactMap { id in m.gamepad.controlTargets(in: window).first { $0.id == id }?.frame }
+            fixture.runner.preflightChecks = list
+            m.checkEnvironment()
+            try await waitForUI { m.checks.count == 8 && !m.checking && Set(m.checks.filter { !$0.ok }.map(\.id)) == missing }
         }
-        for (tag, size, circles) in [("wide", wide, false), ("narrow", narrow, true)] {
-            m.session = packing(name); m.sessionHidden = true; m.playSession = play; m.playHidden = true; m.phoneResult = (gameID: "fixture", name: name, ok: false)
-            try await show("R01-X50-pills-" + tag, fixture, size: size, act: { window in
-                let found = try await frames(window, ["top.export", "top.playTask", "top.phone"])
-                XCTAssertEqual(found.count, 3)
-                for f in found { if circles { XCTAssertEqual(f.width, 36, accuracy: 1) } else { XCTAssertGreaterThan(f.width, 60); XCTAssertLessThan(f.width, 320) } }
-                if circles { m.gamepad.focus("top.playTask"); m.gamepad.handle(.confirm); XCTAssertFalse(m.playHidden, "收成圆图标也回得到那一局"); m.playHidden = true }
+        func page(_ name: String, open: Bool = false) async throws {
+            try await show("R39-" + name, fixture, act: { _ in
+                fixture.navigation.focus("settings.tab.environment"); fixture.navigation.handle(.confirm)
+                if open { try await Task.sleep(for: .milliseconds(200)); fixture.navigation.focus("env.passed"); fixture.navigation.handle(.confirm); fixture.navigation.focus("settings.done") }
+            }) { AnyView(EnvironmentView(model: m)) }
+        }
+        try await checks([]); try await page("1-all"); try await page("1-all-closed", open: true)
+        // 导航停在标题列：框照整列画，没被切掉；展开的清单走不进去，再往下就是底栏
+        for open in [false, true] {
+            try await show(open ? "R39-6-focus-open" : "R39-6-focus-closed", fixture, act: { window in
+                let nav = fixture.navigation
+                @MainActor func row() -> CGRect? { nav.controlTargets(in: window).first { $0.id == "env.passed" }?.unclippedFrame }
+                nav.focus("settings.tab.environment"); nav.handle(.confirm); try await waitForUI { row() != nil }
+                if !open { nav.focus("env.passed"); nav.handle(.confirm) }
+                try await settledUI(window, nav); nav.focus("env.passed"); try await settledUI(window, nav)
+                XCTAssertEqual(try XCTUnwrap(row()).height, 42, accuracy: 1); XCTAssertTrue(nav.isFullyVisible("env.passed"))
+                nav.handle(.down); let next = try XCTUnwrap(nav.controlTargets(in: window).first { $0.id == nav.focusedID })
+                XCTAssertLessThan(next.frame.midY - window.frame.minY, 50, "落在底栏"); nav.focus("env.passed")
+            }) { AnyView(EnvironmentView(model: m)) }
+        }
+        // 自己选过的（路径太长省略中间）；选错了的写原因
+        let long = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/A Very Long External Disk Name/Developer Tools/Old Versions/Xcode-beta.app")
+        defer { try? FileManager.default.removeItem(at: long.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()) }
+        let tool = long.appendingPathComponent("Contents/Developer/usr/bin/xcodebuild")
+        try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: tool); try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        try (["CFBundleIdentifier": "com.apple.dt.Xcode"] as NSDictionary).write(to: long.appendingPathComponent("Contents/Info.plist"))
+        m.setXcode(long); XCTAssertNil(m.xcodeChooseError); try await checks([]); try await page("5-chosen")
+        m.setXcode(long.appendingPathComponent("none.app")); XCTAssertNotNil(m.xcodeChooseError); try await page("5-refused")
+        m.setXcode(nil); try await waitForUI { !m.checking }
+        try await checks(["xcode", "ios_platform"]); try await page("2-missing", open: true)
+        fixture.runner.overrides["preflight"] = ["failCode": "io_failed", "message": "没读到"]
+        m.checkEnvironment(); try await waitForUI { !m.checking }
+        XCTAssertNotNil(m.environmentError)
+        try await page("4-failed")
+    }
+
+    /// 一份备份：平常只有垃圾桶能按，在读写时没有；选取时整列能勾
+    func testOnlyTheTrashDeletesABackup() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let row = SavesTab.Row(id: .init(mac: true, backup: "b0"), at: Date(), bytes: 20_480, tag: "")
+        var acts = 0
+        func open(_ name: String, checked: Bool?, enabled: Bool = true, act: @escaping (CGRect?) -> Void) async throws {
+            try await show("R41-" + name, fixture, size: CGSize(width: 480, height: 60), act: { window in
+                try await Task.sleep(for: .milliseconds(60))
+                let all = fixture.navigation.controlTargets(in: window); XCTAssertLessThanOrEqual(all.count, 1); act(all.first?.frame)
+            }) { AnyView(SaveBackupRow(row: row, title: "12-24 09:12", checked: checked, enabled: enabled, navigation: fixture.navigation) { acts += 1 }.padding(LauncherTheme.Space.large)) }
+        }
+        try await open("trash", checked: nil) { XCTAssertEqual($0?.width ?? 0, 24, accuracy: 0.5); acts = 0; fixture.navigation.focus("saves.row.mac.b0"); fixture.navigation.handle(.confirm); XCTAssertEqual(acts, 1) }
+        try await open("held", checked: nil, enabled: false) { XCTAssertNil($0, "正在备份、恢复时不能删") }
+        try await open("pick", checked: true) { XCTAssertGreaterThan($0?.width ?? 0, 400); acts = 0; fixture.navigation.focus("saves.row.mac.b0"); fixture.navigation.handle(.confirm); XCTAssertEqual(acts, 1) }
+    }
+
+    /// 任务清单：确认键停在列上只看详情，停在右边那颗才会问；停止一直看得到
+    func testTaskRowAndItsButtonAreApart() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = m.gamepad
+        try await library(fixture, [Self.game("fixture", "示例赛车"), Self.game("b", "示例冒险")])
+        var run = JobSession(kind: .export, gameID: "fixture", name: "示例赛车", progress: Self.progress(["出包"], count: 2, overall: 0.5)); run.export = ExportRun(platforms: [.ios])
+        m.session = run
+        var old = JobSession(kind: .clearCache, gameID: "b", name: "示例冒险", phase: .finished(.completed)); old.ended = Date().addingTimeInterval(-60); m.recordTask(old)
+        let live = try XCTUnwrap(m.tasks.first { $0.action == .stop }).id, done = try XCTUnwrap(m.tasks.first { !$0.state.live }).id
+        for (name, id) in [("1-rest", nil), ("2-row-stop", "task." + live), ("3-stop", "task.end." + live), ("4-row-x", "task." + done), ("5-x", "task.end." + done)] as [(String, String?)] {
+            m.openTasks(kind: .export, gameID: "fixture"); m.taskSelection = name.hasSuffix("x") ? live : done; m.taskConfirm = nil
+            try await show("R40-" + name, fixture, size: CGSize(width: 1440, height: 500), act: { window in
+                try await waitForUI { Set(["task." + live, "task.end." + live, "task." + done, "task.end." + done]).isSubset(of: pad.controlTargets(in: window).map(\.id)) }
+                let at = Dictionary(uniqueKeysWithValues: pad.controlTargets(in: window).map { ($0.id, $0.frame) })
+                for id in [live, done] {
+                    let row = try XCTUnwrap(at["task." + id]), end = try XCTUnwrap(at["task.end." + id])
+                    XCTAssertEqual(end.width, 28, accuracy: 0.5); XCTAssertEqual(end.height, 28, accuracy: 0.5)
+                    XCTAssertGreaterThan(row.maxX - end.maxX, 4, "按钮右边还留着一段属于这一列"); XCTAssertTrue(row.contains(end))
+                }
+                guard let id else { return }
+                pad.focus(id); try await Task.sleep(for: .milliseconds(120))
             }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
         }
-        m.playSession = nil; m.phoneResult = nil; m.session = packing("示例冒险"); m.sessionHidden = true
-        try await show("R01-X51-pill-single", fixture, size: narrow, act: { window in
-            let found = try await frames(window, ["top.export"])
-            XCTAssertGreaterThan(found[0].width, 60, "窄窗口只有一颗、放得下就照样写字")
+        try await show("R40-6-press", fixture, size: CGSize(width: 1440, height: 500), act: { window in
+            m.recordTask(old); m.taskConfirm = nil; m.taskSelection = live
+            try await waitForUI { Set(["task." + live, "task.end." + live, "task." + done]).isSubset(of: pad.controlTargets(in: window).map(\.id)) }
+            pad.focus("task." + done); pad.handle(.confirm)
+            XCTAssertEqual(m.taskSelection, done); XCTAssertNil(m.taskConfirm); XCTAssertTrue(m.tasks.contains { $0.id == done }, "确认键停在列上不会清掉它")
+            pad.focus("task." + live); pad.handle(.confirm)
+            XCTAssertEqual(m.taskSelection, live); XCTAssertNil(m.taskConfirm, "确认键停在列上不会去停它")
+            pad.focus("task.end." + live); pad.handle(.confirm)
+            XCTAssertEqual(m.taskConfirm, live, "停在停止上才问"); XCTAssertNotNil(m.session)
+            m.taskConfirm = nil
         }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-        // 手机上的 S2Arm 有新版：手机图标带黄点；和别的胶囊挤在一起时同样收成圆图标
-        fixture.runner.overrides["catalog"] = ["keys": ["ready": true], "games": [Self.game("fixture", name, [:])], "phoneUpdates": [["device": "P1", "name": "我的 iPhone", "games": [], "stale": []]]]
-        m.session = nil; m.refresh()
-        try await waitForUI { m.phoneUpdate != nil }
-        for (tag, circle) in [("alone", false), ("beside", true)] {   // 出包时这颗停用、不登记，旁边放装好的结果
-            m.phoneResult = circle ? (gameID: "fixture", name: "示例冒险", ok: true) : nil
-            try await show("R01-X52-phone-update-" + tag, fixture, size: narrow, act: { window in
-                let width = try await frames(window, ["top.phoneUpdate"])[0].width
-                if circle { XCTAssertEqual(width, 36, accuracy: 1) } else { XCTAssertGreaterThan(width, 60) }
-            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+    }
+
+    /// 清单照状态分区，区内新的在上；一个平台没出成整件就在失败区；清掉一列轮到下一列
+    func testTasksAreGroupedByStateNewestFirst() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, now = Date()
+        func done(_ id: String, _ end: JobOutcome.State, _ ago: TimeInterval, _ platforms: [ExportPlatform: JobOutcome.State] = [:]) {
+            var s = JobSession(kind: .export, gameID: id, name: id, phase: .finished(end)); s.ended = now.addingTimeInterval(-ago)
+            if !platforms.isEmpty {
+                s.export = ExportRun(platforms: platforms.keys.sorted { $0.rawValue < $1.rawValue })
+                for (p, state) in platforms { s.export?.outcomes[p] = ExportRun.Outcome(state: state) }
+            }
+            m.recordTask(s)
         }
-        m.session = nil; m.phoneResult = nil
-        // 点它先到总控台的那台手机，不直接开始更新；在那里点更新，有款要重新出包时先问
-        let stale: [String: Any] = ["device": "P1", "name": "我的 iPhone", "games": [["gameId": "fixture", "name": name]], "stale": [["gameId": "fixture", "name": name]]]
-        fixture.runner.overrides["phoneOverview"] = ["phones": [["device": "P0", "name": "旧 iPhone", "installed": true, "shellCurrent": true, "online": "usb"], ["device": "P1", "name": "我的 iPhone", "installed": true, "installedBy": "launcher", "shellCurrent": false, "online": "usb"]]]
-        fixture.runner.overrides["catalog"] = ["keys": ["ready": true], "games": [Self.game("fixture", name, [:])], "phoneUpdates": [stale]]
-        m.refresh()
-        try await waitForUI { m.phoneUpdate?.stale.isEmpty == false }
-        try await show("R01-X53-update-console", fixture, size: wide, act: { window in
-            m.selectedID = "fixture"; m.updateConfirm = nil; m.phoneOverview = nil   // 手机的资料还没读到：点了先读，一样进总控台
-            _ = try await frames(window, ["top.phoneUpdate"])
-            m.gamepad.focus("top.phoneUpdate"); m.gamepad.handle(.confirm)
-            try await waitForUI { m.consoleSelected && m.consolePhone?.device == "P1" }
-            XCTAssertNil(m.phoneSession, "还没开始更新")
-            _ = try await frames(window, ["console.app"])
-            m.gamepad.focus("console.app"); m.gamepad.handle(.confirm)
-            try await waitForUI { m.updateConfirm?.device == "P1" }
-            XCTAssertNil(m.phoneSession, "有款要重新出包：先问")
-            @MainActor func buttons(_ v: NSView) -> [NSButton] { ((v as? NSButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
-            try await waitForUI { window.attachedSheet?.contentView.map(buttons)?.isEmpty == false }
-            let marked = window.attachedSheet?.contentView.map(buttons)?.filter { $0.keyEquivalent == "\r" } ?? []
-            XCTAssertEqual(marked.count, 1, "提示框里建议的那颗是主色")
-            m.updateConfirm = nil
+        done("a", .completed, 300); done("b", .cancelled, 200); done("c", .completed, 100)
+        done("half", .completed, 50, [.ios: .completed, .android: .failed])
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "iPhone", kind: "iPhone")
+        push.pushes = [PushItem(id: "x", name: "x", state: .running), PushItem(id: "y", name: "y"), PushItem(id: "z", name: "z")]
+        m.phoneSession = push
+        let pack = LauncherTask.sections(m.tasks.filter { $0.page == .pack }), device = LauncherTask.sections(m.tasks.filter { $0.page == .device })
+        XCTAssertEqual(pack.map(\.section), [.failed, .done, .cancelled]); XCTAssertEqual(pack.map { $0.tasks.map(\.name) }, [["half"], ["c", "a"], ["b"]])
+        XCTAssertEqual(pack[0].tasks[0].state(of: .ios), .done); XCTAssertEqual(pack[0].tasks[0].state(of: .android), .failed)
+        XCTAssertEqual(device.map(\.section), [.running, .queued]); XCTAssertEqual(device[1].tasks.map(\.name), ["y", "z"], "同一刻加进来的照先后")
+        let added = device[1].tasks[0].added
+        XCTAssertLessThan(abs(added.timeIntervalSince(now)), 10); XCTAssertEqual(m.tasks.first { $0.name == "y" }?.added, added, "加入时间不会每次重算")
+        let c = pack[1].tasks[0].id
+        m.taskSelection = c; m.clearTask(c); XCTAssertEqual(m.selectedTask(m.tasks)?.name, "a")
+        XCTAssertEqual(m.taskAfter(pack[2].tasks[0].id), pack[1].tasks[1].id, "最后一列清掉，轮到上一列")
+    }
+
+    func testTaskTimesReadLikeAChatList() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Taipei")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 28, hour: 14, minute: 30))!
+        func short(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ lang: String = "zh-Hant", _ hours: Locale.HourCycle = .zeroToTwentyThree) -> String {
+            LauncherClock.short(cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: 5))!, now: now, locale: LauncherClock.locale(lang, hours: hours), calendar: cal)
+        }
+        XCTAssertEqual(short(2026, 12, 28, 14), "14:05"); XCTAssertEqual(short(2026, 12, 27, 23), "昨天"); XCTAssertEqual(short(2026, 12, 26, 9), "週六")
+        XCTAssertEqual(short(2026, 12, 20, 9), "12/20"); XCTAssertEqual(short(2025, 12, 20, 9), "2025/12/20")
+        XCTAssertEqual(short(2026, 12, 27, 9, "fr"), "Hier"); XCTAssertTrue(short(2026, 12, 28, 14, "en", .oneToTwelve).hasPrefix("2:05"))
+    }
+
+    /// 方向键：整列一颗，往右进右边那颗，再往上下直接换列；清掉后焦点落在下一列
+    func testControllerWalksTheTaskRows() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model
+func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerated() { var s = JobSession(kind: .clearCache, gameID: name, name: name, phase: .finished(.completed)); s.ended = Date().addingTimeInterval(Double(i) - 60); m.recordTask(s) } }
+        fill()
+        m.openTasks()
+        let ids = LauncherTask.sections(m.tasks).flatMap(\.tasks).map(\.id)
+        try await show("R37-walk", fixture, size: CGSize(width: 1440, height: 848), act: { window in
+            let pad = m.gamepad; fill()   // 每种语言各走一遍，前一遍清掉的补回来
+            try await waitForUI { Set(ids.flatMap { ["task." + $0, "task.end." + $0] }).isSubset(of: pad.controlTargets(in: window).map(\.id)) }
+            try await settledUI(window, pad)
+            pad.focus("task." + ids[0]); pad.handle(.right); XCTAssertEqual(pad.focusedID, "task.end." + ids[0])
+            pad.handle(.down); XCTAssertTrue(["task." + ids[1], "task.end." + ids[1]].contains(pad.focusedID ?? ""), pad.focusedID ?? "-")
+            pad.focus("task.end." + ids[1]); pad.handle(.left); XCTAssertEqual(pad.focusedID, "task." + ids[1])
+            pad.handle(.right); pad.handle(.confirm)
+            try await waitForUI { m.tasks.count == 2 }
+            XCTAssertEqual(pad.focusedID, "task." + ids[2])
+        }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+    }
+
+    /// 停在游戏卡片上，确认那条提示写的就是主按钮会做的事
+    func testConfirmHintSaysWhatTheCardDoes() throws {
+        func key(_ extra: [String: Any], queued: Bool = false, busy: Bool = false) throws -> String {
+            LauncherView.homeConfirmHintKey(try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", extra))), queued: queued, busy: busy)
+        }
+        XCTAssertEqual(try key([:]), "library.play")
+        XCTAssertEqual(try key(["ready": false]), "exportsheet.go")
+        XCTAssertEqual(try key(["ready": false, "iphoneInstall": ["at": 1, "free": true]]), "console.do.renew")
+        XCTAssertEqual(try key(["ready": false, "iphoneReady": false]), "home.prepare")
+        XCTAssertEqual(try key([:], busy: true), "console.game.open")
+        XCTAssertEqual(try key(["ready": false], queued: true, busy: true), "home.queue.cancel")
+        // 主按钮和提示用同一条字，写的都是出包；名字下面的状态写未出包
+        let build = ["zh": "出包", "zh-Hant": "出包", "en": "Build", "ja": "ビルド", "fr": "Compiler", "es": "Compilar"]
+        for language in Lang.all {
+            XCTAssertEqual(Localizer(language).t("home.prepare"), build[language.code], language.code)
+            XCTAssertEqual(Localizer(language).t("s2arm.library.notPrepared"), Localizer(language).t("batch.tab.unpacked"), "\(language.code)：首页状态和批量页的说法一样")
+            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.prepare", "console.game.open", "home.queue.cancel"] {
+                XCTAssertNotEqual(Localizer(language).t(key), key, "\(language.code) 缺 \(key)")
+            }
+        }
+    }
+    /// 只出过 Android / Apple TV 版的款，名字下面写哪个已出包，不写未出包
+    func testStatusNamesAndroidAndAppleTVBuilds() async throws {
+        func line(_ tv: Bool, _ android: Bool, _ language: String) throws -> String? {
+            let game = try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "appleTvReady": tv, "androidReady": android])))
+            return LauncherView.otherBuilds(game, Localizer(try XCTUnwrap(Lang.all.first { $0.code == language })))
+        }
+        XCTAssertNil(try line(false, false, "zh-Hant"))
+        XCTAssertEqual(try line(false, true, "zh-Hant"), "Android 已出包")
+        XCTAssertEqual(try line(true, false, "zh-Hant"), "Apple TV 已出包")
+        XCTAssertEqual(try line(false, true, "en"), "Built for Android")
+        for language in Lang.all {
+            let both = try XCTUnwrap(line(true, true, language.code))
+            XCTAssertTrue(both.contains("Apple TV") && both.contains("Android") && !both.contains("{0}"), both)
+        }
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        for (name, tv, android) in [("android", false, true), ("tv", true, false), ("both", true, true)] {
+            try await library(fixture, [Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "appleTvReady": tv, "androidReady": android])])
+            try await show("R38-" + name, fixture, size: CGSize(width: 1440, height: 848), page)
+        }
+    }
+    /// 首页提示跟着焦点换字：停在卡片上写开始游戏 / 出包，走到下面的按钮写确认
+    func testConfirmHintFollowsTheFocus() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = m.gamepad, size = CGSize(width: 1440, height: 848)
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        func on(_ id: String) -> (NSWindow) async throws -> Void {
+            { window in
+                pad.presentation.connected = true
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == id } }
+                pad.focus(id); try await waitForUI { pad.focusedID == id }
+            }
+        }
+        try await library(fixture, [Self.game()])
+        try await show("R37-play", fixture, size: size, act: on("card.fixture"), page)
+        try await show("R37-button", fixture, size: size, act: on("hero.play"), page)
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "androidReady": false])])
+        try await show("R37-build", fixture, size: size, act: on("card.fixture"), page)
+    }
+
+    /// 致谢名单：顶栏那颗平时纯文字，导航停上去才亮；卡片里停在一个人身上显示名字，方向键能从程序贡献走到问题回报
+    func testCreditsFollowTheFocus() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = m.gamepad
+        try await library(fixture, [Self.game()])
+        let home = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        for (name, id) in [("rest", nil), ("focus", "top.credits")] as [(String, String?)] {
+            try await show("R35-top-" + name, fixture, size: CGSize(width: 1440, height: 848), act: { window in
+                guard let id else { return }
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == id } }
+                pad.focus(id); try await waitForUI { pad.focusedID == id }
+            }, home)
+        }
+        try await show("R35-top-narrow", fixture, size: CGSize(width: 760, height: 560), home)
+        let people = Self.people(30, 40), nav = fixture.navigation
+        func at(_ ids: String...) -> (NSWindow) async throws -> Void { { window in
+            for id in ids {
+                let id = CreditsSheet.personPrefix + id
+                try await waitForUI { nav.controlTargets(in: window).contains { $0.id == id } }
+                nav.focus(id); try await waitForUI { nav.focusedID == id }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+        } }
+        let sheet = { AnyView(CreditsSheet(people: people, moves: false)) }
+        try await show("R40-card", fixture, sheet)
+        try await show("R40-card-focus", fixture, act: at("author.nevenhsu"), sheet)
+        try await show("R40-card-disclaimer", fixture, act: { window in
+            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == "credits.disclaimer" } }
+            nav.focus("credits.disclaimer")
+        }, sheet)
+        // 往下一路走到最后一排：停住，不绕回开头，下一步落到底栏
+        try await show("R40-card-last", fixture, act: { window in
+            try await at("c6")(window)
+            var seen: [String] = []
+            for _ in 0 ..< 12 {
+                nav.handle(.down); try await Task.sleep(for: .milliseconds(80))
+                guard let id = nav.focusedID, id.hasPrefix(CreditsSheet.personPrefix) else { break }
+                seen.append(String(id.dropFirst(CreditsSheet.personPrefix.count)))
+            }
+            XCTAssertEqual(seen, ["c19", "c29", "r3", "r16", "r29", "r39"])
+            XCTAssertTrue(["credits.close", "credits.disclaimer"].contains(nav.focusedID ?? ""), nav.focusedID ?? "-")
+            try await at("author.LNPANDY")(window)
+            nav.handle(.up); XCTAssertEqual(nav.focusedID, CreditsSheet.personPrefix + "author.LNPANDY", "第一排再往上也停住")
+        }, sheet)
+        try await show("R40-card-real", fixture) { AnyView(CreditsSheet(moves: false)) }
+        for person in CreditsSheet.sections(Contributor.all)[0].people where ["shenxianmq", "realskyrin"].contains(person.login) {
+            try await show("R40-ask-" + person.login, fixture) { AnyView(CreditsLinkSheet(person: person)) }
+        }
+        try await show("R40-about", fixture) { AnyView(AboutPage(name: "S2Arm") {}) }
+        try await show("R40-disclaimer", fixture) { AnyView(DisclaimerSheet()) }
+        try await show("R40-disclaimer-end", fixture, act: { window in
+            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == "disclaimer.close" } }
+            nav.focus("disclaimer.close")
+            for _ in 0 ..< 40 { nav.handle(.down) }
+        }) { AnyView(DisclaimerSheet()) }
+        for language in Lang.all {
+            XCTAssertTrue(S2ArmAboutMenu.title("S2Arm", language).contains("S2Arm") && !S2ArmAboutMenu.title("S2Arm", language).contains("{0}"), language.code)
+            for clause in Disclaimer.clauses { for part in ["title", "body"] { XCTAssertNotNil(L10n.catalogs[language.code]?["disclaimer.\(clause).\(part)"], "\(language.code) \(clause)") } }
+        }
+    }
+
+    /// 每一种输入框：导航停上去，焦点框圈的是看得见的外框，不是里面那行字
+    func testInputRingsFollowTheOuterFrame() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let nav = fixture.navigation, ids = ["search", "filled", "field", "secure", "note", "paste"].map { "input." + $0 }
+        for id in ids {
+            try await show("R43-focus-" + String(id.dropFirst(6)), fixture, act: { window in
+                try await waitForUI { nav.controlTargets(in: window).contains { $0.id == id } }
+                nav.focus(id); try await waitForUI { nav.focusedID == id }
+                func marks(_ view: NSView) -> [InputMark.Mark] { (view as? InputMark.Mark).map { [$0] } ?? view.subviews.flatMap(marks) }
+                let mark = try XCTUnwrap(window.contentView.map(marks)?.first { $0.id == id })
+                let outer = window.convertToScreen(mark.convert(mark.bounds, to: nil)), ring = try XCTUnwrap(nav.controlTargets(in: window).first { $0.id == id }).ringFrame
+                for (a, b) in [(outer.minX, ring.minX), (outer.maxX, ring.maxX), (outer.minY, ring.minY), (outer.maxY, ring.maxY)] { XCTAssertEqual(a, b, accuracy: 1, id) }
+            }) { AnyView(InputGallery().padding(24).frame(width: 420).launcherSheet(.compact, height: nil)) }
+        }
+    }
+
+    static func people(_ code: Int, _ reports: Int) -> [Contributor] {
+        (0 ..< code).map { Contributor(login: "c\($0)", name: "Coder \($0)", pr: true) } + (0 ..< reports).map { Contributor(login: "r\($0)", name: "Reporter \($0)", pr: false) }
+    }
+
+    /// 随包的名单：每个人都有名字、首字母圆标有字；仓库和 App 里都不带任何人的头像图片（12-28）
+    func testBundledCreditsAreComplete() {
+        let all = Contributor.all
+        XCTAssertGreaterThan(all.filter(\.pr).count, 50); XCTAssertGreaterThan(all.filter { !$0.pr }.count, 300)
+        XCTAssertTrue(all.allSatisfy { !$0.name.isEmpty })
+        XCTAssertTrue(all.allSatisfy { !ContributorAvatar.initial($0.name, login: $0.login).isEmpty })
+        XCTAssertEqual(ContributorAvatar.initial("", login: "nevenhsu"), "N")
+        let branding = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../Branding").standardizedFileURL
+        XCTAssertFalse(FileManager.default.fileExists(atPath: branding.appendingPathComponent("avatars").path))
+        XCTAssertNil(Bundle.main.url(forResource: "avatars", withExtension: nil))
+    }
+
+    /// 自动滚动：等 2 秒才走；滚轮一动马上让开、停手就接着走；自己换到一个头像停 2 秒，开着弹窗不动；走完一轮接回开头；每一格都很快，不拖慢操作
+    func testCreditsWheelNeverGetsInTheWay() throws {
+        _ = NSApplication.shared
+        let wheel = CreditsWheel(CreditsSheet.sections(Contributor.all))
+        let host = NSHostingView(rootView: CreditsWall(wheel: wheel) { _ in }.frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; defer { window.contentView = nil; window.close() }
+        try Self.settle(wheel, in: host)
+        func scrollView(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first }
+        let scroll = try XCTUnwrap(scrollView(host)), clip = scroll.contentView, start = CGFloat(CreditsWheel.home) * wheel.period
+        for case let probe as CreditsWheelDriver.Probe in [host].flatMap(Self.all) { probe.wheel = nil }   // 时间由测试给
+        func y() -> CGFloat { clip.bounds.minY - start }
+        var now = ProcessInfo.processInfo.systemUptime
+        func run(_ seconds: Double) { for _ in 0 ..< Int(seconds * 60) { now += 1.0 / 60; wheel.tick(now) } }
+        XCTAssertEqual(y(), 0, accuracy: 0.5); XCTAssertEqual(wheel.edge.fade, 0, "开头的标题不淡出")
+        run(1.5); XCTAssertEqual(y(), 0, accuracy: 0.5)
+        run(2.5); XCTAssertGreaterThan(y(), 20)
+        // 只滚了 0.2 点也算有人在滚
+        let slow = clip.bounds.minY + 0.2
+        clip.scroll(to: CGPoint(x: 0, y: slow)); NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        run(0.1); XCTAssertEqual(clip.bounds.minY, slow, accuracy: 0.01)
+        run(0.5); XCTAssertGreaterThan(clip.bounds.minY, slow + 1, "停手就接着走")
+        // 手还放在触控板上：不走；放开就走
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        let gripped = clip.bounds.minY; run(5); XCTAssertEqual(clip.bounds.minY, gripped, accuracy: 0.01)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        run(0.5); XCTAssertGreaterThan(clip.bounds.minY, gripped)
+        // 往上滚过开头，接到上一轮的末尾；接着走时画面不跳
+        clip.scroll(to: CGPoint(x: 0, y: start - 300)); XCTAssertEqual(y(), -300, accuracy: 1)
+        run(0.5); XCTAssertEqual(y(), wheel.period - 300, accuracy: 20, "换回中间那一轮，内容一样")
+        let someone = wheel.rows.lazy.compactMap { row -> String? in if case .people(let people) = row.content { return people[0].id } else { return nil } }.first
+        wheel.asking = true; let asked = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, asked, accuracy: 0.01)
+        wheel.asking = false; run(0.5); XCTAssertGreaterThan(clip.bounds.minY, asked)
+        for pick in [{ wheel.hovered = $0 }, { wheel.focused = $0 }] as [(String?) -> Void] {
+            pick(someone); let at = clip.bounds.minY; run(1.5); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01, "换到一个头像先停一下")
+            run(1.5); XCTAssertGreaterThan(clip.bounds.minY, at, "停一下就接着走，不用离开头像")
+            pick(nil); let left = clip.bounds.minY; run(0.5); XCTAssertGreaterThan(clip.bounds.minY, left)
+        }
+        // 走一整轮：一直待在中间那一轮，画面上一直有东西；量每一格连排版的耗时
+        var cost: [Double] = [], lowest = CGFloat.infinity, highest = -CGFloat.infinity
+        for frame in 0 ..< 3000 {
+            if frame == 1500 { clip.scroll(to: CGPoint(x: 0, y: start + wheel.period - 500)); now = ProcessInfo.processInfo.systemUptime + 10; wheel.tick(now); now += 4; wheel.tick(now) }   // 跳到接缝前，走过去
+            now += 1.0 / 60
+            let from = Self.spent()
+            wheel.tick(now); RunLoop.main.run(until: Date()); host.layoutSubtreeIfNeeded()
+            cost.append(Self.spent() - from)
+            lowest = min(lowest, y()); highest = max(highest, y())
+            XCTAssertLessThanOrEqual(wheel.y(wheel.span.lowerBound), clip.bounds.minY); XCTAssertGreaterThanOrEqual(wheel.y(wheel.span.upperBound), clip.bounds.maxY)
+        }
+        XCTAssertGreaterThanOrEqual(lowest, 0); XCTAssertLessThan(highest, wheel.period); XCTAssertGreaterThan(highest, wheel.period - 5)
+        cost.sort()
+        print("credits wheel ms: median \(cost[cost.count / 2] * 1000) p99 \(cost[cost.count * 99 / 100] * 1000) max \(cost.last! * 1000)")
+        XCTAssertLessThan(cost[cost.count / 2], 0.004, "大多数格子几乎不花时间")
+        // 滚轮：每次 24 点，两次换一排。换排那几格也要赶得上 120 Hz（12-28：中位数看不出来，慢的都在换排）
+        var turning: [Double] = [], plain: [Double] = []
+        for step in 0 ..< 400 {
+            let before = wheel.span, from = Self.spent()
+            clip.scroll(to: CGPoint(x: 0, y: start + CGFloat(step % 100) * 24)); scroll.reflectScrolledClipView(clip)
+            RunLoop.main.run(until: Date()); host.layoutSubtreeIfNeeded(); host.displayIfNeeded(); CATransaction.flush()
+            let took = Self.spent() - from
+            if wheel.span == before { plain.append(took) } else { turning.append(took) }
+        }
+        turning.sort(); plain.sort()
+        print("credits rows ms: turning \(turning.count) median \(turning[turning.count / 2] * 1000) p95 \(turning[turning.count * 95 / 100] * 1000) max \(turning.last! * 1000); plain median \(plain[plain.count / 2] * 1000)")
+        XCTAssertGreaterThan(turning.count, 100); XCTAssertLessThan(turning[turning.count * 95 / 100], 0.008, "换排那一格 95% 在 8 毫秒内")
+        // 系统开了减少动态效果：不自己走
+        wheel.moves = false; let still = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, still, accuracy: 0.01)
+    }
+    /// 导航停在头像上，名单带着焦点走完一轮多：滚出画面就换到旁边的头像，不停下来、不跳到底栏；焦点框每一格都贴着头像
+    func testCreditsCarryTheFocusAlong() async throws {
+        _ = NSApplication.shared
+        for people in [Self.people(30, 40), Contributor.all] {
+            let wheel = CreditsWheel(CreditsSheet.sections(people)), nav = LauncherPadNavigation()
+            let page = VStack(spacing: 0) { CreditsWall(wheel: wheel) { _ in }; Button("x") {}.controllerID("footer") }
+            let host = NSHostingView(rootView: page.frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.padControls, nav))
+            let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
+            defer { nav.detach(); window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            let clip = try XCTUnwrap(Self.all(host).lazy.compactMap { $0 as? NSClipView }.first), start = CGFloat(CreditsWheel.home) * wheel.period
+            try await waitForUI { abs(clip.bounds.minY - start) < 1 }
+            for case let probe as CreditsWheelDriver.Probe in Self.all(host) { probe.wheel = nil }   // 时间由测试给
+            nav.source.controllers = { [] }; nav.attach(window)
+            let first = CreditsSheet.personPrefix + "author.nevenhsu"
+            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == first } }
+            nav.focus(first); try await waitForUI { wheel.focused == first }
+            var now = ProcessInfo.processInfo.systemUptime + 10, moved: CGFloat = 0, stuck = 0, seen: Set<String> = [], cost: [Double] = []
+            wheel.tick(now)
+            while moved < wheel.period * 1.2 {
+                now += 0.1; let before = clip.bounds.minY, from = Self.spent()
+                wheel.tick(now); let step = clip.bounds.minY - before
+                cost.append(Self.spent() - from); try await Task.sleep(for: .milliseconds(1))   // 焦点在下一轮主队列才换
+                moved += step < -wheel.period / 2 ? step + wheel.period : step; stuck = step == 0 ? stuck + 1 : 0
+                guard stuck < 5 else { XCTFail("停住了 \(nav.focusedID ?? "-")"); break }
+                let id = try XCTUnwrap(nav.focusedID); seen.insert(id)
+                guard id.hasPrefix(CreditsSheet.personPrefix) else { XCTFail("焦点跑到 \(id)"); break }
+                if let ring = nav.focusRingFrame(in: window), let target = nav.controlTargets(in: window).first(where: { $0.id == id }), nav.isFullyVisible(id) {
+                    XCTAssertEqual(ring.midY, target.ringFrame.midY, accuracy: 1.5)
+                }
+            }
+            XCTAssertGreaterThan(seen.count, 5)
+            cost.sort(); print("credits carry ms: period \(wheel.period) hops \(seen.count) median \(cost[cost.count / 2] * 1000) p99 \(cost[cost.count * 99 / 100] * 1000)")
+            // 按方向键换人：停下来
+            nav.handle(.down); try await waitForUI { wheel.focused == nav.focusedID }
+            now += 0.5; wheel.tick(now); let at = clip.bounds.minY
+            now += 1; wheel.tick(now); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01)
+        }
+    }
+    /// 头像墙：点、滑过、旁白都按位置认得出是谁；空的地方不算
+    func testCreditsWallKnowsWhoIsWhere() throws {
+        _ = NSApplication.shared
+        let wheel = CreditsWheel(CreditsSheet.sections(Self.people(30, 40))); wheel.moves = false
+        var opened: [String] = []
+        let host = NSHostingView(rootView: CreditsWall(wheel: wheel) { opened.append($0.login) }.frame(width: 680, height: 520).environmentObject(Localizer(.en)))
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; defer { window.contentView = nil; window.close() }
+        try Self.settle(wheel, in: host)
+        let wall = try XCTUnwrap(Self.all(host).lazy.compactMap { $0 as? CreditsRowsView }.first)
+        let spoken = try XCTUnwrap(wall.accessibilityChildren()).compactMap { $0 as? NSAccessibilityElement }
+        XCTAssertEqual(spoken.count, 74); XCTAssertEqual(spoken[4].accessibilityLabel(), "Coder 0")
+        func mouse(_ type: NSEvent.EventType, _ at: CGPoint) throws -> NSEvent { try XCTUnwrap(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)) }
+        for (index, login) in [(4, "c0"), (17, "c13"), (34, "r0")] {
+            let area = window.convertFromScreen(spoken[index].accessibilityFrame()), middle = CGPoint(x: area.midX, y: area.midY), gap = CGPoint(x: area.maxX + 4, y: area.midY)
+            wall.mouseMoved(with: try mouse(.mouseMoved, middle)); XCTAssertEqual(wheel.hovered, CreditsSheet.personPrefix + login)
+            wall.mouseDown(with: try mouse(.leftMouseDown, middle)); wall.mouseUp(with: try mouse(.leftMouseUp, gap)); XCTAssertEqual(opened, [], "按住移开再放手不算")
+            wall.mouseDown(with: try mouse(.leftMouseDown, middle)); wall.mouseUp(with: try mouse(.leftMouseUp, middle)); XCTAssertEqual(opened, [login])
+            _ = spoken[index].accessibilityPerformPress(); XCTAssertEqual(opened, [login, login]); opened = []
+            wall.mouseMoved(with: try mouse(.mouseMoved, gap)); XCTAssertNil(wheel.hovered)
+        }
+    }
+    /// 等名单排好、停到中间那一轮的开头。机器忙的时候第一次排版不止几十毫秒，不能只等固定的时间
+    private static func settle(_ wheel: CreditsWheel, in host: NSView) throws {
+        let start = CGFloat(CreditsWheel.home) * wheel.period, deadline = Date().addingTimeInterval(30)
+        func placed() -> Bool { all(host).contains { ($0 as? NSClipView).map { abs($0.bounds.minY - start) < 0.5 } ?? false } }
+        while !placed(), Date() < deadline { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(placed(), "30 秒内没有停到中间那一轮")
+    }
+    /// 主线程自己花的 CPU 秒数：别的程序抢走的时间不算
+    private static func spent() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+    private static func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+
+    /// 首页右下的提示：接上手柄才有；X 打开搜索；开始游戏那颗不画键
+    func testHomeHintsAndSearchKey() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model
+        try await show("R36-home", fixture, size: CGSize(width: 1440, height: 848), act: { window in
+            let pad = m.gamepad
+            pad.presentation.symbols = ControllerFaceMapping.identity.symbols(for: .playstation); pad.presentation.connected = true
+            try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "home.search" } }
+            pad.handle(.filter)
+            XCTAssertEqual(pad.focusedID, "pad.key.q", "搜索打开，屏幕键盘也出来")
+            try await settledUI(window, pad)
+            pad.handle(.back)
+            try await settledUI(window, pad)
         }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
     }
 
@@ -420,18 +886,18 @@ import S2ArmAppleAdapter
         func walk(_ state: String) {   // 右端往左、左端往右、从「＋」往上再往左，都要走得到
             for (start, keys) in [("top.report", [LauncherPadAction.left]), ("top.brand", [.right]), ("top.import", [.up, .left])] {
                 m.gamepad.focus(start); var path = [start]
-                for key in [keys[0]] + Array(repeating: keys.last!, count: 12) where m.gamepad.focusedID != "top.library" { m.gamepad.handle(key); path.append(m.gamepad.focusedID ?? "-") }
-                XCTAssertEqual(m.gamepad.focusedID, "top.library", "\(state)：走过 \(path)")
+                for key in [keys[0]] + Array(repeating: keys.last!, count: 12) where m.gamepad.focusedID != "top.tasks" { m.gamepad.handle(key); path.append(m.gamepad.focusedID ?? "-") }
+                XCTAssertEqual(m.gamepad.focusedID, "top.tasks", "\(state)：走过 \(path)")
             }
         }
         var job = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm")
         m.phoneSession = job
-        try await waitForUI { on("top.library") && on("top.report") }
+        try await waitForUI { on("top.tasks") && on("top.report") }
         walk("进行中")
-        job.phase = .finished(.failed); job.failureCode = "device_locked"; m.phoneSession = nil; m.dynamicFinished(job, .failed)
+        job.phase = .finished(.failed); job.failureCode = "device_locked"; m.phoneSession = nil; m.recordTask(job)
         for _ in 0..<4 { try await settledUI(window, m.gamepad); try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertEqual(m.gamepad.focusedID, "top.library", "进度变成红点，焦点留在原处")
-        walk("红点")
+        XCTAssertEqual(m.gamepad.focusedID, "top.tasks", "做完了入口还在，焦点留在原处")
+        walk("没做成")
         // 首页那排的每一颗按上，都到标题栏右边那排图标，焦点框也要画得出来（框的视图让开标题栏的话就看不见）
         for start in m.gamepad.controlTargets(in: window).map(\.id).filter({ $0.hasPrefix("home.group.") || ["home.search", "library.sgradeUpgrade", "top.import", "home.more"].contains($0) }) {
             m.gamepad.focus(start); m.gamepad.handle(.up)
@@ -442,9 +908,9 @@ import S2ArmAppleAdapter
         func hosts(_ v: NSView) -> [NSView] { (String(describing: type(of: v)) == "RingHost" ? [v] : []) + v.subviews.flatMap(hosts) }
         let ring = try XCTUnwrap(window.contentView?.superview?.subviews.first { String(describing: type(of: $0)) == "LauncherPadRing" })
         XCTAssertEqual(hosts(ring).map(\.safeAreaInsets.top), [0], "焦点框不让开标题栏")
-        m.gamepad.focus("top.library")
+        m.gamepad.focus("top.tasks")
         m.gamepad.handle(.confirm)
-        try await waitForUI { m.phoneSession?.failureCode == "device_locked" }
+        try await waitForUI { m.tasksOpen }
     }
 
     /// 手机作业没走成的页面：每种写好的原因都放得下；没写的照作业层原句，长句换行
@@ -456,7 +922,7 @@ import S2ArmAppleAdapter
             var failed = JobSession(kind: .installUpdate, gameID: nil, name: "S2Arm", phase: .finished(.failed)); failed.failureCode = code
             failed.message = "这台 Mac 看到手机插着，但设备服务还没列出它：解锁手机，在弹出的框里点「信任」；还不行就拔掉重插一次。"
             failed.suggestion = "用数据线把这台 iPhone 连到这台 Mac，解锁后在设备上点「信任」；打开开发者模式（设置 → 隐私与安全性 → 开发者模式，开了要重启）；等 Xcode 菜单「窗口 → 设备与模拟器」里出现这台，再点一次「推到 iPhone」。"
-            m.phoneSession = failed
+            m.clearFinishedTasks(); m.recordTask(failed); m.openTasks()
             try await show("R04-X05-" + code, fixture, size: CGSize(width: 1440, height: 848)) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
         }
     }
@@ -567,32 +1033,22 @@ import S2ArmAppleAdapter
         try await library(fixture, [Self.game("fixture-1", "示例赛车", fresh), Self.game()])
         let game = try XCTUnwrap(m.games.first { $0.id == "fixture-1" })
         var export = JobSession(kind: .export, gameID: "fixture", name: "示例冒险"); export.export = ExportRun(platforms: [.mac])
-        m.session = export; m.sessionHidden = true
+        m.session = export
         try await show("R01-X21-home-other-exporting", fixture, size: wide, page)
         for p in ExportPlatform.allCases where m.exportTargets.contains(p) != (p == .mac) { m.toggleExport(p) }
         m.exportFor = game.id
         XCTAssertNil(m.exportBlocker(game), "别款在出包不挡这一款")
         try await show("R03-X14-export-queue", fixture, size: wide, page)
-        XCTAssertNil(m.export(game)); XCTAssertEqual(m.exportQueueAhead(game.id), "示例冒险")
+        XCTAssertNil(m.export(game)); m.closeTasks(); XCTAssertEqual(m.exportQueueAhead(game.id), "示例冒险")
         m.selectedID = game.id
         try await show("R01-X22-home-queued", fixture, size: wide, page)
         m.cancelQueuedExport(game.id)
         XCTAssertTrue(m.exportQueue.isEmpty); XCTAssertEqual(m.session?.gameID, "fixture", "取消排队不动正在出的那款")
         m.session = nil
-        m.start(JobSession(kind: .moveGame, gameID: "fixture", name: "示例冒险"), hold); m.sessionHidden = true
+        m.start(JobSession(kind: .moveGame, gameID: "fixture", name: "示例冒险"), hold)
         XCTAssertNil(m.exportBlocker(game), "别款在搬不挡这一款"); XCTAssertTrue(m.mustQueue(game.id))
         try await show("R01-X23-home-other-moving", fixture, size: wide, page)
         m.session = nil
-        // 关掉弹窗会清掉失败：每种语言都在弹窗开着时删一次
-        try await show("R07-X17-remove-failed", fixture, act: { _ in
-            m.start(JobSession(kind: .installRemove, gameID: "fixture", name: "示例冒险")) { _ in
-                throw JobFailure(JobOutcome(taskId: "t", state: .failed, exitCode: 1, message: "iPhone 锁着，解锁后再试", result: [:],
-                                            diagnostics: [["code": "device_locked", "summary": "device_locked"]], stderr: ""))
-            }
-            try await waitForUI { m.removeFailure("fixture") != nil }
-            try await Task.sleep(for: .milliseconds(150))
-        }) { AnyView(InstallView(model: m, gameID: "fixture")) }
-        m.clearInlineFailure()
         try await library(fixture, [Self.game("fixture", "示例冒险", ["downstream": ["id": "demo", "name": "Demo", "eligible": true, "targets": ["ios"],
             "copy": ["zh": ["title": "选择运行方案", "body": "这款有专门的优化方案，包含下面这些调整", "points": ["兼容 iPhone 图形功能", "修正远处画面错误", "存档与原版方案共用"],
                             "recommend": "使用推荐方案", "original": "使用原版方案"]]]])])
@@ -645,7 +1101,10 @@ import S2ArmAppleAdapter
         m.lastPhoneSession = nil
         try await console("R02-01-console", wide, latest)
         var pushing = JobProgress(); pushing.ingest(EngineEvent(ev: "begin", t: 0, code: nil, severity: .info, fields: ["i": 2, "n": 4]))
-        m.phoneSession = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm", progress: pushing); m.consolePushing = "FIXTURE-1"
+        var updating = JobSession(kind: .pushSelected, gameID: nil, name: "S2Arm", progress: pushing); updating.device = TaskDevice(id: "D1", name: "我的 iPhone 17 Pro Max", kind: "iPhone")
+        updating.pushes = [PushItem(id: "FIXTURE", name: "示例冒险", state: .done), PushItem(id: "FIXTURE-1", name: "示例赛车", state: .running),
+                           PushItem(id: "FIXTURE-2", name: "示例游戏三", state: .failed, code: "device_locked"), PushItem(id: "FIXTURE-3", name: "示例游戏四")]
+        m.phoneSession = updating; m.consolePushing = "FIXTURE-1"
         try await console("R02-04-console-updating", wide, phone([.latest, .suggested, .suggested, .suggested]), picked: ["FIXTURE", "FIXTURE-1", "FIXTURE-2", "FIXTURE-3"])
         m.phoneSession = nil; m.consolePushing = nil
         try await console("R02-05-console-narrow", narrow, latest)
@@ -664,9 +1123,122 @@ import S2ArmAppleAdapter
         try await console("R02-X03-console-help", CGSize(width: 1440, height: 1200), latest)
     }
 
-    static func device(_ id: String, _ name: String, installed: Bool = true, by: PhoneOverview.InstalledBy = .launcher, online: String? = "usb") -> PhoneOverview.Phone {
+    /// N20 签署管理的每一步、N27 总控台里的 Apple TV、设置里各设备的签署
+    func testSigningAndTVFitInEveryLanguage() async throws {
+        let fixture = try SettingsFixture()
+        defer { fixture.remove() }
+        let m = fixture.model, info = DeviceSigningTests.phone
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true]), Self.game("fixture-1", "示例赛车", ["appleTvReady": true]), Self.game("fixture-2", "示例游戏三"), Self.game("fixture-3", "示例游戏四")])
+        fixture.runner.overrides["devCert"] = ["imported": true, "active": true, "cert": Self.cert]
+        let iphone = TaskDevice(id: "P1", name: "我的 iPhone", kind: "iPhone"), tv = TaskDevice(id: "T1", name: "客厅 Apple TV", kind: "Apple TV")
+        let two: [PhoneOverview.Candidate] = [.init(bundleId: "a", team: "A", byThisLauncher: true, identityTeam: nil), .init(bundleId: "b", team: "B", byThisLauncher: false, identityTeam: nil)]
+        var one = Self.device("P1", "我的 iPhone", candidates: two)
+        one.signing = SigningBrief(result: ["mode": "appleId", "account": "player@example.com", "team": "ABCDE12345", "teamName": "示例团队"])
+        m.phoneOverview = PhoneOverview(phones: [one])
+        func sheet(_ name: String, _ device: TaskDevice, _ result: [String: Any]) async throws {
+            fixture.runner.overrides["signingInfo"] = result
+            try await show(name, fixture) { AnyView(DeviceSigningSheet(model: m, target: SigningTarget(device: device, host: "main"))) }
+        }
+        try await sheet("R20-01-signing", iphone, info)
+        try await sheet("R20-02-signing-one-team", iphone, info.merging(["teams": [["id": "ABCDE12345", "name": "示例团队", "free": true]]]) { $1 })
+        try await sheet("R20-03-signing-expired", iphone, info.merging(["teams": [[String: Any]](), "problem": "apple_session_expired"]) { $1 })
+        m.phoneOverview = PhoneOverview(phones: [Self.device("P1", "我的 iPhone", installed: false, online: nil)])
+        try await sheet("R20-04-signing-new-phone", iphone, ["mode": "appleId", "teams": [[String: Any]](), "apps": [[String: Any]](), "certs": [[String: Any]]()])
+        m.phoneOverview = PhoneOverview(phones: [one])
+        try await sheet("R20-05-signing-tv", tv, DeviceSigningTests.tv)
+        func step(_ name: String, _ device: TaskDevice = iphone, _ result: [String: Any]? = nil, prepare: (DeviceSigningState) async throws -> Void = { _ in }, _ page: (DeviceSigningState) -> AnyView) async throws {
+            fixture.runner.overrides["signingInfo"] = result ?? info
+            let state = DeviceSigningState(model: m, target: SigningTarget(device: device, host: "main"))
+            state.load()
+            try await waitForUI { !state.loading }
+            try await prepare(state)
+            try await show(name, fixture) { page(state) }
+        }
+        try await step("R20-06-teams") { AnyView(SigningPickSheet(state: $0, certs: false)) }
+        try await step("R20-07-team-id", tv, DeviceSigningTests.tv) { AnyView(SigningTeamIDSheet(state: $0)) }
+        try await step("R20-08-move", prepare: { $0.draft?.team = "FGHIJ67890" }) { AnyView(SigningMoveSheet(state: $0)) }
+        let removal = { (s: DeviceSigningState) in AnyView(DeviceRemovalSheet(model: m, state: s)) }
+        try await step("R20-09-remove-device", prepare: { $0.ask(.device) }, removal)
+        try await step("R20-10-delete-app", prepare: { $0.ask(.app($0.draft!.apps[0])) }, removal)
+        fixture.runner.overrides["deviceForget"] = ["stayAt": 0.4, "event": ["current": "FIXTURE-1", "stageIndex": 2, "stageCount": 4, "done": 1, "total": 3]]
+        try await step("R20-11-removing", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { s.current == "FIXTURE-1" } }, removal)
+        fixture.runner.overrides["deviceForget"] = ["failCode": "save_backup_failed", "message": "x", "facts": ["gameId": "FIXTURE-1", "locked": true]]
+        try await step("R20-12-backup-failed", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { !s.removing } }, removal)
+
+        let row: [String: Any] = ["id": "T1", "name": "客厅 Apple TV", "online": true, "installed": true, "version": "0.8.5", "current": false, "teamName": "Example Studio", "backupAt": Date().timeIntervalSince1970 - 720,
+                                  "expiresAtEstimate": Date().timeIntervalSince1970 + 200 * 86400, "games": [["gameId": "FIXTURE", "matchesLibrary": true], ["gameId": "FIXTURE-1", "matchesLibrary": false]]]
+        fixture.runner.overrides["tvDevices"] = ["devices": [row]]
+        fixture.runner.overrides["phoneOverview"] = ["phones": [[String: Any]]()]
+        func console(_ name: String, _ size: CGSize, open: Bool = false) async throws {
+            try await show(name, fixture, size: size, act: { window in
+                m.selectedID = S2ArmLauncherModel.consoleID
+                m.gamepad.focus("card." + S2ArmLauncherModel.consoleID)
+                try await waitForUI { m.gamepad.focusedID == "card." + S2ArmLauncherModel.consoleID }
+                m.phoneOverview = PhoneOverview(phones: open ? [one] : [])
+                m.appleTVs = [row]; m.consoleTVSelection = ["FIXTURE-1", "FIXTURE-2"]
+                m.switchConsole(to: open ? .iphone("P1") : .appleTV("T1"))
+                try await settledUI(window, fixture.navigation, m.gamepad)
+                if open {
+                    m.gamepad.focus("console.phonePicker"); m.gamepad.handle(.confirm)
+                    try await waitForUI { m.gamepad.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
+                }
+            }, { AnyView(LauncherView(model: m, brand: "S2ARM")) })
+        }
+        try await console("R20-13-console-tv", CGSize(width: 1440, height: 900))
+        try await console("R20-14-console-tv-narrow", CGSize(width: 800, height: 900))
+        m.phoneOverview = PhoneOverview(phones: [one])
+        try await console("R20-15-console-switch", CGSize(width: 1440, height: 900), open: true)
+        fixture.runner.overrides["phoneOverview"] = nil
+        try await show("R20-16-settings", fixture, act: { _ in m.phoneOverview = PhoneOverview(phones: [one]); m.appleTVs = [row]; fixture.navigation.focus("settings.tab.iphone"); fixture.navigation.handle(.confirm) }) { AnyView(EnvironmentView(model: m)) }
+        var heights = Set<CGFloat>()
+        func fresh(_ name: String, _ result: [String: Any], act: ((NSWindow) async throws -> Void)? = nil) async throws {
+            fixture.runner.overrides["signingInfo"] = DeviceSigningTests.fresh.merging(result) { $1 }
+            try await show(name, fixture, act: { window in
+                try await waitForUI { fixture.navigation.controlTargets(in: window).contains { $0.id == "sign.account" } }
+                heights.insert(window.contentView!.fittingSize.height); try await act?(window)
+            }) { AnyView(DeviceSigningSheet(model: m, target: .newDevices(host: "main"))) }
+        }
+        let single = [["id": "ABCDE12345", "name": "示例团队", "free": true]], none = [[String: Any]]()
+        try await fresh("R20-17-default-empty", ["account": "", "team": "", "teamName": "", "teams": none, "certs": none])
+        try await fresh("R20-18-default-one-team", ["teams": single])
+        try await fresh("R20-19-default-teams", [:]) { _ in
+            fixture.navigation.focus("sign.team"); fixture.navigation.handle(.confirm); try await Task.sleep(for: .milliseconds(100))
+            fixture.navigation.focus("sign.team")
+        }
+        try await fresh("R20-20-default-expired", ["teams": none, "problem": "apple_session_expired"])
+        try await fresh("R20-21-default-long", ["account": "example.player.with.a.very.long.account.name.that.never.ends.mail@example.com", "team": "FGHIJ67890",
+                                                "teams": [["id": "FGHIJ67890", "name": "Example International Interactive Entertainment and Publishing Studio", "free": false], single[0]]])
+        try await fresh("R20-22-default-long-expired", ["account": "example.player.with.a.very.long.account.name.mail@example.com", "teams": none, "problem": "apple_session_expired"])
+        try await fresh("R20-23-default-focus-option", [:]) { _ in fixture.navigation.focus("sign.devCert") }
+        try await fresh("R20-24-default-focus-selected", [:]) { _ in fixture.navigation.focus("sign.appleId") }
+        try await fresh("R20-25-default-focus-account", [:]) { _ in fixture.navigation.focus("sign.account") }
+        XCTAssertEqual(heights.count, 1, "四种状态一样高：\(heights)")
+    }
+
+    /// 导航照画面顺序走；换了选项，焦点留在刚选的那一项，收起的面板里的按钮走不到；详情在右边
+    func testSigningMethodsAreWalkedInOrder() async throws {
+        let f = try SettingsFixture(), pad = f.navigation; defer { f.remove() }
+        f.runner.overrides["signingInfo"] = DeviceSigningTests.fresh
+        try await show("R42-signing-walk", f, act: { window in
+            @MainActor func ids() -> [String] { pad.controlTargets(in: window).map(\.id) }
+            try await waitForUI { ids().contains("sign.team") }
+            @MainActor func go(_ key: LauncherPadAction, _ want: String) async throws {
+                pad.handle(key); try await settledUI(window, pad)
+                XCTAssertEqual(pad.focusedID, want, "\(key)")
+            }
+            pad.focus("sign.appleId")
+            for id in ["sign.account", "sign.team", "sign.devCert", "sign.external"] { try await go(.down, id) }
+            try await go(.up, "sign.devCert"); try await go(.right, "sign.details"); try await go(.left, "sign.devCert")
+            for id in ["sign.team", "sign.account", "sign.appleId"] { try await go(.up, id) }
+            pad.focus("sign.external"); try await go(.confirm, "sign.external")
+            try await waitForUI { !ids().contains("sign.account") }
+            try await go(.up, "sign.devCert"); try await go(.up, "sign.appleId")
+        }) { AnyView(DeviceSigningSheet(model: f.model, target: .newDevices(host: "main"))) }
+    }
+
+    static func device(_ id: String, _ name: String, installed: Bool = true, by: PhoneOverview.InstalledBy = .launcher, online: String? = "usb", candidates: [PhoneOverview.Candidate] = []) -> PhoneOverview.Phone {
         .init(device: id, name: name, installed: installed, shellCurrent: true, bundleId: "io.s2arm.games.teamfixa", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some(online),
-              lastSeen: nil, signMode: .appleId, games: [], installedBy: by, actions: [], needsChoice: false, candidates: [])
+              lastSeen: nil, signMode: .appleId, games: [], installedBy: by, actions: [], needsChoice: false, candidates: candidates)
     }
 
     /// 出包页两个用例共用的起点（12-26 从一个用例拆成两个：一个用例 138 张图、单独 52 秒，门禁按用例分进程并行时一个进程独长）。
@@ -707,7 +1279,7 @@ import S2ArmAppleAdapter
         let info: [String: Any] = ["mode": "device", "signMode": "appleId", "signChoice": "appleId", "layout": "standalone", "recommend": "standalone", "recommendWhy": "distribution",
                                    "standaloneHints": ["appleId": "appleId", "devCert": "explicit", "none": "external"]]
         m.installMode = InstallModeInfo(result: info)
-        m.appleAccount = AppleAccount(account: "player@example.com")
+        m.appleAccount = AppleAccount(account: "player@example.com", team: "ABCDE12345", teamName: "示例团队", free: true)
         m.exportPhones = [Self.device("P1", "我的 iPhone"), Self.device("P2", "iPad", installed: false)]
         try await sheet("R03-04-sheet-appleid", sign: "appleId", layout: "standalone", picked: ["P1"])
         try await sheet("R03-05-sheet-cert", sign: "devCert", layout: "standalone")
@@ -791,10 +1363,10 @@ import S2ArmAppleAdapter
         let login = { AnyView(AppleLoginSheet(model: m)) }
         m.appleLoginPhase = .idle
         try await show("R03-08-login", fixture, login)
-        m.appleLoginPhase = .needCode(AppleLoginPrompt(taskId: "t", canSms: true))
+        m.appleLoginPhase = .signingIn; m.appleLoginAsked(AppleLoginPrompt(taskId: "t", canSms: true))
         try await show("R03-09-login-code", fixture, login)
-        m.appleAccount = AppleAccount(account: "player@example.com")
-        m.appleLoginReason = "expired"; m.appleLoginPhase = .idle
+        m.appleAccount = AppleAccount(account: "player@example.com", team: "ABCDE12345", teamName: "示例团队", free: true)
+        m.appleLoginPrompt = nil; m.appleLoginReason = "expired"; m.appleLoginPhase = .idle
         try await show("R03-10-login-expired", fixture, login)
         m.appleLoginReason = nil; m.appleLoginFailureCode = "apple_id_wrong"; m.appleLoginPhase = .failed(message: "x", suggestion: "")
         try await show("R03-X01-login-wrong", fixture, login)
@@ -822,9 +1394,11 @@ import S2ArmAppleAdapter
             m.playSession = nil
         }
         func main(_ name: String, _ size: CGSize, _ s: JobSession) async throws {
-            m.session = s; m.sessionHidden = false
+            m.session = s
+            if case .finished = s.phase { m.recordTask(s) }
+            m.openTasks()
             try await show(name, fixture, size: size) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
-            m.session = nil
+            m.session = nil; m.clearFinishedTasks(); m.closeTasks()
         }
         try await play("R04-01-playing", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中", gameStarted: ended, stages: ["校验运行文件", "游戏运行中"]))
         try await play("R04-02-ended", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", phase: .finished(.completed), ended: ended, gameStarted: ended.addingTimeInterval(-2520), playedBefore: 60000))
@@ -856,13 +1430,16 @@ import S2ArmAppleAdapter
         try await export("R04-10-android-unsent-narrow", narrow, done([.android], unsent), .finished(.failed))
 
         m.exportFlows["fixture"] = ExportFlow(gameID: "fixture", sign: "appleId", rows: [.init(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .running), .init(device: "P2", kind: "iPad", name: "客厅", state: .queued)])
-        let results = { AnyView(ExportSheetView(model: m, request: ExportSheetRequest(gameID: "fixture", results: true), refreshOnAppear: false)) }
-        try await show("R04-11-installing", fixture, results)
+        let results = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.openTasks(kind: .install)
+        try await show("R04-11-installing", fixture, size: wide, results)
         m.exportFlows["fixture"] = ExportFlow(gameID: "fixture", sign: "appleId", rows: [
             .init(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .done, next: [.key("app.done.open", "示例冒险")]),
             .init(device: "P2", kind: "iPad", name: "客厅", state: .failed, message: "找不到单独安装的 S2Arm", suggestion: "装好 S2Arm 后再重试", code: "shell_install_required"),
             .init(device: "folder", kind: nil, name: "", state: .done)])
-        try await show("R04-12-results", fixture, results)
+        m.openTasks(kind: .install)
+        try await show("R04-12-results", fixture, size: wide, results)
+        m.exportFlows["fixture"] = nil; m.closeTasks()
 
         m.appleTVRun = AppleTVRun(gameID: "fixture", install: true, export: false, device: "T1", deviceName: "客厅", folder: nil)
         let steps = ["找签名账号与 Apple TV", "组 Apple TV 上的 S2Arm（不带游戏）", "申请 Apple TV 开发描述文件（第一次要几十秒）"]
@@ -925,13 +1502,105 @@ import S2ArmAppleAdapter
         for (name, part) in [("R06-06-input-middle", 0.5), ("R06-06-input-end", 1)] {   // 滚到中间：上下两边都淡出；滚到底：只剩上边
             try await show(name, fixture, act: { Self.scroll($0, to: part) }) { AnyView(InputSettingsSheet(model: m, gameID: "fixture")) }
         }
-        try await show("R06-08-saves", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["saveStatus"] = ["hasSave": false]
+        let saves = { AnyView(FreeSpaceView(model: m, entry: "fixture", tab: .saves)) }
+        try await show("R06-08-saves", fixture, saves)
         m.playSession = JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中")
-        try await show("R06-X09-saves-playing", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
+        try await show("R06-X09-saves-playing", fixture, saves)
         m.playSession = nil
-        fixture.runner.overrides["saveStatus"] = nil
         try await show("R06-X06-tips", fixture) { AnyView(LauncherTipGallery().padding(24).launcherSheet(.compact, height: nil)) }
+    }
+
+    /// 存档分页（没有备份、几台、很多份、选取、各种备份和 iCloud 状态）和恢复弹窗的每一步：都用假作业，不碰真的存档
+    func testSaveSheets() async throws { let f = try SettingsFixture(); defer { f.remove() }; try await saves(f) }
+
+    private func saves(_ fixture: SettingsFixture) async throws {
+        let m = fixture.model, long = "名字特别特别特别特别长的示例 iPad Pro 13 寸"
+        for _ in 0..<100 where m.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let desk = m.saveDesk("fixture"), now = Date().timeIntervalSince1970
+        let page = { AnyView(FreeSpaceView(model: m, entry: "fixture", tab: .saves)) }
+        let tall = CGSize(width: 1280, height: 960)
+        func set(_ op: String, _ answer: [String: Any]?) { fixture.runner.overrides[op] = answer }
+        func shelf(_ n: Int, now current: Bool = true) -> [String: Any] {
+            ["current": current ? ["bytes": 20_480, "at": now - 600] as Any : NSNull(), "folder": "/tmp", "version": 1, "backups": (0..<n).map { i in
+                ["id": "b\(i)", "path": "/tmp/b\(i).s2asave", "kind": i == 1 ? "restore" : "manual", "at": now - 3_000 - Double(i) * 60_000, "bytes": 20_480 - i * 512, "version": i == 2 ? 2 : 1, "readable": i != 3, "same": i == 0,
+                 "twinAt": i == 4 ? now - 63_000 as Any : NSNull()] as [String: Any] }]
+        }
+        func phones(_ n: Int) -> [String: Any] {
+            ["games": [["gameId": "fixture", "backups": (0..<n).map { i in ["id": "p\(i)", "device": i % 3 == 2 ? "D2" : "D1", "deviceName": "x", "at": now - Double(i) * 47_000, "bytes": 19_000, "indexed": true] as [String: Any] }]], "keep": 10, "folder": "/tmp",
+             "devices": [["device": "D1", "name": ""], ["device": "D2", "name": ""]]]
+        }
+        set("phoneOverview", ["phones": [["device": "D1", "name": "我的 iPhone", "installed": true, "shellCurrent": true, "online": "usb"], ["device": "D2", "name": long, "installed": true, "shellCurrent": true, "online": NSNull()]]])
+        await m.loadPhoneOverview(probe: true)
+        set("saveList", shelf(0)); set("phoneSaves", phones(0).merging(["devices": [["device": "D1", "name": ""]]]) { $1 })
+        try await show("R06-S05-empty", fixture, size: tall, page)
+        set("saveList", shelf(24)); set("phoneSaves", phones(15))
+        func press(_ ids: String...) -> (NSWindow) async throws -> Void { { window in
+            for id in ids {
+                try await waitForUI { fixture.navigation.controlTargets(in: window).contains { $0.id == id } }
+                fixture.navigation.focus(id); XCTAssertEqual(fixture.navigation.focusedID, id); fixture.navigation.activateFocused()
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        } }
+        try await show("R06-S01-many", fixture, size: tall, page)
+        try await show("R06-S01-short", fixture, size: CGSize(width: 900, height: 500), page)
+        try await show("R06-S02-device", fixture, size: tall, act: press("saves.place.mac", "saves.place.D1"), page)
+        // 平常：一列里只有右边 24 见方的垃圾桶能按，上下键在各列的垃圾桶之间走；选取时整列都能勾
+        try await show("R06-S07-trash", fixture, size: tall, act: { window in
+            let pad = fixture.navigation
+            try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "saves.row.mac.b1" } }
+            let row = try XCTUnwrap(pad.controlTargets(in: window).first { $0.id == "saves.row.mac.b0" }).frame
+            XCTAssertEqual(row.width, 24, accuracy: 0.5); XCTAssertEqual(row.height, 24, accuracy: 0.5)
+            pad.focus("saves.row.mac.b0"); pad.handle(.down); XCTAssertEqual(pad.focusedID, "saves.row.mac.b1"); pad.handle(.up); XCTAssertEqual(pad.focusedID, "saves.row.mac.b0")
+            try await Task.sleep(for: .milliseconds(150))
+        }, page)
+        try await show("R06-S03-wide", fixture, size: tall, act: { window in
+            try await press("saves.select", "saves.row.mac.b0")(window)
+            XCTAssertGreaterThan(try XCTUnwrap(fixture.navigation.controlTargets(in: window).first { $0.id == "saves.row.mac.b0" }).frame.width, 300)
+        }, page)
+        try await show("R06-S03-select", fixture, size: tall, act: press("saves.select", "saves.row.mac.b0", "saves.row.mac.b2"), page)
+        try await show("R06-S04-source", fixture, size: tall, act: press("saves.source"), page)
+        try await show("R06-S04-target", fixture, size: tall, act: press("saves.target"), page)
+        // 备份：不弹窗，写在那一列
+        for (name, op, answer) in [("running", "phoneSaveBackup", ["stayAt": 0.5]), ("same", "phoneSaveBackup", ["backup": "p0", "added": false]), ("none", "phoneSaveBackup", ["backup": ""]),
+                                   ("wait", "phoneSaveBackup", ["stayAt": 0.0, "event": ["waiting": ["reason": "unlock", "seconds": 92]]]),
+                                   ("failed", "phoneSaveBackup", ["failCode": "save_backup_failed"]), ("lost", "phoneSaveBackup", ["failCode": "device_disconnected"])] as [(String, String, [String: Any])] {
+            m.saveDesks = [:]; set(op, answer)
+            try await show("R06-S06-backup-" + name, fixture, size: tall, act: { _ in
+                if m.saveDesk("fixture").backing["D1"]?.live != true { m.saveDesk("fixture").backUp("D1"); try await Task.sleep(for: .milliseconds(250)) }   // 每种语言各来一次；停在半路的那几种不会结束
+            }, page)
+            set(op, nil)
+        }
+        m.saveDesks = ["fixture": desk]
+        // iCloud 的几种状态
+        try m.setCloudFolder(URL(fileURLWithPath: "/tmp/s2a-gallery-cloud"))
+        defer { try? m.setCloudFolder(nil); UserDefaults.standard.removeObject(forKey: "S2ASaveSync.last.s2a-gallery-cloud.fixture") }
+        for (name, record) in [("fine", .init(result: .fine, at: Date())), ("conflict", .init(result: .conflict)), ("failed", .init(result: .failed, why: Localizer().t("save.cloud.notDownloaded")))] as [(String, S2ArmLauncherModel.CloudRecord)] {
+            m.setCloudRecord(record, "fixture")
+            try await show("R06-S07-cloud-" + name, fixture, size: tall, page)
+        }
+        // 恢复弹窗
+        let sheet = { AnyView(SaveRestoreSheet(desk: desk, game: "示例冒险")) }
+        await desk.load()
+        for (name, source, target, op, answer) in [
+            ("running", .mac("b0"), "D1", "phoneSaveRestore", ["stayAt": 0.5]), ("reading", .deviceNow("D1"), "mac", "phoneSaveBackup", ["stayAt": 0.6]),
+            ("wait", .mac("b0"), "D1", "phoneSaveRestore", ["stayAt": 0.0, "event": ["waiting": ["reason": "unlock", "seconds": 92]]]),
+            ("done", .mac("b0"), "D1", "phoneSaveRestore", ["indexed": true, "safetyBackup": "p1"]), ("failed", .mac("b0"), "D1", "phoneSaveRestore", ["failCode": "phone_app_running"]),
+            ("lost", .mac("b0"), "D1", "phoneSaveRestore", ["failCode": "device_disconnected"]),
+        ] as [(String, SaveSource, String, String, [String: Any])] {
+            set(op, answer)
+            desk.pick(source); desk.aim(target); desk.start(from: name == "reading" ? "我的 iPhone  目前的存档" : "这台 Mac  今天 13:05", to: target == "mac" ? "这台 Mac" : "我的 iPhone")
+            try await Task.sleep(for: .milliseconds(200))
+            try await show("R06-S08-restore-" + name, fixture, act: { window in
+                guard ["reading", "wait"].contains(name) else { return }   // 读取中 / 等解锁：能停；停止在手柄副键上（93c0bef45c）
+                for _ in 0..<100 where fixture.navigation.shortcutTargets(in: window)[.secondary]?.contains("saves.restore.stop") != true { try await Task.sleep(for: .milliseconds(20)) }
+                XCTAssertTrue(fixture.navigation.shortcutTargets(in: window)[.secondary]?.contains("saves.restore.stop") == true, "恢复弹窗 \(name)：停止要在副键上")
+            }, sheet)
+            desk.stop(); try await Task.sleep(for: .milliseconds(100)); desk.finish()
+            set(op, nil)
+            if desk.restore != nil { XCTFail("恢复弹窗没有收掉：" + name) }
+        }
+        try await show("R06-S09-delete", fixture) { AnyView(SaveDeleteSheet(rows: [.init(id: .init(mac: true, backup: "b0"), at: Date(), bytes: 20_480, tag: ""), .init(id: .init(mac: true, backup: "b1"), at: Date(), bytes: 20_480, tag: "")], place: "我的 iPhone") { _ in }) }
+        set("saveList", nil); set("phoneSaves", nil); set("phoneOverview", nil); m.phoneOverview = nil
     }
 
     func testUpgradeAndBatchFitInEveryLanguage() async throws {
@@ -947,28 +1616,97 @@ import S2ArmAppleAdapter
         }
         try await show("R09-01-upgrade", fixture) { upgrade() }
         try await show("R09-03-upgrading", fixture) { upgrade(["alpha": "running", "beta": "queued"], SGradeBatch(running: true, index: 1, count: 2)) }
-        let page: () -> AnyView = { AnyView(InLanguage { BatchExportView(model: m, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: $0) }) }
+        let page: () -> AnyView = { AnyView(InLanguage { BatchExportView(model: m, covers: CoverCache(), uiLanguage: $0) }) }
         let sizes = [("", CGSize(width: 1440, height: 848)), ("-narrow", CGSize(width: 900, height: 600))]
-        m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险", iphone: true, mac: false, problem: nil, android: true), BatchRow(id: "beta", name: "示例赛车 特别长的完整名称 年度完整收藏版", iphone: false, mac: false, problem: "keys", android: true)]
         m.androidPhones = [["serial": "a1", "model": "Pixel Probe", "state": "device"]]
         m.exportPhones = [Self.device("P1", "我的 iPhone"), Self.device("P2", "我的 iPad", online: nil)]
         m.batchUnrecognized = ImportSource.rows(in: ["sources": [["id": "bad", "path": "/x/示例损坏.nsp", "name": "示例损坏", "fileName": "示例损坏.nsp", "needsKeys": false,
                                                                   "status": "failed", "code": "source_incomplete", "reason": "", "diagnostic": ""]]])
         XCTAssertEqual(m.batchUnrecognized.count, 1)
+        m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险", picked: [.ios, .android]), BatchRow(id: "beta", name: "示例赛车 特别长的完整名称 年度完整收藏版", problem: "keys", picked: [.mac]),
+                        BatchRow(id: "gamma", name: "示例游戏三")]
         for (tag, size) in sizes { try await show("R09-05-batch" + tag, fixture, size: size, page) }
-        m.androidPhones = []; m.exportPhones = []   // 没接手机：下拉照样在，写「无选项」
-        try await show("R09-05-nophone", fixture, size: sizes[1].1, page)
-        func batch(_ last: [String: Any], _ summary: [String: Any]) -> [String: Any] {
-            ["batch": ["items": [["gameId": "alpha", "name": "示例冒险", "platforms": ["iphone", "android"], "results": ["iphone": ["state": "completed"], "android": ["state": "completed"]]],
-                                 ["gameId": "beta", "name": "示例赛车", "platforms": ["android"], "results": ["android": last]],
-                                 ["gameId": "gamma", "name": "示例游戏三", "platforms": ["android"], "results": ["android": ["state": summary["failed"] == nil ? "pending" : "completed"]]]]], "summary": summary]
+        try await library(fixture, [Self.game("alpha", "示例冒险"), Self.game("beta", "示例赛车"), Self.game("gamma", "示例游戏三"), Self.game("delta", "示例游戏四", ["ready": false, "iphoneReady": false, "androidReady": false])])
+        // 全部重新出包：关（一款建议重做）、开；最窄的窗口底栏四种款数放不下时先收剩余空间
+        m.updateHints = ["ALPHA": ["settings"]]; m.batchUnrecognized = []
+        m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险", picked: [.ios, .android]), BatchRow(id: "beta", name: "示例赛车", picked: [.mac, .android]), BatchRow(id: "gamma", name: "示例游戏三", picked: [.android]),
+                        BatchRow(id: "delta", name: "示例游戏四", picked: [.tvos, .android])]
+        m.batchLocation = "/Volumes/Example 示例磁盘 很长的名字/S2Arm"; m.locations = [["id": "ext", "path": m.batchLocation, "volume": "Example 示例磁盘 很长的名字", "connected": true, "freeBytes": 183_000_000_000]].compactMap(StorageLocation.init)
+        for (tag, size) in [("", sizes[0].1), ("-least", CGSize(width: 800, height: 600))] {
+            m.batchRebuild = false; try await show("R09-06-rebuild-off" + tag, fixture, size: size, page)
+            m.batchRebuild = true; try await show("R09-06-rebuild-on" + tag, fixture, size: size, page)
         }
-        m.batchRunning = true
-        m.batchState = batch(["state": "running"], ["total": 3])
-        for (tag, size) in sizes { try await show("R09-07-running" + tag, fixture, size: size, page) }
-        m.batchRunning = false
-        m.batchState = batch(["state": "failed", "code": "android_install_failed"], ["total": 3, "completed": 3, "failed": 0, "unsent": 1])
-        for (tag, size) in sizes { try await show("R09-08-result" + tag, fixture, size: size, page) }
+        // Mac 都出好了：表头没有能勾的，但不变淡；打开全部重新出包就勾得了
+        m.updateHints = [:]; m.batchRebuild = false; m.batchDraft = [BatchRow(id: "alpha", name: "示例冒险"), BatchRow(id: "beta", name: "示例赛车")]
+        try await show("R09-07-latest", fixture, size: sizes[1].1.applying(.init(scaleX: 1.5, y: 1.4)), act: { window in
+            @MainActor func open() -> Bool { fixture.navigation.controlTargets(in: window).contains { $0.id == "batch.all.mac" } }
+            XCTAssertFalse(open())
+            m.batchRebuild = true; try await waitForUI { open() }
+            m.batchRebuild = false; try await waitForUI { !open() }
+        }, page)
+        m.androidPhones = []; m.exportPhones = []   // 没接手机：下拉照样在，选单里写怎么连上
+        try await show("R09-05-nophone", fixture, size: sizes[1].1, page)
+    }
+
+    /// 原件不在：批量页（盘没接上、接回来）、出包页（停用开始）、没有 Apple TV、悬停提示
+    func testMissingOriginalsFitInEveryLanguage() async throws {
+        let (fixture, done) = try await exportFixture()
+        defer { done() }
+        let m = fixture.model, wide = CGSize(width: 1440, height: 900), narrow = CGSize(width: 900, height: 600)
+        func files(_ name: String, _ mounted: Bool, _ count: Int = 1) -> [String: Any] {
+            ["missing": ["x"], "missingFiles": (0..<count).map { ["name": "\(name) [0100000000001000][v\($0 * 65536)].nsp", "folder": "/Volumes/Example/\(name)", "volume": "Games", "mounted": mounted] as [String: Any] }]
+        }
+        let none: [String: Any] = ["iphoneReady": false, "androidReady": false]
+        func games(_ away: Bool) -> [[String: Any]] {
+            [Self.game("a", "示例冒险", (away ? files("示例冒险", false) : [:]).merging(none) { $1 }), Self.game("b", "示例赛车", ["ready": false]),
+             Self.game("c", "示例海洋", (away ? files("示例海洋", false) : [:]).merging(["androidReady": false]) { $1 }), Self.game("d", "示例游戏三", away ? files("示例游戏三", false) : [:]),
+             Self.game("e", "示例游戏四", files("示例游戏四", !away, 5).merging(none) { $1 }), Self.game("f", "示例游戏五", [:])]
+        }
+        m.exportPhones = [Self.device("P1", "我的 iPhone")]
+        let batch: () -> AnyView = { AnyView(InLanguage { BatchExportView(model: m, covers: CoverCache(), uiLanguage: $0) }) }
+        try await library(fixture, games(true)); m.openBatch(); try await waitForUI { !m.loading && !m.batchReading }
+        for (tag, size) in [("", wide), ("-narrow", narrow)] { try await show("R21-01-batch-off" + tag, fixture, size: size, batch) }
+        try await library(fixture, games(false))
+        for (tag, size) in [("", wide), ("-narrow", narrow)] {
+            m.batchDrivesBack = [BatchDrive(name: "Games", count: 3, back: true, restored: true)]
+            try await show("R21-02-batch-back" + tag, fixture, size: size, batch)
+        }
+        // 选择新位置：核对中、还缺、停止、没有、全部找到、旧版、盘名很长、两块盘、文件被挪走；标题那一块一直一样高
+        m.batchDrivesBack = []; try await library(fixture, games(true))
+        let common = CGSize(width: 1100, height: 700)
+        func relink(_ name: String, _ run: RelinkRun?) async throws {
+            for (tag, size) in [("", wide), ("-common", common), ("-narrow", narrow)] {
+                m.relink = run
+                try await show("R42-" + name + tag, fixture, size: size, act: { window in
+                    m.relink = run; try await Task.sleep(for: .milliseconds(80))
+                    XCTAssertEqual(fixture.navigation.controlTargets(in: window).contains { $0.id == "originals.pick" }, name != "4-all", name + tag)
+                }, batch)
+            }
+        }
+        func run(_ found: [String], older: [String: String] = [:], running: Bool = false, stopped: Bool = false) -> RelinkRun {
+            RelinkRun(ids: ["A", "C", "D"], export: false, step: RelinkStep(found: found, older: older), running: running, stopped: stopped)
+        }
+        try await relink("1-checking", run(["A"], running: true)); try await relink("2-left", run(["A", "C"])); try await relink("3-stopped", run(["A"], stopped: true))
+        try await relink("4-all", run(["A", "C", "D"])); try await relink("5-nothing", run([])); try await relink("6-older", run([], older: ["A": "1.0.0"]))
+        func away(_ id: String, _ volume: String, _ mounted: Bool = false) -> [String: Any] {
+            Self.game(id, "示例" + id, ["missing": ["x"], "missingFiles": [["name": "a.nsp", "folder": "/Volumes/\(volume)/示例", "volume": volume, "mounted": mounted] as [String: Any]]].merging(none) { $1 })
+        }
+        for (name, rows) in [("7-long", [away("a", "Sauvegarde de jeux sur le disque externe"), away("b", "Sauvegarde de jeux sur le disque externe")]), ("8-two", [away("a", "Games"), away("b", "Old")]), ("9-moved", [away("a", "Games", true)])] {
+            try await library(fixture, rows); m.openBatch(); try await waitForUI { !m.loading && !m.batchReading }; try await relink(name, nil)
+        }
+        m.leaveBatch(); m.relink = nil
+        try await library(fixture, games(true))
+        let page = { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        func choose(_ ids: [String]) { for p in ExportPlatform.allCases where m.exportTargets.contains(p) != ids.contains(p.rawValue) { m.toggleExport(p) } }
+        fixture.runner.overrides["tvDevices"] = ["devices": []]
+        m.exportFor = "a"; choose(["tvos"])
+        for (tag, size) in [("", wide), ("-narrow", narrow)] { try await show("R21-03-export-missing" + tag, fixture, size: size, page) }
+        m.exportFor = "b"
+        for (tag, size) in [("", wide), ("-narrow", narrow)] { try await show("R21-04-export-notv" + tag, fixture, size: size, page) }
+        m.exportFor = nil
+        for (name, file) in [("R21-05-tip-drive", m.games[0].missingFiles), ("R21-06-tip-moved", (0..<5).map { MissingFile(name: "示例游戏四 [v\($0)].nsp", folder: "/Volumes/Example/示例游戏四", volume: "Games", mounted: true) })] {
+            try await show(name, fixture) { AnyView(OriginalsTipShot(files: file)) }
+        }
     }
 
     func testUpdateAndMessagesFitInEveryLanguage() async throws {
@@ -1020,11 +1758,11 @@ import S2ArmAppleAdapter
         }, page)
         try await show("R05-X18-space-freed", fixture, act: { _ in
             try await free(["freedBytes": 3_200_000_000])
-            XCTAssertEqual(m.spaceFreed, 3_200_000_000)
+            XCTAssertEqual(m.spaceRun?.freed, 3_200_000_000)
         }, page)
         try await show("R05-10-overview", fixture, act: { window in
             let modes = fixture.navigation.controlTargets(in: window).filter { $0.id.hasPrefix("space.mode.") }.sorted { $0.frame.minX < $1.frame.minX }
-            fixture.navigation.focus(try XCTUnwrap(modes.last).id); fixture.navigation.handle(.confirm)
+            fixture.navigation.focus(try XCTUnwrap(modes.first).id); fixture.navigation.handle(.confirm)
             try await Task.sleep(for: .milliseconds(200))
         }, page)
         // 从某一款的菜单进来，也能在总览点别的款；返回回到总览，分页还在
@@ -1042,7 +1780,7 @@ import S2ArmAppleAdapter
             try await waitForUI { ids("space.game.").isEmpty && m.space?.gameId == "fixture-1" }
             XCTAssertTrue(ids("space.mode.").isEmpty)
             pad.handle(.back)
-            try await waitForUI { !ids("space.game.").isEmpty && ids("space.mode.").count == 2 && m.space?.gameId == "fixture" }
+            try await waitForUI { !ids("space.game.").isEmpty && ids("space.mode.").count == 3 && m.space?.gameId == "fixture" }
             try await waitForUI { pad.focusedID == "space.game.fixture-1" }   // 停在刚才那一款
             pad.focus("space.game.fixture-1"); pad.handle(.confirm)
             try await waitForUI { ids("space.game.").isEmpty && m.space?.gameId == "fixture-1" }
@@ -1065,6 +1803,109 @@ import S2ArmAppleAdapter
                 pad.focus(id); pad.handle(.confirm)
                 try await waitForUI { games().isEmpty && !m.spaceLoading }
             }, fromSettings)
+        }
+    }
+
+    /// 各款直接用游戏清单里记着的大小，一款一款换成新量的，量完才重排；没统计完保留上次的数字
+    func testCountingStorageFitsInEveryLanguage() async throws {
+        func gb(_ v: Double) -> Int64 { Int64(v * 1_000_000_000) }
+        func sizes(_ total: Double) -> [String: Any] { ["measured": true, "sources": 0, "categories": ["resources": gb(total), "programs": 0, "playerData": 0, "cache": 0]] }
+        func sized(_ id: String, _ name: String, _ total: Double?) -> [String: Any] { var g = Self.game(id, name); g["sizes"] = total.map(sizes) ?? ["measured": false]; return g }
+        let last: [String: Any] = ["locations": [["id": "L1", "path": NSHomeDirectory() + "/S2Arm", "connected": true, "default": true, "totalBytes": gb(494.4), "freeBytes": gb(183), "usedBytes": gb(62.4)],
+                                                 ["id": "L2", "path": "/Volumes/Example/S2Arm", "connected": false]],
+                                   "shared": [["id": "hosts", "bytes": gb(1.2)], ["id": "ipa", "bytes": gb(0.11)], ["id": "toolCache", "bytes": gb(4.8)], ["id": "temp", "bytes": 0], ["id": "logs", "bytes": gb(0.034)]]]
+        let begin: [String: Any] = ["type": "storage", "index": 0, "count": 3, "last": last]
+        func counted(_ i: Int, _ id: String, _ total: Double) -> [String: Any] { ["type": "storage", "index": i, "count": 3, "game": ["gameId": id, "name": id, "state": "ok", "sizes": sizes(total)]] }
+        let known = [sized("a", "示例冒险", 38.61), sized("b", "示例赛车", 16.1), sized("c", "示例游戏三", nil)]
+        func open(_ name: String, _ games: [[String: Any]], _ answer: [String: Any], _ check: @escaping @MainActor (S2ArmLauncherModel) async throws -> Void) async throws {
+            let fixture = try SettingsFixture()
+            defer { fixture.remove() }
+            try await library(fixture, games)
+            fixture.runner.overrides["storageOverview"] = answer
+            let m = fixture.model
+            try await show(name, fixture, act: { _ in try await check(m) }) { AnyView(FreeSpaceView(model: m, entry: FreeSpaceView.allGames)) }
+        }
+        try await open("R22-01-counting", known, ["events": [begin, counted(1, "a", 12), counted(2, "b", 16.2)], "stays": true]) { m in
+            try await waitForUI { m.overviewStep?.index == 2 }
+            XCTAssertEqual(m.overview?.games.map { GameSizesList.total($0.sizes) }, [gb(12), gb(16.2), 0])   // 量完的当场换
+            XCTAssertEqual(m.games.first?.sizes.categories?["resources"], gb(12), "游戏清单和总览是同一个数")
+            XCTAssertEqual(m.overviewOrder, ["a", "b", "c"], "统计途中列不跳")
+        }
+        try await open("R22-02-failed-keeps", known, ["events": [begin], "failCode": "job_failed", "message": "读不到游戏库"]) { m in
+            try await waitForUI { m.overviewError != nil }
+            XCTAssertEqual(GameSizesList.total(try XCTUnwrap(m.overview?.games.first?.sizes)), gb(38.61))
+        }
+        try await open("R22-03-failed-empty", [sized("a", "示例冒险", nil)], ["failCode": "job_failed", "message": "读不到游戏库"]) { m in
+            try await waitForUI { m.overviewError != nil }
+            XCTAssertNil(m.overview)
+        }
+        // 公共文件还没回来时，各款已经有数字
+        try await open("R22-04-first-time", known, ["events": [["type": "storage", "index": 0, "count": 3, "last": ["locations": [Any](), "shared": [Any]()]]], "stays": true]) { m in
+            try await waitForUI { m.overviewStep != nil }
+            XCTAssertEqual(GameSizesList.total(try XCTUnwrap(m.overview?.games.first?.sizes)), gb(38.61))
+        }
+    }
+
+    /// 释放空间：每一项到哪了；删完一项当场扣，不重新统计；没删完的单独重试；总览跟着变
+    func testFreeingSpaceFitsInEveryLanguage() async throws {
+        func gb(_ v: Double) -> Int64 { Int64(v * 1_000_000_000) }
+        func sizes(_ resources: Double, _ cache: Double) -> [String: Any] { ["measured": true, "sources": gb(15.9), "categories": ["resources": gb(resources), "programs": gb(1.4), "playerData": gb(0.012), "cache": gb(cache)]] }
+        func row(_ shaders: Double, _ mac: Double) -> [String: Any] {
+            ["gameId": "fixture", "name": "示例冒险",
+             "parts": [["id": "shaders", "title": "着色器与出包缓存", "rebuild": "下次出包会重新翻译着色器（大游戏要多花较长时间）", "bytes": gb(shaders)], ["id": "mac", "title": "Mac 运行版本", "rebuild": "下次在 Mac 上玩之前会重新准备", "bytes": gb(mac)],
+                       ["id": "android", "title": "已出好的安卓包", "rebuild": "游戏库 Android 文件夹里这款的两个文件：手机上已导入的不受影响；要再装到手机时重新出安卓包", "bytes": 0]],
+             "kept": [["id": "saves", "bytes": 12_000_000], ["id": "logs", "bytes": 3_400_000]], "combos": ["shaders": gb(shaders), "mac": gb(mac), "mac+shaders": gb(shaders + mac)]]
+        }
+        let place = NSHomeDirectory() + "/S2Arm"
+        func step(_ part: String, _ state: String, _ i: Int, _ bytes: Double, _ freed: Double, _ more: [String: Any] = [:]) -> [String: Any] {
+            ["type": "freed", "part": part, "partState": state, "partIndex": i, "partCount": 2, "bytes": gb(bytes), "freedBytes": gb(freed), "location": place].merging(more) { $1 }
+        }
+        let begin = [step("shaders", "deleting", 0, 3.1, 0), step("shaders", "done", 1, 3.1, 3.1, ["sizes": sizes(18.2, 0), "game": row(0, 9.4), "diskFreeBytes": gb(186.1)]), step("mac", "deleting", 1, 9.4, 3.1)]
+        let end = step("mac", "done", 2, 9.4, 12.5, ["sizes": sizes(8.8, 0), "game": row(0, 0), "diskFreeBytes": gb(195.5)])
+        let overview: [String: Any] = ["locations": [["id": "L1", "path": place, "connected": true, "default": true, "totalBytes": gb(494.4), "freeBytes": gb(183), "usedBytes": gb(62.4)]], "shared": [["id": "hosts", "bytes": gb(1.2)]],
+                                       "games": [["gameId": "fixture", "name": "示例冒险", "state": "ok", "sizes": sizes(18.2, 3.1)], ["gameId": "other", "name": "示例赛车", "state": "ok", "sizes": ["measured": true, "sources": gb(16.1)]]]]
+        func open(_ name: String, _ answer: [String: Any], leave: Bool = false, _ check: @escaping @MainActor (S2ArmLauncherModel, SettingsFixture) async throws -> Void) async throws {
+            let fixture = try SettingsFixture()
+            defer { fixture.remove() }
+            var game = Self.game("fixture", "示例冒险"); game["sizes"] = sizes(18.2, 3.1)
+            try await library(fixture, [game, Self.game("other", "示例赛车")])
+            fixture.runner.overrides["spaceSurvey"] = ["games": [row(3.1, 9.4)]]; fixture.runner.overrides["storageOverview"] = overview; fixture.runner.overrides["spaceFree"] = answer
+            let m = fixture.model
+            m.loadOverview(); try await waitForUI { !m.overviewLoading }
+            try await show(name, fixture, act: { window in
+                let pad = fixture.navigation
+                try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "space.game.fixture" } && !m.overviewLoading }
+                pad.focus("space.game.fixture"); pad.handle(.confirm)
+                try await waitForUI { m.space?.gameId == "fixture" && !m.spaceLoading }
+                let before = fixture.runner.requests.count
+                m.freeSpace("fixture", parts: ["mac", "shaders"])
+                try await check(m, fixture)
+                let after = fixture.runner.requests.dropFirst(before).compactMap { $0["operation"] as? String }
+                XCTAssertFalse(after.contains("storageOverview"), "删完又整个重新统计：\(after)")
+                if m.spaceRun?.failed.isEmpty != false { XCTAssertFalse(after.contains("spaceSurvey"), "删完又重读这一款：\(after)") }
+                if leave { pad.handle(.back); try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "space.game.fixture" } } }
+            }) { AnyView(FreeSpaceView(model: m, entry: FreeSpaceView.allGames)) }
+        }
+        var first = true
+        try await open("R23-01-deleting", ["events": begin, "stays": true]) { m, _ in
+            try await waitForUI { m.spaceRun?.steps["mac"] == .deleting }
+            XCTAssertEqual(m.spaceRun?.total, gb(12.5)); XCTAssertEqual(m.space?.parts.first?.bytes, 0)
+            if first { XCTAssertEqual(m.overview?.locations.first?.usedBytes, gb(62.4) - gb(3.1)); first = false }   // 换一种语言重画时假作业又回一次原来的总览
+            m.clearSpaceFreed(); XCTAssertNotNil(m.spaceRun, "关掉窗口不影响正在删的")
+        }
+        for (name, leave) in [("R23-02-done", false), ("R23-04-overview", true)] {
+            try await open(name, ["events": begin + [end], "freedBytes": gb(12.5)], leave: leave) { m, _ in
+                try await waitForUI { !m.spaceFreeing }
+                XCTAssertEqual(m.spaceRun?.freed, gb(12.5)); XCTAssertEqual(m.space?.parts.map(\.bytes), [0, 0, 0])
+                XCTAssertEqual(m.overview?.locations.first?.usedBytes, gb(62.4) - gb(12.5)); XCTAssertEqual(m.overview?.locations.first?.freeBytes, gb(195.5))
+                XCTAssertEqual(m.overview?.games.first { $0.id == "fixture" }?.sizes.categories?["resources"], gb(8.8))
+            }
+        }
+        let failed = step("mac", "failed", 2, 0, 3.1, ["sizes": sizes(18.2, 0), "reason": "删不掉"])
+        try await open("R23-03-one-failed", ["events": begin + [failed], "failCode": "job_failed", "message": "删不掉「romfs」：Operation not permitted。确认这块盘没被设成只读、文件没被别的程序锁住，再删一次。"]) { m, fixture in
+            try await waitForUI { !m.spaceFreeing && !m.spaceLoading }
+            XCTAssertEqual(m.spaceRun?.failed, ["mac"]); XCTAssertEqual(m.spaceRun?.freed, gb(3.1)); XCTAssertNotNil(m.spaceError)
+            XCTAssertNotNil(BackendText.launcherText("storage.loading", language: "en"))
         }
     }
 
@@ -1125,43 +1966,21 @@ import S2ArmAppleAdapter
         m.importSources = ImportSource.rows(in: ["sources": try sources(2) { ("failed", $0 == 0 ? "keys_outdated" : "content_truncated") }])
         try await show("R07-X11-keys-all-failed", fixture) { AnyView(ImportSheet(model: m, kind: .keys, keyFile: key)) }
         m.importPage = nil; m.importFromKeys = false; m.keysRejected = false; m.importSources = []
-        try await show("R06-X22-saves-phone-empty", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["phoneSaves"] = ["games": [["gameId": "fixture", "backups": (0..<14).map { ["id": "\($0)", "device": "示例", "deviceName": "示例 iPhone", "at": Date().timeIntervalSince1970 - Double($0) * 47_000, "bytes": 20_480] as [String: Any] }]]]
-        try await show("R06-X15-saves-phone", fixture) { AnyView(SaveManageSheet(model: m, gameID: "fixture")) }
-        fixture.runner.overrides["phoneSaves"] = nil
-        let title = "示例冒险：名字很长的测试游戏", backup = SaveRestoreSheet.Source(url: URL(fileURLWithPath: "/tmp/\(title) 20261224-2105.s2asave"))
-        func inspected(_ made: String?, all: Bool, notice: String = "") -> [String: Any] {
-            ["manifest": ["game": ["name": title, "version": 1], "createdAt": made as Any? ?? NSNull()] as [String: Any], "archiveSha256": "0", "targetFingerprint": "0", "previewLibraryId": "0", "fileCount": 3, "totalBytes": 20_480, "allPlayers": all, "notice": notice]
-        }
-        let made = "2026-12-24T21:05:00+08:00"
-        for (name, answer) in [("R06-X18-restore-ready", inspected(made, all: true)), ("R06-X20-restore-other", inspected(nil, all: false)),
-                               ("R06-X19-restore-notice", inspected(made, all: true, notice: "这份存档的目录结构和常见的不太一样。")),
-                               ("R06-X21-restore-wrong", ["failCode": "save_wrong_game"]), ("R06-X17-restore-checking", ["stayAt": 0.67])] as [(String, [String: Any])] {
-            fixture.runner.overrides["saveInspect"] = answer
-            try await show(name, fixture) { AnyView(SaveRestoreSheet(model: m, gameID: "fixture", gameName: title, source: backup) { _ in }) }
-        }
+        try await saves(fixture)
+        let title = "示例冒险：名字很长的测试游戏"
         fixture.runner.overrides["targetDevice"] = ["connected": [["id": "D1", "udid": "D1", "name": "示例 iPhone", "model": "iPhone 17 Pro", "os": 27, "wired": true], ["id": "D2", "udid": "D2", "name": "示例 iPad", "model": "iPad Pro", "os": 27, "wired": false]]]
         m.phoneOverview = PhoneOverview(phones: [.init(device: "D1", name: "示例 iPhone", installed: true, shellCurrent: true, bundleId: "a", signedAt: nil, free: true, expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [])])
-        let restore = S2ArmLauncherModel.PhoneRestore(device: "D1", name: "示例 iPhone", kind: "iPhone", version: "v0.8.5", shown: true)
-        m.phoneRestore = restore
-        m.phoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", progress: Self.progress(["准备", "安装"], count: 2, overall: 0.5))
-        try await show("R02-X06-phone-restoring", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
-        m.phoneSession = nil
-        m.lastPhoneSession = JobSession(kind: .installRestore, gameID: nil, name: "S2Arm", phase: .finished(.completed), progress: Self.progress(["准备", "安装"], count: 2, overall: 1))
-        try await show("R02-X07-phone-restored", fixture) { AnyView(PhoneRestoreSheet(model: m, restore: restore)) }
-        m.phoneRestore = nil; m.lastPhoneSession = nil
-        let steps = ["找签名账号与 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）"]
+        let steps = ["找签名账号与 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次大游戏要几分钟）"], app = CGSize(width: 1440, height: 848)
         await m.refreshTargets()
-        for (name, kind) in [("R07-X15-installing", JobSession.Kind.install), ("R07-X16-removing", .installRemove)] {
-            m.phoneSession = JobSession(kind: kind, gameID: "fixture", name: title, stage: steps[1], progress: Self.progress(steps, count: 4, overall: 0.4), stages: steps)
-            try await show(name, fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
+        for (name, kind) in [("R02-X06-phone-restoring", JobSession.Kind.installRestore), ("R07-X15-installing", .install), ("R07-X16-removing", .installRemove)] {
+            var job = JobSession(kind: kind, gameID: kind == .installRestore ? nil : "fixture", name: title, stage: steps[1], progress: Self.progress(steps, count: 4, overall: 0.4), stages: steps)
+            job.device = TaskDevice(id: "D1", name: "示例 iPhone", kind: "iPhone")
+            m.phoneSession = job; m.openTasks()
+            try await show(name, fixture, size: app) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+            job.phase = .finished(.completed); job.ended = Date(); m.phoneSession = nil; m.lastPhoneSession = job; m.recordTask(job); m.openTasks()
+            try await show(name + "-done", fixture, size: app) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+            m.lastPhoneSession = nil; m.clearFinishedTasks(); m.closeTasks()
         }
-        m.phoneSession = nil
-        for (name, kind) in [("R07-X17-install-done", JobSession.Kind.install), ("R07-X18-remove-done", .installRemove)] {
-            m.lastPhoneSession = JobSession(kind: kind, gameID: "fixture", name: title, phase: .finished(.completed), started: Date().addingTimeInterval(-90), ended: Date()); m.installDone = "fixture"
-            try await show(name, fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
-        }
-        m.lastPhoneSession = nil; m.installDone = nil
         try await show("R07-X14-install-ready", fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
         try await show("R07-04-install", fixture) { AnyView(InstallView(model: m, gameID: "fixture")) }
         try await show("R07-05-cert", fixture) { AnyView(DevCertSheet(model: m)) }
@@ -1414,12 +2233,36 @@ private struct LauncherTipGallery: View {
                                                         rows: [(d("drift.q"), d("drift.a")), (d("slow.q"), d("slow.a"))], answers: true)).frame(width: 306)
             LauncherTipView(content: DevCertSheet.profileTip(loc)).frame(width: 340)
             LauncherTipView(content: InstallLayoutRow.whyTip(loc)).frame(width: 340)
+            LauncherTipView(content: BatchExportView.rebuildTip(loc)).frame(width: 340)
+            LauncherTipView(content: LauncherTipContent(title: loc.t("batch.all.latest"))).fixedSize()
             LauncherTipView(content: LauncherTipContent(title: loc.t("console.version.tip.title"), lead: loc.t("console.version.tip"))).frame(width: 340)
             ForEach(["port", "own"], id: \.self) { k in
                 LauncherTipView(content: LauncherTipContent(title: loc.t("export.sgrade.tip.\(k).title.mac"), lead: loc.t("export.sgrade.tip.\(k).mac").replacingOccurrences(of: "{0}", with: "2.7.4"))).frame(width: 340)
             }
         }
     }
+}
+
+private struct InputGallery: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            LauncherSearchField("Search", text: .constant(""), clearTitle: "Clear").controllerID("input.search").background(InputMark(id: "input.search"))
+            LauncherSearchField("Search", text: .constant("Sample"), clearTitle: "Clear").controllerID("input.filled").background(InputMark(id: "input.filled"))
+            TextField("", text: .constant("Sample")).textFieldStyle(LauncherTextFieldStyle()).controllerID("input.field").background(InputMark(id: "input.field"))
+            SecureField("", text: .constant("Sample")).textFieldStyle(LauncherTextFieldStyle()).controllerID("input.secure").background(InputMark(id: "input.secure"))
+            TextField("", text: .constant("Sample"), axis: .vertical).lineLimit(3, reservesSpace: true)
+                .textFieldStyle(LauncherTextFieldStyle(verticalInset: LauncherTheme.Space.medium)).controllerID("input.note").background(InputMark(id: "input.note"))
+            LauncherPasteField("Paste", text: .constant("Sample"), id: "input.paste.button") { TextField("", text: .constant("Sample")).controllerID("input.paste") }
+                .background(InputMark(id: "input.paste"))
+        }
+    }
+}
+/// 量外框在哪
+private struct InputMark: NSViewRepresentable {
+    final class Mark: NSView { var id = "" }
+    let id: String
+    func makeNSView(context: Context) -> Mark { let view = Mark(); view.id = id; return view }
+    func updateNSView(_ view: Mark, context: Context) {}
 }
 
 private struct InLoc<Page: View>: View {
@@ -1429,6 +2272,12 @@ private struct InLoc<Page: View>: View {
 }
 
 /// 只收语言代码的页面：跟着出图的语言走
+private struct OriginalsTipShot: View {
+    let files: [MissingFile]
+    @EnvironmentObject private var loc: Localizer
+    var body: some View { LauncherTipView(content: files.tip(loc)).frame(width: 392) }
+}
+
 private struct InLanguage<Page: View>: View {
     @EnvironmentObject private var loc: Localizer
     @ViewBuilder let page: (String) -> Page

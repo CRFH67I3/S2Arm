@@ -28,6 +28,13 @@ struct ImportCheck: Identifiable, Equatable {
         code = source.code; reason = source.reason; diagnostic = source.diagnostic
     }
 
+    /// 又送去检查：上次的结果先拿掉
+    var requeued: Self {
+        var next = self
+        next.state = .waiting; next.code = nil; next.reason = ""; next.diagnostic = ""
+        return next
+    }
+
     private static func size(_ url: URL) -> String {
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         return [url.pathExtension.uppercased(), bytes > 0 ? ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) : ""]
@@ -49,6 +56,8 @@ struct ImportChecklist: View {
     /// `full` 露出 5 行，`short` 窗口矮时缩到至少 2 行，`flat` 全部排开、由外面整段滚
     enum Fit { case full, short, flat }
     let fit: Fit
+    /// 点查看捲到的那一行，淡淡亮一下
+    var lit: String?
     @EnvironmentObject private var loc: Localizer
     private static let row: CGFloat = 59, most = 5
 
@@ -64,45 +73,47 @@ struct ImportChecklist: View {
         } else {
             let full = CGFloat(min(checks.count, Self.most)) * Self.row
             let least = fit == .full ? full : min(full, Self.row * 2)
-            ScrollViewReader { proxy in
-                LauncherScroll { list.launcherScrollContent() }.launcherScrollGutter()
-                    .frame(minHeight: least, idealHeight: least, maxHeight: full)
-                    .onAppear { if let id = checks.first(where: { $0.state == .checking })?.id { proxy.scrollTo(id, anchor: .center) } }
-                    .onChange(of: checks.first { $0.state == .checking }?.id) { id in
-                        if let id { withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) } }
-                    }
-            }
+            LauncherScroll { list.launcherScrollContent() }.launcherScrollGutter()
+                .frame(minHeight: least, idealHeight: least, maxHeight: full)
         }
     }
 
     private func row(_ check: ImportCheck) -> some View {
         let problem = check.state == .failed ? check.problem(loc) : ""
         let reason = check.state == .failed ? LauncherCopy.note(loc.backend(check.reason)) : ""
-        let detail = reason.isEmpty || reason == problem ? check.size : reason
+        let name = VStack(alignment: .leading, spacing: 2) {
+            Text(check.fileName).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).help(check.fileName)
+            Text(check.size).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
+        }
         return HStack(spacing: LauncherTheme.Space.medium) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(check.fileName).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).help(check.fileName)
-                Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(detail)
-            }
+            name
             .frame(maxWidth: .infinity, alignment: .leading)
-            Group {
-                switch check.state {
-                case .ready: Label(loc.t("s2arm.import.ready"), systemImage: "checkmark").foregroundStyle(LauncherPalette.ready)
-                case .failed: Label(problem, systemImage: "xmark").foregroundStyle(LauncherPalette.danger)
-                case .checking:
-                    HStack(spacing: 6) { LauncherSpinner(size: LauncherTheme.IconSize.button); Text(loc.t("s2arm.import.checking")).launcherProcessing() }
-                case .waiting, .unprocessed:
-                    if !checking, needsKeys {
-                        Label(loc.t("s2arm.import.needsKeys"), systemImage: "key").foregroundStyle(LauncherPalette.warning)
-                    } else {
-                        Text(checking ? loc.t("s2arm.import.waiting") : BackendText.launcherText("welcome.sheet.result.unprocessed", language: loc.lang.sharedCode))
-                            .foregroundStyle(LauncherTheme.Colors.tertiary)
+            HStack(spacing: 2) {
+                Group {
+                    switch check.state {
+                    case .ready: Label(loc.t("s2arm.import.ready"), systemImage: "checkmark").foregroundStyle(LauncherPalette.ready)
+                    case .failed: Label(problem, systemImage: "xmark").foregroundStyle(LauncherPalette.danger)
+                    case .checking:
+                        HStack(spacing: 6) { LauncherSpinner(size: LauncherTheme.IconSize.button); Text(loc.t("s2arm.import.checking")).launcherProcessing() }
+                    case .waiting, .unprocessed:
+                        if !checking, needsKeys {
+                            Label(loc.t("s2arm.import.needsKeys"), systemImage: "key").foregroundStyle(LauncherPalette.warning)
+                        } else {
+                            Text(checking ? loc.t("s2arm.import.waiting") : BackendText.launcherText("welcome.sheet.result.unprocessed", language: loc.lang.sharedCode))
+                                .foregroundStyle(LauncherTheme.Colors.tertiary)
+                        }
                     }
                 }
+                .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.button, spacing: 6))
+                .font(LauncherTheme.TypeStyle.detail).lineLimit(1).fixedSize()
+                if !reason.isEmpty, reason != problem { LauncherInfoTip(text: reason, id: "import.reason." + check.id, content: LauncherTipContent(title: problem, lead: reason)) }
             }
-            .labelStyle(LauncherLabelStyle(iconSize: LauncherTheme.IconSize.button, spacing: 6))
-            .font(LauncherTheme.TypeStyle.detail).lineLimit(1).fixedSize()
         }
-        .accessibilityElement(children: .combine)
+        .background {
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: LauncherTheme.Colors.active, location: 0.15), .init(color: LauncherTheme.Colors.active, location: 0.85), .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+                .opacity(lit == check.id ? 1 : 0).frame(height: Self.row - 1)
+        }
+        .accessibilityElement(children: .contain)
     }
 }

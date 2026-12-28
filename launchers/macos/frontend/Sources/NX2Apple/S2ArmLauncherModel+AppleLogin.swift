@@ -82,78 +82,114 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 打开登录面板（host：挂在哪一层弹出——install 装机窗 / settings 设置 / main 主窗口；reason：expired = 登录过期）；上一次的结局清掉，重新填。
-    ///   顺手重读当前账号：面板邮箱框带上原来的邮箱
-    func openAppleLogin(host: String, reason: String? = nil) {
-        if case .needCode = appleLoginPhase {} else if appleLoginPhase != .signingIn { appleLoginPhase = .idle }
+    /// 打开登录面板（host：挂在哪一层弹出——install 装机窗 / settings 设置 / main 主窗口；reason：expired = 登录过期；
+    ///   account：只给某一台设备登录——邮箱框先填它（空 = 换一个新的），大家共用的账号不变；then：登录成功后接着做的事）；上一次的结局清掉，重新填。顺手重读当前账号：面板邮箱框带上原来的邮箱
+    func openAppleLogin(host: String, reason: String? = nil, account: String? = nil, then: (() -> Void)? = nil) {
+        if appleLoginHost == nil { appleLoginThen = []; appleLoginFor = account }
+        if let then { appleLoginThen.append(then) }
+        if appleLoginHost != nil, then != nil { return }   // 已经开着：不打断正在填的，成功后一起接着做
+        if case .needCode = appleLoginPhase {} else if appleLoginPhase != .signingIn { appleLoginPhase = .idle; appleLoginPrompt = nil }
         appleLoginReason = reason
         appleLoginHost = host
         refreshAppleAccount()
     }
 
     /// 装机 / 推送失败的码要落到登录面板的（失败页「登录 Apple ID」按钮）：没登录、登录过期
-    /// 作业层等冷却的阶段（pack/jobs/apple_login.py _cool_wait；progress 带 wait = 还要等几秒）
-    static let appleLoginWaitKey = "appleLogin.wait"
     static let appleLoginCodes: [String: String?] = ["apple_not_signed_in": nil, "apple_session_expired": "expired"]
+    /// 重新发送、改用短信之间至少隔多久；苹果拒收后建议多久再试
+    static let appleResendSeconds: TimeInterval = 30, appleRefusedSeconds: TimeInterval = 600
 
     /// 关面板：在登录的那一次作业一并停掉（作业层照取消收尾）
     func closeAppleLogin() {
-        appleLoginTask?.cancel(); appleLoginTask = nil; appleLoginWait = nil
+        appleLoginTask?.cancel(); appleLoginTask = nil
         if case .done = appleLoginPhase {} else { appleLoginPhase = .idle }
-        appleLoginHost = nil; appleLoginReason = nil
+        appleLoginHost = nil; appleLoginFor = nil; appleLoginReason = nil; appleLoginPrompt = nil; appleLoginResendAt = nil; appleLoginThen = []
     }
 
-    /// 登录成功页点「换一个 Apple ID」：面板不关，回到输入页（邮箱框清空，填新账号）；同设置里「换一个 Apple ID」
+    /// 登录成功页点「换账号」：面板不关，回到输入页（邮箱框清空，填新账号）；同设置里「换一个 Apple ID」
     func switchAppleLogin() {
         appleLoginTask?.cancel(); appleLoginTask = nil
-        appleLoginReason = nil
+        appleLoginReason = nil; appleLoginPrompt = nil; appleLoginResendAt = nil
         appleLoginPhase = .idle
     }
 
-    /// 登录（「没收到？再发一次」也走这里：先停掉在等验证码的那次，再起一次）
-    func startAppleLogin(account: String, password: String) {
+    /// 登录。resend = 在验证码页按了重新发送（或验证码不对后改用短信）：停掉在等的那次，用面板里还留着的密码再起一次，页面停在验证码页
+    func startAppleLogin(account: String, password: String, resend: Bool = false, sms: Bool = false) {
         appleLoginTask?.cancel()
         appleLoginPhase = .signingIn
-        appleLoginWait = nil
+        appleLoginWantsSms = sms; appleLoginSentSms = false
+        if resend { appleLoginResendAt = Date().addingTimeInterval(Self.appleResendSeconds) } else { appleLoginPrompt = nil; appleLoginResendAt = nil }
         let sink = EventSink { [weak self] e in
-            if let key = e.fields["stageKey"] as? String, key.hasPrefix("appleLogin") {   // 冷却等完、开始连苹果：倒计时收起
-                let left = key == Self.appleLoginWaitKey ? (e.fields["wait"] as? NSNumber)?.intValue : nil
-                if key != Self.appleLoginWaitKey || left != nil { Task { @MainActor in self?.appleLoginWait = left } }
-            }
             guard let prompt = AppleLoginPrompt(event: e) else { return }
-            Task { @MainActor in self?.appleLoginPhase = .needCode(prompt) }
+            Task { @MainActor in self?.appleLoginAsked(prompt) }
         }
         let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
         appleLoginTask = Task { [weak self] in
-            defer { self?.appleLoginWait = nil }
             do {
-                guard let got = try await self?.provider.appleLogin(account: trimmed, password: password, events: sink) else { return }
+                guard let got = try await self?.provider.appleLogin(account: trimmed, password: password, keepSelected: self?.appleLoginFor != nil, events: sink), let self else { return }
                 if Task.isCancelled { return }
-                self?.appleAccount = got
-                self?.appleLoginReason = nil
-                self?.appleLoginPhase = .done(got)
-                self?.afterAppleLogin()
+                if got.wait > 0 {   // 上次拒收的冷却还没过：这次没有送出，倒数完由玩家自己再按
+                    self.appleLoginCool = Date().addingTimeInterval(TimeInterval(got.wait)); self.appleLoginPrompt = nil; self.appleLoginPhase = .idle
+                    return
+                }
+                if self.appleLoginFor == nil { self.appleAccount = got }
+                self.appleLoginReason = nil; self.appleLoginRefused = nil; self.appleLoginCool = nil; self.appleLoginPrompt = nil
+                self.appleLoginPhase = .done(got)
+                self.afterAppleLogin()
             } catch {
-                if Task.isCancelled { return }
-                let suggestion = (error as? JobFailure)?.outcome.failureDiagnostic?["suggestion"] as? String ?? ""
-                if (error as? JobFailure)?.code == "apple_session_expired" { self?.appleLoginReason = "expired" }
-                self?.appleLoginFailureCode = (error as? JobFailure)?.code
-                self?.appleLoginPhase = .failed(message: error.localizedDescription, suggestion: suggestion)
+                guard let self, !Task.isCancelled else { return }
+                let failure = error as? JobFailure
+                self.appleLoginFailed(account: trimmed, code: failure?.code, message: error.localizedDescription,
+                                      suggestion: failure?.outcome.failureDiagnostic?["suggestion"] as? String ?? "")
             }
         }
     }
 
-    /// 交验证码（6 位数字）或改用短信（sms）：写进作业在等的文件；交了验证码回到「正在登录」，改短信等作业再要一次码
+    /// 作业在等验证码：验证码刚送出，重新发送从这时起倒数。先按过「改用短信」的，直接改发短信，不先停一下
+    func appleLoginAsked(_ prompt: AppleLoginPrompt) {
+        guard case .signingIn = appleLoginPhase else { return }
+        appleLoginPrompt = prompt
+        appleLoginResendAt = Date().addingTimeInterval(Self.appleResendSeconds)
+        appleLoginPhase = .needCode(prompt)
+        if appleLoginWantsSms, prompt.canSms, !prompt.sms { appleLoginWantsSms = false; _ = submitAppleLoginCode("sms") }
+    }
+
+    func appleLoginFailed(account: String, code: String?, message: String, suggestion: String) {
+        if code == "apple_session_expired" { appleLoginReason = "expired" }
+        if code == "apple_login_refused" { appleLoginRefused = (account.lowercased(), Date().addingTimeInterval(Self.appleRefusedSeconds)) }
+        if code != "two_factor_wrong" { appleLoginPrompt = nil }   // 验证码不对：留在验证码页，按重新发送拿新的
+        appleLoginResendAt = nil
+        appleLoginFailureCode = code
+        appleLoginPhase = .failed(message: message, suggestion: suggestion)
+    }
+
+    /// 交验证码（6 位数字）或改用短信（sms）：写进作业在等的文件；改短信等作业再要一次码
     func submitAppleLoginCode(_ code: String) -> String? {
         guard case .needCode(let prompt) = appleLoginPhase else { return nil }
         do { try provider.appleLoginCode(code, taskId: prompt.taskId) } catch { return error.localizedDescription }
+        appleLoginSentSms = code == "sms"
         appleLoginPhase = .signingIn
         return nil
+    }
+
+    /// 装机、续签停在登录过期：直接开登录，成功后把停下的那件接着做（玩家按过续签才会走到这里）
+    func offerAppleLogin(after session: JobSession) {
+        guard session.failureCode == "apple_session_expired", [.install, .installUpdate, .pushSelected].contains(session.kind),
+              let id = taskHistory.last(where: { $0.kind == session.kind && $0.state == .failed })?.id else { return }
+        openAppleLogin(host: installViewOpen != nil ? "install" : "main", reason: "expired") { [weak self] in
+            guard let self else { return }
+            if session.kind == .pushSelected { return self.retryUpdateSelected() }
+            if let task = self.taskHistory.last(where: { $0.id == id }) { self.taskRetry(task)?() }
+        }
     }
 
     /// 登录成功：清单、环境检查里 Apple ID 那一项跟着变（不等下一轮轮询）
     private func afterAppleLogin() {
         if let id = installGameID { checkInstall(id) }
         if !checks.isEmpty { checkEnvironment() }
+        let then = appleLoginThen
+        guard !then.isEmpty else { return }
+        closeAppleLogin()
+        then.forEach { $0() }
     }
 }

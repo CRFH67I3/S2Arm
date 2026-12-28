@@ -1,5 +1,5 @@
 // S2Arm（不是上游文件）：一键装到 iPhone 的签名身份（v0.3.0；11-15 维护者：导出不再是装法，游戏库「导出自签包」按钮常驻，设置里没有切换）。
-//   InstallModeCard：设置里的一张卡——一键装到 iPhone 用谁签名（Apple ID / 我的证书 / 自签，SignChoiceList）。0.6.0 Mac 的 Apple ID 是 S2Arm 自己登录的（登录面板），不看 Xcode。
+//   InstallModeCard：设置里的一张卡——一键装到 iPhone 用谁签名（Apple ID / 我的证书 / 自签，SigningMethods）。0.6.0 Mac 的 Apple ID 是 S2Arm 自己登录的（登录面板），不看 Xcode。
 //   AppleTVXcodeTeam：Apple TV 用的 Xcode 团队（引导项目 + 手填团队号），放在出包页 Apple TV 那一行下面。
 //   InstallModeLine：出包页一行只读签名身份 + 「更改」（打开设置）。
 //   PhoneUpdateButton：游戏库右上角「更新 iPhone 上的 S2Arm」（壳比本版旧才出现），有要重新出包的款先三选一。
@@ -16,9 +16,11 @@ struct InstallModeCard: View {
     @ObservedObject var model: S2ArmLauncherModel
     @EnvironmentObject var loc: Localizer
 
-    var body: some View {
-        CardGroup(ix(loc, "install.mode.device")) {
-            DevCertRow(model: model).launcherRow()
+    @ViewBuilder var body: some View {
+        CardGroup(loc.t("sign.default")) {
+            CardRow(loc.t(way == .devCert ? "s2arm.sign.cert" : way == .external ? "exportsheet.sign.none.title" : "sign.mode.appleId"), detail: summary) {
+                Button(loc.t("sign.manage"), icon: "signature") { model.openDefaultSigning() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
+            }
             CardDivider()
             // 免费签名到期提醒（11-20，缺省开）：游戏库顶部横幅点「×」即关，在这里重新打开
             CardRow(ix(loc, "settings.freeSignReminder"), detail: loc.t("s2arm.env.expiry.detail"), toggles: true) {
@@ -28,9 +30,51 @@ struct InstallModeCard: View {
                     .controllerID("settings.freeSignReminder")
             }
         }
-        .onAppear { model.refreshInstallMode(); model.refreshDevCert() }
+        .onAppear { model.refreshInstallMode(silent: true); model.refreshDevCert(); model.refreshAppleAccount(); model.loadAppleTVs() }
+        .background(Color.clear.signingSheet(model, host: "signDefault"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("env.installMode")
+        if !phones.isEmpty || !model.appleTVs.isEmpty { devices.background(Color.clear.signingSheet(model, host: "settings")) }
+    }
+
+    private var way: PhoneOverview.SignMode { switch model.defaultExportSign() { case "devCert": return .devCert; case "none": return .external; default: return .appleId } }
+    private var summary: String {
+        switch way {
+        case .appleId: return model.appleAccount.flatMap { a in a.signedIn ? [a.account, a.teamName.isEmpty ? a.team : a.teamName].filter { !$0.isEmpty }.joined(separator: " · ") : nil } ?? loc.t("s2arm.sign.noAccount")
+        case .devCert:
+            guard let c = model.devCert?.cert else { return loc.t("sign.cert.none") }
+            return [c.teamName.isEmpty ? c.teamId : c.teamName, c.profileExpires.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: c.profileExpires)].filter { !$0.isEmpty }.joined(separator: " · ")
+        case .external: return loc.t("s2arm.sign.externalNote")
+        }
+    }
+
+    private var phones: [PhoneOverview.Phone] { model.phoneOverview?.phones ?? [] }
+
+    /// 每台一行，各自打开「签署管理」
+    private var devices: some View {
+        CardGroup(loc.t("sign.devices")) {
+            ForEach(phones, id: \.device) { p in
+                let left = p.expiresAtEstimate.map { LauncherView.daysLeft($0, loc) } ?? ""
+                row(TaskDevice(id: p.device, name: p.name.isEmpty ? p.device : p.name, kind: p.kind ?? ""), p.signing.map { signingSummary($0, loc, days: left) } ?? "", pending: p.signing?.pending == true, due: S2ArmLauncherModel.signingDue(p.expiresAtEstimate))
+                CardDivider()
+            }
+            ForEach(Array(model.appleTVs.enumerated()), id: \.offset) { k, tv in
+                if k > 0 { CardDivider() }
+                row(S2ArmLauncherModel.tvDevice(tv), [loc.t("sign.mode.xcode"), tv["teamName"] as? String ?? tv["team"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), pending: tv["pending"] as? Bool == true)
+            }
+        }
+        .accessibilityIdentifier("env.signDevices")
+    }
+
+    private func row(_ d: TaskDevice, _ detail: String, pending: Bool, due: Bool = false) -> some View {
+        HStack(spacing: LauncherTheme.Space.medium) {
+            PlatformMark(symbol: d.tv ? "appletv" : d.kind == "iPad" ? "ipad" : "iphone", size: LauncherTheme.IconSize.button).frame(width: LauncherTheme.IconSize.status)
+            SigningLine(title: d.name, note: pending ? loc.t("sign.pending") : detail, color: pending || due ? LauncherPalette.warning : nil) {
+                Button(loc.t("sign.manage"), icon: "signature") { model.openSigning(d, host: "settings") }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign." + d.id)
+            }
+        }
+        .launcherRow()
     }
 }
 
@@ -84,7 +128,7 @@ struct InstallLayoutRow: View {
                         whyButton.padding(.leading, LauncherTheme.Space.info - 12)
                         Spacer(minLength: 12)
                         if let gameId, own != nil, selection == nil {
-                            Button(ix(loc, "install.layout.follow")) { model.setLayout(nil, gameId: gameId) }
+                            Button(ix(loc, "install.layout.follow"), icon: "arrow.uturn.backward") { model.setLayout(nil, gameId: gameId) }
                                 .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                                 .controllerID("install.layout.follow")
                                 .launcherTooltip(ix(loc, "install.layout.follow.tip").replacingOccurrences(of: "{0}", with: name(m.layout)))
@@ -213,7 +257,7 @@ struct AppleTVXcodeTeam: View {
                         }
                     } label: {
                         HStack(spacing: LauncherTheme.Space.small) {
-                            if openingGuide { LauncherSpinner().frame(width: LauncherTheme.Metrics.icon) }
+                            if openingGuide { LauncherSpinner().frame(width: LauncherTheme.Metrics.icon) } else { Image(systemName: "arrow.up.right.square") }
                             Text(loc.t("s2arm.env.action.openXcode"))
                         }
                     }
@@ -232,7 +276,7 @@ struct AppleTVXcodeTeam: View {
                 CardRow("Team ID", detail: loc.t("s2arm.team.id.detail"), accessory: AnyView(LauncherInfoTip(text: loc.t("s2arm.team.id.info"), id: "env.teamId.info"))) {
                     LauncherPasteField(loc.t("action.paste"), text: $enteredTeamCode, id: "env.teamId.paste") {
                         TextField(loc.t("s2arm.team.id.field"), text: $enteredTeamCode,
-                                  prompt: Text(loc.t("s2arm.team.id.field")).foregroundColor(LauncherTheme.Colors.secondary))
+                                  prompt: Text(loc.t("s2arm.team.id.field")).foregroundColor(LauncherTheme.Colors.placeholder))
                             .accessibilityLabel("Team ID").controllerID("env.teamId")
                     }
                     .frame(width: 200)
@@ -279,7 +323,7 @@ struct InstallModeLine: View {
             LauncherRowIcon("signature")
             Text(ix(loc, "install.mode.summary").replacingOccurrences(of: "{0}", with: summary)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Button(ix(loc, "install.mode.change")) { model.showEnvironment = true }
+            Button(ix(loc, "install.mode.change"), icon: "pencil") { model.showEnvironment = true }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                 .controllerID("export.installMode.change")
                 .accessibilityIdentifier("export.installMode.change")

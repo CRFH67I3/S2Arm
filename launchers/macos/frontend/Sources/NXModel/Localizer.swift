@@ -38,6 +38,8 @@ import NXCore
 
     /// The string for `key` in the current language. An unknown key comes back as itself, so it shows up in the UI.
     nonisolated package func t(_ key: String) -> String { L10n.string(key, lang) }
+    /// 这个键没有文案时改用另一句，不把键名写到界面上
+    nonisolated package func t(_ key: String, or fallback: String) -> String { let s = t(key); return s == key ? t(fallback) : s }
 
     /// Settings' choice: "" follows the system, else a language code. It is stored, and the language changes now.
     package func choose(_ code: String) {

@@ -2,6 +2,7 @@
 //   期望照 Switch Pro 报告格式与 Npad 位手写（第 0 位 A、第 12 / 14 位 左 / 右），不由被测实现推出
 import XCTest
 import LauncherPadBridge
+import NXLauncher
 @testable import NX2AppleUI
 
 @MainActor final class LauncherHIDPadTests: XCTestCase {
@@ -47,8 +48,10 @@ import LauncherPadBridge
         let source = LauncherPadSource()
         var hid = [pad("Lic Pro Controller")]
         source.controllers = { [] }; source.isActive = { true }; source.hidPads = { hid }
-        var got: [LauncherPadAction] = []
-        source.receive = { got.append($0) }
+        var got: [LauncherPadAction] = [], connected = false, hints: [PadShortcut: String] = [:]
+        source.receive = { got.append($0) }; source.updatePresentation = { connected = $0; hints = $1 }
+        source.refreshPresentation()
+        XCTAssertTrue(connected, "能操作就算已连接，提示要出现"); XCTAssertEqual(hints[.primary], "a.circle")
         source.tick(now: 0)                                      // 先松手（返回游戏库后按着的键不算）
         hid = [pad("Lic Pro Controller", buttons: right)]; source.tick(now: 0.1)
         hid = [pad("Lic Pro Controller")]; source.tick(now: 0.2)

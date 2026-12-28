@@ -691,7 +691,10 @@ def _shown(c, s):
 
 
 def active(c):
-    """出包装机用不用开发者证书：玩家在出包页选了「我的开发者证书」且至少有一张"""
+    """出包装机用不用开发者证书：这台设备自己的签署设置（signing.adopt）优先；没有就看玩家在出包页选了「我的开发者证书」且至少有一张"""
+    mine = getattr(c, "device_sign", None)
+    if mine in ("appleId", "devCert"):
+        return mine == "devCert"
     s = store(c)
     return bool(s["active"] and s["entries"])
 

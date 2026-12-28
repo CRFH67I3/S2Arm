@@ -28,7 +28,7 @@ import save_formats
 import layout
 import layout as _lay   # external_archive 里有同名局部变量 layout（存档结构），那里用这个别名
 
-OPERATIONS = {"saveStatus", "saveBackup", "saveInspect", "saveRestore", "savePrevious", "saveRestorePrevious", "saveDiscardSeed"}
+OPERATIONS = {"saveStatus", "saveBackup", "saveInspect", "saveRestore", "savePrevious", "saveRestorePrevious", "saveDiscardSeed", "saveList", "saveDelete", "saveKeep"}
 TREES = ("bis/user/save", "bis/system/save")
 PROFILE = "system/Profiles.json"
 SAVE_INDEX = "bis/system/save/8000000000000000/0/imkvdb.arc"
@@ -356,8 +356,10 @@ def save_manifest(c, game, root):
     return manifest, selected
 
 
-def write_archive(c, game, root, destination):
+def write_archive(c, game, root, destination, about=None):
+    """about = 盖过清单里的几项（设备备份转过来时：什么时候备份的、那时的游戏版本）"""
     manifest, selected = save_manifest(c, game, root)
+    manifest |= about or {}
     # Publish exclusively: never replace an existing backup, even after a race.
     if destination.exists() or destination.is_symlink():
         fail(c, "同名备份已存在，请选择新的文件名。", "exists")
@@ -755,7 +757,14 @@ def status(c):
 def backup(c):
     c.begin("备份游戏存档")
     with stopped(c, tolerate=True) as (game, _, _):
-        root, _, _ = locations(c, game)
+        root, _, backups = locations(c, game)
+        if not c.r.get("path"):   # 没指定位置：放进这款固定的备份位置（save_shelf.py），已经有一样的就只更新时间
+            import save_shelf
+            try:
+                path, added = save_shelf.keep(c, game, root, backups)
+            except (ValueError, OSError, zipfile.BadZipFile, KeyError, TypeError):
+                fail(c, "备份失败，原存档未修改。请检查目录、权限和存档完整性。", "backup")
+            return dict(outputPath=str(path), backup=path.relative_to(backups).as_posix(), added=added)
         destination = Path(c.r["path"]).expanduser()
         destination = resolve_path(destination.parent) / destination.name
         home = resolve_path(layout.root_of(c, game["id"]))   # 这款所在存放位置（可以不是默认游戏库）也不许放
@@ -1217,10 +1226,18 @@ def finish_seed(c, gid, log):
             shutil.rmtree(pending, ignore_errors=True)
 
 
+def from_device(c, game):
+    """请求给的是设备备份（phoneBackup）：先转成 .s2asave，后面和别的备份走同一条路"""
+    if c.r.get("phoneBackup"):
+        import save_shelf
+        c.r["path"] = str(save_shelf.from_phone(c, game, c.r["phoneBackup"]))
+
+
 def inspect(c):
     c.begin("校验存档备份")
     with stopped(c, tolerate=True) as (game, _, _):
         root, _, _ = locations(c, game)
+        from_device(c, game)
         seed = seed_source(c, game, root)
         if seed is not None:
             return seed_preview(c, game, root, seed)
@@ -1257,6 +1274,7 @@ def restore(c):
     c.begin("验证恢复条件", 1, 3)
     with stopped(c) as (game, _, _):
         root, transactions, backups = locations(c, game)
+        from_device(c, game)
         seed = seed_source(c, game, root)
         if seed is not None:
             return seed_restore(c, game, root, seed)
@@ -1282,7 +1300,8 @@ def restore(c):
         new, old = transaction / "new", previous / "data"
         journal = transactions / (game["id"] + ".json")
         had_original = root.exists()
-        committed = False
+        committed = kept = False
+        prior = previous / "before-restore.s2asave"
         try:
             total = sum(info[2] for info in scan(c, root)[0].values()) + sum(
                 f["size"] for f in manifest["files"]
@@ -1291,9 +1310,10 @@ def restore(c):
                 fail(c, "游戏库磁盘空间不足，无法暂存并保留恢复前副本。", "space")
             if had_original and any(n.startswith("bis/user/save/") for n in scan(c, root)[0]):
                 c.begin("保留恢复前副本", 2, 3)
-                # Exportable rollback plus the untouched original directory, kept
-                # even after a successful restore. Nothing deletes old saves.
-                write_archive(c, game, root, previous / "before-restore.s2asave")
+                # 已经有一样的备份：只把它的时间改成现在。没有就写一份，原来的目录也留着，恢复成功后都不删
+                import save_shelf
+                prior, added = save_shelf.keep(c, game, root, backups, prior)
+                kept = not added
             copy_tree(c, root, new)
             for name in (*TREES, PROFILE):
                 p = new / name
@@ -1371,12 +1391,15 @@ def restore(c):
             except OSError:
                 cleanup_warning = "存档已恢复，事务清理尚未完成。原副本已保留，请重新检查。"
                 report(c, cleanup_warning, "cleanup", "warning")
-            prior = previous / "before-restore.s2asave"
+            if kept and not any(previous.glob("*.s2asave")):   # 原来的存档在 prior 那份里，这个目录只剩一份看不到的副本
+                with contextlib.suppress(OSError):
+                    layout.remove_tree(previous)
             return dict(
                 committed=True,
                 hadOriginal=had_original,
                 outputPath=str(root),
                 previousBackup=str(prior) if prior.is_file() else "",
+                backup=prior.relative_to(backups).as_posix() if prior.is_file() else "",
                 cleanupWarning=cleanup_warning,
             )
         except BaseException:

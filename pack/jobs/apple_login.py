@@ -15,9 +15,10 @@
   结果 {account, team, teamName}；失败码：apple_id_wrong（账号或密码不对）/ two_factor_wrong（验证码不对或过期）/
   signing_server_unreachable、apple_server_unreachable（连不上）/ 其余 job_failed + plumesign 原句。
 冷却（#1864）：苹果回 5xx 拒收后，下一次登录先等够冷却再连（30 秒起、连续拒收翻倍、封顶 5 分钟，成功或别的结果清零），等的时候发 appleLogin.wait。
-作业 appleAccount：当前登录的账号 → {account, team, teamName}；没登录 → {account: None}。
+  请求带 reportCooldown（Mac 登录面板）：冷却没过就不等、不连苹果，直接回 {account: None, wait: 还要等几秒}，由玩家倒数完自己再按。
+作业 appleAccount：当前登录的账号 → {account, team, teamName, free（不知道 = None）}；没登录 → {account: None}。
 通用壳开关关着（0.6.0 前缺省）两个作业都只回 {enabled: False}，什么都不做。"""
-import json, os, re, subprocess, threading, time
+import json, os, re, subprocess, sys, threading, time
 from pathlib import Path
 
 from core import Failure, make_dirs
@@ -91,15 +92,19 @@ def _cool_after(c, code):
     f.write_text(json.dumps(dict(until=time.time() + min(COOL_BASE * 2 ** (n - 1), COOL_MAX), n=n)), encoding="utf-8")
 
 
+def _cool_left(c):
+    """冷却还剩几秒（向上取整；电脑时间往回调过也不超过 COOL_MAX）；0 = 可以连"""
+    return max(0, min(int(_cool_read(c)[0] - time.time() + 0.999), COOL_MAX))
+
+
 def _cool_wait(c):
     """上次苹果拒收后冷却没过：等够再连（每秒发一次剩余秒数；作业取消照常收尾）"""
     until = _cool_read(c)[0]
     shown = None
     while not c.cancelled:
-        left = int(until - time.time() + 0.999)
+        left = _cool_left(c)
         if left <= 0:
             return
-        left = min(left, COOL_MAX)
         if left != shown:
             c.begin(SAY_SIGN_IN, 1, 1, key="appleLogin.wait")
             c.emit("progress", wait=left)
@@ -117,7 +122,18 @@ def _classify(text):
 def _account_result(c, W):
     import install
     got = install.plume_account(c, W)
-    return dict(got, enabled=True) if got else dict(account=None, team=None, teamName="", enabled=True)
+    import signing
+    return dict(got, enabled=True, free=signing._team_free(c, {}).get(got["team"])) if got else dict(account=None, team=None, teamName="", enabled=True)
+
+
+def _select_again(exe, W, before, account):
+    """只给某一台设备登录的账号（请求带 keepSelected）：登录会把它选成大家共用的那个，选回原来的。没选回去不算登录失败，记一笔"""
+    if not before or before.lower() == account.lower():
+        return
+    try:
+        subprocess.run([exe, "account", "switch", before], capture_output=True, timeout=60, env=W.impactor.plume_env())
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[s2a] 没选回原来的 Apple ID：{e}", file=sys.stderr)
 
 
 def _run_login(c, exe, account, password, W):
@@ -194,6 +210,11 @@ def login(c):
     exe = install.plumesign_exe(c, W)
     if not exe:
         raise Failure("这个 S2Arm 安装包里缺登录要用的组件，请重新下载安装 S2Arm。", code="job_failed", internal="plumesign 不在随包目录 / S2A_PLUMESIGN / PATH")  # 非玩家句（internal 只进诊断）
+    if c.r.get("reportCooldown") and (left := _cool_left(c)):
+        return dict(account=None, team=None, teamName="", enabled=True, wait=left)
+    before = W.impactor.selected_account() if c.r.get("keepSelected") else None
+    import signing
+    was = next((a for a in signing.accounts(c) if a["account"].lower() == account.lower()), None)
     _cool_wait(c)
     c.check()   # 等冷却时取消了：照作业取消收尾，不连苹果
     try:
@@ -205,7 +226,10 @@ def login(c):
     log.write_text(text, encoding="utf-8")   # plumesign 不回显密码，正文只有它的提示与报错
     if rc == 0 and LOGIN_OK in text:
         _cool_after(c, None)
-        return _account_result(c, W)
+        signing.keep_team(c, was)
+        got = _account_result(c, W)
+        _select_again(exe, W, before, account)
+        return got
     _cool_after(c, None if repeat or REPEAT in text else _classify(text))
     if repeat or REPEAT in text:
         raise Failure(SAY_2FA_REPEAT, code="login_identity_rejected", internal=prompt.strip()[-300:] if repeat else text.strip().splitlines()[-1][-300:])

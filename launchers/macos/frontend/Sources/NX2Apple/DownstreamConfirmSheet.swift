@@ -49,12 +49,12 @@ struct DownstreamConfirmSheet: View {
                 .launcherSheetBody()
                 LauncherSheetFooter {
                     Spacer()
-                    Button(cancelTitle) { model.cancelDownstream(); dismiss() }
+                    Button(cancelTitle, icon: "xmark") { model.cancelDownstream(); dismiss() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction)
                         .controllerID("downstream.cancel").controllerShortcut(.back)
-                    Button(originalTitle ?? text.original) { model.chooseDownstream(gameID, scheme: ""); dismiss() }
+                    Button(originalTitle ?? text.original, icon: "arrow.uturn.backward") { model.chooseDownstream(gameID, scheme: ""); dismiss() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("downstream.original").controllerShortcut(.rightTrigger, focused: true)
-                    Button(recommendTitle ?? text.recommend) { model.chooseDownstream(gameID, scheme: offer.id); dismiss() }
+                    Button(recommendTitle ?? text.recommend, icon: "checkmark") { model.chooseDownstream(gameID, scheme: offer.id); dismiss() }
                         .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(!offer.eligible)
                         .keyboardShortcut(.defaultAction).controllerID("downstream.recommend").controllerShortcut(.rightTrigger)
                 }

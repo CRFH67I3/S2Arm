@@ -34,6 +34,7 @@ class PushSelected(unittest.TestCase):
         ph = types.SimpleNamespace(key=device)
         with patch.object(install, "push_game", fake_push), \
                 patch.object(install, "push_phone", lambda c: ph), patch.object(install, "packer_phone_lock", lambda c: contextlib.nullcontext()), \
+                patch.object(install, "online_devices", lambda c: {device}), patch.object(install, "phone_locked", lambda c, ph: None), \
                 patch.object(install, "trace", lambda *a, **k: None):
             try:
                 return install.push_selected(self.c), pushed

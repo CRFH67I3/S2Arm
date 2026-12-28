@@ -34,7 +34,7 @@ STUB = textwrap.dedent('''
     r = json.loads(req_path.read_text())
     (here / "seen").mkdir(exist_ok=True)
     (here / "seen" / (r["taskId"] + ".json")).write_text(json.dumps(dict(r, _switch=os.environ.get("S2A_ANDROID_EXPORT"), _s2a={k: v for k, v in os.environ.items() if k.startswith("S2A_")})))
-    platform = {"build": "mac", "ipa": "iphone", "android": "android"}[r["operation"]]
+    platform = {"build": "mac", "ipa": "iphone", "android": "android", "updateGame": "update"}[r["operation"]]
     what = json.loads((here / "scenario.json").read_text()).get(r["gameId"] + "/" + platform, "ok")
     def out(**e):
         print(json.dumps(dict(schema=1, taskId=r["taskId"], operation=r["operation"], gameId=r["gameId"], **e)), flush=True)
@@ -54,6 +54,9 @@ STUB = textwrap.dedent('''
         out(type="result", state="failed", message="磁盘空间不足" if what == "disk_full" else "这一步失败", result={},
             diagnostics=[{"severity": "error", "code": code, "summary": "失败"}])
         sys.exit(1)
+    if platform == "update":
+        out(type="result", state="succeeded", message="操作完成", result={"gameId": r["gameId"], "reasons": ["hostAbi"] if what == "left" else []}, diagnostics=[])
+        sys.exit(0)
     out(type="result", state="succeeded", message="操作完成",
         result={"outputPath": "/out/" + r["gameId"] + "-" + platform, "ipa": "/out/" + r["gameId"] + ".ipa" if platform == "iphone" else None}, diagnostics=[])
 ''')
@@ -209,6 +212,30 @@ class ExportPlanTests(JobCase):
         self.assertEqual(self.run_inline(path), 0)
         seen = [self.seen(f"{task}-{i}") for i in range(1, 5)]
         self.assertEqual([(r["gameId"], r.get("sgrade")) for r in seen], [(A, None), (A, None), (B, False), (B, False)])
+
+    # 建议更新的款先跑 updateGame；还有对不上的、或没做成，才整款重出（同一步，记一条结果）
+    def test_update_first_then_full_pack_only_when_needed(self):
+        for what, ops in (("ok", ["updateGame"]), ("left", ["updateGame", "ipa"]), ("fail", ["updateGame", "ipa"])):
+            with self.subTest(what):
+                self.scenario({A + "/update": what})
+                batch.save(self.c.private, batch.create([{"gameId": A, "platforms": ["iphone"], "update": ["iphone"]}]))
+                task, path = self.new_request({"source": "batch"})
+                self.assertEqual(self.run_inline(path), 0)
+                ran = [n for n in (f"{task}-1-u", f"{task}-1") if (self.stubdir / "seen" / (n + ".json")).exists()]
+                self.assertEqual([self.seen(n)["operation"] for n in ran], ops)
+                self.assertEqual(batch.load(self.c.private)["items"][0]["results"]["iphone"]["state"], "completed")
+                self.assertEqual(len(self.steps(task)), 1)
+
+    # 每款自己选的手机和包盖过计划顶层；空 = 明确不传
+    def test_items_choose_their_own_android_phone_and_location(self):
+        batch.save(self.c.private, batch.append(batch.create([{"gameId": A, "platforms": ["android"], "androidSerial": "S1", "androidPackage": "keep"}], "/a"),
+                                                [{"gameId": B, "platforms": ["android"], "androidSerial": ""}], "/b"))
+        task, path = self.new_request({"source": "batch", "androidSerial": "TOP"})
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}):
+            self.assertEqual(self.run_inline(path), 0)
+        one, two = self.seen(f"{task}-1"), self.seen(f"{task}-2")
+        self.assertEqual((one["installSerial"], one["androidPackage"], one["location"]), ("S1", "keep", "/a"))
+        self.assertEqual((two.get("installSerial"), two.get("androidPackage"), two["location"]), (None, None, "/b"))
 
     # 一款失败（非磁盘满）不挡后面
     def test_batch_other_failure_does_not_stop_the_rest(self):

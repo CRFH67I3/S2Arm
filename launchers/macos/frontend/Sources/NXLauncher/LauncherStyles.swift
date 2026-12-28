@@ -177,14 +177,12 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
         self.shape = shape ?? LauncherTheme.defaultShape(self.size, capsule: capsule)
     }
     /// Text and border in this colour (the build bar's Stop); plain white otherwise.
-    /// 奶油色：第二顺位的按钮（重试、释放空间），字用奶油色、底加一层很淡的奶油，一页最多一颗。边和普通按钮一样淡，亮边只给指到和手柄选中
     package var accent: Color? = nil
     package var fill = false
     package var size: LauncherTheme.ButtonSize = .regular
     package var shape: LauncherTheme.ButtonShape = .rounded
     package var prominent: Bool { size == .prominent }
     package var capsule: Bool { shape == .capsule }
-    private var soft: Bool { accent == LauncherPalette.cream }
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
     package func makeBody(configuration: Configuration) -> some View {
@@ -200,15 +198,31 @@ package struct LauncherSecondaryButtonStyle: ButtonStyle {
             .frame(height: spec.height)
             .frame(minWidth: spec.minWidth)
             .frame(maxWidth: fill ? .infinity : nil)
-            .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : hovered ? LauncherTheme.Colors.hover
-                           : soft && enabled ? LauncherPalette.cream.opacity(0.14) : LauncherTheme.Colors.control, in: controlShape)
-            .overlay(controlShape.strokeBorder(soft ? LauncherTheme.Colors.border : accent?.opacity(0.75) ?? LauncherTheme.Colors.border))
-            .launcherHoverEdge(controlShape, on: hovered && enabled)
+            .launcherGlass(configuration.isPressed ? accent.map(LauncherTheme.Colors.tintActive) ?? LauncherTheme.Colors.active
+                : hovered ? accent.map(LauncherTheme.Colors.tintHover) ?? LauncherTheme.Colors.hover : LauncherTheme.Colors.control, in: controlShape)
+            .overlay(controlShape.strokeBorder(accent.map(LauncherTheme.Colors.tintBorder) ?? LauncherTheme.Colors.border))
+            .launcherHoverEdge(controlShape, on: hovered && enabled, tint: accent)
             .foregroundStyle(enabled ? (accent ?? LauncherTheme.Colors.text) : .gray)
             .opacity(enabled ? 1 : 0.55)
             .contentShape(controlShape)
             .onHover { hovered = $0 }
             .launcherMeasured(label: configuration.label.font(spec.font), room: LauncherControl.buttonLabelWidth)
+    }
+}
+
+/// 没有框的带颜色文字钮（弹窗左下角提醒后面那颗）：滑过、按下多一层同色的淡底，焦点框也用这个颜色
+package struct LauncherTintTextButtonStyle: ButtonStyle, PadRingShaped {
+    private let tint: Color
+    @State private var hovered = false
+    package init(tint: Color) { self.tint = tint }
+    package var padRingRadius: CGFloat { LauncherTheme.Radius.small }
+    package var padRingOutset: CGFloat { 4 }
+    package var padRingTint: Color? { tint }
+    package func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.small + 4, style: .continuous)
+        configuration.label.foregroundStyle(tint)
+            .background { shape.fill(configuration.isPressed ? LauncherTheme.Colors.tintActive(tint) : hovered ? LauncherTheme.Colors.tintHover(tint) : .clear).padding(-4) }
+            .contentShape(Rectangle()).onHover { hovered = $0 }
     }
 }
 
@@ -239,31 +253,43 @@ package struct LauncherSpinner: View {
     @MainActor private static var arcs: [Arc: CGImage] = [:]
 }
 
+/// 单选一项：标题和下面的说明都能点。滑过时圆圈变亮、外面一圈淡白；焦点框圈在圆圈外面。停用时说明照常看得清（多半是写为什么不能选）
 package struct LauncherRadioRow<Label: View>: View {
     package let selected: Bool
     package let action: () -> Void
     package let label: Label
+    let note: String, noteColor: Color
     @Environment(\.isEnabled) private var enabled
-    package init(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.selected = selected; self.action = action; self.label = label()
+    @State private var hovered = false
+    /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
+    package static var indent: CGFloat { side + LauncherTheme.Space.small }
+    private static var side: CGFloat { 16 }
+    package init(selected: Bool, note: String = "", noteColor: Color? = nil, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
+        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary
     }
     package var body: some View {
-        HStack(spacing: 8) {
-            Button(action: action) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
-                    .frame(width: 16, height: 16)
-                    .foregroundStyle(selected ? LauncherPalette.cream : .secondary)
+        let lit = hovered && enabled && !selected
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+            HStack(spacing: LauncherTheme.Space.small) {
+                Button(action: action) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                        .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+                        .frame(width: Self.side, height: Self.side)
+                        .foregroundStyle(selected ? LauncherPalette.cream : lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
+                        .background { Circle().fill(LauncherTheme.Colors.hover).padding(-LauncherTheme.Focus.radioOutset).opacity(lit ? 1 : 0) }
+                }
+                .controllerButtonStyle(.launcherSteady)
+                .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
+                label
+                Spacer(minLength: 0)
             }
-            .controllerButtonStyle(.launcherSteady)
-            .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
-            label
-            Spacer(minLength: 0)
+            .opacity(enabled ? 1 : 0.45)
+            if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(noteColor).launcherWrap().padding(.leading, Self.indent) }
         }
         .contentShape(Rectangle())
         .onTapGesture { if enabled { action() } }
-        .launcherHandCursor(enabled)
-        .opacity(enabled ? 1 : 0.45)
+        .onHover { hovered = $0 }
+        .launcherControlCursor(enabled)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
     }
@@ -489,4 +515,12 @@ package struct LauncherSlider: View {
 
 extension LauncherSecondaryButtonStyle: PadRingShaped {
     package var padRingRadius: CGFloat { capsule ? .infinity : LauncherTheme.Metrics.controlRadius }
+    package var padRingTint: Color? { accent }
+}
+
+extension Button where Label == SwiftUI.Label<Text, Image> {
+    /// 弹窗和页面里的按钮都带图标（使用者 12-28）；系统自带的同款要 macOS 14
+    package init(_ title: String, icon: String, action: @escaping () -> Void) {
+        self.init(action: action) { SwiftUI.Label(title, systemImage: icon) }
+    }
 }

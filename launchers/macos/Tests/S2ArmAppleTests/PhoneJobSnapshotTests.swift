@@ -117,7 +117,7 @@ import TestPixels
                         for key in Self.phoneKeys(k, state) where BackendText.launcherText(key, language: language).hasPrefix("[") {
                             missing.append("\(lang) \(k.rawValue) \(state) → \(key)")
                         }
-                    } else if k != .play {   // 别的作业：JobSessionView 状态行 + 标题
+                    } else if k != .play {   // 别的作业：状态行 + 标题
                         for key in Self.jobKeys(k, state) where table[key] as? String == nil { missing.append("\(lang) \(k.rawValue) \(state) → \(key)") }
                     }
                 }
@@ -128,7 +128,7 @@ import TestPixels
         XCTAssertEqual(PhoneJobPanel.duration(45, language: "en"), "45s")
     }
 
-    /// 同 JobSessionView.statusText / 标题行
+    /// 状态行与标题
     static func jobKeys(_ k: JobSession.Kind, _ p: JobSession.Phase) -> [String] {
         let title = "s2arm.job.title." + k.rawValue
         switch p {

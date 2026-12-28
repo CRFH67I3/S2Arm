@@ -98,14 +98,14 @@ import TestPixels
         XCTAssertFalse(UpdateGameResult(outcome: [:], diagnostics: [["code": "update_incomplete", "summary": "没装工具"]]).relinkSource, "没 action 的黄字不给按钮")
     }
 
-    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.create
+    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.append
     private func assertNoBatchQueued(_ why: String) async {
-        let queued = await waitRequests("batch.create", count: 1)
+        let queued = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(queued.count, 0, why)
     }
 
     private func assertWholeRebuildQueued(_ why: String) async {
-        let reqs = await waitRequests("batch.create", count: 1)
+        let reqs = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(reqs.count, 1, why)
         let items = reqs.first?["items"] as? [[String: Any]] ?? []
         XCTAssertEqual(items.compactMap { $0["gameId"] as? String }, ["0100A"], "排进的正是这款")
@@ -416,15 +416,6 @@ import TestPixels
 
     /// 成功页的独立 App 存档说明（export.done.standaloneSaveCarry）：出法是独立 App 就出（不论签名方式、装到设备或导出到文件夹）；通用 S2Arm 不出。期望手写
     func testStandaloneSaveCarryNote() async throws {
-        var done = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .done)], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(done, folderDone: false), "独立 App 装好一台 → 出")
-        done.layout = "shell"
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(done, folderDone: false), "通用 S2Arm → 不出")
-        let failed = ExportFlow(gameID: "0100A", sign: "appleId", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .failed)], layout: "standalone")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(failed, folderDone: false), "一台都没装好不是成功页 → 不出")
-        let folder = ExportFlow(gameID: "0100A", sign: "none", rows: [], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(folder, folderDone: true), "独立 App 导出到文件夹成功 → 出（自签也出）")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(folder, folderDone: false))
         XCTAssertFalse(BackendText.launcherText("export.done.standaloneSaveCarry", language: "zh-Hans").hasPrefix("["))
         // 开始时把确认页 ② 选的出法记进这一单
         model.startExportSheet(try game("0100A"), sign: "devCert", layout: "standalone", devices: [])
@@ -433,9 +424,9 @@ import TestPixels
     }
 
     func testFailedRowShellButtonFollowsCode() {
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
-        XCTAssertNil(ExportSheetView.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
+        XCTAssertNil(TaskDetail.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
         XCTAssertEqual(BackendText.launcherText("exportsheet.row.installed", language: "zh-Hans"), "已装到这台")
         for lang in ["zh-Hant", "en", "ja", "es", "fr"] {
             XCTAssertFalse(BackendText.launcherText("exportsheet.row.installed", language: lang).hasPrefix("["), "缺 \(lang)")
@@ -667,8 +658,14 @@ import TestPixels
     func testStandaloneSaveCarryShot() throws {
         model.exportFlows["0100A"] = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .done,
                                                  next: [.key("exportsheet.phone.openApp", "甲")])], layout: "standalone")
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "devCert", layout: "standalone"),
+        try shot(resultPage(),
                  "5_独立App装好_存档怎么搬说明", width: 820, height: 700)
+    }
+
+    /// 装完看结果的地方：任务页「装置」那一栏
+    private func resultPage() -> TaskPage {
+        model.openTasks(kind: .install, gameID: "0100A")
+        return TaskPage(model: model, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: "zh-Hans")
     }
 
     func testPerDeviceResults() throws {
@@ -681,7 +678,7 @@ import TestPixels
         flow.rows[2].state = .failed; flow.rows[2].code = "shell_update_required"
         flow.rows[2].message = "手机上的 S2Arm 不是这一版：先点「更新 S2Arm」，再把这款推到 iPhone。"
         model.exportFlows["0100A"] = flow
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "appleId", layout: "shell"),
+        try shot(resultPage(),
                  "3_逐台结果页_一台装好_没装S2Arm_S2Arm旧", width: 820, height: 700)
     }
 }
@@ -705,11 +702,11 @@ private final class RecordingRunner: JobProcessRunner {
         var request: [String: Any] = [:]
         if let last = arguments.last, last.hasSuffix(".json"), let data = try? Data(contentsOf: URL(fileURLWithPath: last)),
            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { request = r }
-        // 批量出包（batch.py create|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
+        // 批量出包（batch.py append|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
         if request.isEmpty, let i = arguments.firstIndex(of: "--json"), arguments.indices.contains(i + 1),
            let obj = (try? JSONSerialization.jsonObject(with: Data(arguments[i + 1].utf8))) as? [String: Any] {
             request = obj
-            request["operation"] = "batch." + (arguments.first { ["create", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
+            request["operation"] = "batch." + (arguments.first { ["append", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
         }
         lock.lock(); seen.append(request); lock.unlock()
         let op = request["operation"] as? String ?? ""
@@ -724,8 +721,8 @@ private final class RecordingRunner: JobProcessRunner {
             event["diagnostics"] = updateDiagnostics
         case "updateHints":
             event["result"] = ["games": hints.map { ["gameId": $0.key, "reasons": $0.value] }]
-        case "batch.create":
-            event["result"] = ["batch": ["items": [Any](), "summary": [String: Any]()], "summary": [String: Any]()]
+        case "batch.append":
+            event = ["batch": ["items": [Any]()], "summary": [String: Any]()]
         case "phoneChooseApp":
             choiceDevice = nil
         case "install" where request["device"] as? String == choiceDevice && choiceDevice != nil:

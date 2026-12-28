@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // S2Arm（不是上游文件）：手机作业（装到 iPhone / 续签、从手机删一款、装回上一版、更新手机上的 S2Arm）的进行中与结局，一份。
-// 装机页（InstallView）与通用作业页（JobSessionView，更新手机上的 S2Arm）都用它，Windows 对应 PhoneJobCard（ExportPages.cs）。
+// 装机页（InstallView）和任务页的详情（TaskDetail）都用它，Windows 对应 PhoneJobCard（ExportPages.cs）。
 // 11-11 维护者看「更新 iPhone 上的 S2Arm」做完的页面：成功了大标题还写「正在更新」、露出机读码、原始日志堆在黑框里、只换壳也说「资源包 0.0 GB 第一次全拷」、
 //   成功失败分不清。这里三态分开：进行中（只增不减的整体进度 + 第几步）、成功（结论句 + 用时 + 推送情况）、失败（原因 + 下一步 + 复制错误摘要）；
 //   日志只在「详细过程」里，机读码不上屏（文案查不到时退回通用句，不显示键名）。
@@ -19,6 +19,8 @@ struct PhoneJobPanel: View {
     var notes: [String] = []
     /// 外层已用大标题写明是什么操作（导出自签包弹层）时不再画这一行，免得「导出自签包」下面又一行「导出，自己签名安装」
     var showsOperation = true
+    /// 放在任务页的详情里：日志由外层画，左缘跟着外层
+    var embedded = false
     /// 「更新这 N 款」里玩家取消勾的老款（缺省全勾）
     @State private var legacyOff: Set<String> = []
 
@@ -63,9 +65,9 @@ struct PhoneJobPanel: View {
             case .finished(.cancelled): headline(seal: AnyView(StatusSeal(symbol: "minus", color: LauncherPalette.unbuilt)), title: t("phone.cancelled", "已取消"), subtitle: "")
             case .finished: failure
             }
-            details.padding(.top, ended ? LauncherTheme.Space.large : LauncherTheme.Space.small)
+            if !embedded { details.padding(.top, ended ? LauncherTheme.Space.large : LauncherTheme.Space.small) }
         }
-        .padding(.leading, ended ? ResultLayout.indent : 0)
+        .padding(.leading, ended && !embedded ? ResultLayout.indent : 0)
         .frame(maxWidth: LauncherTheme.Metrics.pageWidth, alignment: .leading)
     }
     /// 画的是失败页（不是停下问「仍然继续 / 先不」）
@@ -332,9 +334,14 @@ struct PhoneJobPanel: View {
                 }
                 // 装到 iPhone / 更新没走成（没连手机、签不上…）：换另一条路——导出自签包，不连手机也能一步走完
                 if !exporting, session.kind == .install || session.kind == .installUpdate {
+                    if session.kind == .installUpdate, let device = session.device {   // 换个账号、证书再更新，或改成自签
+                        Button(loc.t("sign.title"), icon: "signature") { model.openSigning(device, host: "main") }
+                            .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("phone.signing")
+                    } else {
                     Button { model.switchToSelfSign(session, language: language) } label: { Label(loc.t("s2arm.phoneFailed.selfSign"), systemImage: "signature") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.phoneBusy).controllerID("phone.switchExport")
                         .launcherTooltip(t("phone.switch_export.tip"))
+                    }
                 }
                 CopyReportButton(model: model, gameID: session.gameID, operations: [session.kind.rawValue], fallback: session.message)
             }
@@ -405,29 +412,9 @@ struct PhoneJobPanel: View {
         else { button.controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerShortcut(.rightTrigger) }
     }
 
-    /// 推送停在「装着不止一个 S2Arm、还没选」：就在失败页列出候选（同总控台「选用哪个 S2Arm」：只写事实、不推荐），点一个记住并自动重推刚才那一次
+    /// 推送停在「装着不止一个 S2Arm、还没选」：就在失败页列出候选，点一个记住并自动重推刚才那一次
     private func chooser(_ choice: S2ArmLauncherModel.PushChoice) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(t("console.choose.title").replacingOccurrences(of: "{0}", with: model.deviceKind(of: choice.device))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
-            ForEach(choice.candidates, id: \.bundleId) { c in
-                Button { model.chooseApp(device: choice.device, bundleId: c.bundleId) } label: {
-                    HStack(spacing: 8) {
-                        if model.consoleChoosing == c.bundleId { LauncherSpinner() } else { Image(systemName: "app") }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(S2ArmLauncherModel.candidateLabelKeys(c).map { t($0) }.joined(separator: " · ")).font(LauncherTheme.TypeStyle.detailStrong)
-                            Text(c.bundleId + (c.team.isEmpty ? "" : " · " + t("console.choose.team").replacingOccurrences(of: "{0}", with: c.team)))
-                                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("phone.chooseApp." + c.bundleId)
-                .disabled(model.consoleChoosing != nil || model.phoneBusy)
-                .accessibilityIdentifier("phone.chooseApp." + c.bundleId)
-            }
-            if let why = model.consoleChooseError {
-                Text(loc.backend(why)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
-            }
-        }.accessibilityIdentifier("phone.chooseApp")
+        PushChoiceList(model: model, choice: choice, title: t("console.choose.title"))
     }
 
     /// 这次失败是作业层可确认继续的停装（会挤掉别处装的游戏 / 存档没能备份 / 都要按新版重出……，S2ArmLauncherModel.confirmCodes），且待确认的就是这一单
@@ -452,14 +439,14 @@ struct PhoneJobPanel: View {
                 PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
             }
             LauncherFlowRow(spacing: 12, rowSpacing: 12) {
-                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Text(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code))) }
+                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code)), systemImage: "checkmark") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).controllerID("phone.drop.confirm").controllerShortcut(.rightTrigger)
                 // 这个码有并列的另一条路（共享体验表 alternate，如新建证书确认的「改用已有证书」）：玩家自己选，点了不重发、去那个动作的落点
                 if let d = pendingConfirm, let alt = S2ArmLauncherModel.confirmAlternates[d.code] {
-                    Button(t(alt.labelKey)) { model.takeConfirmAlternate(d) }
+                    Button(t(alt.labelKey), icon: "arrow.triangle.2.circlepath") { model.takeConfirmAlternate(d) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("phone.drop.alternate")
                 }
-                Button(t("phone.drop.cancel")) { model.dropConfirm = nil; model.backFromPhone() }
+                Button(t("phone.drop.cancel"), icon: "xmark") { model.dropConfirm = nil; model.backFromPhone() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("phone.drop.cancel")
             }
         }
@@ -476,12 +463,12 @@ struct PhoneJobPanel: View {
         }
     }
 
-    private var details: some View { JobDetails(session: session) }
+    private var details: some View { JobLog(navigation: model.gamepad, session: session) }
 
     /// 「1 分 5 秒」「45 秒」/「1 min 5 s」
     static func duration(_ seconds: Double, language: String) -> String {
         let s = max(0, Int(seconds.rounded()))
-        return ExportSessionView.duration(seconds: s, exact: true, language: language)   // 同出包页一套写法（共享文案表 duration.*）
+        return ExportSessionText.duration(seconds: s, exact: true, language: language)   // 同出包页一套写法（共享文案表 duration.*）
     }
 }
 
@@ -567,12 +554,12 @@ struct JobProgressBlock: View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
             HStack(alignment: .lastTextBaseline, spacing: LauncherTheme.Space.section) {
                 Text(title).font(done ? LauncherTheme.TypeStyle.title : LauncherTheme.TypeStyle.hero).monospacedDigit().lineLimit(1).fixedSize()
-                    .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: title)
-                Text(step).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.trailing).lineLimit(2)
+                    .contentTransition(.numericText()).animation(.easeOut(duration: 0.5), value: title).launcherProcessing(!done)
+                Text(step).font(LauncherTheme.TypeStyle.detail).multilineTextAlignment(.trailing).lineLimit(2).launcherProcessing(!done, idle: LauncherTheme.Colors.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(height: 48, alignment: .bottom)   // 百分比换成结论时，进度条不上下跳
-            LauncherProgressBar(value: done ? 1 : value, tint: done ? LauncherPalette.ready : LauncherTheme.Colors.progress)
+            LauncherProgressBar(value: done ? 1 : value, tint: done ? LauncherPalette.ready : LauncherTheme.Colors.progress, moving: !done)
         }
     }
 }
@@ -602,32 +589,34 @@ struct JobRunningView: View {
     }
 }
 
-/// 详细过程：作业日志收起来，默认不展开
-struct JobDetails: View {
+/// 选用哪个 S2Arm 的候选（同总控台：只写事实、不推荐），点一个记住并自动重推停下的那一次。手机作业失败页、任务页多台导出里没成的那一台共用（#1966 / ca28d9e214）
+struct PushChoiceList: View {
+    @ObservedObject var model: S2ArmLauncherModel
     @EnvironmentObject var loc: Localizer
-    let session: JobSession
-    @State private var open = false
-
+    let choice: S2ArmLauncherModel.PushChoice
+    /// 「这台 {0} 上装着不止一个 S2Arm…」的原句
+    let title: String
     var body: some View {
-        if !session.log.isEmpty {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-                Button { withAnimation(.easeInOut(duration: 0.18)) { open.toggle() } } label: {   // 字和上面的正文同一条左缘，箭头在最右，整列可点（同出包页的日志）
-                    HStack(spacing: 6) {
-                        Text(BackendText.launcherText("phone.details", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.detail)
-                        Spacer(minLength: 0)
-                        LauncherDisclosureArrow(open: open)
-                    }.foregroundStyle(.secondary).launcherExpandRow()
-                }.controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("phone.details").launcherList()
-                if open {
-                    VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                        ForEach(Array(session.log.enumerated()), id: \.offset) { _, line in
-                            Text(loc.backendLine(line)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.replacingOccurrences(of: "{0}", with: model.deviceKind(of: choice.device))).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+            ForEach(choice.candidates, id: \.bundleId) { c in
+                Button { model.chooseApp(device: choice.device, bundleId: c.bundleId) } label: {
+                    HStack(spacing: 8) {
+                        if model.consoleChoosing == c.bundleId { LauncherSpinner() } else { Image(systemName: "app") }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(loc.t("console.choose." + c.source.rawValue)).font(LauncherTheme.TypeStyle.detailStrong)
+                            Text([S2ArmLauncherModel.candidateNote(c, loc), c.certImported ? loc.t("console.choose.hasCert") : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
+                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("phone.chooseApp." + c.bundleId)
+                .disabled(model.consoleChoosing != nil || model.phoneBusy)
+                .accessibilityIdentifier("phone.chooseApp." + c.bundleId)
             }
-            .accessibilityIdentifier("phone.details")
-        }
+            if let why = model.consoleChooseError {
+                Text(loc.backend(why)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
+            }
+        }.accessibilityIdentifier("phone.chooseApp")
     }
 }

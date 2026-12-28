@@ -11,15 +11,15 @@ import XCTest
     /// 每种手柄标出来的键都要认得（认不得会退回带外圈的系统符号），提示框用的图也要是模板图、大小不变
     func testEveryControllerKeyHasItsOwnArt() throws {
         for family in ControllerFaceFamily.allCases {
-            for symbol in ControllerFaceMapping.identity.symbols(for: family).values {
+            for symbol in Array(ControllerFaceMapping.identity.symbols(for: family).values) + ControllerFaceMapping.identity.symbols(for: family, sideways: true).values {
                 XCTAssertNotNil(PadKeyArt(symbol: symbol), symbol)
-                let image = try XCTUnwrap(PadKeyArt.image(symbol)), system = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+                let image = try XCTUnwrap(PadKeyArt.image(symbol)), system = try XCTUnwrap(NSImage(systemSymbolName: PadKeyArt.system(symbol), accessibilityDescription: nil))
                 XCTAssertTrue(image.isTemplate); XCTAssertEqual(image.size, system.size)
             }
         }
         let rows = VStack(alignment: .leading, spacing: 14) {
-            ForEach(ControllerFaceFamily.allCases, id: \.self) { family in
-                let symbols = ControllerFaceMapping.identity.symbols(for: family)
+            ForEach(0..<5) { row in
+                let symbols = ControllerFaceMapping.identity.symbols(for: row < 4 ? ControllerFaceFamily.allCases[row] : .nintendo, sideways: row == 4)
                 HStack(spacing: 12) {
                     ForEach([(PadShortcut.primary, "确定"), (.back, "取消"), (.secondary, "删除"), (.tertiary, "空格"), (.leftTrigger, "清空"), (.rightTrigger, "完成")], id: \.0) { key, title in
                         Button {} label: { HStack(spacing: 6) { PadGlyph(symbols[key]!).font(.system(size: LauncherTheme.IconSize.row, weight: .medium)); Text(title) } }

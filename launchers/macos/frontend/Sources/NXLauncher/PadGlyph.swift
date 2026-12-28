@@ -11,9 +11,10 @@ package struct PadGlyph: View {
     package var body: some View {
         if let key = PadKeyArt(symbol: symbol) {
             // 系统符号只用来占位：大小和基线照旧
-            Image(systemName: symbol).opacity(0).overlay {
+            Image(systemName: PadKeyArt.system(symbol)).opacity(0).overlay {
                 ZStack {
                     PadKeyShape { key.plate(in: $0) }.fill().opacity(PadKeyArt.plateOpacity)
+                    PadKeyShape { key.dots(in: $0) }.fill().opacity(PadKeyArt.dotOpacity)
                     PadKeyShape { key.mark(in: $0) }.fill()
                 }
             }
@@ -26,9 +27,10 @@ private struct PadKeyShape: Shape {
 }
 
 /// 由系统符号名认出是哪个键：`a.circle`、`circle.circle`、`l2.rectangle.roundedtop`。y 一律往下
+/// 单只 Joy-Con 横握没有对得上的字母，用位置：`position.right` 等（系统没有这几个符号）
 package struct PadKeyArt: Sendable {
-    static let plateOpacity = 0.18
-    private enum Mark { case cross, circle, square, triangle, text(String) }
+    static let plateOpacity = 0.18, dotOpacity = 0.5
+    private enum Mark { case cross, circle, square, triangle, text(String), position(CGFloat, CGFloat) }
     private let mark: Mark, trigger: Bool
 
     init?(symbol: String) {
@@ -42,9 +44,15 @@ package struct PadKeyArt: Sendable {
         case "square.circle": mark = .square
         case "triangle.circle": mark = .triangle
         case "a.circle", "b.circle", "x.circle", "y.circle": mark = .text(symbol.prefix(1).uppercased())
+        case "position.right": mark = .position(1, 0)
+        case "position.down": mark = .position(0, 1)
+        case "position.up": mark = .position(0, -1)
+        case "position.left": mark = .position(-1, 0)
         default: return nil
         }
     }
+    /// 占位、取大小用的系统符号
+    static func system(_ symbol: String) -> String { symbol.hasPrefix("position.") ? "a.circle" : symbol }
     private func box(in rect: CGRect) -> CGRect {
         let d = min(rect.width, rect.height) * 0.96, size = trigger ? CGSize(width: rect.width * 0.96, height: rect.height * 0.92) : CGSize(width: d, height: d)
         return CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
@@ -62,10 +70,22 @@ package struct PadKeyArt: Sendable {
         path.closeSubpath()
         return path
     }
+    /// 位置图示里没轮到的那三颗，淡一点的小点
+    func dots(in rect: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        guard case .position(let x, let y) = mark else { return path }
+        for (dx, dy) in [(1, 0), (0, 1), (0, -1), (-1, 0)] as [(CGFloat, CGFloat)] where (dx, dy) != (x, y) { path.addPath(Self.dot(box(in: rect), dx, dy, 0.055)) }
+        return path
+    }
+    private static func dot(_ b: CGRect, _ x: CGFloat, _ y: CGFloat, _ radius: CGFloat) -> CGPath {
+        let d = b.height
+        return CGPath(ellipseIn: CGRect(x: b.midX + (x * 0.26 - radius) * d, y: b.midY + (y * 0.26 - radius) * d, width: 2 * radius * d, height: 2 * radius * d), transform: nil)
+    }
     func mark(in rect: CGRect) -> CGPath {
         let b = box(in: rect), d = b.height, path = CGMutablePath()
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: b.midX + x * d, y: b.midY + y * d) }
         switch mark {
+        case .position(let x, let y): return Self.dot(b, x, y, 0.15)
         case .text(let text): return Self.letters(text, height: d * (trigger ? 0.44 : 0.5), center: CGPoint(x: b.midX, y: b.midY))
         case .cross:
             path.move(to: p(-0.2, -0.2)); path.addLine(to: p(0.2, 0.2)); path.move(to: p(0.2, -0.2)); path.addLine(to: p(-0.2, 0.2))
@@ -92,11 +112,12 @@ package struct PadKeyArt: Sendable {
     }
     /// 系统提示框的按钮只收 NSImage；模板图，颜色跟着按钮走
     package static func image(_ symbol: String) -> NSImage? {
-        let system = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        let system = NSImage(systemSymbolName: system(symbol), accessibilityDescription: nil)
         guard let key = PadKeyArt(symbol: symbol), let system else { return system }
         let image = NSImage(size: system.size, flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.setFillColor(CGColor(gray: 0, alpha: plateOpacity)); context.addPath(key.plate(in: rect)); context.fillPath()
+            context.setFillColor(CGColor(gray: 0, alpha: dotOpacity)); context.addPath(key.dots(in: rect)); context.fillPath()
             context.setFillColor(CGColor(gray: 0, alpha: 1)); context.addPath(key.mark(in: rect)); context.fillPath()
             return true
         }

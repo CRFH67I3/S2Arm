@@ -2697,8 +2697,8 @@ class JobsTests(unittest.TestCase):
         self.assertFalse((self.c.library / "temp" / game["id"]).exists())
         self.assertEqual(theirs.read_text(), "msl")
 
-    def test_delete_removes_outputs_caches_and_entry_keeps_saves_and_sources(self):
-        # 期望：删除这款游戏 = IPA / 资源包 / 中间产物 / Mac 构建缓存 / 本款缓存全删、清单里没有这一条；存档与托管原始文件保留，别的款不动
+    def test_delete_removes_outputs_caches_and_entry_keeps_saves(self):
+        # 期望：删除这款游戏 = IPA / 资源包 / 中间产物 / Mac 构建缓存 / 本款缓存全删、清单里没有这一条；存档保留，旧版复制进游戏库的原件副本跟着删（没有别的款在用），别的款不动
         package = self.package(); game = self.game(packages=[package]); self.catalogue([game])
         keep, gone, other = self._build_leftovers(game["id"])
         save = layout.path(self.c, game["id"], "saves") / "s.dat"; save.parent.mkdir(parents=True); save.write_text("keep")
@@ -2709,7 +2709,7 @@ class JobsTests(unittest.TestCase):
         self.assertFalse(mac.exists())
         self.assertEqual([g["id"] for g in self.c.catalog()["games"]], [])
         self.assertEqual(save.read_text(), "keep")
-        self.assertTrue((self.c.library / package["path"]).exists())
+        self.assertFalse((self.c.library / package["path"]).exists())
         self.assertTrue(all(f.exists() for f in other))
 
     def test_delete_keeps_every_kind_of_save(self):

@@ -190,14 +190,79 @@ import S2ArmAppleAdapter
         try await waitOp("delete:" + a.id)
     }
 
-    func testDeleteRefusedWhilePhoneBusy() async throws {   // 排队 ⑤：手机槽忙时删 A 照旧拒绝
+    func testDeleteQueuesWhilePhoneBusy() async throws {   // 排队 ⑤：手机槽忙时删 A 排队，不拒绝
         model.phoneSession = JobSession(kind: .install, gameID: b.id, name: b.name)
         model.deleteGame(a)
-        XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.waitBusy", "手机槽在装 B：删 A 不排队、当场说在等谁")
-        XCTAssertEqual(model.queuedDeletes.count, 0)
+        XCTAssertEqual(model.libraryNotice?.kind, .queued, "手机槽在装 B：删 A 排在后面，不当场拒绝")
+        XCTAssertEqual(Array(model.queuedDeletes.keys), [a.id])
         try await drainMainQueue(inflight: { runner.inflight })
         XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id))
+    }
+
+    // ---- 任务清单 ----
+
+    /// 出 A 中、排着出 B、手机上一批更新：清单一款一列，状态和能做的事各是各的
+    private func fillTasks() {
+        exportingA()
+        XCTAssertNil(model.export(b, platforms: [.ios]))
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "甲", kind: "iPhone")
+        push.pushes = [PushItem(id: a.id, name: a.name, state: .done), PushItem(id: b.id, name: b.name, state: .running), PushItem(id: "0100C", name: "Gamma")]
+        model.phoneSession = push
+    }
+    private func row(_ kind: JobSession.Kind, _ id: String) -> LauncherTask? { model.tasks.first { $0.kind == kind && $0.gameID == id } }
+
+    func testTaskListShowsEveryJobOnce() {
+        fillTasks()
+        XCTAssertEqual(model.tasks.count, 5); XCTAssertEqual(Set(model.tasks.map(\.id)).count, 5)
+        XCTAssertEqual(model.liveTaskCount, 4, "已经推完的那款不算")
+        XCTAssertEqual(row(.export, a.id)?.action, .stop); XCTAssertEqual(row(.export, b.id)?.action, .cancel)
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, .cancel, "还没写进手机：取消"); XCTAssertEqual(row(.pushSelected, "0100C")?.action, .cancel)
+        model.phoneSession?.wrote = true
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, .stop, "写进去了一部分：停止")
+        model.phoneSession?.installing = true
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, LauncherTask.Action.none, "正在装进手机：停不了")
+    }
+
+    func testCancellingAQueuedTaskLeavesTheRunningOnes() throws {
+        fillTasks()
+        model.endTask(try XCTUnwrap(row(.export, b.id)).id)
+        XCTAssertTrue(model.exportQueue.isEmpty); XCTAssertEqual(model.session?.phase, .running); XCTAssertEqual(model.phoneSession?.phase, .running)
+        XCTAssertEqual(row(.export, b.id)?.state, .cancelled)
+        model.clearFinishedTasks()
+        XCTAssertNil(row(.export, b.id)); XCTAssertNotNil(row(.export, a.id), "清除已结束不动正在做的")
+    }
+
+    /// 确认窗开着时它开始装进手机：再按也不停
+    func testConfirmedStopDoesNothingOnceInstalling() throws {
+        fillTasks()
+        let id = try XCTUnwrap(row(.pushSelected, b.id)).id
+        model.phoneSession?.installing = true
+        model.endTask(id)
+        XCTAssertEqual(model.phoneSession?.phase, .running)
+    }
+
+    /// 完成后再删除：这款的事做完才删，中间不接新的事
+    func testDeleteWaitsForItsOwnTasksAndBlocksNewOnes() async throws {
+        exportingA()
+        XCTAssertEqual(model.gameTasks(a.id).count, 1); XCTAssertTrue(model.gameTasks(b.id).isEmpty)
+        model.deleteGame(a)
+        XCTAssertTrue(model.deleting(a.id)); XCTAssertFalse(runner.ops.contains("delete:" + a.id))
+        XCTAssertEqual(row(.delete, a.id)?.note, "task.delete.after")
+        XCTAssertEqual(model.exportBlocker(a, platforms: [.mac]), .busy, "排着删的不能再出"); XCTAssertNotEqual(model.exportBlocker(b, platforms: [.mac]), .busy)
+        model.finish(.completed, message: "", slot: .main)
+        try await waitOp("delete:" + a.id)
+    }
+
+    /// 停止任务并删除：先停正在出的、丢掉排着的，停干净了才删
+    func testStopAndDelete() async throws {
+        exportingA()
+        XCTAssertNil(model.export(b, platforms: [.ios]))
+        model.deleteGame(a, stopping: true)
+        XCTAssertNotEqual(model.session?.phase, .running); XCTAssertFalse(runner.ops.contains("delete:" + a.id), "还没停干净")
+        XCTAssertEqual(model.exportQueue.map(\.game.id), [b.id], "别款照旧排着")
+        model.finish(.cancelled, message: "", slot: .main)
+        try await waitOp("delete:" + a.id)
     }
 
     func testConcurrentJobsFinishOnTheirOwn() async throws {   // ⑤
@@ -338,6 +403,10 @@ private final class PlaySlotRunner: JobProcessRunner {
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void, onExit: @escaping (Int32) -> Void) throws -> JobProcessHandle {
         let path = try XCTUnwrap(arguments.last)
+        if let i = arguments.firstIndex(where: { $0.hasSuffix("batch.py") }) {   // 批次脚本：没有请求文件，参数就是命令
+            lock.withLock { seen.append("batch:" + arguments[(i + 1)...].joined(separator: " ")) }
+            DispatchQueue.main.async { onExit(0) }; return Handle()
+        }
         let read = try lock.withLock { () -> [String: Any]? in
             if closed { return nil }
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])

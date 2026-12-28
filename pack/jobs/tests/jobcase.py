@@ -134,7 +134,7 @@ def fake_context(root, **override):
     c.__dict__.update(
         r={}, operation="test", task="t", number=1, count=1,
         library=root / "library", private=root / "private", logs=root / "logs", engine=root / "engine", work_root=root / "work",
-        keys=root / "private/keys/prod.keys", cancelled=False, guard=threading.RLock(), last_log=None, last_rc=None,
+        keys=root / "private/keys/prod.keys", cancelled=False, stop_held=False, stop_asked=False, guard=threading.RLock(), last_log=None, last_rc=None,
         job=dict(schema=1, id="t", diagnostics=[]), jobpath=root / "logs/jobs/t.json",
         check=lambda: None, require_source=lambda: None, require_library=lambda: None,
         lock=lock, idle=idle, lock_holder=lambda: dict(taskId="t"),
