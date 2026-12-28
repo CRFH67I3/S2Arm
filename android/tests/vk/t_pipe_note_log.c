@@ -10,6 +10,7 @@
 #include "nvn_backend.h"
 #include "nvn_plat.h"
 #include "nvn_plat_vk.h"
+#include "vk_die.h"
 #include "vk_device.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,7 +120,7 @@ int main(int argc, char **argv) {
     }
 
     nvn_gpu_shader_release(vs); nvn_gpu_shader_release(fs);
-    GPU(nvn_gpu_close(5000000000ull, &err));
+    GPU(nvn_gpu_close(S2A_TEST_FENCE_NS, &err));
     REQUIRE(!s2a_vk_device_destroy(&dev, 1));
     printf("pipe-note-log failures=%u\n", failures);
     return failures != 0;
