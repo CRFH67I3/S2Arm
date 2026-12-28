@@ -69,6 +69,25 @@ def _digest(path):
     return h
 
 
+_NDEP = [0]
+
+
+def _ccdeps(obj, deps):
+    """门禁按构建依赖判键（android/tools/ccdeps，12-28）：设了 S2A_CCDEPS_DIR 时每次编译（真编或命中）各写一份 .d 进去，唯一名、绝对路径。
+    本模块自己带 -MD -MF <临时目录> 编、命中时不编，ccdeps 包装见到 -MD 就不另写（同 tools/cc_cache.py）——原先这里不写，
+    安卓键里经本模块编的头（nvk_shutdown_test 严格 POSIX 编 graphics/nvn/host/dm_hl.h）门禁一个都看不到"""
+    d = os.environ.get('S2A_CCDEPS_DIR')
+    if not d or not deps:
+        return
+    _NDEP[0] += 1
+    try:
+        os.makedirs(d, exist_ok=True)
+        esc = lambda x: x.replace(' ', '\\ ')
+        Path(d, f'{os.getpid()}-host_link{_NDEP[0]}.d').write_text(esc(obj) + ': ' + ' '.join(esc(x) for x in deps) + '\n')
+    except OSError:
+        pass
+
+
 def _depfile(path):
     """make 格式依赖表（-MD）→ 依赖路径列表；第一个冒号前是目标名"""
     text = Path(path).read_text(errors='replace').replace('\\\n', ' ')
@@ -248,6 +267,7 @@ def run(cmd, *, check=False, capture_output=False, text=None, timeout=None, cwd=
             for ent in _OBJ_CACHE.get(key, ()):
                 if all(_digest(d) == h for d, h in ent['deps']):
                     _OBJ_STATS['hit'] += 1
+                    _ccdeps(ent['obj'], [d for d, _ in ent['deps']])
                     if show:
                         emit(subprocess.CompletedProcess(base, 0, ent['out'], ent['err']))
                     return ent['obj'], 0
@@ -261,6 +281,7 @@ def run(cmd, *, check=False, capture_output=False, text=None, timeout=None, cwd=
                 emit(r)
             if r.returncode == 0:
                 deps = [str(Path(cwd or '.', d).resolve()) for d in _depfile(dep)]
+                _ccdeps(obj, deps)
                 if deps:   # 依赖表读不出来就不入缓存（宁可下次重编）
                     _OBJ_CACHE.setdefault(key, []).append({'deps': [(d, _digest(d)) for d in deps], 'obj': obj,
                                                             'out': r.stdout, 'err': r.stderr})
