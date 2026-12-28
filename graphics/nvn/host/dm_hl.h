@@ -16,9 +16,14 @@ static inline void hl_unfair_lock(os_unfair_lock_t l) {
     if (os_unfair_lock_trylock(l)) return;
     int r = s2a_core_hl_begin(); os_unfair_lock_lock(l); /* hl:raw 实现 */ s2a_core_hl_end(r);
 }
+// pthread_cond_timedwait_relative_np 是达尔文扩展：<pthread.h> 只在不限定 POSIX 时（或 _DARWIN_C_SOURCE / C++）声明它，条件照抄 SDK。
+//   安卓单测在 Mac 上按 -D_POSIX_C_SOURCE=200809L -std=c11 -Werror 编（android/tests/nvk_*_test.py），包装无条件写时隐式声明报错（12-28 main 红）。
+//   用到它的 mono_wait.h / pso_archive.h 只在苹果直连构建（不限定 POSIX）里编
+#if (!defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)) || defined(_DARWIN_C_SOURCE) || defined(__cplusplus)
 static inline int hl_cond_timedwait_relative_np(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *rel) {
     int r = s2a_core_hl_begin(); int e = pthread_cond_timedwait_relative_np(c, m, rel); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
+#endif
 static inline kern_return_t hl_mach_wait_until(uint64_t deadline) {
     int r = s2a_core_hl_begin(); kern_return_t e = mach_wait_until(deadline); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
