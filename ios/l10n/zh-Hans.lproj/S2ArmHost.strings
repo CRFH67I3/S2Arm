@@ -933,6 +933,7 @@
 "onphonePack.src.next" = "接下来选游戏文件。本体、更新、DLC 分开的，可以一次全选。";
 "onphonePack.src.many" = "%@ 等 %d 个文件";
 "onphonePack.note.unused" = "这几个文件不是这款游戏的，没有用上：\n%@";
+"onphonePack.note.space" = "空间可能不够：这款大约要 %.1f GB，现在可用 %.1f GB，建议腾出 %.1f GB。出包照常进行；真的写满了会告诉你还差多少。";
 "onphonePack.note.older" = "游戏库里已经有更新的版本（%@），这次会换成 %@。想保留新版本就点取消，再把更新文件一起选上。";
 "onphonePack.note.noShadersHere" = "这款的着色器没法在手机上提前准备，玩起来会更卡。想要更流畅，建议用电脑出包。";
 "onphonePack.note.saveBackup" = "出包前的存档已自动备份：文件 App → S2Arm → %@";

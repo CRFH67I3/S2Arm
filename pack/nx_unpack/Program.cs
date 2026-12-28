@@ -116,7 +116,10 @@ static partial class P {
     // 一行红字 + 分类码（--inspect 的 stderr、完整解包的兜底共用同一份口径，两份入口说同一件事）
     static void Report(string code, string message, Exception e) {
         Console.Error.WriteLine("🔴 " + message);
-        if (code == "disk_full") foreach (Exception x in Chain(e)) if (x is DiskFullError full) { Console.Error.WriteLine(full.Note); break; }
+        if (code == "disk_full") {
+            DiskFullError full = Chain(e).OfType<DiskFullError>().FirstOrDefault() ?? Chain(e).OfType<IOException>().Where(DiskFull).Select(OutputSpace.Full).FirstOrDefault(f => f != null);
+            if (full != null) Console.Error.WriteLine(full.Note);
+        }
         Console.Error.WriteLine($"【原因 {code}】");   // 与 --inspect 同形，日志聚合按「【原因 」分类
         KeyGenLine(code);
         if (Trace()) Console.Error.WriteLine(e.ToString());
@@ -194,8 +197,8 @@ static partial class P {
                 return ("out_of_range", $"读越界（{first}）：源文件被截断（NCZ 声明的长度比实际数据长），或内容号对不上；文件不完整就换一份完整的");
             case DiskFullError full:
                 return ("disk_full", full.Player);
-            case IOException io when DiskFull(io):
-                return ("disk_full", "写入内容所需的磁盘空间不足");
+            case IOException io when DiskFull(io):   // 写的那一下写满：按在写的那份输出补上要多少 / 剩多少（D-M2CN）
+                return ("disk_full", OutputSpace.Full(io)?.Player ?? "写入内容所需的磁盘空间不足");
             case UnauthorizedAccessException or IOException when AccessDenied(x):
                 return ("access_denied", DeniedMessage(x, first));
             // 打开时路径不在（原件挪走 / 删掉、外置盘没连上；诊断#24fb13：原先落进 io「文件被截断、换一份完整的」，玩家去重下文件）。
@@ -439,7 +442,10 @@ static partial class P {
         if (Environment.GetEnvironmentVariable("S2A_NXUNPACK_TEST_THROW") is "denied-out" or "denied-src")
             throw new IOException($"Access to the path '{(Environment.GetEnvironmentVariable("S2A_NXUNPACK_TEST_THROW") == "denied-out" ? Path.Combine(D, "build", "extract", ".romfs-extract-40b3") : Path.Combine(Path.GetTempPath(), "src.xci"))}' is denied.", unchecked((int)0x80070005));
         // 单测注入（D-WN5M）：真去占一个盘上放不下的输出文件
-        if (Environment.GetEnvironmentVariable("S2A_NXUNPACK_TEST_THROW") == "no-room") { Directory.CreateDirectory(D); OutputSpace.Create(Path.Combine(D, "no-room.img"), 1L << 50).Dispose(); }
+        //   D-M2CN 起：预占放不下 → 退回边写边占；写的那一下真写满（ENOSPC 原样异常），调用方 finally 删暂存（同 RomfsImageList / RomfsExtraction）
+        if (Environment.GetEnvironmentVariable("S2A_NXUNPACK_TEST_THROW") == "no-room") { Directory.CreateDirectory(D); string room = Path.Combine(D, "no-room.img");
+            try { using (OutputSpace.Create(room, 1L << 50)) throw new IOException("No space left on device", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28); }
+            finally { if (File.Exists(room)) File.Delete(room); } }
         // 单测注入（诊断#f5eae9）：原件被别的程序独占时 .NET 的原样异常
         if (Environment.GetEnvironmentVariable("S2A_NXUNPACK_TEST_THROW") == "in-use")
             using (var own = new FileStream(a[^1], FileMode.Open, FileAccess.Read, FileShare.None)) new FileStream(a[^1], FileMode.Open, FileAccess.Read, FileShare.Read).Dispose();

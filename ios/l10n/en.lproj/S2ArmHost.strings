@@ -933,6 +933,7 @@
 "onphonePack.src.next" = "Next, choose your game file. If the base game, update and DLC are separate files, select them all at once.";
 "onphonePack.src.many" = "%@ and more (%d files)";
 "onphonePack.note.unused" = "These files belong to a different game and weren’t used:\n%@";
+"onphonePack.note.space" = "Storage may be tight: this game needs about %.1f GB and %.1f GB is available. Freeing up %.1f GB is recommended. Packing will continue; if storage actually runs out, you’ll be told how much more is needed.";
 "onphonePack.note.older" = "Your library already has a newer version (%@). This will replace it with %@. To keep the newer one, tap Cancel and select the update file as well.";
 "onphonePack.note.noShadersHere" = "This game’s shaders can’t be prepared on iPhone, so it will stutter more. For smoother play, pack it on a computer.";
 "onphonePack.note.saveBackup" = "Your save was backed up first: Files → S2Arm → %@";

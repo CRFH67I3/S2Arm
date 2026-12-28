@@ -37,6 +37,7 @@
 int s2a_program_resign_if_needed(const char *home, const char *game_data, const char *gid, char *module_dir, char *images, size_t n, char *why, size_t why_n);   // ios/program_resign.m
 void s2a_shell_refresh(void) __attribute__((weak_import));   // 游戏库界面（S2ArmShellBridge）：重读游戏清单
 
+uint64_t s2a_ios_free_important(const char *path);   // app.m：「重要用途」口径的可用字节（电视按 statfs；读不到 0）
 enum { K_PY, K_C };
 // prior_s：各段先验秒数（总进度按时间算，12-09：原先按固定权重，段 7 占 30/103，前 6 段两分钟走完显示 61%，段 7 还要二十几分钟）。
 //   数取一款大型 3D 游戏实测：段 1–6 合计约 2 分钟；段 7 有了着色器数就按「数 × S7_PER_KEY_S」，有了实时速度就按速度
@@ -406,7 +407,7 @@ static int run_py_stage(int s, NSDictionary **res, char *why, size_t wn) {
     NSString *job = @(G.job), *bundle = NSBundle.mainBundle.bundlePath;
     NSDictionary *req = @{@"stage": @(ST[s].py), @"job": job, @"srcs": [G.srcs valueForKey:@"src"], @"keys": @(G.keys), @"progress": @(g_progress_path),
                           @"shell": [job stringByAppendingPathComponent:@"shell"], @"engine": [job stringByAppendingPathComponent:@"engine.json"],
-                          @"bundle": bundle};
+                          @"bundle": bundle, @"free": @(s2a_ios_free_important(G.job))};   // 「重要用途可用」字节（含系统可清除的缓存）：识别段据此提示要腾多少（D-M2CN，不拦）
     NSData *j = [NSJSONSerialization dataWithJSONObject:req options:0 error:nil];
     pthread_mutex_lock(&g_mu);
     g_py_has_res = 0; free(g_py_req); g_py_req = strndup(j.bytes, j.length);
@@ -728,6 +729,9 @@ static void *runner(void *a) {
                 snprintf(G.version, sizeof G.version, "%s", str_of(res[@"version"]).UTF8String);
                 NSArray *un = [res[@"unused"] isKindOfClass:NSArray.class] ? res[@"unused"] : @[];   // 一起选进来、但不是这款游戏的文件：照常出，点名说清
                 if (un.count) more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.unused"), [un componentsJoinedByString:@"\n"]]);
+                NSDictionary *sp = [res[@"space"] isKindOfClass:NSDictionary.class] ? res[@"space"] : nil;   // 空间可能不够：只提示、照样往下出（不拦起出包）；真写满由解包报带数字的错
+                if (sp) { double need = [sp[@"need"] doubleValue], fr = [sp[@"free"] doubleValue], gb = 1073741824.0;
+                    more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.space"), need / gb, fr / gb, ceil((need - fr) / gb * 10) / 10]); }
                 NSString *have = installed_version();   // 只提示不拦：常见于只选了本体、忘了更新文件
                 if (have.length && G.version[0] && [have compare:@(G.version) options:NSNumericSearch] == NSOrderedDescending)
                     more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.older"), have, @(G.version)]);

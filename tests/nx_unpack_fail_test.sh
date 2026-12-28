@@ -321,8 +321,9 @@ ck "原件被独占：分类 source_in_use、说另一个程序占着、不说�
 ck "读原件只有一种打开法（许别人同时写 / 删）" '[ "$(cat "$ROOT"/pack/nx_unpack/{Hfs0,Ncz,Program,RomfsImageList}.cs | grep -cE "File\.OpenRead\(|FileAccess\.Read, FileShare\.Read[,)]")" = 1 ] && grep -q "FileShare Share = FileShare.ReadWrite | FileShare.Delete" "$ROOT/pack/nx_unpack/Hfs0.cs"'   # 1 = Program.cs 里上一条用例的注入
 
 # ---- 用例：输出盘放不下（D-WN5M：.NET 预占空间失败不带错误码，原先落进 io「文件被截断、换一份完整的」）。1 PB = 1048576.0 GB 手算 ----
+#   D-M2CN：预占只认此刻空闲，iOS / macOS 可清除的空间要真写才腾——预占放不下不再当场报，退回边写边占（打一行黄），写的那一下真写满才报带数字的 disk_full
 S2A_NXUNPACK_TEST_THROW=no-room run "$T/f1" "$K" "$T/of" "$T/junk.bin"
-ck "输出盘放不下：分类 disk_full、说要多少 / 剩多少 / 还差多少、不说截断、rc=1" '[ "$(cat "$T/f1.rc")" = 1 ] && grep -q "【原因 disk_full】" "$T/f1" && grep -qE "空间不够：解出这款的资源要 1048576\.0 GB，现在只剩 [0-9.]+ GB，还差 [0-9.]+ GB" "$T/f1" && grep -qE "【写满】.*（盘「.+」）所在盘剩 [0-9.]+ GB，.+ 要 1048576\.0 GB" "$T/f1" && ! grep -q "截断" "$T/f1" && [ ! -e "$T/of/no-room.img" ]'
+ck "输出盘放不下：预占没成退回边写边占（黄行）、写满才报 disk_full、说要多少 / 剩多少 / 还差多少、不说截断、rc=1" '[ "$(cat "$T/f1.rc")" = 1 ] && grep -qE "🟡 预占 1048576\.0 GB 没成（此刻空闲 [0-9.]+ GB），改为边写边占" "$T/f1" && grep -q "【原因 disk_full】" "$T/f1" && grep -qE "空间不够：解出这款的资源要 1048576\.0 GB，现在只剩 [0-9.]+ GB，还差 [0-9.]+ GB" "$T/f1" && grep -qE "【写满】.*（盘「.+」）所在盘剩 [0-9.]+ GB，.+ 要 1048576\.0 GB" "$T/f1" && ! grep -q "截断" "$T/f1" && [ ! -e "$T/of/no-room.img" ]'
 
 # ---- 用例：原件路径不在（诊断#24fb13：原先落进 io「文件被截断、换一份完整的」，原件其实是挪走了 / 外置盘没连上）----
 run "$T/m1" "$K" "$T/om" "$T/no-such-drive/game.nsp"
