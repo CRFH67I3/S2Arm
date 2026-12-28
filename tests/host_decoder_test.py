@@ -76,22 +76,25 @@ chk('① pak 版本 11 有 Oodle → 要', 1, case({'Game/Paks/a.pak': pak_v11([
 chk('① pak 版本 11 只有 Zlib → 不要', 0, case({'Game/Paks/a.pak': pak_v11(['Zlib'])}))
 chk('② 旧版 pak 版本 4 → 要', 2, case({'J/Paks/pakchunk0-Switch.pak': pak_v4(), 'J/Paks/pakchunk1-Switch.pak': pak_v4()}))
 # ⑰ 认不出的 Unreal pak 一律按要算（12-28 #3387：Windows 出包没判出 MK12-Switch.pak 要解码器，抽取到 ue_pak 才红「没有宿主」、直连库 0 支）；
-#   只有正面证明全是不压缩或本仓库自己能解的方式（Zlib / Gzip / Zstd、空槽）才判不要。每个 pak 都在 host_decoder.paks 里留一行（版本 / 方法名表 / 判定）
-chk('⑰ pak 文件尾认不出（没有魔数）→ 要', 1, case({'MK/Paks/MK12-Switch.pak': b'\x01' * 512}))
+#   只有正面证明全是不压缩或本仓库自己能解的方式（Zlib / Gzip / Zstd、空槽）才判不要；文件尾没有 Unreal 魔数的 .pak 是别家引擎的（12-28 扫库：Retro RFRM、RE 引擎 KPKA），不归这道闸。每个 pak 都在 host_decoder.paks 里留一行（版本 / 方法名表 / 判定）
+chk('⑰ pak 文件尾有 Unreal 魔数但布局认不出（版本 99）→ 要', 1, case({'MK/Paks/MK12-Switch.pak': b'\x01' * 300 + struct.pack('<IIQQ', MAGIC, 99, 0, 0) + b'\0' * 40}))
+chk('⑰ 负对照：别家引擎的 .pak（Retro RFRM 头、文件尾没有 Unreal 魔数）→ 不要', 0, case({'MiscData.pak': b'RFRM' + b'\x01' * 1000}))
+chk('⑰ 负对照：RE 引擎的 .pak（KPKA 头）→ 不要', 0, case({'re_chunk_000.pak': b'KPKA\x04\0\0\0' + b'\x02' * 2000}))
 chk('⑰ pak 版本 11 方法名不以 Oodle / LZ5 开头、也不是自解的（Kraken）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Kraken'])}))
 chk('⑰ pak 版本 11 方法名混了一个认不出的（Zlib + Custom）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Zlib', 'Custom'])}))
 chk('⑰ 负对照：pak 版本 11 方法表全空（不压缩）→ 不要', 0, case({'Game/Paks/a.pak': pak_v11([])}))
 chk('⑰ 负对照：pak 版本 11 只有 Zlib / Gzip / Zstd → 不要', 0, case({'Game/Paks/a.pak': pak_v11(['Zlib', 'Gzip', 'Zstd'])}))
-chk('⑰ 空文件 .pak（读不出文件尾）→ 要', 1, case({'Game/Paks/empty.pak': b''}))
+chk('⑰ 空文件 .pak（没有 Unreal 魔数）→ 不要', 0, case({'Game/Paks/empty.pak': b''}))
 _of = host_decoder.romfs_list.open_file
 def _boom(*a, **k): raise OSError(5, 'Input/output error')
 host_decoder.romfs_list.open_file = _boom
 try: chk('⑰ pak 打不开（读文件出错）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Zlib'])}))
 finally: host_decoder.romfs_list.open_file = _of
-case({'Game/Paks/a.pak': pak_v11(['Zlib']), 'Game/Paks/b.pak': pak_v11(['Oodle']), 'Game/Paks/c.pak': b'\x01' * 64})
-chk('⑰ 判定日志：三个 pak 各一行', 3, len(host_decoder.paks))
+case({'Game/Paks/a.pak': pak_v11(['Zlib']), 'Game/Paks/b.pak': pak_v11(['Oodle']), 'Game/Paks/c.pak': b'\x01' * 64 + struct.pack('<I', MAGIC) + b'\x01' * 64, 'd.pak': b'KPKA' + b'\x01' * 64})
+chk('⑰ 判定日志：四个 pak 各一行', 4, len(host_decoder.paks))
 chk('⑰ 判定日志：Zlib 那个写「版本 11、Zlib、不要」', True, any(l.startswith('Game/Paks/a.pak：版本 11，方法名表 Zlib → 不要') for l in host_decoder.paks))
-chk('⑰ 判定日志：认不出那个写「文件尾认不出、要」', True, any(l.startswith('Game/Paks/c.pak：版本 -') and '文件尾认不出' in l and '→ 要' in l for l in host_decoder.paks))
+chk('⑰ 判定日志：有魔数认不出布局那个写「布局认不出、要」', True, any(l.startswith('Game/Paks/c.pak：版本 -') and '布局认不出' in l and '→ 要' in l for l in host_decoder.paks))
+chk('⑰ 判定日志：别家引擎那个写「不是 Unreal pak、不要」', True, any(l.startswith('d.pak：') and '→ 不要（不是 Unreal pak' in l for l in host_decoder.paks))
 chk('③ .utoc 有 Oodle → 要', 1, case({'Game/Paks/g.utoc': utoc(['Zlib', 'Oodle'])}))
 chk('③ .utoc 只有 Zlib → 不要', 0, case({'Game/Paks/g.utoc': utoc(['Zlib'])}))
 chk('④ Trinity .trpfs + .trpfd → 要', 1, case({'arc/data.trpfs': b'ONEPACK\0' + b'\0' * 24, 'arc/data.trpfd': b'\0' * 32}))
