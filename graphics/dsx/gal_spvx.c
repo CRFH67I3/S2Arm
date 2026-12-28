@@ -20,6 +20,10 @@
 //   ③ spv_count_flush：常态计数（gal_internal.h GAL_ARG_OOBCNT）。①② 在访问 / 返回处更新每类一个私有布尔，③ 在入口函数返回与丢弃前，
 //      有越界或到上限就原子加到本着色器的计数格。只在计数开（NXGAL_BOUNDS_COUNT=1）时翻译才插，计数关（缺省、出包）不插、零开销。
 //      不用函数常量：applegpu-nt 离线编渲染管线时，带函数常量的片元函数一特化就报「cannot find private metadata」，整片归档失败（10-21 三款 0 KB，docs/坑记录.md）。
+//   ④ 屏蔽写开关（D-R6AZ 12-28，只直连链的片元）：片元写设备内存的每一处（存储缓冲 / 物理地址 / 缓冲块 / 图像纹素指针上的写与原子、OpImageWrite）
+//      拆块「S2A_NOWR 为假才执行」，与 ① 的界内条件相与；跳过的原子返回该处当前值（缓冲 OpLoad、图像纹素 OpAtomicLoad）。S2A_NOWR 是特化常量
+//      SpecId 107（SPIRV-Cross 出 [[function_constant(107)]]），缺省假 = 与改前同义。宿主在颜色目标超像素存储上限拆开的第二遍（nvn_px_split.inc）
+//      把它特化成真：同一笔绘制在两遍里各跑一次片元，写内存只在第一遍发生。没有这类写的着色器一字节不变
 // 改不了的访问（下标不是 32 位整数、循环头块里的写、OpSwitch 回边 …）不静默放过：计数并按类首例报红。
 // 纯 C、不引 Metal 头（#783）：编进直连翻译库 libdsx（graphics/dsx/Makefile，11-08；渲染器另链它），
 //   Linux / Windows 出包机同编（Makefile 的 linux 目标、dsx_win.py），S2A.Dsh 的 NxgalSpvCross.Harden 经 DllImport("dsx") 调。
@@ -78,7 +82,8 @@ static void wb_put(wbuf *b, const uint32_t *x, uint32_t n) {
 #define W(b, ...) do { uint32_t _t[] = { __VA_ARGS__ }; wb_put((b), _t, (uint32_t)(sizeof _t / 4)); } while (0)
 
 enum { GLSL_UMin = 38, GLSL_UMax = 41 };
-enum { SC_Uniform = 2, SC_Workgroup = 4, SC_Private = 6, SC_Function = 7, SC_StorageBuffer = 12 };
+enum { SC_Uniform = 2, SC_Workgroup = 4, SC_Private = 6, SC_Function = 7, SC_Image = 11, SC_StorageBuffer = 12, SC_PhysicalStorageBuffer = 5349 };
+enum { NOWR_SPEC_ID = 107 };   // 屏蔽写开关（文件头 ④）；= Dsh.cs 其余函数常量 100..106 之后的下一个号，nvn_px_split.inc PX_NOWR_FC
 
 typedef struct {
     const uint32_t *in; uint32_t nw, bound, nb;
@@ -95,6 +100,7 @@ typedef struct {
     int direct; uint8_t *cslot; uint32_t name_end, ann_beg; wbuf names;   // 直连口径（见文件头 ①）：cslot[变量] = 名字 <阶段>_c<N> 的 N + 1（0 = 不是）；新增 OpName 插在原名字段末尾（没有就在首条注解前）
     uint32_t cvar[GAL_OOB_NVAR], c_true, ptr_pb;   // 每类越界一个私有布尔「全在界内」（初值真）；真常量；Private bool 指针类型
     uint32_t st[GAL_SPVX_NSTAT];
+    uint32_t nowr, nowr_n;      // 屏蔽写开关（文件头 ④）：特化常量 id（用到才建）、改写的写 / 原子个数
 } sx;
 
 static uint32_t sx_cst(sx *s, uint32_t v) {
@@ -108,6 +114,21 @@ static uint32_t sx_ptr(sx *s, uint32_t sc, uint32_t t) {   // 找现有指针类
     uint32_t id = s->nb++; W(&s->glob, OPW(SpvOpTypePointer, 4), id, sc, t); return id;
 }
 static uint32_t sx_glsl(sx *s) { if (!s->glsl) { s->glsl = s->nb++; s->new_glsl = 1; } return s->glsl; }
+// 屏蔽写开关（文件头 ④）：OpSpecConstantFalse + SpecId 107 + 名字 S2A_NOWR，第一次用到时建
+static uint32_t sx_nowr(sx *s) {
+    if (s->nowr) return s->nowr;
+    s->nowr = s->nb++; W(&s->glob, OPW(SpvOpSpecConstantFalse, 3), s->tbool, s->nowr);
+    W(&s->deco_add, OPW(SpvOpDecorate, 4), s->nowr, SpvDecorationSpecId, NOWR_SPEC_ID);
+    W(&s->names, OPW(SpvOpName, 5), s->nowr, 0x5f413253u /* "S2A_" */, 0x52574f4eu /* "NOWR" */, 0);
+    return s->nowr;
+}
+// 写到的指针是不是设备内存（文件头 ④ 要屏蔽的那几类）
+static int dev_mem_ptr(const sx *s, uint32_t ptr) {
+    if (ptr >= s->bound) return 0;
+    uint32_t pt = s->rtype[ptr]; if (!pt || pt >= s->bound || !s->pos[pt] || (s->in[s->pos[pt]] & 0xffff) != SpvOpTypePointer) return 0;
+    uint32_t sc = s->in[s->pos[pt] + 2];
+    return sc == SC_StorageBuffer || sc == SC_PhysicalStorageBuffer || sc == SC_Uniform || sc == SC_Image;
+}
 static int is_op(const sx *s, uint32_t id, uint32_t op) { return id < s->bound && s->pos[id] && (s->in[s->pos[id]] & 0xffff) == op; }
 static int const_u32(const sx *s, uint32_t id, uint32_t *v) {
     if (!is_op(s, id, SpvOpConstant)) return 0;
@@ -358,21 +379,41 @@ static uint32_t *spv_bounds(const uint32_t *in, uint32_t nw, uint32_t *onw, uint
         }
         if (in_fn && (op == SpvOpAccessChain || op == SpvOpInBoundsAccessChain) && rewrite_chain(s, &F, &body, p, n)) { i += n; continue; }
         int aw = atomic_ptr_word(op); uint32_t ptr = op == SpvOpStore ? p[1] : aw ? p[aw] : 0;
-        if (in_fn && ptr && ptr < B && s->inb[ptr]) {
+        int nwp = in_fn && direct && s->model == SpvExecutionModelFragment && ptr && dev_mem_ptr(s, ptr);   // 文件头 ④
+        if (in_fn && direct && s->model == SpvExecutionModelFragment && op == SpvOpImageWrite) {   // 没有结果、不经指针：只按开关拆
+            if (s->lm_block[in_lab]) { red(s, GAL_SPVX_SKIP, "循环头块里的写 / 原子（拆块会移走循环合并指令）"); wb_put(&body, p, n); i += n; continue; }
+            uint32_t T = s->nb++, M = s->nb++;
+            W(&body, OPW(SpvOpSelectionMerge, 3), M, 0); W(&body, OPW(SpvOpBranchConditional, 4), sx_nowr(s), M, T); W(&body, OPW(SpvOpLabel, 2), T);
+            wb_put(&body, p, n); W(&body, OPW(SpvOpBranch, 2), M); W(&body, OPW(SpvOpLabel, 2), M);
+            out_lab = M; s->rename[in_lab] = M; s->nowr_n++;
+            i += n; continue;
+        }
+        if (in_fn && ptr && ptr < B && (s->inb[ptr] || nwp)) {
             if (s->lm_block[in_lab]) { red(s, GAL_SPVX_SKIP, "循环头块里的写 / 原子（拆块会移走循环合并指令）"); wb_put(&body, p, n); i += n; continue; }
             // 越界的原子不执行，返回钳到的那个元素的当前值（与越界读同值）。原先返回 0：读改写重试循环（do { v = a[k]; r = CAS(a[k], v, f(v)); } while (r != v)，
             //   16 位存储就是这样模拟的）越界时读到钳到的末元素、原子却回 0，末元素不为 0 就永远对不上，GPU 在循环里空转不退（直连没有循环上限）。
             //   11-23 D-WZCF：一款游戏的几何着色器剔除后写压缩下标，写过游戏给的 32 字节，过场一开 GPU 就挂死
             int res = op != SpvOpStore && op != SpvOpAtomicStore; uint32_t rid = res ? p[2] : 0, r2 = res ? s->nb++ : 0;
-            uint32_t T = s->nb++, M = s->nb++, E = res ? s->nb++ : M;
-            W(&body, OPW(SpvOpSelectionMerge, 3), M, 0); W(&body, OPW(SpvOpBranchConditional, 4), s->inb[ptr], T, E); W(&body, OPW(SpvOpLabel, 2), T);
+            uint32_t T = s->nb++, M = s->nb++, E = res ? s->nb++ : M, cond = s->inb[ptr];
+            if (nwp) {   // 文件头 ④：执行条件 = 界内 且 开关为假
+                uint32_t nn = s->nb++; W(&body, OPW(SpvOpLogicalNot, 4), s->tbool, nn, sx_nowr(s));
+                if (cond) { uint32_t c2 = s->nb++; W(&body, OPW(SpvOpLogicalAnd, 5), s->tbool, c2, cond, nn); cond = c2; } else cond = nn;
+                s->nowr_n++;
+            }
+            W(&body, OPW(SpvOpSelectionMerge, 3), M, 0); W(&body, OPW(SpvOpBranchConditional, 4), cond, T, E); W(&body, OPW(SpvOpLabel, 2), T);
             uint32_t at = body.n; wb_put(&body, p, n); if (res) body.w[at + 2] = r2;
             W(&body, OPW(SpvOpBranch, 2), M);
-            uint32_t r3 = 0; if (res) { r3 = s->nb++; W(&body, OPW(SpvOpLabel, 2), E); W(&body, OPW(SpvOpLoad, 4), p[1], r3, ptr); W(&body, OPW(SpvOpBranch, 2), M); }
+            uint32_t r3 = 0;
+            if (res) {   // 图像纹素指针不能 OpLoad：用同一作用域的松序原子读
+                r3 = s->nb++; W(&body, OPW(SpvOpLabel, 2), E);
+                uint32_t pt = s->rtype[ptr]; int img = pt < B && s->pos[pt] && s->in[s->pos[pt] + 2] == SC_Image;
+                if (img) W(&body, OPW(SpvOpAtomicLoad, 6), p[1], r3, ptr, p[aw + 1], sx_cst(s, 0)); else W(&body, OPW(SpvOpLoad, 4), p[1], r3, ptr);
+                W(&body, OPW(SpvOpBranch, 2), M);
+            }
             W(&body, OPW(SpvOpLabel, 2), M);
             if (res) W(&body, OPW(SpvOpPhi, 7), p[1], rid, r2, T, r3, E);
             out_lab = M; s->rename[in_lab] = M;
-            s->st[res || op == SpvOpAtomicStore ? GAL_SPVX_ATOMIC : GAL_SPVX_STORE]++;
+            if (s->inb[ptr]) s->st[res || op == SpvOpAtomicStore ? GAL_SPVX_ATOMIC : GAL_SPVX_STORE]++;
             i += n; continue;
         }
         if (op == SpvOpPhi) { if (nphi == cphi) { cphi = cphi * 2 + 16; phis = realloc(phis, cphi * 4); } phis[nphi++] = body.n; }
@@ -382,9 +423,9 @@ static uint32_t *spv_bounds(const uint32_t *in, uint32_t nw, uint32_t *onw, uint
     // 新增的长度比较结果既不控制地址也不控制写入，计数关时无消费者。直接交回原模块，
     // 避免留下只声明、不读取的 gal_ubo_len 成员，让宿主每笔都要为它建表。动态下标、越界常量、
     // 其他种类的钳位、写保护或诊断计数仍走完整改写；之后的纹素缓冲前导处理照常进行。
-    if (direct && !s->ulen_used && !s->st[GAL_SPVX_CLAMP] && !s->st[GAL_SPVX_SKIP] && !gal_spvx_counting())
+    if (direct && !s->ulen_used && !s->st[GAL_SPVX_CLAMP] && !s->st[GAL_SPVX_SKIP] && !gal_spvx_counting() && !s->nowr_n)
         s->st[GAL_SPVX_UBO] = 0;
-    if (!s->st[GAL_SPVX_CLAMP] && !s->st[GAL_SPVX_UBO]) goto fail;   // 没有要改的：用原码
+    if (!s->st[GAL_SPVX_CLAMP] && !s->st[GAL_SPVX_UBO] && !s->nowr_n) goto fail;   // 没有要改的：用原码
     // 原有 OpPhi 的前驱：被拆的块，终结指令已在最后一个拆出块里
     for (int k = 0; k < nphi; k++) {
         uint32_t *q = body.w + phis[k], m = q[0] >> 16;
