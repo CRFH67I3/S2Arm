@@ -13,7 +13,15 @@
 // 期望与判据见 graphics/nvn/tests/t_nvn_px_split.m（6 个颜色目标、深度跨遍载入、discard、混合、部分写掩码、裁剪，逐 texel 比；每编码器 ≤ 4 个目标由单测自己量）
 #include <objc/runtime.h>
 enum { PX_STORE_TARGET_MAX = 16, PX_STORE_LIMIT_MIN = 64 };   // 每个颜色目标按最大 16 字节估；上限按见到过的最小值 64 字节（格式表没核到之前，估大不估小）
-static int px_store_limited(void);
+// 受限档：不支持 Apple7 族（apple6 及更老，A13 及更早）。64 字节是那台 apple6 自己报的；格式表没核到之前每个目标按最大 16 字节估（只会估大）。
+//   apple7 及以上和改前完全一样（全设备一律拆时全库 2199 款里 378 款受影响，apple7+ 至今 0 单超限报修）
+static int g_px_store_fam_test = -1;   // 单测：1 = 当作支持 Apple7 族、0 = 当作 apple6 及更老；生产恒 -1（问 g_dev）
+static int px_store_limited(void) {
+    if (g_px_store_fam_test >= 0) return !g_px_store_fam_test;
+    static int v = -1;
+    if (v < 0) { if (!g_dev) return 1; v = ![g_dev supportsFamily:MTLGPUFamilyApple7]; }   // 设备还没建好（不会走到）按受限算，不缓存
+    return v;
+}
 static int px_split_on(void) { return g_m3 && px_store_limited(); }
 static int g_px_open;   // 开着的遍是拆开的（swrite_note 据此点名写内存的着色器）
 static _Atomic uint64_t g_px_split_passes, g_px_split_psos, g_px_split_nob;   // 拆开的遍 / 建出 B 组的管线 / 重放时管线没登记 B 组（跳过）的次数

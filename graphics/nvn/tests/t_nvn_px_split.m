@@ -7,6 +7,8 @@
 //   - 远层（z = 0.8，满屏，discard x % 4 == 0）：左半被深度挡住；右半 x % 4 != 0 的写 (40+i, 102, 8x, 255)，其余保留清屏色
 //     → 遍 2 的深度是载入的；拆开后第二组目标那一遍若没拿到遍 1 末的深度，左半会被远层盖掉
 //   - 前层（z = 0.1，满屏，裁剪到内存第 0、1 行）：槽 4、5 加法混合 ONE + ONE；槽 3 只写 R；其余写 (1+i, 3, 0, 0)
+//   - 深度（新建的 DEPTH32F，遍 1 显式清 1.0）：前层行 0.1、左半 0.2、右半 x % 4 != 0 为 0.8、其余 1.0；拆开（受限档）与不拆（不受限档）逐字节相同
+//     → 遍 2 若把这张新贴图当「首次挂上」再清成 0（rp_begin_ex_ ds_fresh 先判后建贴图），LESS 全不过、颜色与深度都错
 // 「每个渲染编码器挂了几个颜色目标」由本单测自己量：在命令缓冲的类上换掉 renderCommandEncoderWithDescriptor:，数描述符里的颜色附件，
 //   不读被测实现的计数。判据：
 //   ① 受限档 + Metal 3（apple6 真走的路）：每个编码器 ≤ 4 个颜色目标（6 × 16 字节 = 96 > 64，4 × 16 = 64 不超），6 个目标逐 texel 全对
@@ -174,11 +176,8 @@ static int child(int metal3, int limited) {
         API(nvnCommandBufferBindMultisampleState)(&commands, &ms); API(nvnCommandBufferBindColorState)(&commands, &cs0); API(nvnCommandBufferBindChannelMaskState)(&commands, &cm0); \
         API(nvnCommandBufferSetRenderTargets)(&commands, NT, ts, NULL, &dt, NULL); API(nvnCommandBufferSetViewport)(&commands, 0, 0, W, H); \
         API(nvnCommandBufferSetScissor)(&commands, 0, 0, W, H); } while (0)
-    // 先单独交一次只清深度：深度贴图的 Metal 对象在这里建出来。nvn_mtl.m 现状：新建的深度贴图在第一次挂上时才登记「新贴图」，
-    //   登记晚于那一遍的判断，于是下一遍开遍会把它清成 0（与本单测要测的拆遍无关，另报后续项）；这一遍把那次清 0 用掉
-    begin_rec(); STATE(); API(nvnCommandBufferClearDepthStencil)(&commands, 1.0f, 1, 0, 0); API(nvnCommandBufferSetRenderTargets)(&commands, 0, NULL, NULL, NULL, NULL); submit_and_finish();
     g_enc_n = g_enc_max = 0;
-    // 遍 1：清屏 + 近层
+    // 遍 1：清屏 + 近层。深度贴图是新建的、第一次挂上就在这一遍（显式清 1.0）：遍 2 必须载入这一遍末的深度，不能当「新贴图」再清成 0（rp_begin_ex_ ds_fresh）
     begin_rec(); STATE();
     for (int i = 0; i < NT; i++) { const float c[4] = {(10 * i + 5) / 255.0f, 0, 0, 1}; API(nvnCommandBufferClearColor)(&commands, i, c, 15); }
     API(nvnCommandBufferClearDepthStencil)(&commands, 1.0f, 1, 0, 0);
@@ -211,6 +210,7 @@ static int child(int metal3, int limited) {
     const NVNbufferAddress rb = API(nvnMemoryPoolGetBufferAddress)(&pool) + READBACK_OFF;
     NVNcopyRegion whole = {0, 0, 0, W, H, 1};
     for (int i = 0; i < NT; i++) API(nvnCommandBufferCopyTextureToBuffer)(&commands, &rt[i], NULL, &whole, rb + (NVNbufferAddress)(i * W * H * 4), 0);
+    API(nvnCommandBufferCopyTextureToBuffer)(&commands, &dt, NULL, &whole, rb + (NVNbufferAddress)(NT * W * H * 4), 0);
     submit_and_finish();
     const char *tag = limited ? (metal3 ? "受限档 Metal 3" : "受限档 Metal 4") : (metal3 ? "不受限档 Metal 3" : "不受限档 Metal 4");
     if (limited) VERIFY(enc_max <= 4, "%s：每个渲染编码器最多挂 %d 个颜色目标（应 ≤ 4；共 %d 个编码器）", tag, enc_max, enc_n);
@@ -223,6 +223,15 @@ static int child(int metal3, int limited) {
     if (bad && getenv("PXS_DUMP")) for (int i = 0; i < NT; i++) for (int y = 0; y < H; y++) { printf("  槽 %d 行 %d：", i, y);
         for (int x = 0; x < W; x++) { const uint8_t *g = storage + READBACK_OFF + (i * W * H + y * W + x) * 4; printf(" %u/%u/%u/%u", g[0], g[1], g[2], g[3]); } putchar('\n'); }
     VERIFY(!bad, "%s：6 个目标 × %d texel 逐字节对（错 %d 个）", tag, W * H, bad);
+    // 深度（DEPTH32F，深度写开、LESS）：前层第 0、1 行 0.1；其余左半近层 0.2；右半 x % 4 != 0 远层 0.8；剩下的是遍 1 的清除值 1.0
+    const float *dg = (const float *)(const void *)(storage + READBACK_OFF + NT * W * H * 4); int dbad = 0;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const float w = y < 2 ? 0.1f : x < 8 ? 0.2f : x % 4 ? 0.8f : 1.0f;
+        if (dg[y * W + x] != w) { if (dbad++ < 6) printf("  深度 (%d,%d) 读到 %.9g，期望 %.9g\n", x, y, dg[y * W + x], w); }
+    }
+    VERIFY(!dbad, "%s：深度 %d texel 逐值对（错 %d 个）", tag, W * H, dbad);
+    const char *out = getenv("PXS_DEPTH_OUT");   // 父进程比两档深度字节相同
+    if (out) { FILE *f = fopen(out, "wb"); REQUIRE(f && fwrite(dg, 4, W * H, f) == (size_t)(W * H)); fclose(f); }
     return failures != 0;
 }
 
@@ -237,6 +246,7 @@ int main(int argc, char **argv) {
             if (!pid) {
                 if (metal3) setenv("NXGAL_BE", "mtl3", 1); else unsetenv("NXGAL_BE");
                 setenv("DM_NVN_ENC_THREAD", "0", 1); setenv("DM_PRESENT_LINK", "0", 1);
+                char dp[64]; snprintf(dp, sizeof dp, "/tmp/t_nvn_px_split.%d.%d%d", (int)getppid(), limited, metal3); setenv("PXS_DEPTH_OUT", dp, 1);
                 execl(argv[0], argv[0], "--child", metal3 ? "1" : "0", limited ? "1" : "0", (char *)NULL);
                 _exit(127);
             }
@@ -246,8 +256,17 @@ int main(int argc, char **argv) {
             printf("%s 子进程 %s Metal %d（status=%d）\n", ok ? "PASS" : "FAIL", limited ? "受限档" : "不受限档", metal3 ? 3 : 4, st);
             bad += !ok;
         }
+        {   // 拆开（受限档 Metal 3）与不拆（不受限档 Metal 3）的深度逐字节相同
+            uint8_t a[W * H * 4], b[W * H * 4]; char pa[64], pb2[64];
+            snprintf(pa, sizeof pa, "/tmp/t_nvn_px_split.%d.11", (int)getpid()); snprintf(pb2, sizeof pb2, "/tmp/t_nvn_px_split.%d.01", (int)getpid());
+            FILE *fa = fopen(pa, "rb"), *fb = fopen(pb2, "rb");
+            int same = fa && fb && fread(a, 1, sizeof a, fa) == sizeof a && fread(b, 1, sizeof b, fb) == sizeof b && !memcmp(a, b, sizeof a);
+            if (fa) fclose(fa); if (fb) fclose(fb);
+            for (int k = 0; k < 2; k++) for (int m3 = 0; m3 < 2; m3++) { char q[64]; snprintf(q, sizeof q, "/tmp/t_nvn_px_split.%d.%d%d", (int)getpid(), k, m3); unlink(q); }
+            printf("%s 深度：拆两遍（受限档 Metal 3）与不拆（不受限档 Metal 3）逐字节相同\n", same ? "PASS" : "FAIL"); bad += !same; runs++;
+        }
         if (bad) printf("✗ t_nvn_px_split：%u 路里 %u 路不过\n", runs, bad);
-        else printf("✓ t_nvn_px_split：受限档 Metal 3 拆两遍每遍 ≤ 4 个颜色目标且 6 目标逐字节对，不受限档不拆（%u 路）\n", runs);
+        else printf("✓ t_nvn_px_split：受限档 Metal 3 拆两遍每遍 ≤ 4 个颜色目标且 6 目标与深度逐字节对、拆与不拆深度相同，不受限档不拆（%u 项）\n", runs);
         return bad != 0;
     }
 }
