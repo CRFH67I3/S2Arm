@@ -783,3 +783,4 @@
 20261224-1313-spirv-gmem-loop-cx-window.patch
 20261223-1244-ampere-wide-redux-reduce.patch
 20261223-1607-ampere-wide-match-all-reduce.patch
+20261228-0445-audio-recover-hook-until-verdict.patch
