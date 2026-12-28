@@ -905,6 +905,7 @@
 "onphonePack.memory" = "メモリ：使用中 %@、空き %@";
 "onphonePack.memoryWarned" = "メモリ不足の通知がありました。パッケージ化は続行します。S2Arm が閉じた場合は、開き直すと最後に完了したステップから続行できます。";
 "onphonePack.hint" = "パッケージ化には時間がかかります。いつでも一時停止でき、長すぎる場合はキャンセルもできます。このページを閉じても処理は続きます。シェーダーのステップは S2Arm を開いたままにする必要があります。";
+"onphonePack.note.stayForeground" = "このデバイスでは作成をバックグラウンドで続けられません（システムがバックグラウンド時間を許可しませんでした）。作成中は S2Arm を前面に表示したままにし、ほかのアプリに切り替えたり画面をロックしたりしないでください。";
 "onphonePack.btn.pause" = "一時停止";
 "onphonePack.btn.continue" = "続行";
 "onphonePack.btn.cancel" = "キャンセル";

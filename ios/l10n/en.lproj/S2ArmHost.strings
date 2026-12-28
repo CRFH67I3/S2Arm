@@ -911,6 +911,7 @@
 "onphonePack.memory" = "Memory: %@ in use, %@ available";
 "onphonePack.memoryWarned" = "The system says memory is low. Packing keeps going; if S2Arm closes, open it again to continue from the last finished step.";
 "onphonePack.hint" = "Packing takes a while. You can pause any time, or cancel if it’s taking too long. You can close this page; packing keeps going. The shader step needs S2Arm open.";
+"onphonePack.note.stayForeground" = "Packing can’t continue in the background on this device (the system didn’t grant background time). Keep S2Arm open while packing — don’t switch apps or lock the screen.";
 "onphonePack.btn.pause" = "Pause";
 "onphonePack.btn.continue" = "Continue";
 "onphonePack.btn.cancel" = "Cancel";

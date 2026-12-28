@@ -911,6 +911,7 @@
 "onphonePack.memory" = "内存：已用 %@，还可用 %@";
 "onphonePack.memoryWarned" = "系统提示内存紧张。出包照常继续；如果 S2Arm 被关掉，重新打开可以从最后完成的步骤接着做。";
 "onphonePack.hint" = "出包需要一段时间，随时可以暂停，觉得太久也可以取消。这个页面可以收起，出包照常进行；着色器预编那一步需要 S2Arm 开在前台。";
+"onphonePack.note.stayForeground" = "这台设备上出包不能转到后台继续（系统没给后台时间）：出包期间请让 S2Arm 开在前台，别切走、别锁屏。";
 "onphonePack.btn.pause" = "暂停";
 "onphonePack.btn.continue" = "继续";
 "onphonePack.btn.cancel" = "取消";
