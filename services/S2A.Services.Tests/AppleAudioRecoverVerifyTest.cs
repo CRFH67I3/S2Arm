@@ -13,7 +13,8 @@ namespace S2A.Services.Tests
 {
     // #1632 / #1598：重启输出队列只看返回码、不确认设备真的重新播。玩家 M2 局重启后 10 秒回调 994 / 653 次（正常约 2000），回调没断，
     //   「设备 1 秒没回调」那条兜底接不住。真声卡（本机 AudioQueue），钩子 S2A_AUDIO_TEST_STALL_AT=1（开播后第 1 秒外部暂停 → 没回调兜底重启第 1 次）
-    //   + S2A_AUDIO_TEST_SLOW_AFTER_HEAL=1（第 1 次重启后每交还 4 块只记 1 块播完：有回调、交还照常，只算播了约四分之一）。期望按语义手算，
+    //   + S2A_AUDIO_TEST_SLOW_AFTER_HEAL=1（第 1 次重启起、到核对第一次判出没恢复为止，每交还 4 块只记 1 块播完：有回调、交还照常，只算播了约四分之一；
+    //   负载高时窗口里多插一次重启也照样慢，12-28 门禁三次红即此）。期望按语义手算，
     //   按事件判、不按墙钟（11-21：原先钩子靠看门狗拍点轮流暂停 / 开播，门禁机负载高时拍点漂移没压住，② 误判已恢复；等待上限只是兜底，不是判据）：
     // ① 出现第 1 次重启（没回调兜底：11-23 起先改走无设备播放，不在系统中断里 500 ms 后「试回设备」= 这次重启），重新开播 rc=0
     // ② 第 1 次重启后的核对：交还记成播完的不到应播的一半（约四分之一）→ 打「重启后设备没恢复播放…再重启」，重新开播 rc=0
@@ -67,7 +68,7 @@ namespace S2A.Services.Tests
             session.Start();
 
             const ulong Bytes = 4800 * 4;   // 100 ms
-            for (int i = 0; i < 200; i++)   // 20 秒声音：整个过程在途不缺数据
+            for (int i = 0; i < 400; i++)   // 40 秒声音：② ③ 各自的等待上限加起来 50 秒，前面红了也不把 ④ 饿成 0 帧（12-28 门禁红里 ④ 0 帧即此），正常走完约 9 秒
             {
                 var b = new AudioBuffer { DataPointer = 0x100000UL + (ulong)i * Bytes, DataSize = Bytes, BufferTag = (ulong)i, SampleReader = reader };
                 session.RegisterBuffer(b);
@@ -92,6 +93,10 @@ namespace S2A.Services.Tests
 
             session.Dispose(); driver.Dispose();
             Console.SetError(err);
+            if (bad > 0)   // 红时把整段 [声] 日志打出来：时序类红要看重启 / 核对的先后，光看四行判词定不了因
+            {
+                foreach (string l in log.ToString().Split('\n')) if (l.Contains("[声]")) Console.WriteLine($"    {l.Trim()}");
+            }
             return bad == 0 ? 0 : 1;
         }
     }
