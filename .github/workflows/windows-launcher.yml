@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 S2Arm contributors
+# Windows 启动器离线门禁在真 Windows 上跑（#2753）：Protocol.Tests 里只在 NT 上执行的用例（中文 / 空格 / 特殊字符路径、
+#   NTFS 联接、DACL）和 run.py --negative-controls 变异负对照，别的 CI 任务都跑不到（#2752 门禁坏掉就是这样漏过去的）。
+name: Windows launcher gate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-launcher.yml
+      - launchers/windows/**
+      - launchers/shared/**
+      - tools/nuget_prefetch.py
+      - tools/dotnet_timeout.py
+      - compat/tree/global.json
+      - Directory.Build.props
+      - Directory.Build.rsp
+  pull_request:
+    paths:
+      - .github/workflows/windows-launcher.yml
+      - launchers/windows/**
+      - launchers/shared/**
+      - tools/nuget_prefetch.py
+      - tools/dotnet_timeout.py
+      - compat/tree/global.json
+      - Directory.Build.props
+      - Directory.Build.rsp
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-launcher-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-launcher:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: compat/tree/global.json
+      - name: 离线门禁要的 NuGet 包
+        run: python tools/nuget_prefetch.py launchers/windows/launcher
+      - name: 启动器门禁 + 变异负对照（在 NT 上，不允许跳过）
+        run: python launchers/windows/launcher/tests/run.py --negative-controls
