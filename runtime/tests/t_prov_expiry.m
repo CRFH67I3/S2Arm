@@ -12,6 +12,7 @@
 double s2a_prov_hours_left(const char *path, double now_unix);
 int s2a_prov_signing_ids(const char *prov_path, const char *bundle_id, char *team, size_t team_n, char *appid, size_t appid_n);
 int s2a_prov_app_json(const char *prov_path, const char *bundle_id, int alt_installer, const char *out_path);
+#include "../../ios/prov_iml.h"
 static int bad;
 static void ck(int ok, const char *what) { printf("%s %s\n", ok ? "  ok" : "  ✗", what); if (!ok) bad++; }
 static NSString *put(NSString *name, NSString *plist) {
@@ -78,6 +79,40 @@ int main(int argc, char **argv) { @autoreleasepool {
         j = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:out] ?: [NSData data] options:0 error:nil];
         ck(r == 0 && [j[@"team"] isEqual:@""] && [j[@"bundle_id"] isEqual:@"io.example.adhoc"] && [j[@"cert_sha1"] count] == 0 && [j[@"alt_installer"] isEqual:@NO], "没有描述文件（ad-hoc 包）：team 空串、cert_sha1 空表、包名照写、alt_installer 假");
         [NSFileManager.defaultManager removeItemAtPath:[[out stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] error:nil];
+    }
+    {   // 首启 IML 复核把描述文件写进诊断（s2a_prov_iml_info，12-27 D-MGZV：约 26% 的诊断报「包签名丢了提高内存上限」，要分清是描述文件没给还是签名时丢了、账号免费还是付费）。
+        //   期望按合成描述文件的写法手算：允许 = Entitlements 里这项为 true；有效天数 = (ExpirationDate − CreationDate) 按天四舍五入；团队号 / 团队名 / App ID 原样
+        NSString *(^prof)(NSString *) = ^NSString *(NSString *extra) {
+            return [NSString stringWithFormat:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+                "<key>CreationDate</key><date>2026-12-20T08:00:00Z</date><key>ExpirationDate</key><date>2026-12-27T08:00:00Z</date>"
+                "<key>TeamIdentifier</key><array><string>ABCDE12345</string></array><key>TeamName</key><string>Some One (Personal Team)</string>%@</dict></plist>", extra]; };
+        s2a_prov_iml_t o; int r;
+        r = s2a_prov_iml_info(put(@"t_prov_iml_free_yes.mobileprovision", prof(@"<key>Entitlements</key><dict><key>application-identifier</key><string>ABCDE12345.io.s2arm.games.ABCDE12345</string>"
+                                                                            "<key>com.apple.developer.kernel.increased-memory-limit</key><true/></dict>")).UTF8String, &o);
+        ck(r == 0 && o.allows_iml == 1 && o.allows_eva == 0 && o.valid_days == 7 && o.all_devices == 0 && o.wildcard == 0 && !strcmp(o.team, "ABCDE12345")
+           && !strcmp(o.team_name, "Some One (Personal Team)") && !strcmp(o.app_id, "ABCDE12345.io.s2arm.games.ABCDE12345"),
+           [NSString stringWithFormat:@"免费团队描述文件带 IML：0 / 允许 1 / 扩展寻址 0 / 7 天 / 非全设备 / 非通配 / ABCDE12345 / 团队名 / App ID（读到 %d / %d / %d / %d / %d / %d / %s / %s / %s）",
+            r, o.allows_iml, o.allows_eva, o.valid_days, o.all_devices, o.wildcard, o.team, o.team_name, o.app_id].UTF8String);
+        r = s2a_prov_iml_info(put(@"t_prov_iml_free_no.mobileprovision", prof(@"<key>Entitlements</key><dict><key>application-identifier</key><string>ABCDE12345.io.s2arm.games.ABCDE12345</string></dict>")).UTF8String, &o);
+        ck(r == 0 && o.allows_iml == 0 && o.valid_days == 7, [NSString stringWithFormat:@"描述文件里没有 IML 这一项：允许 0（读到 %d / %d / %d 天）", r, o.allows_iml, o.valid_days].UTF8String);
+        r = s2a_prov_iml_info(put(@"t_prov_iml_false.mobileprovision", prof(@"<key>Entitlements</key><dict><key>com.apple.developer.kernel.increased-memory-limit</key><false/></dict>")).UTF8String, &o);
+        ck(r == 0 && o.allows_iml == 0, [NSString stringWithFormat:@"IML 写成 false：允许 0（读到 %d / %d）", r, o.allows_iml].UTF8String);
+        r = s2a_prov_iml_info(put(@"t_prov_iml_paid.mobileprovision", @"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+            "<key>CreationDate</key><date>2026-01-01T00:00:00Z</date><key>ExpirationDate</key><date>2027-01-01T00:00:00Z</date><key>ProvisionsAllDevices</key><true/>"
+            "<key>Entitlements</key><dict><key>application-identifier</key><string>FGHIJ67890.*</string><key>com.apple.developer.kernel.increased-memory-limit</key><true/>"
+            "<key>com.apple.developer.kernel.extended-virtual-addressing</key><true/></dict></dict></plist>").UTF8String, &o);
+        ck(r == 0 && o.allows_iml == 1 && o.allows_eva == 1 && o.valid_days == 365 && o.all_devices == 1 && o.wildcard == 1 && !strcmp(o.team, "FGHIJ67890") && !o.team_name[0],
+           [NSString stringWithFormat:@"付费全设备通配描述文件：允许 1 / 扩展寻址 1 / 365 天 / 全设备 / 通配 / 团队号取 App ID 点前 FGHIJ67890 / 无团队名（读到 %d / %d / %d / %d / %d / %d / %s / %s）",
+            r, o.allows_iml, o.allows_eva, o.valid_days, o.all_devices, o.wildcard, o.team, o.team_name].UTF8String);
+        r = s2a_prov_iml_info(put(@"t_prov_iml_nodates.mobileprovision", @"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>TeamIdentifier</key><array><string>ABCDE12345</string></array></dict></plist>").UTF8String, &o);
+        ck(r == 0 && o.valid_days == -1 && o.allows_iml == 0, [NSString stringWithFormat:@"缺日期、缺 Entitlements：有效天数 -1、允许 0（读到 %d / %d / %d）", r, o.valid_days, o.allows_iml].UTF8String);
+        ck(s2a_prov_iml_info("/nonexistent/embedded.mobileprovision", &o) == -1, "没有描述文件（ad-hoc / TrollStore）→ -1");
+        ck(s2a_prov_iml_info(put(@"t_prov_iml_none.mobileprovision", @"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>").UTF8String, NULL) == -1, "输出指针为空 → -1");
+        // 提示判定（丢了就显示、带着就不显示）：输入是进程签名里这项的读数
+        ck(s2a_iml_notice_show(0, 0) == 1, "签名里没有 IML、这次还没提示过 → 显示");
+        ck(s2a_iml_notice_show(1, 0) == 0, "签名里带 IML → 不显示");
+        ck(s2a_iml_notice_show(-1, 0) == 0, "签名里的权限读不到 → 不显示（不判，防误报）");
+        ck(s2a_iml_notice_show(0, 1) == 0, "没有 IML 但这次别处已提示过 → 不再显示");
     }
     if (argc == 3) {
         double want = atof(argv[2]); h = s2a_prov_hours_left(argv[1], want);
