@@ -824,6 +824,24 @@ static int launch_locked(const char *work, const char *keys, s2a_opp_cb cb, void
     notify_locked(1);
     return 0;
 }
+// 选回来的原件在系统临时收件箱里的，挪进 job/picked 并按新位置重建书签（s2a_opp_adopt_inbox，D-PAS2）；挪不动的照原样，并记一行黄
+static NSArray<NSDictionary *> *adopt_inbox_locked(NSArray<NSDictionary *> *srcs, NSString *dir) {
+    NSMutableArray *r = [NSMutableArray arrayWithCapacity:srcs.count]; int i = 0;
+    for (NSDictionary *f in srcs) {
+        NSString *p = str_of(f[@"src"]); char np[PATH_MAX];
+        int m = s2a_opp_adopt_inbox(p.UTF8String, dir.UTF8String, i++, np, sizeof np);
+        if (m == 1) {
+            NSError *e = nil; NSData *bm = [[NSURL fileURLWithPath:@(np)] bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&e];
+            if (bm) plog("原件在系统临时收件箱里（%s）：已挪进本单工作区 %s，续跑书签指新位置", p.UTF8String, np);
+            else plog("原件在系统临时收件箱里（%s）：已挪进本单工作区 %s；新位置的书签没建成（%s），续跑按路径读", p.UTF8String, np, e.localizedDescription.UTF8String);
+            [r addObject:@{@"src": @(np), @"bookmark": [bm base64EncodedStringWithOptions:0] ?: @""}];
+        } else {
+            if (m < 0) plog("【黄】原件在系统临时收件箱里（%s），挪进本单工作区没成（%s）：按原路径跑，系统先清掉这份临时副本的话解包会报找不到源文件", p.UTF8String, np);
+            [r addObject:f];
+        }
+    }
+    return r;
+}
 int s2a_onphone_pack_start(NSArray<NSDictionary *> *srcs, const char *work, const char *keys, s2a_opp_cb cb, void *ctx) {
     if (!srcs.count || !work || !*work) return -2;
     @autoreleasepool {
@@ -837,6 +855,7 @@ int s2a_onphone_pack_start(NSArray<NSDictionary *> *srcs, const char *work, cons
         snprintf(G.src_name, sizeof G.src_name, "%s", (srcs.count > 1 ? [NSString stringWithFormat:S2AL(@"onphonePack.src.many"), first, (int)srcs.count] : first).UTF8String);
         [NSFileManager.defaultManager createDirectoryAtPath:@(work) withIntermediateDirectories:YES attributes:nil error:nil];
         open_log(work, 1);
+        G.srcs = adopt_inbox_locked(srcs, [job stringByAppendingPathComponent:@"picked"]);   // 要在 launch_locked 存续跑标记之前：job.json 记的是新位置
         int r = launch_locked(work, keys, cb, ctx);
         pthread_mutex_unlock(&g_mu);
         return r;
