@@ -294,11 +294,12 @@ public sealed partial class EnvironmentWindow : Window
         // 添加游戏
         var addGameBtn = new Button
         {
-            Content = T("action.add_game"), IsEnabled = !libraryBusy && !busy,   // 没连上库也能点：OpenWelcomeGames 先连默认库（社区贡献者补丁 #4）
+            Content = T("action.add_game"),   // 常亮：没连上库也能点（OpenWelcomeGames 先连默认库，社区贡献者补丁 #4）；游戏库作业在跑时弹窗里说清在等什么（D-Z7AW）
             Padding = new Thickness(14, 8), Background = Brush.Parse("#29292D"), Foreground = Ink,
             CornerRadius = new CornerRadius(8)
         };
         addGameBtn.Click += (_, _) => OpenWelcomeGames();
+        Avalonia.Automation.AutomationProperties.SetAutomationId(addGameBtn, "top.add_game");
         rightBar.Children.Add(addGameBtn);
 
         // 设置（原「环境检查」：出包环境检查是设置页里的一组卡）：对齐 Mac——就绪 / 检查中不挂点；

@@ -203,18 +203,20 @@ public sealed partial class EnvironmentWindow
         }
     }
 
+    // 游戏库作业在跑时照样开弹窗（D-Z7AW）：弹窗里说清在等哪个任务、给「取消这个任务」（ImportDialog），不能点了没反应；
+    //   不另起建库——在跑的就是建库 / 连库时它收尾自己连上，别的作业说明库已连着
     private void OpenWelcomeGames()
     {
-        if (libraryBusy) return;
         // 确保游戏库存在（没库就建一个私有默认库）
         importDialog = new ImportDialogState(ImportKind.Games); importError = ""; importNotice = "";   // 弹窗先开：建库失败的原因显示在弹窗里，不能点了没反应
+        if (libraryBusy) { Render(); return; }
         EnsureLibrary(() => { });
     }
 
     private void OpenWelcomeKeys()
     {
-        if (libraryBusy) return;
         importDialog = new ImportDialogState(ImportKind.Keys); importError = "";   // 弹窗先开：建库失败的原因显示在弹窗里，不能点了没反应
+        if (libraryBusy) { Render(); return; }
         EnsureLibrary(() => { });
     }
 
@@ -246,7 +248,7 @@ public sealed partial class EnvironmentWindow
     private async Task EnsureLibraryAsync(string folder, Action next)
     {
         if (connectedFolder is not null && libraryId is not null) { next(); Render(); return; }
-        var front = BeginJob(JobKind.Library); librarySummary = "library.working"; Render();
+        var front = BeginJob(JobKind.Library); front.Operation = "setup"; librarySummary = "library.working"; Render();
         try
         {
             ClearSelectedGame("setup");   // 欢迎页建库 / 选库：整段清空，先记一行（#1392）

@@ -212,6 +212,12 @@ def main():
                        "--endjob-probe", str(Path(temporary) / "out"), "--data-root=" + str(Path(temporary) / "data")], env)
             if "✓ 出包异常收尾撤登记" not in out.stdout:
                 raise RuntimeError("endjob probe did not report success")
+        # D-Z7AW：游戏库作业（删除 / 清缓存）在跑时「添加游戏」不灰不哑，弹窗说清在等哪个任务、可取消（UI.Snapshots/AddGameBusyProbe.cs）
+        with tempfile.TemporaryDirectory(prefix="s2arm-add-game-busy-probe-") as temporary:
+            out = run([dotnet, "run", "--project", str(probe), "--no-build", "--configuration", "Release", "--",
+                       "--add-game-busy-probe", str(Path(temporary) / "out"), "--data-root=" + str(Path(temporary) / "data")], env)
+            if "✓ 游戏库忙时添加游戏说清在等什么" not in out.stdout:
+                raise RuntimeError("add-game busy probe did not report success")
         # #3081：控制口 /build 作业没起来回 409（原先先回 ok）、自动更新连败退避 2→30 分钟（UI.Snapshots/ControlBuildProbe.cs）
         with tempfile.TemporaryDirectory(prefix="s2arm-control-build-probe-") as temporary:
             out = run([dotnet, "run", "--project", str(probe), "--no-build", "--configuration", "Release", "--",
