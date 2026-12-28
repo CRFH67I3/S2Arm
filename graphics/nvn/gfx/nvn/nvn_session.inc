@@ -122,6 +122,7 @@ static int nvn_be_shutdown_session_body(void) {
     nvn_hm_clear(&g_by_serial, session_resource_release);
     nvn_hm_clear(&g_alias, session_resource_release);
     nvn_hm_clear(&g_ghost, session_resource_release);   // 同 g_snap_ghost_pend：只剩这张表持有、进过常驻集的贴图（恢复放回的、已销毁序号的）也要出集
+    nvn_hm_clear(&g_held_ser, NULL); g_held_bytes = 0;   // 在账是活表 g_by_serial 的增量影子（rev_add / del_ptr_locked 记），活表整张清了它也归零：不清的话进程内重启后新一局在账一上来多出上一局全部贴图字节，回收按虚高的在账判超预算（#3589）
     alias_pool_clear_locked();
     for (int i = 0; i < SR_N; i++) rev_clear_locked(i);
     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
