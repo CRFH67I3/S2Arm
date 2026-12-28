@@ -12,7 +12,7 @@
   ⑮ UE3 式包（12-17 #3288）：压缩段链走到文件尾 → 要；不压缩的 UE3 包 → 不要；同标签的 UE4 .uasset → 不要
   ⑯ Frostbite 数据卷（12-21 #3315）：*.cas 块链里有 Oodle 块 → 要；全是不压缩块 → 不要；同样字节不叫 .cas → 不要（Windows 判定与 Mac decoder_need 同判）
   ⑦ 本模块的 ONEPACK = shader_split.py 的 ONEPACK（同一魔数两处，钉住不漂）
-  ⑧ Windows 一键出包：解包后要游戏解码器 → 编 gamedec、设 DM_OODLE_HOST / DM_OODLE_MODULES 往下走；gamedec 编不出 → 退 75、之后不起轻阶段（oneclick_win.host_decoder_gate）
+  ⑧ Windows 一键出包：解包后要游戏解码器 → 编 gamedec、设 DM_OODLE_HOST / DM_OODLE_MODULES 往下走；gamedec 编不出 → 打黄照常往下、不设 DM_OODLE_HOST（12-28 起不再退 75，oneclick_win.host_decoder_gate）
   ⑪ uepak.oodle_host_find：宿主是 gamedec 时模块目录认 exefs/main；Mac 宿主照旧要 main.fixups.tsv
   ⑫ Windows 一键出包的运行时 GLSLC 门（oneclick_win.glslc_need / glslc_gate；11-05 普查 c1105_r4 GRID Autosport 跑到直连库才报「没有 Mac 宿主」rc=1）：
      替身判据（同 glslc_offline 主流程）——需要且认出源码 → 要；需要但认不出源码（运行时现编）→ 不要；不需要 → 不要（且不去找源码）。
@@ -133,10 +133,13 @@ with tempfile.TemporaryDirectory() as t:
     real = oneclick_win.gamedec
     def no_build(run): raise oneclick_win.Fail('gamedec_build.log：rc=1；编译错', 1)
     oneclick_win.gamedec = no_build; run = oneclick_win.Run(Path(t, 'out'))
-    try: oneclick_win.host_decoder_gate(run, x); got = None
-    except oneclick_win.Fail as e: got = (e.code, 'gamedec' in str(e) and '编译错' in str(e) and '更新到最新版' in str(e))
+    said = []; run.say = lambda m: said.append(m)
+    for k in ('DM_OODLE_HOST', 'DM_OODLE_MODULES'): os.environ.pop(k, None)
+    try: oneclick_win.host_decoder_gate(run, x); got = 'ok'
+    except oneclick_win.Fail as e: got = e.code
     run.timing.close()
-    chk('⑧ 一键出包：要游戏解码器、gamedec 拿不到 → 退 75、点名缺 gamedec + 原话 + 补齐办法', (75, True), got)
+    chk('⑧ 一键出包：要游戏解码器、gamedec 拿不到 → 不中止、照常往下、不设 DM_OODLE_HOST', ('ok', None), (got, os.environ.get('DM_OODLE_HOST')))
+    chk('⑧ gamedec 拿不到打一行黄：说照常出包、手机上现编，带原话和补齐办法', True, len(said) == 1 and said[0].startswith('【黄】') and '照常出包' in said[0] and '编译错' in said[0] and '更新到最新版' in said[0])
     chk('⑧ 计时表最后一步是「编游戏解码器」（之后不再起步骤）', '编游戏解码器', Path(t, 'out', 'timing.tsv').read_text(encoding='utf-8').splitlines()[-1].split('\t')[0])
     exe = Path(t, 'bin/gamedec_x/gamedec.exe')
     oneclick_win.gamedec = lambda run: exe; run = oneclick_win.Run(Path(t, 'out1'))
