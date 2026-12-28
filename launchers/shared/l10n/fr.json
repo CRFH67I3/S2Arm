@@ -4107,6 +4107,7 @@
   "已按你的选择先删掉这款上一次的 iPhone 包，腾出 {0}。": "Comme vous l'avez choisi, le package iPhone précédent de ce jeu a été supprimé en premier, libérant {0}.",
   "已按你的选择仍然继续。": "Poursuite quand même, comme vous l'avez choisi.",
   "这是预估，照常开工；真写满时会停下，释放空间后重试即可。": "Ceci est une estimation, la compilation se poursuit ; si le disque se remplit vraiment, elle s'arrêtera et vous pourrez réessayer après avoir libéré de l'espace.",
+  "磁盘空间可能不够：更新这款预计需要约 {0} GB 空余，当前 {1} GB。这是预估，照常继续；真写满时会停下并说明缺多少，释放空间后重试即可。": "L'espace disque pourrait manquer : la mise à jour de ce jeu nécessite environ {0} Go libres, il en reste {1} Go. Ceci est une estimation, la mise à jour continue ; si le disque se remplit vraiment, elle s'arrêtera en indiquant ce qui manque, et vous pourrez réessayer après avoir libéré de l'espace.",
   "这是预估，照常开工；真写满时会停下，释放空间后重试即可。这款上一次的 iPhone 包（{0}）出完会被新包换掉。": "Ceci est une estimation, la compilation se poursuit ; si le disque se remplit vraiment, elle s'arrêtera et vous pourrez réessayer après avoir libéré de l'espace. Le package iPhone précédent de ce jeu ({0}) sera remplacé par le nouveau lorsque la compilation sera terminée.",
   "（这块盘的分配单元是 {0} KB，游戏库里小文件多，实际要占约 {1} GB）": " (l'unité d'allocation de ce disque est de {0} Ko et la bibliothèque contient de nombreux petits fichiers, elle nécessite donc environ {1} Go)",
   "新位置空间不够，游戏库没有搬：要约 {0} GB，只剩 {1} GB{2}。": "Espace insuffisant au nouvel emplacement, la bibliothèque n'a pas été déplacée : elle nécessite environ {0} Go, mais il ne reste que {1} Go{2}.",
