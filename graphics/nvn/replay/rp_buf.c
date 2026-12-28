@@ -699,6 +699,7 @@ nvn_gpu_cmd rp_xq_gate_pre_cmd(void) __attribute__((weak));
 int rp_xq_gate_write_touched(uint64_t addr, uint64_t len) __attribute__((weak));
 void rp_xq_gate_defer_copy(void *dst, const void *src, uint64_t len) __attribute__((weak));
 void rp_xq_gate_wait_early(void) __attribute__((weak));
+#pragma weak nvn_gpu_arena_alloc   // 门控延拷才用（rp_xq_gate_* 在时后端必在）；只链 rp_buf.c 的宿主单测没有后端（--gc-sections 下 sync_write_ex 会留下）
 // ignore_sub 非 0 时（门控期录进前置段 g_pre，或门控后置补脏写入前置段 g_pre，均严格先于本次提交 g_cmd 执行）：
 // 本次提交自己登记的 GPU 写（g->sub == ignore_sub）尚未执行，不能跳过——否则 g_cmd 里读写型 SSBO 拿不到 CPU_SIG 落地前的初值/清零值；
 // 仍跳过更早提交（g->sub != ignore_sub）尚未落地的 GPU 写。
@@ -734,7 +735,7 @@ static int sync_write_ex(nvn_gpu_cmd xc, uint8_t *direct, struct shadow *s, stru
             if (nvn_vk_cold_mirror_host_write) nvn_vk_cold_mirror_host_write(m->buf, a, bytes);
         } else if (xc) {
             nvn_gpu_slice sl; nvn_gpu_err aerr = {0};
-            if (gated && nvn_gpu_ok(nvn_gpu_arena_alloc(xc, bytes, 16, &sl, &aerr)) && sl.cpu) {
+            if (gated && nvn_gpu_arena_alloc && nvn_gpu_ok(nvn_gpu_arena_alloc(xc, bytes, 16, &sl, &aerr)) && sl.cpu) {
                 rp_xq_gate_defer_copy(sl.cpu, source, bytes);
                 nvn_gpu_copy_buf(xc, sl.buf, sl.off, m->buf, a, bytes);
             } else {
