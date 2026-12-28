@@ -25,8 +25,16 @@ static char g_pack[24], g_ident[160];   // 本次的出包指纹、归档身份�
 static _Atomic int g_begun;                       // s2a_load_begin 调过 = 有加载页前端（iOS）；Mac / 安卓宿主没有
 
 static double env_s(const char *k, double d) { const char *e = getenv(k); double v = e && *e ? atof(e) : d; return v > 0 ? v : d; }
-// 首装首帧前最多等多少秒（S2A_LOAD_FIRST_S，缺省 12；内部调参，不给玩家看）：到点放行、其余转后台（见 s2a_load_warm_tick）
-static double first_s(void) { return env_s("S2A_LOAD_FIRST_S", 12); }
+// 首装首帧前最多等多少秒（S2A_LOAD_FIRST_S；内部调参，不给玩家看）：到点放行、其余转后台（见 s2a_load_warm_tick）。
+//   缺省：苹果端 12 秒（11-27 定：只等开局那一小段 + 后台编）；Vulkan 直连宿主 60 秒——那边首帧前等的是直连层首帧门
+//   （android/native/nvn/nvn_warm.c nvk_warm_gate_wait：程序、计算配方、前排图形管线），产品定首次进游戏最多等 60 秒（nvk_warm_gate_ms），
+//   加载页不另按 12 秒提前放行（「先开始玩」照旧随时可点）
+#if defined(__ANDROID__) || defined(__OHOS__)
+#define S2A_LOAD_FIRST_S_DEFAULT 60
+#else
+#define S2A_LOAD_FIRST_S_DEFAULT 12
+#endif
+static double first_s(void) { return env_s("S2A_LOAD_FIRST_S", S2A_LOAD_FIRST_S_DEFAULT); }
 
 void s2a_load_begin(uint64_t now, int first_run) {
     pthread_mutex_lock(&g_mu);
@@ -157,6 +165,7 @@ void s2a_load_eta_text(int s, char *out, size_t n) {
 }
 
 // 没有加载页前端（没调过 s2a_load_begin：Mac / 安卓宿主）回 -1：直连层用自己的护栏（DM_PSO_PREPARE_STALL_MS / DM_PSO_PREPARE_MAX_MS），同弱定义
+int s2a_load_front_on(void) { return atomic_load(&g_begun); }
 int s2a_front_warm_tick(long done, long total) { return atomic_load(&g_begun) ? s2a_load_warm_tick(now_ns(), done, total) : -1; }
 void s2a_front_warm_compiled(long n) { if (atomic_load(&g_begun)) s2a_load_warm_compiled(n); }
 void s2a_front_warm_released(void) {

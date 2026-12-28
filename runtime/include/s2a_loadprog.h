@@ -44,6 +44,8 @@ void s2a_load_eta_text(int eta_s, char *out, size_t n);
 // 直连层调的入口（画面线 wire-c/warm-progress：开始一次 (0, total)、预热等待循环里周期调、全部编完时 (total, total) 一次，后者可能在后台队列线程）：
 //   只回 0（继续等）/ 1（现在进游戏）；nvn_mtl.m 的弱定义回 -1 = 没链前端、直连层自己兜底。内部取单调时钟转给 s2a_load_warm_tick，加锁极短、不阻塞
 int s2a_front_warm_tick(long done, long total);
+// 宿主有没有加载页前端（调过 s2a_load_begin = 能显示进度和「先开始玩」）：1 有、0 没有。不动模型、任何线程；直连层首帧门按它决定等不等
+int s2a_load_front_on(void);
 // 直连层调的入口（同 s2a_front_warm_tick 的节拍）：没链前端时 nvn_mtl.m 的弱定义什么都不做
 void s2a_front_warm_compiled(long n);
 // 直连层自己不再等了（清单全部领走、只剩在编的几条；不是这里的节拍说的）：页面转「进入游戏」，首帧已到过就直接收起

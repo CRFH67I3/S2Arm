@@ -68,7 +68,11 @@ void nvk_pipe_warm_test_hash_const(int on);
 //   （-1）时 load 返回 -1 让预热线程稍后重试。
 int nvk_pipe_warm_load(void);        // 开局读清单 + 整份校验；返回可用条数（<0 = 关闭/失败）
 int nvk_pipe_warm_take(struct nvk_pipe_rec *out);
+// 同 take，但只发本局预热集前 limit 条（计划下标 < limit；plan_slot ≤ limit）：首帧门的帮手线程只取门里的项，门外的留给预热线程照原序做
+int nvk_pipe_warm_take_upto(struct nvk_pipe_rec *out, uint32_t limit);
 int nvk_pipe_warm_pending(void);
+// 本局预热集里排在最前的计算配方条数（load 时冻结；计算预热关 = 0）。首帧门的前排 = 这些计算配方 + 其后若干条图形配方
+int nvk_pipe_warm_plan_compute(void);
 
 // 按记录建一条管线并装进后端缓存（后台线程）：
 //   0 = 已建 / 早已存在  1 = 程序还没发布（稍后重试）  -1 = 失败（已计数，本局不再重试）

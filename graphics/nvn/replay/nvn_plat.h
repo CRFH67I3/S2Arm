@@ -20,24 +20,16 @@ void nvn_plat_log(int level, const char *cls, const char *text);
 // 调试开关的唯一入口：没设置返回 dflt。name 不带平台前缀（安卓实现读 debug.s2a.<name>）。线程：任意。
 // 回放核心与后端不许直接读系统属性或环境变量。
 int nvn_plat_flag(const char *name, int dflt);
-// 计算管线预热（nvk_compute_warm）与首次预热（nvk_first_warm：建驱动编译超过 1 秒的计算管线在首帧前建完，加载页显示进度）的缺省值：
-//   鸿蒙缺省开（11-30 真机 Maleoon 916：游戏里两次 7–8 秒的冻没了，代价是首装 / 更新后第一次首帧多等约 16 秒，产品上 11-29 定可以接受）；
-//   安卓：计算管线预热保持 S2Arm 原值开（97f553c3b 默认启用计算预热）；首次预热安卓宿主还没有加载页、也没有它自己的读数，缺省关。两个开关都可以照旧按 debug.s2a.<名字> 改。
-#if defined(__OHOS__)
+// 计算管线预热（nvk_compute_warm）的缺省值：各平台开（97f553c3b 默认启用计算预热），可按 debug.s2a.nvk_compute_warm 改。
+// 首帧门（android/native/nvn/nvn_warm.c nvk_warm_gate_wait：首帧前把本局预热集的程序、全部计算配方与前排图形配方建完）不是开关，按宿主能力生效：
+//   宿主有能显示「先开始玩」的加载页（起局时调过 s2a_load_begin，runtime/src/loadprog.c s2a_load_front_on）就等，没有就不等。
+//   来由（11-30 真机，一款移动 GPU：游戏里两次 7–8 秒的冻没了，代价是首装 / 更新后第一次首帧多等约 16 秒，产品 11-29 定可以接受）。
 #define NVK_COMPUTE_WARM_DEFAULT 1
-#define NVK_FIRST_WARM_DEFAULT 1
-#else
-#define NVK_COMPUTE_WARM_DEFAULT 1
-#define NVK_FIRST_WARM_DEFAULT 0
-#endif
-// 预热建造线程数（nvk_warm_threads，android/native/nvn/nvn_warm.c）：鸿蒙缺省 0 = 自动（核数 − 2；12-02 定），其余平台 1 条（没有读数）。
-// 首帧门（nvk_first_warm 开时）等的前排图形管线条数（nvk_warm_gate_n，按首用次序）与上限（nvk_warm_gate_ms）：
+// 首帧门里建管线的线程数（nvk_warm_threads，含预热线程自己，android/native/nvn/nvn_warm.c）：缺省 0 = 自动（核数 − 2；12-02 真机定）。
+//   帮手只在首帧门关着时跑（首帧在等、游戏还没开跑，不跟游戏抢核）；门开之后只剩预热线程一条照原序做。
+// 首帧门（宿主有加载页时）等的前排图形管线条数（nvk_warm_gate_n，计算配方之后按清单顺序 = 热点在前）与上限（nvk_warm_gate_ms）：
 //   12-02 真机局里首用现建、和种子一致只是没轮到的约 847 条，前排取 2048 留余量；上限 60 秒（产品定过首次进游戏多等可以接受，到点照常进、剩下的后台建）。
-#if defined(__OHOS__)
 #define NVK_WARM_THREADS_DEFAULT 0
-#else
-#define NVK_WARM_THREADS_DEFAULT 1
-#endif
 #define NVK_WARM_GATE_N_DEFAULT 2048
 // 预热里同时在建的计算管线条数上限（nvk_warm_compute_par，nvn_warm.c；0 = 不限）：缺省不限，各平台一样。
 //   来历：12-02 f2c-wp2 16 条线程开头一起建计算 / 贵管线，头两个 5 秒窗只建完 1 条和 17 条，鸿蒙曾限 2。

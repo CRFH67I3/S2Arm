@@ -99,6 +99,7 @@ static struct pw_state {
     struct nvk_pipe_rec **by_program;  // 指向冻结集，独立排序；take 仍按热点顺序
     uint8_t plan_built[NVK_PW_MAX_HARD];   // 只给驱动探测 miss 日志用
     uint32_t plan_n, plan_i;
+    uint32_t plan_cs;       // 本局预热集里排在最前的计算配方条数（首帧门按它划前排，nvk_pipe_warm_plan_compute）
     struct nvk_pipe_rec *recs;
     struct pw_slot_hot *hot;   // 64 字节对齐，和 recs 使用同一下标
     uint32_t gen_clock;     // 槽代号发号器，保留 0 给空槽
@@ -780,11 +781,13 @@ static void pw_build_order_locked(void) {
     g.order_gen = g.note_gen;
 }
 
-int nvk_pipe_warm_take(struct nvk_pipe_rec *out) {
+int nvk_pipe_warm_take(struct nvk_pipe_rec *out) { return nvk_pipe_warm_take_upto(out, UINT32_MAX); }
+
+int nvk_pipe_warm_take_upto(struct nvk_pipe_rec *out, uint32_t limit) {
     if (!out) return 0;
     memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g.mu);
-    if (g.plan_i >= g.plan_n) { pthread_mutex_unlock(&g.mu); return 0; }
+    if (g.plan_i >= g.plan_n || g.plan_i >= limit) { pthread_mutex_unlock(&g.mu); return 0; }
     *out = g.plan[g.plan_i];   // 开局配方快照与 note / 淘汰 / 重排完全解耦
     out->plan_slot = ++g.plan_i;
     pthread_mutex_unlock(&g.mu);
@@ -832,6 +835,13 @@ int nvk_pipe_warm_color_writes(const uint8_t identity[32], uint32_t stages,
 done:
     pthread_mutex_unlock(&g.mu);
     return found;
+}
+
+int nvk_pipe_warm_plan_compute(void) {
+    pthread_mutex_lock(&g.mu);
+    const int n = (int)g.plan_cs;
+    pthread_mutex_unlock(&g.mu);
+    return n;
 }
 
 int nvk_pipe_warm_pending(void) {
@@ -1180,7 +1190,7 @@ int nvk_pipe_warm_load(void) {
     g.count = cnt;
     // 冻结本局预热集：文件顺序（uses 降序）= 热点优先的一份值拷贝，之后的 note / 淘汰 / 重排都影响不到它。
     free(g.by_program); g.by_program = NULL;
-    free(g.plan); g.plan = NULL; g.plan_n = g.plan_i = 0;
+    free(g.plan); g.plan = NULL; g.plan_n = g.plan_i = g.plan_cs = 0;
     memset(g.plan_built, 0, sizeof g.plan_built);
     uint32_t plan_cs = 0;   // 本局预热集里排在最前的计算配方条数（读数）
     if (cnt) {
@@ -1200,6 +1210,7 @@ int nvk_pipe_warm_load(void) {
             qsort(g.by_program, g.plan_n, sizeof *g.by_program, compare_program);
         }
     }
+    g.plan_cs = plan_cs;
     g.clock = file_cnt;   // 最近序号接着文件里最大的那个往后发（种子滤掉几条时 seen 仍按文件位置算）
     g.loaded = 1;
     g.payload_dirty = g.heat_dirty = 0;

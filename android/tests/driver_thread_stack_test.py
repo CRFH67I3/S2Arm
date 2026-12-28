@@ -21,6 +21,7 @@ DRIVER = {
     "nvn/nvn_vk_dq.inc:dq_recorder_main": "录制线程：首遇管线当场建",
     "nvn/nvn_vk_pipe_demand.c:dem_main": "按需建管线",
     "nvn/nvn_warm.c:warm_main": "预热建管线",
+    "nvn/nvn_warm.c:gate_helper_main": "首帧门帮手：和预热线程一起建门里的管线",
     "nvn/backend_vulkan_pre.inc:pre_worker": "按清单预建管线",
     "nvn/backend_vulkan.c:bcdec_prewarm_main": "预建 BC 解码计算管线",
     "gfx_plat/nvk_gpl_warm.inc:gpl_warm_worker_main": "GPL 分段预热",
