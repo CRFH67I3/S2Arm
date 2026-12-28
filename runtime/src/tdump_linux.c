@@ -13,6 +13,8 @@
 //   第一次取现场时才装处理函数；该信号已被别人装了处理函数就不抢，整份现场只打一行说明。装时带 SA_ONSTACK：游戏线程只放行带它的信号
 //   （android/native/guest_signal.c s2a_android_guest_sigmask），帧落在备用信号栈上、不压游戏栈。SA_RESTART：被打断的可重启系统调用照常继续。
 // 调用方：出图停住看门（ap_host.c，按 dlsym 取 s2a_dump_threads）、崩溃处理。
+// 只在 Linux 编（安卓、Linux 宿主）：苹果有自己的 tdump.c；runtime/src/*.c 被多处按通配整编（上屏驻留 / 限帧单测等），这里自守，不靠各处名单排除。
+#if defined(__linux__)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
 #endif
@@ -179,3 +181,4 @@ int s2a_dump_threads(const char *why) {
     pthread_mutex_unlock(&mu);
     return n;
 }
+#endif   // __linux__
