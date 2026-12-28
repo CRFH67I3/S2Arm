@@ -14025,7 +14025,7 @@ static void swrite_note(NvProg *pr) {
     if (!pr || g_pass_swrite) return;
     for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
         if (!sh->fb_tex) shader_bind_index(sh);
-        if (sh->any_write) { g_pass_writes = 1; if (g_px_open) { static int n; if (n++ < 4) MLOG("【红】 colour-target split: shader %s writes memory in a split pass: it runs once per pass, so its writes happen twice", sh->key); } }
+        if (sh->any_write) { g_pass_writes = 1; if (g_px_open) { static int n; if (n++ < 4) MLOG("【红】 colour-target split: program %s shader %s writes memory in a split pass: it runs once per pass, so its writes happen twice (D-R6AZ: the masked second pass waits for the next translator fingerprint change)", s2a_nvn_game_id(), sh->key); } }
         if (sh->storage_write) { g_pass_swrite = 1; return; }
     }
 }
