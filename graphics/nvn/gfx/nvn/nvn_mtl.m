@@ -15311,6 +15311,38 @@ static void spec_probe(MTLRenderPipelineDescriptor *d, NvShader *vs, NvShader *f
             g_sp.base_ns / 1e6 / n, g_sp.spec_ns / 1e6 / n, g_sp.full_ns / 1e6 / n);
     } } });
 }
+// 像素存储上限（D-R6AZ 12-28）：一组颜色目标每像素占的片上存储超过设备上限，Metal 建管线时参数校验直接中止进程（不回错误）。
+//   iPhone12,1（apple6）原文：「This set of render targets requires 112 bytes of pixel storage. This device supports 64 bytes.」开局预建就崩、进不了游戏。
+//   各格式的尺寸 / 对齐表与各设备上限应按 Apple Metal 特性表定，表还没核到：每个颜色目标一律按最大可能 16 字节（四通道 32 位一类）算、
+//   上限一律按见到过的最小值 64 字节算——只会估大、不会估小：多跳过的只是投机建（预热 / 预建 / 前瞻），绘制真用到时照常建，代价是那一下现编，画面不变。
+//   绘制首遇超限的那条另行拆成两遍处理（不在这里）；表核到后按格式与设备收紧
+//   只在不支持 Apple7 族的设备（apple6 及更老，A13 及更早）上判：64 字节上限是那台 apple6 自己报的；apple7 及以上和改前完全一样照建——
+//   全设备一律判时全库 2199 款里 378 款、38 万条管线（12.6%）不预建，是全体玩家的首遇卡顿退步（12-28 全库扫描）；apple7+ 至今 0 单超限报修
+enum { PX_STORE_TARGET_MAX = 16, PX_STORE_LIMIT_MIN = 64 };
+static _Atomic uint64_t g_px_store_skipped;   // 投机建因可能超上限跳过的条数（单测 t_nvn_px_store 读）
+static int g_px_store_fam_test = -1;   // 单测：1 = 当作支持 Apple7 族、0 = 当作 apple6 及更老；生产恒 -1（问 g_dev）
+static int px_store_limited(void) {   // 这台设备在 64 字节像素存储上限的范围里（不支持 Apple7 族）
+    if (g_px_store_fam_test >= 0) return !g_px_store_fam_test;
+    static int v = -1;
+    if (v < 0) { if (!g_dev) return 1; v = ![g_dev supportsFamily:MTLGPUFamilyApple7]; }   // 设备还没建好（不会走到）按受限算，不缓存
+    return v;
+}
+static unsigned px_store_est(MTLRenderPipelineDescriptor *d) {   // 这组颜色目标每像素片上存储的上界（字节）
+    unsigned n = 0;
+    for (int i = 0; i < 8; i++) if (d.colorAttachments[i].pixelFormat != MTLPixelFormatInvalid) n++;
+    return n * PX_STORE_TARGET_MAX;
+}
+// 投机建之前判：apple6 及更老、又可能超上限就不建、记一行（前 8 次和之后每个 2 的幂次），回 1；否则回 0
+static int px_store_skip(MTLRenderPipelineDescriptor *d, const char *who, NvShader *vs, NvShader *fs) {
+    if (!px_store_limited()) return 0;
+    unsigned b = px_store_est(d); if (b <= PX_STORE_LIMIT_MIN) return 0;
+    uint64_t n = ++g_px_store_skipped;
+    if (n <= 8 || !(n & (n - 1)))
+        MLOG("%s: pipeline not built ahead (vertex %s fragment %s): %u color targets may need up to %u bytes of pixel storage, over the %u-byte limit of GPUs older than Apple7 "
+             "(Metal aborts instead of failing); it is built when a draw first uses it (%llu skipped so far)",
+             who, vs ? vs->key : "-", fs ? fs->key : "-", b / PX_STORE_TARGET_MAX, b, (unsigned)PX_STORE_LIMIT_MIN, (unsigned long long)n);
+    return 1;
+}
 static int g_pb_only;   // nvn_pso_prebuild 在建：只写归档，建出的对象不交给开局、不进 g_pbase（不常驻，见那里）
 #include "nvn_hybrid.inc"   // 混合管线：拉取式顶点 + 特化（hybrid_get、pull_bind）
 // 单测闸门（t_nvn_hybrid）：非空时后台精确编译开始前先等它放行，单测据此让「精确那条还在编」这一刻确定成立，判据不随编译快慢 / 归档冷热变；产品里恒为空
@@ -15331,13 +15363,15 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs) {   // C
     g_pp_kicked++; NSString *pkey = par_rkey(k, vs, fs, 0, nil); pso_key kc = *k;
     // The descriptor is made in the block, off the submit thread: picking the fragment entry can specialize it (fs_atms_fn: output types, alpha test; #427), and the draw's wait
     //   (pso_pend_take, fu_take) then counts that time instead of the submit thread spending it before the wait starts (the first-use split showed "built here 0.6 ms" for 90–157 ms)
-    dispatch_semaphore_t hold = g_pp_test_hold; unsigned delay = g_pp_test_delay_us;
+    dispatch_semaphore_t hold = g_pp_test_hold; unsigned delay = g_pp_test_delay_us; int by = g_pp_kick_by;
     FIRST_PEND_IN(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ FIRST_PEND_SCOPE;
         if (hold) { hl_sem_wait(hold, DISPATCH_TIME_FOREVER); dispatch_semaphore_signal(hold); }
         if (delay) hl_usleep(delay);
         MTLRenderPipelineDescriptor *d = pso_desc(&kc, vs, fs, nil, 0);
-        if (spec_probe_on()) spec_probe(d, vs, fs);   // #1001 diagnostic, off by default
-        NSError *e = nil; id<MTLRenderPipelineState> ps = par_render(d, pkey, &e);
+        // 前瞻踢的（不是绘制首遇自己）可能超像素存储上限：不建，绘制用到时照常建（D-R6AZ，px_store_skip）
+        if (by == PP_BY_AHEAD && px_store_skip(d, "lookahead", vs, fs)) d = nil;
+        if (d && spec_probe_on()) spec_probe(d, vs, fs);   // #1001 diagnostic, off by default
+        NSError *e = nil; id<MTLRenderPipelineState> ps = d ? par_render(d, pkey, &e) : nil;
         hl_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].done = 1; pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
     });
 }
@@ -16437,7 +16471,9 @@ static void warm_task_(WarmTask *t) {
             { uint32_t fneed = fs && !fsfn ? pso_fout_need(&k, fs, sk.merged) : 0;
               if (fneed && !fs_typed_fn(fs, fneed)) { g_warm_skip_fz++; g_warm_done++; continue; } }
             NSString *akey = par_rkey(&k, vs, fs, sk.merged, fsfn);
-            NSError *e = nil; id ps = par_render(pso_desc(&k, vs, fs, fsfn, sk.merged), akey, &e);
+            MTLRenderPipelineDescriptor *wd = pso_desc(&k, vs, fs, fsfn, sk.merged);
+            if (px_store_skip(wd, g_pb_only ? "pipeline prebuild" : "prewarm", vs, fs)) { g_warm_done++; continue; }   // 可能超像素存储上限（D-R6AZ）：不预建，绘制用到时照常建
+            NSError *e = nil; id ps = par_render(wd, akey, &e);
             if (!ps && !vs->layer_out && [e.localizedDescription containsString:@"render_target_array_index"]) {   // a vertex shader that writes the layer (see pso_get_)
                 vs->layer_out = 1; e = nil; ps = par_render(pso_desc(&k, vs, fs, fsfn, sk.merged), akey, &e); }
             g_warm_done++;
