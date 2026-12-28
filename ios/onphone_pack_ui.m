@@ -20,6 +20,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <BackgroundTasks/BackgroundTasks.h>
 #include "onphone_pack.h"
+#include "onphone_pack_bg.h"   // 后台继续拿没拿到、出包页要不要提示别切走
 #include "onphone_verdict.h"   // s2a_opp_test_action：测试开关 S2A_ONPHONE_ACTION 解析
 #include "s2a_docs.h"          // s2a_container_docs：测试开关的相对路径按容器 Documents 算
 #include "native.h"
@@ -43,6 +44,7 @@ static void present_picker(int keys);
 // ---- 后台：beginBackgroundTask + BGContinuedProcessingTask ----
 static UIBackgroundTaskIdentifier g_bgt;   // lifecycle_init 里置 UIBackgroundTaskInvalid（它不是编译期常量）
 static id g_cpt;   // BGContinuedProcessingTask（iOS 26+）正在跑的那个
+static int g_bg = S2A_OPP_BG_UNKNOWN;   // 后台继续拿没拿到（ios/onphone_pack_bg.h）：被拒时出包页提示「请别切走」
 static void cpt_finish(BOOL ok) {
     if (@available(iOS 26.0, *)) {
         BGContinuedProcessingTask *t = g_cpt; g_cpt = nil;
@@ -64,12 +66,14 @@ static void cpt_submit(void) {   // 玩家在前台点开始 / 继续时调（�
                 if (!s2a_onphone_pack_active()) cpt_finish(YES);   // 开始前就已经跑完 / 取消了
             });
         }];
-        if (!reg) { LOG("手机出包：继续处理任务注册不了（Info.plist 的 BGTaskSchedulerPermittedIdentifiers 里没有 %s.onphonepack.*：装机工具改了包名？）；后台只有约 30 秒", bid.UTF8String); return; }
+        if (!reg) { g_bg = S2A_OPP_BG_REFUSED; LOG("手机出包：继续处理任务注册不了（Info.plist 的 BGTaskSchedulerPermittedIdentifiers 里没有 %s.onphonepack.*：装机工具改了包名？）；后台只有约 30 秒", bid.UTF8String); return; }
         NSString *name = g_last.name[0] ? @(g_last.name) : @(g_last.src_name);
         BGContinuedProcessingTaskRequest *rq = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident
             title:[NSString stringWithFormat:S2AL(@"onphonePack.bg.title"), name] subtitle:S2AL(@"onphonePack.state.running")];
         rq.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyFail;   // 排不上就不排：后台靠 beginBackgroundTask，回前台照跑
-        void (^done)(NSError *) = ^(NSError *e) { if (e) LOG("手机出包：继续处理任务提交不上：%s（不影响前台出包）", e.description.UTF8String); else LOG("手机出包：继续处理任务已提交（%s）", ident.UTF8String); };
+        void (^done)(NSError *) = ^(NSError *e) {   // 提交不上（套壳运行时系统要求标识以外壳包名开头，外壳的权限声明我们改不了）：退回前台继续，出包页提示别切走
+            dispatch_async(dispatch_get_main_queue(), ^{ g_bg = e ? S2A_OPP_BG_REFUSED : S2A_OPP_BG_OK; [g_page apply:&g_last]; });
+            if (e) LOG("手机出包：继续处理任务提交不上：%s（不影响前台出包，出包页提示别切走）", e.description.UTF8String); else LOG("手机出包：继续处理任务已提交（%s）", ident.UTF8String); };
         SEL s = NSSelectorFromString(@"submitTaskRequest:completionHandler:");
         if ([BGTaskScheduler.sharedScheduler respondsToSelector:s]) ((void (*)(id, SEL, id, id))[BGTaskScheduler.sharedScheduler methodForSelector:s])(BGTaskScheduler.sharedScheduler, s, rq, done);
         else {
@@ -78,6 +82,8 @@ static void cpt_submit(void) {   // 玩家在前台点开始 / 继续时调（�
             NSError *e = nil; [BGTaskScheduler.sharedScheduler submitTaskRequest:rq error:&e]; done(e);
 #pragma clang diagnostic pop
         }
+    } else {   // 低于 iOS 26 没有继续处理任务：切走后台只有约 30 秒，出包页提示别切走
+        g_bg = S2A_OPP_BG_REFUSED;
     }
 }
 static void cpt_progress(const s2a_opp_snapshot *s) {
@@ -255,6 +261,7 @@ static NSString *fmt_bytes(uint64_t b) { return [NSByteCountFormatter stringFrom
     if (s->more[0]) [m addObject:@(s->more)];
     if (s->mem_warned && !fin) [m addObject:S2AL(@"onphonePack.memoryWarned")];
     if (s->state == S2A_OPP_RUNNING || s->state == S2A_OPP_PAUSING || s->state == S2A_OPP_PAUSED || s->state == S2A_OPP_SAVED) [m addObject:S2AL(@"onphonePack.hint")];
+    if (s2a_opp_bg_stay_note(g_bg, s->state)) [m addObject:S2AL(@"onphonePack.note.stayForeground")];
     UIColor *base = s->state == S2A_OPP_FAILED ? [UIColor colorWithRed:1 green:0.55 blue:0.5 alpha:1] : [UIColor colorWithWhite:1 alpha:0.7];
     NSString *body = [m componentsJoinedByString:@"\n\n"];
     NSMutableAttributedString *at = [[NSMutableAttributedString alloc] initWithString:body attributes:@{NSForegroundColorAttributeName: base, NSFontAttributeName: _msg.font}];

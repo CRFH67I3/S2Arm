@@ -905,6 +905,7 @@
 "onphonePack.memory" = "Mémoire : %@ utilisée, %@ disponible";
 "onphonePack.memoryWarned" = "Le système signale peu de mémoire. L’empaquetage continue ; si S2Arm se ferme, rouvrez-le pour reprendre à la dernière étape terminée.";
 "onphonePack.hint" = "L’empaquetage prend un moment. Vous pouvez le mettre en pause à tout moment, ou l’annuler s’il est trop long. Vous pouvez fermer cette page ; l’empaquetage continue. L’étape des shaders nécessite que S2Arm reste ouvert.";
+"onphonePack.note.stayForeground" = "Sur cet appareil, la préparation ne peut pas continuer en arrière-plan (le système n’a pas accordé de temps en arrière-plan). Gardez S2Arm ouvert pendant la préparation : ne changez pas d’app et ne verrouillez pas l’écran.";
 "onphonePack.btn.pause" = "Pause";
 "onphonePack.btn.continue" = "Reprendre";
 "onphonePack.btn.cancel" = "Annuler";
