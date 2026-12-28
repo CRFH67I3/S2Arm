@@ -90,6 +90,7 @@ void nvn_vk_pd_non_replay_submit(void) {
 #include "nvn_vk_pipe_diag.h"     // 计算管线现建慢行的文本（带阶段键与出库标记）
 #include "nvn_vk_spv_dump.h"      // 诊断：按程序键导出交给驱动的 SPIR-V（nvk_spv_dump，缺省关）
 #include "nvn_vk_pipe_note.h"     // 建图形管线致命注记里的管线状态摘要
+#include "nvn_vk_cs_note.h"       // 建计算管线失败红行里的工作组大小 / 存储类
 #include "nvn_vk_fatal_mark.h"    // 驱动建管线必崩的安全阀 + 出事着色器取回（标记文件在缓存目录）
 #include "nvn_vk_driver_cache.h"   // 驱动管线缓存的落盘文件层（见「驱动管线缓存」一节）
 #include "nvn_vk_gfx_warm.h"
@@ -511,6 +512,7 @@ struct nvn_gpu_shader_s {
     uint8_t src_key[8];          // 装载时调用方给的阶段键（现编 / 出库都有，只作日志；stage_key 只在出库件上填）
     uint32_t *fatal_spv;         // 计算阶段交给驱动的最终 SPIR-V 副本（只在 fatal_spv_keep 开时留；建计算管线时挂成致命注记附件）
     size_t fatal_spv_bytes;
+    struct nvk_cs_note cs_note;  // 计算阶段：工作组大小与用到的存储类（nvn_vk_cs_note.h；建计算管线失败时记红）
     nvn_gpu_layout_ent *ents;
     uint8_t ff[64];              // 诊断（nvk_diag 的 GPUTIME 位）：片元阶段每项采样图的读法（s2a_spirv_frag_fetch 返回值），下标 = ents 下标（< 64）
     struct reflected_binding *reflection;   // 与布局项同下标，来自实际 SPIR-V
@@ -8494,13 +8496,13 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
                 }
             }
         }
-        // 含子组运算的被调函数内联进调用处（nvn_vk_sg_inline.h）：发射器把 SHFL 生成成辅助函数，Adreno 7xx 编译器
-        //   （libllvm-qgl.so，732 / 750 多个驱动构建）建这类管线时空指针崩（D-D3EH 族）；内联后语义不变、入口外不再有子组运算。
-        //   离线库与现编都走这里，已出的包不用重出。形状不认识的原样交驱动，记红（首次）。nvk_sg_inline=0 可关（只作定因对照）。
+        // 含子组运算的被调函数内联进调用处（nvn_vk_sg_inline.h）：发射器把 SHFL 生成成辅助函数、游戏子程序（CAL / RET）里有 VOTE / SHFL，
+        //   Adreno 7xx 编译器（libllvm-qgl.so，732 / 750 多个驱动构建）建这类管线时空指针崩（D-D3EH 族）；按调用图自底向上全部内联，
+        //   入口外不再有子组运算。离线库与现编都走这里，已出的包不用重出。内联不了的（原因见红行）原样交驱动，记红（首次）。nvk_sg_inline=0 可关（只作定因对照）。
         if (nvn_plat_flag("nvk_sg_inline", 1) && ci.codeSize / 4 <= UINT32_MAX) {
-            uint32_t in_words = 0, in_sites = 0;
-            int in_status = NVK_SGI_UNCHANGED;
-            uint32_t *in_code = nvn_vk_sg_inline(ci.pCode, (uint32_t)(ci.codeSize / 4), &in_words, &in_sites, &in_status);
+            uint32_t in_words = 0, in_sites = 0, in_detail = 0;
+            int in_status = NVK_SGI_UNCHANGED, in_why = NVK_SGI_WHY_NONE;
+            uint32_t *in_code = nvn_vk_sg_inline_ex(ci.pCode, (uint32_t)(ci.codeSize / 4), &in_words, &in_sites, &in_status, &in_why, &in_detail);
             if (in_code) {
                 free(array_code);   // 链式改写：前面改写的结果已复制进 in_code
                 array_code = in_code;
@@ -8513,7 +8515,8 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             } else if (in_status == NVK_SGI_UNSUPPORTED) {
                 static unsigned in_said;
                 if (!__atomic_fetch_add(&in_said, 1, __ATOMIC_RELAXED)) {
-                    char line[200]; snprintf(line, sizeof line, "【红】阶段 %u 的模块有含子组运算的被调函数、形状不认识没内联：原样交驱动", (unsigned)s->stage);
+                    char line[240]; snprintf(line, sizeof line, "【红】阶段 %u 的模块有含子组运算的被调函数、没内联（%s %u）：原样交驱动",
+                                             (unsigned)s->stage, nvk_sgi_why_name(in_why), in_detail);
                     nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", line);
                 }
             }
@@ -8788,6 +8791,7 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             destroy_shader_objects(g.d, sh);
             return fail(err, NVN_GPU_E_OOM, "FP16 3D 存储：着色器选靶分配失败");
         }
+        if (sh->stage == NVN_GPU_SH_CS) nvk_cs_note_scan(&sh->cs_note, ci.pCode, ci.codeSize / sizeof(uint32_t));
         if (sh->stage == NVN_GPU_SH_CS && fatal_spv_keep()) {
             sh->fatal_spv = malloc(ci.codeSize);   // 留不下只少一份崩溃附件，不影响建模块
             if (sh->fatal_spv) { memcpy(sh->fatal_spv, ci.pCode, ci.codeSize); sh->fatal_spv_bytes = ci.codeSize; }
@@ -11629,6 +11633,16 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
     VkResult cpvr = cpipe_create_handle(sh->modules.mod, sh->entry, p->layout, &p->pipe);
     if (s2a_fatal_note) s2a_fatal_note(NULL);
     if (cpvr != VK_SUCCESS) {
+        // 同图形管线（建图形管线失败）：每进程前 16 次记红，带程序键、工作组大小、特化常量数、用到的存储类
+        static _Atomic unsigned cfail_logs;
+        if (atomic_fetch_add_explicit(&cfail_logs, 1, memory_order_relaxed) < 16) {
+            char sum[200], line[400];
+            nvk_cs_note_line(sum, sizeof sum, &sh->cs_note, 0);   // 计算特化常量未实现（nvn_gpu_cs_create 拒），恒 0
+            snprintf(line, sizeof line, "【红】建计算管线失败（%s %d）：cs=%02x%02x%02x%02x%02x%02x%02x%02x %s 资源 %u 项",
+                     pipe_vk_res_name(cpvr), (int)cpvr, sh->src_key[0], sh->src_key[1], sh->src_key[2], sh->src_key[3],
+                     sh->src_key[4], sh->src_key[5], sh->src_key[6], sh->src_key[7], sum, sh->nent);
+            nvn_plat_log(NVN_PLAT_LOG_RED, "pipe", line);
+        }
         destroy_pipe_objects(p);
         return fail(err, NVN_GPU_E_COMPILE, "vkCreateComputePipelines 失败（VkResult %d，%u 项资源）", (int)cpvr, sh->nent);
     }
