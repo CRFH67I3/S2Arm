@@ -14566,6 +14566,11 @@ static os_unfair_lock g_fz_fn_lock = OS_UNFAIR_LOCK_INIT;
 //   the lookup by an NSString key built with stringWithFormat / appendFormat each call was 12.7% of the submit thread (619 of its 846 samples in NSString), the rest waiting on this lock
 typedef struct { char key[24]; uint8_t fbmask, nfc; int8_t fx[32]; uint8_t lmap[8]; } bf_key;
 static nvn_hmap g_bf_fn = {.klen = sizeof(bf_key)}; static unsigned g_bf_libs;
+// 在特化的键 → 等它的组（g_fz_fn_lock）。D-MRKW 12-28 iPhone 实机现场（提交线程一次提交 ≥ 700 ms 三次全线程现场）：原先整段特化（读 _bf 库 + newFunctionWithName:constantValues:，
+//   后者要等编译服务回话）都持 g_fz_fn_lock，预热工人特化时编译服务正忙（同局 5 秒慢编译 7 次），提交线程要另一个键、甚至已在表里的键也排在锁后面，一次提交卡 1–2 秒。
+//   现在锁只护表与在途登记：读库、特化在锁外；同键后到的只等那一个键（不重编），别的键与已有的键不等
+static nvn_hmap g_bf_fly = {.klen = sizeof(bf_key)};
+static _Atomic uint64_t g_bf_fly_waits, g_bf_fly_wait_ns;   // 同键等先到的：次数与总时长（单测读）
 static nvn_hmap g_pso = {.klen = sizeof(pso_key)}, g_dss;
 static void pb_tick(void); static void *pb_lookup_r(const pso_key *k); static void pb_built_r(const pso_key *k); static int pb_warm_full(uint64_t built_unclaimed); static int pb_prefetch_full(void);   // 管线额度（nvn_pso_budget.inc）：先用到的几个
 static nvn_hmap g_pso_fail = {.klen = sizeof(pso_key)};   // pipelines that failed to build: remembered and never retried (previously every draw recompiled it, over 10,000 times in one iPhone session)
@@ -21447,6 +21452,9 @@ static int bf_uses_gradients(NvShader *fs, const int *fx) {
     }
     return 0;
 }
+#ifndef BF_SPECIALIZE   // 单测换成可控快慢的桩
+#define BF_SPECIALIZE(lib, cv, e) [(lib) newFunctionWithName:@"main0" constantValues:(cv) error:(e)]
+#endif
 static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const uint8_t *lmap) {   // The readable tile version is specialized by constants (cached)
     // 预热种子可能来自另一种 GPU。仅变更输出映射时没有瓦片输入，也不需要重心坐标。
     if (!g_barycentric && bf_uses_gradients(fs, fx)) return nil;
@@ -21456,27 +21464,45 @@ static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const 
     hl_unfair_lock(&g_fz_fn_lock);
     __unsafe_unretained id<MTLFunction> hit = hm_get_id(&g_bf_fn, &bk);
     if (hit) { id<MTLFunction> f = hit; os_unfair_lock_unlock(&g_fz_fn_lock); return f; }
-    if (!fs->bf_tried) {   // the shader's _bf library, once by name
-        fs->bf_tried = 1; size_t kl = strlen(fs->key); NSError *e = nil;
-        NSString *path = [NSString stringWithFormat:@"%.*s_bf", (int)(kl > 2 ? kl - 2 : kl), fs->key];
-        fs->bf_lib = lib_from_pack(path.UTF8String, &e);   // S2Arm: from the library container, or its file without one
-        if (!fs->bf_lib) MLOG("【红】 failed to load the readable-tile version %s: %s", path.UTF8String, e.localizedDescription.UTF8String);
-        else g_bf_libs++;
+    dispatch_group_t fly = hm_get_id(&g_bf_fly, &bk);
+    if (fly) {   // 同键正有人在特化：等它（只等这一个键），再查表；它失败了这次也按失败返回（不接着重编，同原先失败不进表）
+        os_unfair_lock_unlock(&g_fz_fn_lock);
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        hl_group_wait(fly, DISPATCH_TIME_FOREVER);
+        atomic_fetch_add(&g_bf_fly_waits, 1); atomic_fetch_add(&g_bf_fly_wait_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+        hl_unfair_lock(&g_fz_fn_lock); id<MTLFunction> f = hm_get_id(&g_bf_fn, &bk); os_unfair_lock_unlock(&g_fz_fn_lock);
+        return f;
     }
+    fly = dispatch_group_create(); dispatch_group_enter(fly); hm_put_id(&g_bf_fly, &bk, fly);
+    int load = !fs->bf_tried; if (load) fs->bf_tried = 1;   // the shader's _bf library, once by name（读在锁外；同一着色器别的键这时到，见下面等库）
     id<MTLLibrary> lib = fs->bf_lib;
-    if (!lib) { os_unfair_lock_unlock(&g_fz_fn_lock); return nil; }
-    MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
-    for (int i = 0; i < fs->rf.nfc; i++) { int v = fx[i]; [cv setConstantValue:&v type:MTLDataTypeInt atIndex:(NSUInteger)i]; }
-    for (int q = 0; q < 8; q++) { bool b = fbmask >> q & 1; [cv setConstantValue:&b type:MTLDataTypeBool atIndex:(NSUInteger)(32 + q)]; }
-    for (int j = 0; j < fs->rf.nfo; j++) for (int q = 0; q < 8; q++) { bool b = lmap[q] == fs->rf.fo_color[j]; [cv setConstantValue:&b type:MTLDataTypeBool atIndex:(NSUInteger)bf_om_index(j, q)]; }
-    NSError *e = nil; id<MTLFunction> f = [lib newFunctionWithName:@"main0" constantValues:cv error:&e];
-    if (!f) {
-        NSMutableString *k = [NSMutableString stringWithFormat:@"%02x", fbmask];
-        for (int i = 0; i < fs->rf.nfc; i++) [k appendFormat:@",%d", fx[i]];
-        for (int j = 0; j < 8; j++) [k appendFormat:@"/%02x", lmap[j]];
-        MLOG("【红】 readable-tile version specialization failed %s (%s): %s", fs->key, k.UTF8String, e.localizedDescription.UTF8String); os_unfair_lock_unlock(&g_fz_fn_lock); return nil;
+    os_unfair_lock_unlock(&g_fz_fn_lock);
+    if (load) {
+        size_t kl = strlen(fs->key); NSError *e = nil;
+        NSString *path = [NSString stringWithFormat:@"%.*s_bf", (int)(kl > 2 ? kl - 2 : kl), fs->key];
+        lib = lib_from_pack(path.UTF8String, &e);   // S2Arm: from the library container, or its file without one
+        if (!lib) MLOG("【红】 failed to load the readable-tile version %s: %s", path.UTF8String, e.localizedDescription.UTF8String);
+        hl_unfair_lock(&g_fz_fn_lock); fs->bf_lib = lib; fs->bf_tried = lib ? 2 : 3; if (lib) g_bf_libs++; os_unfair_lock_unlock(&g_fz_fn_lock);
+    } else {   // 别的线程正在读这个着色器的库（bf_tried == 1）：读完前每 1 ms 看一次（读库是一次文件读 + 建库，毫秒级，只同一着色器的不同键碰得上）
+        for (;;) { hl_unfair_lock(&g_fz_fn_lock); int st = fs->bf_tried; lib = fs->bf_lib; os_unfair_lock_unlock(&g_fz_fn_lock); if (st != 1) break; hl_usleep(1000); }
     }
-    hm_put_id(&g_bf_fn, &bk, f); os_unfair_lock_unlock(&g_fz_fn_lock); return f;
+    id<MTLFunction> f = nil;
+    if (lib) {
+        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+        for (int i = 0; i < fs->rf.nfc; i++) { int v = fx[i]; [cv setConstantValue:&v type:MTLDataTypeInt atIndex:(NSUInteger)i]; }
+        for (int q = 0; q < 8; q++) { bool b = fbmask >> q & 1; [cv setConstantValue:&b type:MTLDataTypeBool atIndex:(NSUInteger)(32 + q)]; }
+        for (int j = 0; j < fs->rf.nfo; j++) for (int q = 0; q < 8; q++) { bool b = lmap[q] == fs->rf.fo_color[j]; [cv setConstantValue:&b type:MTLDataTypeBool atIndex:(NSUInteger)bf_om_index(j, q)]; }
+        NSError *e = nil; f = BF_SPECIALIZE(lib, cv, &e);
+        if (!f) {
+            NSMutableString *k = [NSMutableString stringWithFormat:@"%02x", fbmask];
+            for (int i = 0; i < fs->rf.nfc; i++) [k appendFormat:@",%d", fx[i]];
+            for (int j = 0; j < 8; j++) [k appendFormat:@"/%02x", lmap[j]];
+            MLOG("【红】 readable-tile version specialization failed %s (%s): %s", fs->key, k.UTF8String, e.localizedDescription.UTF8String);
+        }
+    }
+    hl_unfair_lock(&g_fz_fn_lock); if (f) hm_put_id(&g_bf_fn, &bk, f); hm_del_id(&g_bf_fly, &bk); os_unfair_lock_unlock(&g_fz_fn_lock);
+    dispatch_group_leave(fly);
+    return f;
 }
 // ref: constant buffer slot << 16 | vec4 index (0..4095, a 64 KB buffer) << 2 | component (nvn_refl.m; it was slot << 8 with 64 vec4s, upstream reference implementation, MIT)
 static int ubo_float(int slot, uint32_t ref, float *out) {   // Component cmp of vector vec of the uniform slot (read on the CPU side; not read if it falls within a buffer write pending execution in this submit)
