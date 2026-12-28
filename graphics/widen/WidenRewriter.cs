@@ -74,6 +74,7 @@ namespace S2Arm.Gfx.Widen
         // 因此凡经过 SameCamera 的未命中都不能跨镜头复用（ViewTests 标出这类扫描）。
         internal long ViewTests { get; private set; }
         internal long MatrixVersion { get; private set; }
+        internal long OrthoVersion { get; private set; }
         long _camVer;
 
         /// <param name="targetAspect">屏幕宽高比（iPhone 17 Pro Max 2868×1320 = 2.1727，吸附后 2346/1080 = 2.1722）；≤ 16/9 时不放宽（K = 1，一切改写关闭）。</param>
@@ -147,13 +148,8 @@ namespace S2Arm.Gfx.Widen
             int start = (16 - (bufferOffset & 15)) & 15;
             // 快筛按下标读整段的浮点视图（不逐位置切片）：读 src 即可——改写只动命中窗口自己的 x 行，之后的窗口从命中窗口末尾起，碰不到改过的字节
             ReadOnlySpan<float> fs = start < src.Length ? MemoryMarshal.Cast<byte, float>(src[start..]) : default;
-            // 第一段（向量、一遍）：每 16 字节块 i 的平方 sq = (a², b², c², d²)，记 s3[i] = a² + b² + c²、l2[i] = c²、l3[i] = d²。
-            // 第二段：窗口 b（块 b..b+3）先过只读这几个数的必要条件——行存 w 行模方 s3[b+3] 或列存 w 行模方 l3[b]+l3[b+1]+l3[b+2] ∈ (0.979, 1.021)
-            //（透视投影的 w 行 ≈ (0, 0, ±1) 也落在里面），或 |z 行|² ≈ a²·|w 行|²（某个已认出镜头的深度映射：带缩放的世界·视图·投影 w 行模长 ≠ 1，见 MatchRows / MatchDepth），
-            // 或逆投影：行存 s3[b+2] &lt; 3e-10 且 l3[b+2] ≈ 1、列存 l2[b]+l2[b+1]+l2[b+2] &lt; 3e-10 且 l2[b+3] ≈ 1。都比 MaybeMatrix 宽
-            int nb = fs.Length >> 2;
-            if (nb >= 4 && !skipMatrix) Squares(fs, nb);
-            float[] s3 = t_s3, l2 = t_l2, l3 = t_l3;
+            // 一个窗口同时给出行存和列存的必要条件。只在能放下 4×4 矩阵时
+            // 计算，不预扫整段，也不为没读到的块分配线程级临时数组。
             PrepareDepthFilter();
             for (int p = start, end = skipMatrix ? 0 : src.Length; p + 32 <= end; p += 16)
             {
@@ -166,16 +162,23 @@ namespace S2Arm.Gfx.Widen
                     p += 16; continue;
                 }
                 if (p + 64 > end) continue;
-                float rw = s3[b + 3], cw = l3[b] + l3[b + 1] + l3[b + 2];
+                ReadOnlySpan<float> block = fs.Slice(b * 4, 16);
+                // 行存的 z/w 各取前三项的平方和，列存则先按列求和再取 z/w。
+                // 保持 (左 + 中) + 右 的求值顺序，临界值判定和逐项相加一致。
+                Vector128<float> x = Vector128.Create(block), y = Vector128.Create(block[4..]);
+                Vector128<float> z = Vector128.Create(block[8..]), last = Vector128.Create(block[12..]);
+                var zz = z * z; var ww = last * last;
+                var sums = x * x + y * y + zz;
+                float rw = ww[0] + ww[1] + ww[2], cw = sums[3];
+                float rz = zz[0] + zz[1] + zz[2], cz = sums[2];
+                bool depth = MaybeDepth(rz, rw, cz, cw, zz[3], ww[2]);
+                bool w0001 = (rw < 3e-10f || cw < 3e-10f) && MathF.Abs(ww[3] - 1) < 4.1e-4f;
                 if (!(MathF.Abs(rw - 1) < 0.021f || MathF.Abs(cw - 1) < 0.021f
-                    || (s3[b + 2] < 3e-10f && MathF.Abs(l3[b + 2] - 1) < 4.1e-4f)
-                    || ((rw < 3e-10f || cw < 3e-10f) && MathF.Abs(l3[b + 3] - 1) < 4.1e-4f)
-                    || (l2[b] + l2[b + 1] + l2[b + 2] < 3e-10f && MathF.Abs(l2[b + 3] - 1) < 4.1e-4f)
-                    || MaybeDepth(s3[b + 2], rw, l2[b] + l2[b + 1] + l2[b + 2], cw, l3[b + 2], l2[b + 3]))) continue;
-                bool shape = MaybeMatrix(fs.Slice((p - start) >> 2, 16)), depth = MaybeDepth(s3[b + 2], rw, l2[b] + l2[b + 1] + l2[b + 2], cw, l3[b + 2], l2[b + 3]);
-                bool w0001 = (rw < 3e-10f || cw < 3e-10f) && MathF.Abs(l3[b + 3] - 1) < 4.1e-4f, ortho = w0001 && _orthoN > 0;
+                    || (rz < 3e-10f && MathF.Abs(zz[3] - 1) < 4.1e-4f) || w0001
+                    || (cz < 3e-10f && MathF.Abs(ww[2] - 1) < 4.1e-4f) || depth)) continue;
+                if (!w0001 && RejectPerspective(block, rz, rw, cz, cw)) continue;
+                bool shape = ShapeCandidates(block, rw, cw, out bool wideShape), ortho = w0001 && _orthoN > 0;
                 if (w0001 && shape) NoteSymOrtho(MemoryMarshal.Cast<byte, float>((hit ? dst : src).Slice(p, 64)));
-                bool wideShape = !shape && MaybeWide(fs.Slice((p - start) >> 2, 16));
                 if (!shape && !depth && !ortho && !w0001 && !wideShape) continue;
                 ReadOnlySpan<float> m = MemoryMarshal.Cast<byte, float>((hit ? dst : src).Slice(p, 64));
                 if (!AllFinite(m)) continue;
@@ -208,13 +211,13 @@ namespace S2Arm.Gfx.Widen
             float cMin = _fMin, cMax = _fMax;
             int p0 = (4 - (bufferOffset & 3)) & 3;
             ReadOnlySpan<float> fv = p0 < src.Length ? MemoryMarshal.Cast<byte, float>((hit ? (ReadOnlySpan<byte>)dst[..src.Length] : src)[p0..]) : default;
-            Vector128<float> vaLo = Vector128.Create(aLo), vaHi = Vector128.Create(aHi), vcLo = Vector128.Create(cMin), vcHi = Vector128.Create(cMax);
+            var filter = FloatFilter();
             int j16 = ((-(bufferOffset + p0)) & 15) >> 2;   // 每块（从 p0 起每 4 个浮点）里缓冲内 16 字节对齐的那个位置
             int blkStart = -1, blkMask = 0;
             for (int p = p0; p + 8 <= src.Length; p += 4)
             {
                 int q = (p - p0) >> 2;
-                // 按块（从 p0 起每 4 个浮点）算可疑位掩码：第 j 位 = 第 j 个位置的首元素在宽高比 / 相机签名总范围内，或它是块里唯一 16 字节对齐的位置（第 j16 个）
+                // 按块（从 p0 起每 4 个浮点）算可疑位掩码：第 j 位 = 第 j 个位置的首元素在宽高比 / 相机签名两侧范围内，或它是块里唯一 16 字节对齐的位置（第 j16 个）
                 // 且第 0 或第 2 个浮点在 [16, 16384]（像屏幕尺寸）。掩码外的位置三种判定都一定不命中，直接跳到块里下一个可疑位置或下一块
                 int bs = q & ~3;
                 if (bs != blkStart)
@@ -223,7 +226,7 @@ namespace S2Arm.Gfx.Widen
                     if (bs + 4 <= fv.Length && bs + j16 + 3 <= fv.Length)
                     {
                         Vector128<float> x = Vector128.Create(fv.Slice(bs, 4));
-                        Vector128<float> hitv = (Vector128.GreaterThanOrEqual(x, vaLo) & Vector128.LessThanOrEqual(x, vaHi)) | (Vector128.GreaterThanOrEqual(x, vcLo) & Vector128.LessThanOrEqual(x, vcHi));
+                        Vector128<float> hitv = filter.Candidates(x);
                         float s0 = fv[bs + j16], s2 = fv[bs + j16 + 2];
                         blkMask = (int)hitv.ExtractMostSignificantBits() | ((s0 >= 16 && s0 <= 16384) || (s2 >= 16 && s2 <= 16384) || IntMaxLead(s0) ? 1 << j16 : 0);
                     }
@@ -307,17 +310,47 @@ namespace S2Arm.Gfx.Widen
 
         internal void CountCanvas(WidenKind kind) => Count(kind, false);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static float CrossSquared(float z0, float z1, float z2, float w0, float w1, float w2)
+        {
+            float q0 = z1 * w2 - z2 * w1, q1 = z2 * w0 - z0 * w2, q2 = z0 * w1 - z1 * w0;
+            return q0 * q0 + q1 * q1 + q2 * q2;
+        }
+
+        // 只在排除正交窗口后调用。轴对齐投影和逆投影单独放行。
+        // 其余候选的 z、w 必须近乎平行。行存、列存都失败才跳过后续逐项匹配。
+        static bool RejectPerspective(ReadOnlySpan<float> m, float rz, float rw, float cz, float cw)
+        {
+            if (m[0] > 1e-4f && (MathF.Abs(MathF.Abs(m[11]) - 1) < 1e-4f ||
+                                MathF.Abs(MathF.Abs(m[14]) - 1) < 1e-4f)) return false;
+            return Skewed(m[8], m[9], m[10], m[12], m[13], m[14], rz, rw)
+                && Skewed(m[2], m[6], m[10], m[3], m[7], m[11], cz, cw);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool Skewed(float z0, float z1, float z2, float w0, float w1, float w2, float zz, float ww)
+        {
+            if (!(ww > 1e-12f)) return true;
+            float cross = CrossSquared(z0, z1, z2, w0, w1, w2);
+            // MatchDepth 和 MatchRowsAt 的容差不同。保留各自的比较方向和浮点运算顺序。
+            if (!(cross > 1e-8f * zz * ww)) return false;
+            float nw = MathF.Sqrt(ww);
+            return !(MathF.Abs(nw - 1) < 0.01f && MathF.Sqrt(cross) < 2e-3f * MathF.Sqrt(zz) * nw);
+        }
+
         internal bool RewriteMatrix(ReadOnlySpan<float> m, Span<float> dst, out WidenKind kind, out bool col)
         {
             kind = default; col = false;
             if (!On) return false;
             // 先过两种快筛（形状 / 深度），都不过的窗口不做全有限数检查与判定（逐窗口路径的热点：w 行模方 ≈ 1 放进来的窗口很多）
-            bool shape = MaybeMatrix(m), depth = PrepareDepthFilterCheap() && MaybeDepth(m[8] * m[8] + m[9] * m[9] + m[10] * m[10], m[12] * m[12] + m[13] * m[13] + m[14] * m[14],
-                m[2] * m[2] + m[6] * m[6] + m[10] * m[10], m[3] * m[3] + m[7] * m[7] + m[11] * m[11], m[11] * m[11], m[14] * m[14]);
+            bool depth = WindowDepth(m);
             float orw = m[12] * m[12] + m[13] * m[13] + m[14] * m[14], ocw = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
             bool w0001 = (orw < 3e-10f || ocw < 3e-10f) && MathF.Abs(m[15] * m[15] - 1) < 4.1e-4f, ortho = w0001 && _orthoN > 0;
+            if (!w0001 && RejectPerspective(m,
+                m[8] * m[8] + m[9] * m[9] + m[10] * m[10], orw,
+                m[2] * m[2] + m[6] * m[6] + m[10] * m[10], ocw)) return false;
+            bool shape = ShapeCandidates(m, orw, ocw, out bool wideShape);
             if (w0001 && shape) NoteSymOrtho(m);
-            bool wideShape = !shape && MaybeWide(m);
             if (!shape && !depth && !ortho && !w0001 && !wideShape || !AllFinite(m)) return false;
             if (shape && MatchEither(m, out kind, out col) && AcceptShape(m, kind, col)) { }
             else if (depth && MatchDepth(m, out col)) { kind = WidenKind.ViewProjection; Stats.ByDepth++; }
@@ -339,23 +372,26 @@ namespace S2Arm.Gfx.Widen
 
         /// <summary>窗口快筛（同整段扫描的块平方必要条件）：形状快筛 QuickShape，或 |z 行|² ≈ a²·|w 行|²（某个已知相机的深度映射，MatchDepth 的必要条件）。</summary>
         public bool QuickWindow(ReadOnlySpan<float> m) => MaybeUiCanvas(m) || QuickMatrix(m);
-        internal bool QuickMatrix(ReadOnlySpan<float> m) => QuickShape(m)
-            || (PrepareDepthFilterCheap() && MaybeDepth(m[8] * m[8] + m[9] * m[9] + m[10] * m[10], m[12] * m[12] + m[13] * m[13] + m[14] * m[14], m[2] * m[2] + m[6] * m[6] + m[10] * m[10], m[3] * m[3] + m[7] * m[7] + m[11] * m[11], m[11] * m[11], m[14] * m[14]));
+        /// <summary>形状快筛（比 MaybeMatrix 宽）：行存 / 列存 w 行模方 ∈ (0.979, 1.021)，或逆投影的 z 行 / 列近零且 (2,3) / (3,2) ≈ ±1。
+        /// 带缩放的世界·视图·投影（|w| ≠ 1）由 QuickWindow 的深度快筛放进来（要先由不缩放的视图投影 / 投影认出镜头）。</summary>
+        internal bool QuickMatrix(ReadOnlySpan<float> m)
+        {
+            float w3 = m[11] * m[11], z3 = m[14] * m[14], z2 = m[10] * m[10];
+            float rw = m[12] * m[12] + m[13] * m[13] + z3, cw = m[3] * m[3] + m[7] * m[7] + w3;
+            if (MathF.Abs(rw - 1) < .021f || MathF.Abs(cw - 1) < .021f) return true;
+            if ((rw < 3e-10f || cw < 3e-10f) && MathF.Abs(m[15] * m[15] - 1) < 4.1e-4f) return true;
+            float rz = m[8] * m[8] + m[9] * m[9] + z2, cz = m[2] * m[2] + m[6] * m[6] + z2;
+            if ((rz < 3e-10f && MathF.Abs(w3 - 1) < 4.1e-4f) ||
+                (cz < 3e-10f && MathF.Abs(z3 - 1) < 4.1e-4f)) return true;
+            return PrepareDepthFilterCheap() && MaybeDepth(rz, rw, cz, cw, w3, z3);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        bool WindowDepth(ReadOnlySpan<float> m) => PrepareDepthFilterCheap() && MaybeDepth(m[8] * m[8] + m[9] * m[9] + m[10] * m[10], m[12] * m[12] + m[13] * m[13] + m[14] * m[14],
+                m[2] * m[2] + m[6] * m[6] + m[10] * m[10], m[3] * m[3] + m[7] * m[7] + m[11] * m[11], m[11] * m[11], m[14] * m[14]);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         bool PrepareDepthFilterCheap() { if (_dVer != _camVer) PrepareDepthFilter(); return _dN + _z0N > 0; }
 
-        /// <summary>形状快筛（比 MaybeMatrix 宽）：行存 / 列存 w 行模方 ∈ (0.979, 1.021)，或逆投影的 z 行 / 列近零且 (2,3) / (3,2) ≈ ±1。
-        /// 带缩放的世界·视图·投影（|w| ≠ 1）由 QuickWindow 的深度快筛放进来（要先由不缩放的视图投影 / 投影认出镜头）。</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool QuickShape(ReadOnlySpan<float> m)
-        {
-            float rw = m[12] * m[12] + m[13] * m[13] + m[14] * m[14], cw = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
-            if (MathF.Abs(rw - 1) < 0.021f || MathF.Abs(cw - 1) < 0.021f) return true;
-            // 正交投影 / 正交 × 视图：行存 / 列存 w 行 xyz ≈ 0 且 w₃ ≈ 1
-            if ((rw < 3e-10f || cw < 3e-10f) && MathF.Abs(m[15] * m[15] - 1) < 4.1e-4f) return true;
-            if (m[8] * m[8] + m[9] * m[9] + m[10] * m[10] < 3e-10f && MathF.Abs(m[11] * m[11] - 1) < 4.1e-4f) return true;
-            return m[2] * m[2] + m[6] * m[6] + m[10] * m[10] < 3e-10f && MathF.Abs(m[14] * m[14] - 1) < 4.1e-4f;
-        }
 
         // 浮点条目快筛（同整段扫描）：首元素在宽高比 / 某个相机签名附近，或（16 字节对齐处）第 0 / 2 个浮点像屏幕宽 [16, 16384]
         readonly float[] _fLo = new float[2 * MaxCams], _fHi = new float[2 * MaxCams]; int _fN; float _fMin, _fMax; long _fVer = -1;
@@ -383,6 +419,29 @@ namespace S2Arm.Gfx.Widen
         /// <summary>相机签名快筛的总范围（PrepareFloatFilter 之后有效；没有签名时 Min &gt; Max）。</summary>
         public float FilterMin => _fMin;
         public float FilterMax => _fMax;
+        // 取 PrepareFloatFilter 之后的区间快照。两侧都闭合，区间重叠或没有签名时也与逐项比较一致。
+        internal FloatRanges FloatFilter() => new(_fMin, _belowEnd, _aboveStart, _fMax);
+        internal readonly struct FloatRanges
+        {
+            readonly Vector128<float> _lo, _below, _above, _hi;
+            internal FloatRanges(float lo, float below, float above, float hi)
+            {
+                _lo = Vector128.Create(lo);
+                _below = Vector128.Create(below);
+                _above = Vector128.Create(above);
+                _hi = Vector128.Create(hi);
+            }
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal Vector128<float> Candidates(Vector128<float> x)
+            {
+                var aLo = Vector128.Create(SrcAspect * (1 - 2e-4f));
+                var aHi = Vector128.Create(SrcAspect * (1 + 2e-4f));
+                return (Vector128.GreaterThanOrEqual(x, aLo) & Vector128.LessThanOrEqual(x, aHi))
+                    | (Vector128.GreaterThanOrEqual(x, _lo) & Vector128.LessThanOrEqual(x, _below))
+                    | (Vector128.GreaterThanOrEqual(x, _above) & Vector128.LessThanOrEqual(x, _hi));
+            }
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool QuickFloat(float a0, float a2, bool aligned16)
         {
@@ -506,7 +565,7 @@ namespace S2Arm.Gfx.Widen
             for (int i = 0; i < _camN; i++) if (_camOrtho[i] && Near(_camX[i], x, 1e-5f) && Near(_camY[i], y, 1e-5f)) { _camSeen[i] = ++_camTick; return; }
             int n = CamSlot();
             _camX[n] = x; _camY[n] = y; _camA[n] = float.NaN; _camB[n] = float.NaN; _camOrtho[n] = true; _camSeen[n] = ++_camTick;
-            _camC[n] = null; _camVer++; MatrixVersion++;
+            _camC[n] = null; _camVer++; MatrixVersion++; OrthoVersion++;
         }
 
         /// <summary>正交 × 视图旋转（10-21 暗黑2 等距视角的世界）：w 行 = (0,0,0,1)、x 行不轴对齐、x / y / z 行两两正交，且 (|x 行|, |y 行|) = 某个已认出的正交投影的 (P00, |P11|)（相对 1e-4）——
@@ -572,9 +631,34 @@ namespace S2Arm.Gfx.Widen
             col = false; return false;
         }
 
+        // 对齐、整段、逐字节相同的旧空结果。形状和画布只依赖内容。正交签名未新增，
+        // 且上次没有查过视图时，矩阵里只有深度映射可能变为新命中。
+        // 第一次跨代时才保存能通过几何初筛的窗口。1072 字节最多 64 个 64 字节窗口，
+        // 每位一个起点，两种存储顺序共用一位。不能排除的交回完整识别。
+        internal bool DepthMayChange(ReadOnlySpan<byte> src, ref ulong windows)
+        {
+            if (src.Length > 1072 || (src.Length & 15) != 0) return true;
+            ReadOnlySpan<float> f = MemoryMarshal.Cast<byte, float>(src);
+            if (windows == ulong.MaxValue)
+            {
+                windows = 0;
+                for (int i = 0; i + 16 <= f.Length; i += 4)
+                    if (MatchDepth(f.Slice(i, 16), out _, DepthCheck.Geometry)) windows |= 1UL << (i >> 2);
+            }
+            for (ulong m = windows; m != 0; m &= m - 1)
+            {
+                int i = System.Numerics.BitOperations.TrailingZeroCount(m) * 4;
+                ReadOnlySpan<float> w = f.Slice(i, 16);
+                if (WindowDepth(w) && MatchDepth(w, out _, DepthCheck.Parameters)) return true;
+            }
+            return false;
+        }
+
+        enum DepthCheck { Geometry, Parameters, Complete }
+
         /// <summary>按已知相机的深度映射认世界·视图·投影（形状看不出 16:9 的：非均匀缩放的世界矩阵，x / y / w 行不两两正交）：w 行非零、x 行非零，z 行 xyz ≈ a·w 行 xyz（相对 1e-4），
         /// z₃ ≈ a·w₃ + b。行存、列存各判一次。只认已经由形状认出过的相机（同一镜头），阴影 / 其他镜头的投影深度参数不同，不认。</summary>
-        bool MatchDepth(ReadOnlySpan<float> m, out bool col)
+        bool MatchDepth(ReadOnlySpan<float> m, out bool col, DepthCheck check = DepthCheck.Complete)
         {
             for (int c = 0; c < 2; c++)
             {
@@ -583,8 +667,7 @@ namespace S2Arm.Gfx.Widen
                 float w0 = col ? m[3] : m[12], w1 = col ? m[7] : m[13], w2 = col ? m[11] : m[14], w3 = m[15];
                 float ww = w0 * w0 + w1 * w1 + w2 * w2, zz = z0 * z0 + z1 * z1 + z2 * z2;
                 // 最便宜的必要条件先判：z 行 ∥ w 行（叉积 ≈ 0）。深度快筛放进来的多是单位向量类数据（a ≈ 1），绝大多数在这里就出去（10-21 马车8 采样：MatchDepth 占 Rewrite 8%、命中只有 15 个）
-                float q0 = z1 * w2 - z2 * w1, q1 = z2 * w0 - z0 * w2, q2 = z0 * w1 - z1 * w0;
-                if (!(ww > 1e-12f) || q0 * q0 + q1 * q1 + q2 * q2 > 1e-8f * zz * ww) continue;
+                if (!(ww > 1e-12f) || CrossSquared(z0, z1, z2, w0, w1, w2) > 1e-8f * zz * ww) continue;
                 float x0 = m[0], x1 = col ? m[4] : m[1], x2 = col ? m[8] : m[2], xx = x0 * x0 + x1 * x1 + x2 * x2;
                 if (!(xx > 1e-12f * ww)) continue;
                 float y0 = col ? m[1] : m[4], y1 = m[5], y2 = col ? m[9] : m[6], yy = y0 * y0 + y1 * y1 + y2 * y2;
@@ -592,6 +675,7 @@ namespace S2Arm.Gfx.Widen
                 // 带缩放的世界·视图·投影都在这里认（形状判据只认 |w| ≈ 1）。相似形态（x / y / w 行两两正交，均匀缩放）另要 y / x 行模比 ≈ 16/9：改写过的是 2.17，不再命中（幂等）；
                 // 非相似形态（非均匀缩放）从形状看不出改没改过：幂等靠数据流——改写结果只发给 GPU，从不回流再扫
                 if (xw * xw < 4e-6f * xx * ww && yw * yw < 4e-6f * yy * ww && xy * xy < 4e-6f * xx * yy && !Near(MathF.Sqrt(yy / xx), SrcAspect, AspectTol)) continue;
+                if (check == DepthCheck.Geometry) return true;
                 for (int i = 0; i < _camN; i++)
                 {
                     float a = _camA[i], b = _camB[i];
@@ -599,6 +683,7 @@ namespace S2Arm.Gfx.Widen
                     float e0 = z0 - a * w0, e1 = z1 - a * w1, e2 = z2 - a * w2;
                     if (e0 * e0 + e1 * e1 + e2 * e2 > 1e-8f * a * a * ww) continue;
                     if (MathF.Abs(z3 - (a * w3 + b)) > 2e-5f * (MathF.Abs(a * w3) + MathF.Abs(b)) + 1e-6f) continue;
+                    if (check == DepthCheck.Parameters) return true;
                     if (!SameCamera(m, col, i)) continue;
                     return true;
                 }
@@ -734,6 +819,41 @@ namespace S2Arm.Gfx.Widen
             if (kind != WidenKind.InverseProjection) SetCamC(s0, m, col); else { _camC[s0] = null; _camCi[s0] = null; }
         }
 
+        long _pairVersion = -1;
+        bool _pairAspectKnown;
+
+        // CameraPair 只认 (x, |y|) 或 (1/x, 1/|y|)。当全部透视签名的比值在源画幅的
+        // 1% 以内，且正反两组都远离 Near 的 1e-6 绝对误差下限，计入 2e-4 的比较容差后，
+        // 相邻数之比必在下面两个 2% 的区间之一。超出前提仍逐项重判。
+        internal bool PairAspectKnown()
+        {
+            if (_pairVersion == _camVer) return _pairAspectKnown;
+            _pairVersion = _camVer;
+            _pairAspectKnown = false;
+            for (int i = 0; i < _camN; i++)
+            {
+                if (_camOrtho[i]) continue;
+                float x = _camX[i], y = _camY[i];
+                if (!(x >= 1e-5f && x <= 1e5f && y >= 1e-5f && y <= 1e5f &&
+                      y >= x * (SrcAspect * .99f) && y <= x * (SrcAspect * 1.01f))) return false;
+            }
+            return _pairAspectKnown = true;
+        }
+
+        internal static bool ExcludesPairsAndRays(ReadOnlySpan<byte> bytes)
+        {
+            ReadOnlySpan<float> v = MemoryMarshal.Cast<byte, float>(bytes);
+            for (int i = 0; i + 1 < v.Length; i++)
+            {
+                float a = v[i], b = MathF.Abs(v[i + 1]);
+                if (a > 0 && ((b >= a * (SrcAspect * .98f) && b <= a * (SrcAspect * 1.02f)) ||
+                              (b >= a * (.98f / SrcAspect) && b <= a * (1.02f / SrcAspect)))) return false;
+            }
+            for (int i = 0; i + 8 <= v.Length; i += 4)
+                if (RayGeometry(v.Slice(i, 4), v.Slice(i + 4, 4), out _, out _)) return false;
+            return true;
+        }
+
         bool CameraPair(float a, float b, out bool inverse)
         {
             inverse = false;
@@ -762,13 +882,19 @@ namespace S2Arm.Gfx.Widen
         {
             w = h = 0; tanX = tanY = 0;
             if (!On || _camN == 0) return false;
-            float la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+            return RayGeometry(a, b, out float la, out float lb) && MatchRaySize(la, lb, out w, out h, out tanX, out tanY);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool RayGeometry(ReadOnlySpan<float> a, ReadOnlySpan<float> b, out float la, out float lb)
+        {
+            lb = 0;
+            la = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
             if (!(la > 1e-10f && la < 0.1f) || a[3] * a[3] > 1e-8f * la || b[3] * b[3] > 1e-8f * la) return false;
-            float lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+            lb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
             if (MathF.Abs(la - lb) > 4e-3f * la) return false;
             float ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             if (ab * ab > 4e-6f * la * lb) return false;
-            return MatchRaySize(la, lb, out w, out h, out tanX, out tanY);
+            return true;
         }
 
         bool MatchRaySize(float la, float lb, out int w, out int h, out float tanX, out float tanY)
@@ -902,12 +1028,11 @@ namespace S2Arm.Gfx.Widen
             // 透视的 z 行 xyz 与 w 行 xyz 平行（都是视线方向）：排除「窗口跨两个矩阵、零多」造成的假形状
             float x0 = a[0], x1 = a[1], x2 = a[2], y0 = a[4], y1 = a[5], y2 = a[6], z0 = a[8], z1 = a[9], z2 = a[10], w0 = a[12], w1 = a[13], w2 = a[14];
             float nx = MathF.Sqrt(x0 * x0 + x1 * x1 + x2 * x2), ny = MathF.Sqrt(y0 * y0 + y1 * y1 + y2 * y2), nz = MathF.Sqrt(z0 * z0 + z1 * z1 + z2 * z2), nw = MathF.Sqrt(w0 * w0 + w1 * w1 + w2 * w2);
-            float cx = z1 * w2 - z2 * w1, cy = z2 * w0 - z0 * w2, cz = z0 * w1 - z1 * w0;
             // w 行模长：纯视图投影 = 1（视线方向单位向量）；带均匀缩放 s 的世界·视图·投影四行同乘 s（10-21 暗黑3 角色 s = 1.35：旧判据要求 |w| ≈ 1，
             // 角色一律没改写 → 按 16:9 投影画在宽目标上横向拉 k 倍、偏离自己的阴影，镜头一动就在阴影上滑）。比值 / 正交 / 平行都与 s 无关，只按 |w| 归一；
             // 正交投影 w 行 ≈ 0、非透视的普通矩阵 y/x 比不是 16:9，仍排除
             if (nx > 1e-3f * nw && nz > 1e-6f * nw && MathF.Abs(nw - 1) < 0.01f && Near(ny / nx, aspect, AspectTol)
-                && MathF.Sqrt(cx * cx + cy * cy + cz * cz) < 2e-3f * nz * nw
+                && MathF.Sqrt(CrossSquared(z0, z1, z2, w0, w1, w2)) < 2e-3f * nz * nw
                 && MathF.Abs(x0 * y0 + x1 * y1 + x2 * y2) < 2e-3f * nx * ny
                 && MathF.Abs(x0 * w0 + x1 * w1 + x2 * w2) < 2e-3f * nx * nw
                 && MathF.Abs(y0 * w0 + y1 * w1 + y2 * w2) < 2e-3f * ny * nw)
@@ -969,53 +1094,57 @@ namespace S2Arm.Gfx.Widen
         /// <summary>快筛（只排除一定不是投影 / 逆投影 / 视图投影的窗口，结果与不筛逐位相同）。行存、列存各判一次（列存按转置取元素），满足任一种的必要条件才进 Match：
         /// 透视投影 (3,0)(3,1) ≈ 0、|(3,2)| ≈ 1、|(1,1)|/(0,0) ≈ 16/9；视图投影 w 行 xyz 模方 ∈ (0.979, 1.021)（|模 − 1| &lt; 0.01）、y 行与 x 行 xyz 模方比 ≈ (16/9)²（1% 容差平方后放宽到 ±2.2%）、
         /// x 行模 &gt; 1e-3、x / y 行与 w 行近正交；逆投影 |(2,3)| ≈ 1、(2,0)(2,1)(2,2) ≈ 0、(0,0)/|(1,1)| ≈ 16/9。容差都比 MatchRows 宽；NaN 比较为假，同 AllFinite 一样跳过。</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        /// <summary>游戏自己的宽镜头的形状快筛（屏幕比与 16:9 分得开时才做，见 MatchWide）。</summary>
-        bool MaybeWide(ReadOnlySpan<float> m) => MathF.Abs(Aspect / SrcAspect - 1) >= 2 * AspectTol
-            && (MaybeRowsAt(Aspect, m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[11], m[12], m[13], m[14])
-                || MaybeRowsAt(Aspect, m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10], m[14], m[3], m[7], m[11]));
-        static bool MaybeMatrix(ReadOnlySpan<float> m) =>
-            MaybeRows(m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[11], m[12], m[13], m[14])
-            || MaybeRows(m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10], m[14], m[3], m[7], m[11]);
-
-        /// <summary>按行存元素 a(i,j) 判：x0..x2 = (0,0..2)，y0..y2 = (1,0..2)，z0..z2 = (2,0..2)，z3 = (2,3)，w0..w2 = (3,0..2)。</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool MaybeRows(float x0, float x1, float x2, float y0, float y1, float y2, float z0, float z1, float z2, float z3, float w0, float w1, float w2)
-            => MaybeRowsAt(SrcAspect, x0, x1, x2, y0, y1, y2, z0, z1, z2, z3, w0, w1, w2);
-        /// <summary>同 MaybeRows，宽高比按 aspect（游戏自己的宽镜头 WideProjection 用屏幕比）。</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool MaybeRowsAt(float SrcAspect, float x0, float x1, float x2, float y0, float y1, float y2, float z0, float z1, float z2, float z3, float w0, float w1, float w2)
+        // 原画幅和屏幕画幅共用每个方向的行模和内积。位 0 代表原画幅，位 1 代表屏幕画幅。
+        // 原画幅优先；第一个方向仅满足屏幕比时，仍要用另一个方向检查原画幅。
+        bool ShapeCandidates(ReadOnlySpan<float> m, float rw, float cw, out bool wide)
         {
-            float S2 = SrcAspect * SrcAspect;
-            // 透视投影：另要 (0,0) > 1e-4、|(1,1)| / (0,0) ≈ 16/9（1% 放宽到 ±2%）
-            if (MathF.Abs(MathF.Abs(w2) - 1) < 2e-4f && MathF.Abs(w0) < 1e-5f && MathF.Abs(w1) < 1e-5f
-                && x0 > 1e-4f && MathF.Abs(y1) >= x0 * SrcAspect * 0.98f && MathF.Abs(y1) <= x0 * SrcAspect * 1.02f) return true;
-            float nw = w0 * w0 + w1 * w1 + w2 * w2;
+            int mask = RowShapes(rw, m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[11], m[12], m[13], m[14]);
+            if ((mask & 1) == 0)
+                mask |= RowShapes(cw, m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10], m[14], m[3], m[7], m[11]);
+            wide = mask == 2 && MathF.Abs(Aspect / SrcAspect - 1) >= 2 * AspectTol;
+            return (mask & 1) != 0;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool RatioFits(float x, float y, float a) => y >= x * a * 0.98f && y <= x * a * 1.02f;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool SquaresFit(float x, float y, float a) => y >= x * (a * a) * 0.978f && y <= x * (a * a) * 1.022f;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        int RowShapes(float nw, float x0, float x1, float x2, float y0, float y1, float y2,
+                      float z0, float z1, float z2, float z3, float w0, float w1, float w2)
+        {
+            int mask = 0;
+            // 轴对齐正交和透视投影比较同一对系数。
+            if ((nw < 3e-10f && x0 > 1e-6f) || (x0 > 1e-4f && MathF.Abs(MathF.Abs(w2) - 1) < 2e-4f &&
+                MathF.Abs(w0) < 1e-5f && MathF.Abs(w1) < 1e-5f))
+            {
+                if (RatioFits(x0, MathF.Abs(y1), SrcAspect)) return 1;
+                if (RatioFits(x0, MathF.Abs(y1), Aspect)) mask = 2;
+            }
             if (MathF.Abs(nw - 1) < 0.021f)
             {
-                // 视图投影（|w| ≈ 1；带缩放的走深度路径 MatchDepth）：另要 x / y 行与 w 行近正交（|x·w| &lt; 2e-3·|x|·|w|，平方后 4e-6 放宽到 5e-6）
-                float nx = x0 * x0 + x1 * x1 + x2 * x2, ny = y0 * y0 + y1 * y1 + y2 * y2, xw = x0 * w0 + x1 * w1 + x2 * w2, yw = y0 * w0 + y1 * w1 + y2 * w2;
-                if (nx > 1e-6f && ny >= nx * S2 * 0.978f && ny <= nx * S2 * 1.022f && xw * xw < 5e-6f * nx * nw && yw * yw < 5e-6f * ny * nw) return true;
+                float nx = x0 * x0 + x1 * x1 + x2 * x2, ny = y0 * y0 + y1 * y1 + y2 * y2;
+                if (nx > 1e-6f)
+                {
+                    bool native = SquaresFit(nx, ny, SrcAspect);
+                    if (native || SquaresFit(nx, ny, Aspect))
+                    {
+                        float xw = x0 * w0 + x1 * w1 + x2 * w2, yw = y0 * w0 + y1 * w1 + y2 * w2;
+                        if (xw * xw < 5e-6f * nx * nw && yw * yw < 5e-6f * ny * nw)
+                        {
+                            if (native) return 1;
+                            mask = 2;
+                        }
+                    }
+                }
             }
-            // 正交投影（对称轴对齐）：w 行 xyz ≈ 0、(0,0) > 1e-6、|(1,1)| / (0,0) ≈ 16/9（其余由 MatchRows 判）
-            if (nw < 3e-10f && x0 > 1e-6f && MathF.Abs(y1) >= x0 * SrcAspect * 0.98f && MathF.Abs(y1) <= x0 * SrcAspect * 1.02f) return true;
-            // 逆投影：另要 (0,0) > 1e-4、(0,0) / |(1,1)| ≈ 16/9
-            return MathF.Abs(MathF.Abs(z3) - 1) < 2e-4f && MathF.Abs(z0) < 1e-5f && MathF.Abs(z1) < 1e-5f && MathF.Abs(z2) < 1e-5f
-                && x0 > 1e-4f && x0 >= MathF.Abs(y1) * SrcAspect * 0.98f && x0 <= MathF.Abs(y1) * SrcAspect * 1.02f;
-        }
-
-        [ThreadStatic] static float[] t_s3, t_l2, t_l3;   // 每 16 字节块的平方和（线程内复用，稳态零分配）
-
-        static void Squares(ReadOnlySpan<float> fs, int nb)
-        {
-            if (t_s3 == null || t_s3.Length < nb) { int n = Math.Max(nb, 16384); t_s3 = new float[n]; t_l2 = new float[n]; t_l3 = new float[n]; }
-            float[] s3 = t_s3, l2 = t_l2, l3 = t_l3;
-            for (int i = 0; i < nb; i++)
+            // 逆投影交换两个系数，乘法次序不变。
+            if (x0 > 1e-4f && MathF.Abs(MathF.Abs(z3) - 1) < 2e-4f &&
+                MathF.Abs(z0) < 1e-5f && MathF.Abs(z1) < 1e-5f && MathF.Abs(z2) < 1e-5f)
             {
-                Vector128<float> v = Vector128.Create(fs.Slice(i << 2, 4)), q = v * v;
-                float a = q.GetElement(0), b = q.GetElement(1), c = q.GetElement(2), d = q.GetElement(3);
-                s3[i] = a + b + c; l2[i] = c; l3[i] = d;
+                if (RatioFits(MathF.Abs(y1), x0, SrcAspect)) return 1;
+                if (RatioFits(MathF.Abs(y1), x0, Aspect)) mask = 2;
             }
+            return mask;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

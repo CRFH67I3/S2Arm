@@ -28,6 +28,9 @@ namespace S2Arm.Gfx.Widen
     public readonly struct CbufRead
     {
         public readonly ulong Buffer; public readonly int Offset, Size; public readonly CbufUse Use;
+        internal bool SameInput(in CbufRead other) =>
+            Buffer == other.Buffer && Offset == other.Offset && Size == other.Size &&
+            ReferenceEquals(Use, other.Use) && _first == other._first;
         internal readonly int HitHint;   // 直连收集本笔读法时已找到的下标，使用前重核边界
         public CbufRead(ulong buffer, int offset, int size, CbufUse use) : this(buffer, offset, size, use, -1) { }
         // 由直连会话登记的静态读法另存前 64 个 vec4。0、动态下标、跨界查询仍走完整读法。
@@ -82,10 +85,12 @@ namespace S2Arm.Gfx.Widen
             byte old = Tags(id);
             byte next = (byte)(on ? old | bits : old & ~bits);
             if (old == next) return;
+            if (((old ^ next) & ScreenSource) != 0) SourceRevision++;
             if (next != 0) _tags[id] = next;
             else _tags.Remove(id);
             _recent[id & (TagSlots - 1)] = ((ulong)id << 8) | next;
         }
+        internal ulong SourceRevision { get; private set; }
         internal bool IsScreenSource(uint id) => (Tags(id) & ScreenSource) != 0;
         void SetWide(uint id, int w0, int w1) { _wide[id] = (w0, w1); SetTag(id, Wide, true); }
         void DropWide(uint id) { if (_wide.Remove(id)) SetTag(id, Wide, false); }
@@ -299,8 +304,8 @@ namespace S2Arm.Gfx.Widen
                 if (r.Use == null) continue;
                 CbufShadow.Buf b = _sh.TryGet(r.Buffer);
                 if (b == null || b.Hits.Count == 0) continue;
-                Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-                for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < r.Offset + r.Size; i++)
+                CbufShadow.HitTable hs = b.Hits;
+                for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < r.Offset + r.Size; i++)
                 {
                     ref readonly CbufShadow.Hit h = ref hs[i];
                     if (h.Kind <= WidenKind.InverseProjection && h.Lo >= r.Offset && h.Lo + h.Len <= r.Offset + r.Size && r.Reads(h.Lo, h.Lo + h.Len)) return true;
@@ -474,8 +479,8 @@ namespace S2Arm.Gfx.Widen
             if (i0 >= b.Hits.Count || b.Hits[i0].Lo >= end) { Check?.Forward(buffer, offset, src); ScanStraddle(buffer, b, src, offset); return false; }
             bool whole = dst.Length >= src.Length;
             if (whole) src.CopyTo(dst);
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = i0; i < hs.Length && hs[i].Lo < end; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = i0; i < hs.Count && hs[i].Lo < end; i++)
             {
                 ref CbufShadow.Hit h = ref hs[i];
                 int lo = Math.Max(h.Lo, offset), hi = Math.Min(h.Lo + h.Len, end);
@@ -493,6 +498,14 @@ namespace S2Arm.Gfx.Widen
         public CbufShadow.Buf OnGuestBound(ulong key, int offset, ReadOnlySpan<byte> src)
         {
             if (src.Length == 0) return null;
+            if (Check == null && !s_sameSkipCheck && _sh.CoverEqual(key, offset, src) is { } same)
+            {
+                UpBytes += src.Length;
+                if (same.ScanLo == offset && same.ScanEnd == offset + src.Length &&
+                    same.ScanVer == same.Version && same.ScanCam == _rw.CameraVersion) SameSkips++;
+                same.ScanTick = -1; same.ScanLo = offset; same.ScanEnd = offset + src.Length; same.ScanVer = same.Version; same.ScanCam = _rw.CameraVersion;
+                return same;
+            }
             _sh.Cover(key, offset, src.Length);
             return ScanUpload(key, offset, src);
         }
@@ -518,12 +531,12 @@ namespace S2Arm.Gfx.Widen
             CbufShadow.Buf b = _sh.TryGet(key);
             if (b == null || b.Hits.Count == 0 || src.Length == 0) return 0;
             int end = offset + src.Length, n = 0;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
+            CbufShadow.HitTable hs = b.Hits;
             int i0 = b.FirstHitEndingAfter(offset, hint);
             // 投影命中还要参与画法、恢复和镜头判断，不能从表里删。仅在出数时判断 GPU
             // 所见的字节是否真的改变。绑定可以从命中中间开始，也可能只读到它没改的前缀。
             bool changed = false;
-            for (int i = i0; i < hs.Length && hs[i].Lo < end; i++)
+            for (int i = i0; i < hs.Count && hs[i].Lo < end; i++)
             {
                 ref readonly CbufShadow.Hit h = ref hs[i];
                 if (h.Restored) continue;
@@ -535,7 +548,7 @@ namespace S2Arm.Gfx.Widen
             if (!changed) return 0;
             if (dst.Length < src.Length) return -1;
             src.CopyTo(dst);
-            for (int i = i0; i < hs.Length && hs[i].Lo < end; i++)
+            for (int i = i0; i < hs.Count && hs[i].Lo < end; i++)
             {
                 ref readonly CbufShadow.Hit h = ref hs[i];
                 if (h.Restored) continue;
@@ -545,8 +558,18 @@ namespace S2Arm.Gfx.Widen
             return n;
         }
 
+        bool NoCameraChange(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset, int lo)
+        {
+            for (int i = Math.Max(offset, lo-48); i <= lo; i += 16)
+                if (_rw.QuickMatrix(MemoryMarshal.Cast<byte,float>(src.Slice(i-offset,64))) &&
+                    !b.OverlapsHit(i,i+64)) return false;
+            return true;
+        }
         /// <summary>直连出数缓存的状态版本（WidenSession.StateGen）：扫描改过命中表就加一（直连路径里命中只在这里增删）。</summary>
         public long ScanGen;
+        // 直连读表只保存键、范围及着色器读法。删命中、插命中、镜头签名变化才让这张表失效；
+        // 不相交的空段也可能改了出数中的原始字节，完整出数仍使用每次扫描都会更新的 ScanGen。
+        internal long ReadVersion;
         /// <summary>同段未变跳过的次数（诊断）；SameSkipMiss = 校验档里「本会跳过」却扫出命中表变化的次数（应恒 0）。</summary>
         public long SameSkips, SameSkipMiss;
         /// <summary>换镜头后只需复查系数和射线的整段字节数。</summary>
@@ -560,6 +583,12 @@ namespace S2Arm.Gfx.Widen
         {
             int end = offset + src.Length;
             Check?.Upload(buffer, offset, src);
+            var prior = ranged && ranges.Length == 1 ? _sh.TryGet(buffer) : null;
+            bool fresh = prior != null && Check == null &&
+                         prior.ScanVer == prior.Version && prior.ScanCam == _rw.CameraVersion &&
+                         prior.ScanTick == _rw.CameraTick && !s_sameSkipCheck && !s_rangesCheck;
+            bool local = fresh && ((prior.ScanLo == offset && prior.ScanEnd == end) ||
+                                    (prior.OtherLo == offset && prior.OtherEnd == end));
             CbufShadow.Buf b;
             if (ranged && _sh.WriteRanges(buffer, offset, src, ranges, _chg, out b))
             {
@@ -576,20 +605,38 @@ namespace S2Arm.Gfx.Widen
             int hits0 = b.Hits.Count; long ver0 = b.Version;
             bool whole = _chg.Count == 1 && _chg[0].Lo == offset && _chg[0].Hi == end;
             if (!whole) CbufShadow.EdgeRuns(b, offset, end, _edge);
-            long cam0 = _rw.CameraVersion;
+            // A confirmed rebind can have a single distant, unchanged tail edge. Only
+            // omit that edge if the changed region cannot change camera state or
+            // touch any part of the tail's matrix, ray or floating point windows.
+            bool checkedMatrices = local && prior == b && _chg.Count == 1 && _edge.Count == 1 && !whole &&
+                _edge[0].Hi == end && _edge[0].Lo >= end-48 && _edge[0].Lo - _chg[0].Hi >= 224 &&
+                _chg[0].Hi - _chg[0].Lo == 16 && ((_chg[0].Lo | offset | end) & 15) == 0 &&
+                !b.OverlapsHit(_chg[0].Lo, _chg[0].Hi) && NoCameraChange(b, src, offset, _chg[0].Lo);
+            if (checkedMatrices) _edge.Clear();
+            long cam0 = _rw.CameraVersion, tick0 = _rw.CameraTick;
             if (_chg.Count > 0 || _edge.Count > 0)
             {
                 ScanGen++;
                 foreach (var (lo, hi) in _chg) b.DropHits(lo, hi);
+                if (b.Hits.Count != hits0) ReadVersion++;
                 // 边缘位碰到的未变粒也要重判，同样算进这次的扫描区间。
                 if (!whole && _edge.Count > 0) MergeEdges();
-                ScanUpdate(b, src, offset, whole);
+                ScanUpdate(b, src, offset, whole, checkedMatrices);
             }
             CbufShadow.MarkEdges(b, offset, end);
             // 签名表变了：之前在没变的数据里判过没中的系数对要按新签名重判 → 影子全部作废，下次上传整段重扫
-            if (_rw.CameraVersion != cam0) { _sh.InvalidateAll(); ScanGen++; }
+            if (_rw.CameraVersion != cam0) { _sh.InvalidateAll(); ScanGen++; ReadVersion++; }
             if (same) { SameSkips++; if (b.Hits.Count != hits0 || b.Version != ver0) SameSkipMiss++; }
+            // 两阶段的独立绑定可能落在同一个影子缓冲里。只多留前一次的判定，
+            // 间距和上面省略尾部重扫的判据相同，避免矩阵、射线和系数对跨界。
+            // 这次如果动了镜头，下面的 ScanTick 会让两段都失效。
+            if (fresh && prior == b && (offset - b.ScanEnd >= 224 || b.ScanLo - end >= 224))
+            {
+                b.OtherLo = b.ScanLo; b.OtherEnd = b.ScanEnd;
+            }
+            else b.OtherLo = -1;
             b.ScanLo = offset; b.ScanEnd = end; b.ScanVer = b.Version; b.ScanCam = _rw.CameraVersion;
+            b.ScanTick = _rw.CameraTick == tick0 ? tick0 : -1;
             return b;
         }
 
@@ -657,7 +704,7 @@ namespace S2Arm.Gfx.Widen
             if (!_rw.QuickMatrix(m) || !_rw.RewriteMatrix(m, _mw, out WidenKind kind, out _)) return false;
             var h = new CbufShadow.Hit { Lo = p, Len = 64, Kind = kind, Restored = true };
             w.CopyTo(h.Orig); MemoryMarshal.AsBytes(_mw.AsSpan()).CopyTo(h.New);
-            b.InsertHit(h); _restored.Add((buffer, p)); StraddleHits++;
+            b.InsertHit(h); ReadVersion++; _restored.Add((buffer, p)); StraddleHits++;
             Observer?.Hit(p, 64, kind, false);
             return true;
         }
@@ -680,10 +727,17 @@ namespace S2Arm.Gfx.Widen
         // 视野角连续变化时，同一帧的不同缓冲仍会送来逐字节相同的材质常量。
         // 只记既没有新增命中、也没有更新任何镜头的扫描结果。调用前仍须更新影子、删旧命中，
         // 调用后仍登记边缘；只省去重复的识别。对齐约束让每个矩阵窗口和系数对的相对位置相同。
-        // 散列只用于选槽。逐槽按需分配，容量向上取 2 的幂，最多 1024 字节；核对实际长度和全部字节。
-        const int MissSlots = 4096, MissBytes = 1024;
-        byte[][] _missBytes;
-        (long Tick, int Size, ulong Runs, long Shape)[] _miss;
+        // 散列只用于选槽；核对实际长度和全部字节。超过 1024 字节的整段只进前 256 槽，所以前 256 槽每槽 2048 字节、其余每槽 1024 字节，
+        // 整张表在第一次查表时一次建好（约 4.25 MiB，没碰过的页不占驻留内存），之后换长度、换内容都不再分配。
+        const int MissSlots = 4096, MissBytes = 2048;
+        const int DepthGroup = 1024, LargeSlots = 256;
+        byte[] _missArena;
+        ulong[] _missUsed;   // 槽是否存过字节（探查时把没用过的槽并进前 64 槽）
+        const int MissArenaBytes = LargeSlots * MissBytes + (MissSlots - LargeSlots) * DepthGroup;
+        static int MissOffset(int k) => k < LargeSlots ? k * MissBytes : LargeSlots * MissBytes + (k - LargeSlots) * DepthGroup;
+        ulong[] _extendedDepth;   // 超过一组的绑定在前 LargeSlots 槽各存第二组候选窗口
+        sbyte[] _pairCheck;   // 0 未查过，1 已排除系数对与射线，−1 仍需查
+        (long Tick, int Size, ulong Runs, long Shape, long Camera, long Ortho, ulong Windows)[] _miss;
 
         // 连续不同的内容很少复用快照。整段和增量分开计，连续 64 次没省下扫描时，
         // 改成每 8 次试查一次，重用成功就恢复。
@@ -700,20 +754,20 @@ namespace S2Arm.Gfx.Widen
             return (int)((hash ^ (hash >> 16)) & (MissSlots - 1));
         }
 
-        void ScanUpdate(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset, bool whole)
+        void ScanUpdate(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset, bool whole, bool checkedMatrices)
         {
             // 像素射线只对贴图被放宽成立。游戏自己出宽图时不扫射线。
             bool rays = _rw.On && !GameWide;
             bool cache = rays && src.Length is >= 48 and <= MissBytes && ((offset | src.Length) & 15) == 0;
             // 0 专供整段。增量扫描至多记四个区间，每个端点用一个字节表示相对起点的 16 字节粒号
-            // （1024 字节的末端为 64）。已有命中会影响窗口筛选和射线替换，这类绑定不复用。
+            // （2048 字节的末端为 128）。已有命中会影响窗口筛选和射线替换，这类绑定不复用。
             ulong runs = 0;
             if (!whole && cache)
             {
                 // 只动首尾一个向量时，至多重判一个矩阵窗口。直接查，避免为它把整段拿来比对。
                 bool edge = _chg.Count == 1 &&
                     (_chg[0].Hi == offset + 16 || _chg[0].Lo == offset + src.Length - 16);
-                cache = !edge && src.Length >= 256 && _chg.Count is >= 1 and <= 4 && (b.Hits.Count == 0 || !b.OverlapsHit(offset, offset + src.Length));
+                cache = !edge && src.Length is >= 128 and <= MissBytes && _chg.Count is >= 1 and <= 4 && (b.Hits.Count == 0 || !b.OverlapsHit(offset, offset + src.Length));
             }
             ref int misses = ref (whole ? ref _wholeMisses : ref _partialMisses);
             if (cache && misses >= MissInterval)
@@ -730,38 +784,64 @@ namespace S2Arm.Gfx.Widen
             int k = 0, prior = b.Hits.Count;
             long tick = _rw.CameraTick, view = _rw.ViewTests;
             bool skipMatrix = false;
+            ulong windows = ulong.MaxValue;
             if (cache)
             {
-                _miss ??= new (long, int, ulong, long)[MissSlots];
-                _missBytes ??= new byte[MissSlots][];
-                // 增量只有一段时只散列这段。命中仍须核对整份字节，不能只比变动处。
-                ReadOnlySpan<byte> probe = src;
-                if (!whole && _chg.Count == 1)
-                {
-                    var (lo, hi) = _chg[0];
-                    probe = src.Slice(lo - offset, hi - lo);
-                }
-                k = MissSlot(probe) ^ (int)((runs ^ (runs >> 16)) & (MissSlots - 1));
-                // 低频试查仍优先看原槽。不为新内容不断开辟整表的字节，只在前面一小段更新快照。
-                if (misses == MissInterval && _missBytes[k] == null) k &= MissInterval - 1;
+                _miss ??= new (long, int, ulong, long, long, long, ulong)[MissSlots];
+                _missArena ??= GC.AllocateUninitializedArray<byte>(MissArenaBytes);
+                _missUsed ??= new ulong[MissSlots / 64];
+                _pairCheck ??= new sbyte[MissSlots];
+                // 单个区间也用整份内容选槽。同一边缘上的相同值不再反复挤掉不同材质。
+                k = MissSlot(src) ^ (int)((runs ^ (runs >> 16)) & (MissSlots - 1));
+                if (src.Length > DepthGroup) k &= LargeSlots - 1;
+                if (misses == MissInterval && (_missUsed[k >> 6] & (1UL << k)) == 0) k &= MissInterval - 1;
                 var key = _miss[k];
-                byte[] entry = _missBytes[k];
-                if (entry == null || entry.Length < src.Length)
-                    _missBytes[k] = entry = GC.AllocateUninitializedArray<byte>((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)src.Length));
-                Span<byte> bytes = entry.AsSpan(0, src.Length);
-                if (key.Size == src.Length && key.Runs == runs && (key.Tick == tick || (whole && key.Shape == _rw.MatrixVersion)) && src.SequenceEqual(bytes))
+                _missUsed[k >> 6] |= 1UL << k;
+                Span<byte> bytes = _missArena.AsSpan(MissOffset(k), src.Length);
+                bool sameState = key.Tick == tick || key.Shape >= 0 && key.Camera == _rw.CameraVersion;
+                bool sameShape = key.Shape == _rw.MatrixVersion;
+                bool recheckDepth = key.Shape >= 0 && key.Ortho == _rw.OrthoVersion;
+                bool identical = key.Size == src.Length && key.Runs == runs && (sameState || sameShape || recheckDepth)
+                    && src.SequenceEqual(bytes);
+                if (identical)
                 {
-                    misses = 0;
-                    if (key.Tick == tick) return;
-                    // 只复用整段扫描、未读镜头逆矩阵时的矩阵判定。深度映射与正交签名须相同，
-                    // 系数对和射线仍逐项按本次视野角检查；增量区间继续要求整个镜头状态相同。
-                    skipMatrix = true; MatrixReuseBytes += src.Length;
+                    if (sameState) { misses = 0; return; }
+                    // 同样的扫描区间和完整字节。之前没有查镜头朝向，且正交签名没变时，
+                    // 只要新深度参数也不能命中，就不用重判矩阵。增量项仍检查画布、系数和射线。
+                    windows = key.Windows;
+                    // 窗口按起点分成两组，第一组末端多读三行，跨过分界的矩阵也只判一次。
+                    skipMatrix = sameShape || (bytes.Length <= DepthGroup
+                        ? !_rw.DepthMayChange(bytes, ref windows)
+                        : !_rw.DepthMayChange(bytes[..Math.Min(DepthGroup + 48, bytes.Length)], ref windows)
+                            && !_rw.DepthMayChange(bytes[DepthGroup..], ref _extendedDepth[k]));
+                    if (skipMatrix) MatrixReuseBytes += src.Length;
+                    // 首次跨镜头复用时才检验。即便只扫一部分，也按整个绑定排除跨段的系数对与射线。
+                    if (skipMatrix && _rw.PairAspectKnown())
+                    {
+                        if (_pairCheck[k] == 0)
+                            _pairCheck[k] = WidenRewriter.ExcludesPairsAndRays(bytes) ? (sbyte)1 : (sbyte)-1;
+                        if (_pairCheck[k] > 0)
+                        {
+                            _miss[k] = (tick, src.Length, runs, _rw.MatrixVersion, _rw.CameraVersion, _rw.OrthoVersion, windows);
+                            misses = 0;
+                            return;
+                        }
+                    }
                 }
+                else
+                {
+                    if (src.Length > DepthGroup)
+                    {
+                        _extendedDepth ??= new ulong[LargeSlots];
+                        _extendedDepth[k] = ulong.MaxValue;
+                    }
+                    _pairCheck[k] = 0;
+                    src.CopyTo(bytes);
+                }
+                // 首次建立候选表的成本接近重扫，第二次真正复用才恢复连续查表。
+                if (skipMatrix && (sameShape || key.Windows != ulong.MaxValue)) misses = 0;
                 else if (misses < MissInterval) misses++;
-                // 以这份快照做判断；发生异常或命中时，不能让覆盖前的标记继续有效。
                 _miss[k] = default;
-                // 复查时只读上面已经核对过的快照，不再从客体内存取第二份数据。
-                if (!skipMatrix) src.CopyTo(bytes);
                 src = bytes;
             }
             if (whole)
@@ -771,25 +851,28 @@ namespace S2Arm.Gfx.Widen
             }
             else
             {
-                ScanChanged(b, src, offset);
+                ScanChanged(b, src, offset, checkedMatrices || skipMatrix);
                 if (rays) foreach (var (lo, hi) in _chg) ScanRays(b, src, offset, lo, hi);
             }
             if (cache && prior == b.Hits.Count && tick == _rw.CameraTick)
-                _miss[k] = (tick, src.Length, runs, view == _rw.ViewTests ? _rw.MatrixVersion : -1);
+                _miss[k] = (tick, src.Length, runs, view == _rw.ViewTests ? _rw.MatrixVersion : -1, _rw.CameraVersion, _rw.OrthoVersion, windows);
         }
 
         readonly float[] _mw = new float[16], _fw = new float[4];
-        static readonly Vector128<float> s_aLo = Vector128.Create(WidenRewriter.SrcAspect * (1 - 2e-4f)), s_aHi = Vector128.Create(WidenRewriter.SrcAspect * (1 + 2e-4f));
 
         /// <summary>只判碰到变了字节的单元（同旧整段扫描的判据与顺序：先矩阵、后浮点；矩阵窗口要整个落在这次上传里，同旧）：
         /// 变了的区间 [lo, hi) → 矩阵窗口起点 [lo−48, hi−16]（缓冲内 16 字节对齐）、浮点位置 [lo−4, hi)（4 字节对齐）。碰到已有命中的跳过。</summary>
-        void ScanChanged(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset)
+        void ScanChanged(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset, bool checkedMatrices)
         {
             int end = offset + src.Length, done = int.MinValue;
             int first = (offset + 15) & ~15, k = -1;   // k：命中表游标（OverlapsHitFrom；p 单调不减，登记命中后置 −1）
             foreach (var (lo, hi) in _chg)
             {
                 int p = Math.Max(Math.Max(first, (lo - 48 + 15) & ~15), done), last = Math.Min(hi - 16, end - 32);
+                // NoCameraChange visited every 64-byte window touching this
+                // one aligned update. Its overlapping hits are still present.
+                // The 32-byte canvas check is independent and must still run.
+                if (checkedMatrices) p = Math.Max(p, lo - 16);
                 for (; p <= last; p += 16)
                 {
                     if (p + 32 > lo && _rw.On && _rw.TryCanvas(MemoryMarshal.Cast<byte, float>(src.Slice(p - offset, 32)), out WidenKind ui)
@@ -799,7 +882,7 @@ namespace S2Arm.Gfx.Widen
                         AddHit(b, src, offset, p, 32, ui, src.Slice(p - offset, 32));
                         k = -1; p += 16; continue;
                     }
-                    if (p + 64 > end) continue;
+                    if (checkedMatrices || p + 64 > end) continue;
                     ScanBytes += 16;
                     ReadOnlySpan<float> m = MemoryMarshal.Cast<byte, float>(src.Slice(p - offset, 64));
                     if (!_rw.QuickMatrix(m) || b.OverlapsHitFrom(ref k, p, p + 64)) continue;
@@ -810,7 +893,7 @@ namespace S2Arm.Gfx.Widen
                 done = Math.Max(done, p);
             }
             _rw.PrepareFloatFilter();
-            var cLo = Vector128.Create(_rw.FilterMin); var cHi = Vector128.Create(_rw.FilterMax);
+            var filter = _rw.FloatFilter();
             int fdone = int.MinValue, fFirst = (offset + 3) & ~3; k = -1;
             foreach (var (lo, hi) in _chg)
             {
@@ -823,7 +906,7 @@ namespace S2Arm.Gfx.Widen
                     {
                         ReadOnlySpan<float> g4 = MemoryMarshal.Cast<byte, float>(src.Slice(i, 16));
                         var x = Vector128.Create(g4);
-                        bool any = ((Vector128.GreaterThanOrEqual(x, s_aLo) & Vector128.LessThanOrEqual(x, s_aHi)) | (Vector128.GreaterThanOrEqual(x, cLo) & Vector128.LessThanOrEqual(x, cHi))) != Vector128<float>.Zero
+                        bool any = filter.Candidates(x).AsUInt32() != Vector128<uint>.Zero
                             || (g4[0] >= 16 && g4[0] <= 16384) || (g4[2] >= 16 && g4[2] <= 16384) || WidenRewriter.IntMaxLead(g4[0]);
                         if (!any) { q += 12; continue; }
                     }
@@ -850,10 +933,17 @@ namespace S2Arm.Gfx.Widen
             if (_rw.Cameras == 0) return;
             int end = offset + src.Length, first = (offset + 15) & ~15;
             // A 在 p、B 在 p+16、C 最远在 p−32 / p+80：碰到 [lo, hi) 的 p 在 (lo − 96, hi + 32)
+            if (first + 32 > end) return;
+            ReadOnlySpan<float> f = MemoryMarshal.Cast<byte, float>(src[(first - offset)..]);
             for (int p = Math.Max(first, (lo - 80) & ~15); p < hi + 32 && p + 32 <= end; p += 16)
             {
-                ReadOnlySpan<float> a = MemoryMarshal.Cast<byte, float>(src.Slice(p - offset, 16));
-                if (!_rw.RayBasis(a, MemoryMarshal.Cast<byte, float>(src.Slice(p + 16 - offset, 16)), out int w, out int h, out float tx, out float ty)) continue;
+                // RayBasis requires la < .1 and w*w <= 1e-8 * la for both rows.
+                int q = (p - first) >> 2;
+                ReadOnlySpan<float> pair = f.Slice(q, 8);
+                if (MathF.Abs(pair[3]) > 3.17e-5f || MathF.Abs(pair[7]) > 3.17e-5f ||
+                    MathF.Abs(pair[0]) > .317f || MathF.Abs(pair[1]) > .317f || MathF.Abs(pair[2]) > .317f) continue;
+                ReadOnlySpan<float> a = pair[..4];
+                if (!_rw.RayBasis(a, pair[4..], out int w, out int h, out float tx, out float ty)) continue;
                 foreach (int d in s_rayRows)
                 {
                     int c = p + 16 * d;
@@ -876,6 +966,7 @@ namespace S2Arm.Gfx.Widen
 
         void AddHit(CbufShadow.Buf b, ReadOnlySpan<byte> src, int offset, int lo, int len, WidenKind kind, ReadOnlySpan<byte> neu)
         {
+            ReadVersion++;
             var h = new CbufShadow.Hit { Lo = lo, Len = len, Kind = kind };
             src.Slice(lo - offset, len).CopyTo(h.Orig); neu.CopyTo(h.New);
             if (_collect != null) _collect.Add(h); else b.InsertHit(h);
@@ -927,18 +1018,18 @@ namespace S2Arm.Gfx.Widen
             CbufShadow.Buf b = _sh.TryGet(buffer);
             if (b == null || patcher == null) return;
             int end = offset + length;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = b.FirstHitEndingAfter(offset); i < hs.Length && hs[i].Lo < end; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = b.FirstHitEndingAfter(offset); i < hs.Count && hs[i].Lo < end; i++)
             {
                 int lo = Math.Max(hs[i].Lo, offset), hi = Math.Min(hs[i].Lo + hs[i].Len, end);
                 patcher.Write(buffer, lo, ((ReadOnlySpan<byte>)hs[i].New).Slice(lo - hs[i].Lo, hi - lo));
             }
         }
         /// <summary>补写方式下给对照（Check）拼「发出去的整段」：原样 + 命中处改写值（只在测试挂对照时用）。</summary>
-        byte[] Sent(ReadOnlySpan<byte> src, int offset, Span<CbufShadow.Hit> hs, int i0, int end)
+        byte[] Sent(ReadOnlySpan<byte> src, int offset, CbufShadow.HitTable hs, int i0, int end)
         {
             byte[] o = src.ToArray();
-            for (int i = i0; i < hs.Length && hs[i].Lo < end; i++)
+            for (int i = i0; i < hs.Count && hs[i].Lo < end; i++)
             {
                 int lo = Math.Max(hs[i].Lo, offset), hi = Math.Min(hs[i].Lo + hs[i].Len, end);
                 ((ReadOnlySpan<byte>)hs[i].New).Slice(lo - hs[i].Lo, hi - lo).CopyTo(o.AsSpan(lo - offset));
@@ -969,8 +1060,8 @@ namespace S2Arm.Gfx.Widen
             CbufShadow.Buf b = _sh.TryGet(r.Buffer);
             if (b == null || b.Hits.Count == 0) return false;
             int offset = r.Offset, size = r.Size;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < offset + size; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < offset + size; i++)
             {
                 ref readonly CbufShadow.Hit h = ref hs[i];
                 // 矩阵要整个落在这次绑定区间里才算这次绘制的（10-21 暗黑2：流式常量缓冲里场景的「正交 × 视图」紧挨在界面那块之前、尾 16 字节伸进界面绑定，
@@ -989,8 +1080,8 @@ namespace S2Arm.Gfx.Widen
                 if (r.Use == null) continue;
                 CbufShadow.Buf b = _sh.TryGet(r.Buffer);
                 if (b == null || b.Hits.Count == 0) continue;
-                Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-                for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < r.Offset + r.Size; i++)
+                CbufShadow.HitTable hs = b.Hits;
+                for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < r.Offset + r.Size; i++)
                 {
                     ref readonly CbufShadow.Hit h = ref hs[i];
                     if (!(h.Kind <= WidenKind.AspectPair || h.Kind == WidenKind.CameraPair) || h.Restored || h.Lo < r.Offset || h.Lo + h.Len > r.Offset + r.Size) continue;
@@ -1011,8 +1102,8 @@ namespace S2Arm.Gfx.Widen
         {
             CbufShadow.Buf b = _sh.TryGet(r.Buffer);
             if (b == null || b.Hits.Count == 0) return false;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < r.Offset + r.Size; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < r.Offset + r.Size; i++)
             {
                 ref readonly CbufShadow.Hit h = ref hs[i];
                 if (h.Kind == kind && h.Lo >= r.Offset && h.Lo + h.Len <= r.Offset + r.Size && r.Reads(h.Lo, h.Lo + h.Len)) return true;
@@ -1088,6 +1179,17 @@ namespace S2Arm.Gfx.Widen
 
         /// <summary>最近一次绘制在放宽目标上读到了改写过的镜头矩阵（没放宽的目标 / 原比例页内的绘制为 false）：包装层据此记内容来历 CamContent。</summary>
         public bool DrawReadCam;
+        internal bool AllowAdjacentDepth => !GameWide && TargetWide && !_subVp &&
+            Check == null && _restored.Count == 0 && !PageActive && _rt0 != 0 && _rt0 != _out &&
+            !(_dbl && _outs.Contains(_rt0)) && UndecidedRoot(_rt0) == 0;
+        internal void RepeatDepth()
+        {
+            // The same target, texture list and rewritten reads were already
+            // recorded. There is no restoration or first-to-output transition.
+            Draws++; DrawsWide++;
+            DrawReadCam = !_rtNative;
+            if (DrawReadCam) DrawsCovered++;
+        }
         /// <summary>这些绑定读到改写过的镜头矩阵（计算派发用，同 OnDraw 的判法）。</summary>
         public bool ReadsCam(ReadOnlySpan<CbufRead> reads)
         {
@@ -1229,8 +1331,8 @@ namespace S2Arm.Gfx.Widen
             if (r.Use == null) return;
             CbufShadow.Buf b = _sh.TryGet(r.Buffer);
             if (b == null || b.Hits.Count == 0) return;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < r.Offset + r.Size; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < r.Offset + r.Size; i++)
             {
                 ref CbufShadow.Hit h = ref hs[i];
                 if (h.Restored || only is WidenKind k && h.Kind != k || !r.Reads(h.Lo, h.Lo + h.Len)) continue;
@@ -1250,8 +1352,8 @@ namespace S2Arm.Gfx.Widen
                 CbufShadow.Buf b = _sh.TryGet(buf);
                 if (b == null) continue;
                 int i = b.FirstHitEndingAfter(lo);
-                Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-                if (i >= hs.Length || hs[i].Lo != lo || !hs[i].Restored) continue;
+                CbufShadow.HitTable hs = b.Hits;
+                if (i >= hs.Count || hs[i].Lo != lo || !hs[i].Restored) continue;
                 ref CbufShadow.Hit h = ref hs[i];
                 if (NeedsOriginal(h, buf, reads, guestX)) { _restored[n++] = (buf, lo); continue; }
                 patcher?.Write(buf, h.Lo, ((ReadOnlySpan<byte>)h.New)[..h.Len]);
@@ -1308,8 +1410,8 @@ namespace S2Arm.Gfx.Widen
             if (r.Use == null) return;
             CbufShadow.Buf b = _sh.TryGet(r.Buffer);
             if (b == null || b.Hits.Count == 0) return;
-            Span<CbufShadow.Hit> hs = CollectionsMarshal.AsSpan(b.Hits);
-            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Length && hs[i].Lo < r.Offset + r.Size; i++)
+            CbufShadow.HitTable hs = b.Hits;
+            for (int i = b.FirstHitEndingAfter(r.Offset, r.HitHint); i < hs.Count && hs[i].Lo < r.Offset + r.Size; i++)
             {
                 ref CbufShadow.Hit h = ref hs[i];
                 if (h.Restored || !NeedsOriginal(h, r.Buffer, reads, guestX)) continue;

@@ -150,6 +150,155 @@ int main(void) {
         char why[64]; snprintf(why, sizeof why, "整行 %d 字节；坏缓冲 %d / 非前缀 %d", full, bad_cap, bad_pfx);
         check("报告按缓冲截断：每种大小都是完整 UTF-8、整行前缀", full > 0 && !bad_cap && !bad_pfx, "坏 0 / 非前缀 0", why);
     }
+    // Adjacent camera draws can share their classification. The binding,
+    // fragment inputs, texture lifetime and first draw still matter.
+    for (int portrait = 0; portrait < 2; ++portrait) {
+        int bad = 0;
+        s2a_widen_init(portrait ? 1920 : 2346, portrait ? 1252 : 1080, S2A_WIDEN_FULL);
+        s2a_widen_texture(21,1280,720,1,S2A_WIDEN_USE_RT);
+        s2a_widen_texture(22,1280,720,1,S2A_WIDEN_USE_RT);
+        s2a_widen_texture(23,512,512,1,S2A_WIDEN_USE_RT);
+        s2a_widen_targets(21,22);
+        s2a_widen_tex tex = { .id=30, .w=128, .h=128, .res_scale=1 };
+        s2a_widen_draw_in d = { .vp_w=1280,.vp_h=720,.target_scale=1,.tex=&tex,.ntex=1,
+            .flags=S2A_WIDEN_DRAW_COLOR|S2A_WIDEN_DRAW_WRITES|S2A_WIDEN_DRAW_OPAQUE|
+                   S2A_WIDEN_DRAW_DEPTH_WRITE|S2A_WIDEN_DRAW_FRAGCOORD };
+        d.shader[0]=s2a_widen_shader(0,"0:0,1,2,3",S2A_WIDEN_SH_PUSH);
+        _Alignas(256) float m[64]={0}, empty[64]={0};
+        memcpy(m,proj,sizeof proj);
+        s2a_widen_cbuf_bind(0,0,m,64);
+        s2a_widen_draw_out first={0}, next={0}; s2a_widen_emit_info a={0}, b={0};
+        bad |= s2a_widen_draw_info(&d,&first,&a) != S2A_WIDEN_HOR;
+        uint64_t begin=0;
+        for (int i=0;i<2100;i++) {
+            if (i==100) begin=s2a_widen_alloc_bytes();
+            bad |= s2a_widen_draw_info(&d,&next,&b) != S2A_WIDEN_HOR;
+            bad |= memcmp(&first,&next,sizeof next)!=0 || a.gen!=b.gen ||
+                   a.frag_scale_y!=b.frag_scale_y || memcmp(a.no_hit,b.no_hit,sizeof a.no_hit)!=0;
+        }
+        checki("重复相机绘制热身后分配字节",0,(long)(s2a_widen_alloc_bytes()-begin));
+        checki("连续相机绘制的画法、坐标与出数掩码一致",0,bad);
+        s2a_widen_cbuf_bind(0,0,empty,64);
+        int e=s2a_widen_draw_info(&d,&next,&b);
+        checki("换到没有改写的常量时不保留旧出数",1,e!=S2A_WIDEN_HOR && (b.no_hit[0]&1));
+        s2a_widen_cbuf_bind(0,0,m,64);
+        checki("重新绑定原投影",S2A_WIDEN_HOR,s2a_widen_draw_info(&d,&next,&b));
+        // The unused slot can be rebound without touching the camera. Moving
+        // an already known camera into it must change its mask even without a scan.
+        int off=s2a_widen_shader(1,"1:0,1,2,3",0);
+        _Alignas(256) float plain[32]={0};
+        s2a_widen_cbuf_bind(1,1,empty,64);
+        d.shader[1]=off;
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("片元空槽有独立的无命中标记",2,b.no_hit[1]);
+        s2a_widen_cbuf_bind(1,1,plain,64);
+        s2a_widen_draw_info(&d,&next,&b);
+        s2a_widen_cbuf_bind(1,1,empty,64);
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("改绑另一段无命中内容，顶点投影和片元掩码仍分开",1,!b.no_hit[0] && b.no_hit[1]==2);
+        s2a_widen_cbuf_bind(1,1,m,64);
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("命中表没变，槽改到已知投影时立即重建",0,b.no_hit[1]);
+        s2a_widen_cbuf_bind(1,1,plain,64);
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("改回已知的普通数据时恢复无命中标记",2,b.no_hit[1]);
+        d.shader[1]=0;
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("换掉着色器后没有已退休的读槽",0,b.no_hit[1]);
+        d.shader[1]=off;
+        s2a_widen_draw_info(&d,&next,&b);
+        int32_t cs[6]={0};
+        cs[5]=s2a_widen_shader(5,"0:0,1,2,3",0);
+        s2a_widen_dispatch(cs,0);
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("插入计算派发后恢复绘制掩码",2,b.no_hit[1]);
+        s2a_widen_cbuf_bind(1,1,NULL,0);
+        s2a_widen_draw_info(&d,&next,&b);
+        checki("解绑后移除掩码",0,b.no_hit[1]);
+        // 片元槽修改投影后面的材料，读表仍可用，但出数不能复用旧字节。
+        s2a_widen_cbuf_bind(0,0,m,128);
+        s2a_widen_cbuf_bind(1,1,plain,64);
+        s2a_widen_draw_info(&d,&next,&a);
+        m[22]=.375f;
+        s2a_widen_cbuf_bind(1,1,m+16,64);
+        int mode1=s2a_widen_draw_info(&d,&next,&b);
+        float fresh[32]={0};
+        int emitted=s2a_widen_cbuf_emit(0,0,fresh,sizeof fresh);
+        checki("顶点缓冲与另一空槽交叠时，保留投影、更新材料字节",1,
+               mode1==S2A_WIDEN_HOR && a.gen!=b.gen && b.no_hit[0]==0 && b.no_hit[1]==2 &&
+               emitted && fresh[22]==.375f);
+        // 仍然是片元空槽，改写位置移到顶点投影上。第一槽不重绑也必须失效。
+        memset(m,0,64);
+        s2a_widen_cbuf_bind(1,1,m,64);
+        int mode2=s2a_widen_draw_info(&d,&next,&b);
+        checki("通过另一空槽移除唯一投影时，两个槽都没有命中",1,
+               mode2!=S2A_WIDEN_HOR && b.no_hit[0]==1 && b.no_hit[1]==2 &&
+               !s2a_widen_cbuf_emit(0,0,fresh,sizeof fresh));
+        memcpy(m,proj,sizeof proj);
+        s2a_widen_cbuf_bind(1,1,m,64);
+        checki("投影经交叠的绑定恢复，两个读槽重新参与",1,
+               s2a_widen_draw_info(&d,&next,&b)==S2A_WIDEN_HOR && !b.no_hit[0] && !b.no_hit[1]);
+        s2a_widen_cbuf_bind(1,1,NULL,0);
+        s2a_widen_cbuf_bind(0,0,m,64);
+        d.shader[1]=0;
+        d.flags &= ~S2A_WIDEN_DRAW_FRAGCOORD;
+        s2a_widen_draw_info(&d,&next,&b);
+        checkf("去掉片元坐标后纵向倍率",1,b.frag_scale_y);
+        s2a_widen_targets(23,0);
+        checki("切换到方形离屏纹理",S2A_WIDEN_KEEP,s2a_widen_draw_info(&d,&next,&b));
+        s2a_widen_cbuf_bind(0,0,NULL,0);
+    }
+    // A tall scene can already have the right projection. Only the previous
+    // classification is reusable. A live binding can still change the output.
+    {
+        int bad=0;
+        s2a_widen_init(1920,1252,S2A_WIDEN_FULL);
+        for (int i=41;i<=43;i++) s2a_widen_texture(i,1600,1043,1,S2A_WIDEN_USE_RT);
+        s2a_widen_texture(44,1280,720,1,S2A_WIDEN_USE_RT);
+        s2a_widen_texture(45,512,512,1,S2A_WIDEN_USE_RT);
+        s2a_widen_targets(41,42);
+        s2a_widen_tex t={.id=43,.w=1600,.h=1043,.res_scale=1};
+        s2a_widen_draw_in d={.vp_w=1600,.vp_h=1043,.target_scale=1,.tex=&t,.ntex=1,
+            .flags=S2A_WIDEN_DRAW_COLOR|S2A_WIDEN_DRAW_WRITES|S2A_WIDEN_DRAW_OPAQUE|
+                   S2A_WIDEN_DRAW_DEPTH_WRITE|S2A_WIDEN_DRAW_FRAGCOORD};
+        d.shader[0]=s2a_widen_shader(0,"0:0,1,2,3",S2A_WIDEN_SH_PUSH);
+        d.shader[1]=s2a_widen_shader(1,"0:0,1,2,3",0);
+        _Alignas(256) float scene[64]={0},other[64]={0},output[64]={0},blank[64]={0};
+        memcpy(scene,proj,sizeof proj);
+        memcpy(other,proj,sizeof proj);
+        scene[5]=scene[0]*(1920.f/1252);
+        s2a_widen_cbuf_bind(0,0,scene,64);
+        s2a_widen_cbuf_bind(1,0,blank,64);
+        s2a_widen_draw_out a={0},b={0};
+        s2a_widen_emit_info e1={0},e2={0};
+        checki("原生加高目标按现有镜头绘制",S2A_WIDEN_SCALEK,s2a_widen_draw_info(&d,&a,&e1));
+        uint64_t start=0;
+        for (int i=0;i<2100;++i) {
+            if (i==100) start=s2a_widen_alloc_bytes();
+            bad |= s2a_widen_draw_info(&d,&b,&e2)!=S2A_WIDEN_SCALEK;
+            bad |= memcmp(&a,&b,sizeof b)!=0 || e1.gen!=e2.gen ||
+                   e1.frag_scale_y!=e2.frag_scale_y || memcmp(e1.no_hit,e2.no_hit,sizeof e1.no_hit)!=0;
+        }
+        checki("重复原生绘制分类、坐标与出数掩码",0,bad);
+        checki("重复原生绘制热身后分配字节",0,(long)(s2a_widen_alloc_bytes()-start));
+        checki("原生镜头不再缩一次",0,s2a_widen_cbuf_emit(0,0,output,64));
+        s2a_widen_cbuf_bind(1,0,other,64);
+        checki("单独改变片元投影时重新判定",S2A_WIDEN_HOR,s2a_widen_draw_info(&d,&b,&e2));
+        checki("片元投影改写到独立副本",1,s2a_widen_cbuf_emit(1,0,output,64)>0);
+        checkf("片元投影原缓冲区保持不变",P11,other[5]);
+        s2a_widen_cbuf_bind(1,0,blank,64);
+        checki("撤销片元投影后恢复原生分类",S2A_WIDEN_SCALEK,s2a_widen_draw_info(&d,&b,&e2));
+        checki("片元绑定已恢复",0,s2a_widen_cbuf_emit(1,0,output,64));
+        s2a_widen_targets(45,0);
+        checki("同一组绑定切到方形目标",S2A_WIDEN_KEEP,s2a_widen_draw_info(&d,&b,&e2));
+        s2a_widen_targets(44,0);
+        d.vp_w=1280;d.vp_h=720;
+        s2a_widen_cbuf_bind(0,0,other,64);
+        checki("切到待加高目标后重新适配",S2A_WIDEN_HOR,s2a_widen_draw_info(&d,&b,&e2));
+        s2a_widen_cbuf_bind(0,0,NULL,0);
+        s2a_widen_cbuf_bind(1,0,NULL,0);
+    }
+
     checki("加宽画幅启用", S2A_WIDEN_ALL, s2a_widen_init(2400,1080,S2A_WIDEN_FULL));
     s2a_widen_texture(551,1500,720,1,S2A_WIDEN_USE_RT);
     s2a_widen_texture(552,1280,600,1,S2A_WIDEN_USE_RT);

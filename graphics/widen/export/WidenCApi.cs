@@ -28,6 +28,7 @@ namespace S2Arm.Gfx.Widen
 
         static void Err(Exception e)
         {
+            s_s?.ForgetDraw();
             if (s_s != null) s_s.Errors++; else s_errors++;
             if ((s_s?.Errors ?? s_errors) <= 8) Console.Error.WriteLine($"[宽屏·核心] 导出入口异常：{e.GetType().Name} {e.Message}");
         }
@@ -39,6 +40,7 @@ namespace S2Arm.Gfx.Widen
             {
                 s_s = new WidenSession(screenW, screenH, (flags & 1) != 0, (flags & 4) != 0, (flags & 2) != 0, (flags & 8) != 0);
                 s_s.GeomCovers = GeomNow;
+                s_s.DirectDraws = true;
                 s_positionNext = 0;
                 if (s_s.Mode != WidenMode.All) s_positions = Array.Empty<PositionTrace>();
                 else if (s_positions.Length == 0) s_positions = MakePositions();
@@ -113,7 +115,7 @@ namespace S2Arm.Gfx.Widen
         public static int GpuWrote(uint id, uint src) { try { return s_s?.GpuWrote(id, src) ?? 0; } catch (Exception e) { Err(e); return 0; } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_layer_widen")]
-        public static int LayerWiden(uint id, int w, int h) { try { return s_s?.Frame.LayerWiden(id, w, h) ?? w; } catch (Exception e) { Err(e); return w; } }
+        public static int LayerWiden(uint id, int w, int h) { try { s_s?.ForgetDraw(); return s_s?.Frame.LayerWiden(id, w, h) ?? w; } catch (Exception e) { Err(e); return w; } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_map_x")]
         public static int MapX(uint tex, int x) { try { return s_s?.Frame.MapX(tex, x) ?? x; } catch (Exception e) { Err(e); return x; } }
@@ -327,7 +329,7 @@ namespace S2Arm.Gfx.Widen
         public static int GroupsX(int gx, int gy, int w0, int w1, int h) => WidenFrame.WidenGroupsX(gx, gy, w0, w1, h);
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_target_cleared")]
-        public static void TargetCleared(uint tex) { try { s_s?.Frame.OnTargetCleared(tex); } catch (Exception e) { Err(e); } }
+        public static void TargetCleared(uint tex) { try { s_s?.ForgetDraw(); s_s?.Frame.OnTargetCleared(tex); } catch (Exception e) { Err(e); } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_pure2d")]
         public static int Pure2D() { try { return s_s != null && s_s.Rewriter.Pure2DRecent ? 1 : 0; } catch (Exception e) { Err(e); return 0; } }
