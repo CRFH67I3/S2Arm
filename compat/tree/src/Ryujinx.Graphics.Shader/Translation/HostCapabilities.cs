@@ -17,6 +17,8 @@ namespace Ryujinx.Graphics.Shader.Translation
         public readonly bool SpirvLayerNv;
         public readonly bool LayerOutput;
         public readonly bool ViewportOutput;
+        // S2Arm: the stage being translated may use subgroup operations (see IGpuAccessor.QueryHostSupportsSubgroupOperations)
+        public readonly bool SupportsSubgroupOperations;
 
         public HostCapabilities(
             bool reducedPrecision,
@@ -33,7 +35,8 @@ namespace Ryujinx.Graphics.Shader.Translation
             bool spirvLayerExt,
             bool spirvLayerNv,
             bool layerOutput,
-            bool viewportOutput)
+            bool viewportOutput,
+            bool supportsSubgroupOperations = true)
         {
             ReducedPrecision = reducedPrecision;
             SupportsFragmentShaderInterlock = supportsFragmentShaderInterlock;
@@ -50,6 +53,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             SpirvLayerNv = spirvLayerNv;
             LayerOutput = layerOutput;
             ViewportOutput = viewportOutput;
+            SupportsSubgroupOperations = supportsSubgroupOperations;
         }
     }
 }

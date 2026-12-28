@@ -434,18 +434,19 @@ namespace S2A.Dsh
         /// 几何着色器走 CompileGeometry；曲面外壳 / 曲面域不出 .spv（报红，不静默）。返回产物名。</summary>
         /// <param name="imgLoadRaw">出库目标档案的 shaderStorageImageReadWithoutFormat：false = 最低档案（只读非缓冲图像声明具体格式，
         /// 任何设备都合法）；按真档案 true 才声明 Unknown。不配设备的库取件在绑定核被拒、退回现编（#1850）。</param>
-        public static List<string> CompileWithSpv(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot = null)
+        public static List<string> CompileWithSpv(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot = null,
+            uint subgroupStages = DshCompiler.AllSubgroupStages)
         {
             if (stage is "gs" or "hs" or "ds") throw new DshError("export failed", $"{stage} 着色器不走 CompileWithSpv（vs / ps / cs 在这里，几何走 CompileGeometry，曲面不出）");
             PackSpv = DshCompiler.PackOut ? new Dictionary<string, byte[]>() : null;
             DshCompiler.PackFiles = DshCompiler.PackOut ? new Dictionary<string, string>() : null;
             var mesh = stage is "ts" or "ms" ? new MeshSource(stage, code, ctl) : null;
-            var (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, mesh, storageWindow: true);
+            var (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, mesh, storageWindow: true, subgroupStages: subgroupStages);
             var bindings = SpvBindings(stage, spv, res);
             bool storageWindow = HasWindowStorageSources(bindings);
             if (!storageWindow)
             {
-                (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, mesh, storageWindow: false);
+                (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, mesh, storageWindow: false, subgroupStages: subgroupStages);
                 bindings = SpvBindings(stage, spv, res);
             }
             var json = new JsonObject
@@ -483,10 +484,10 @@ namespace S2A.Dsh
         /// <summary>json 对应的那一遍翻译的 .spv，取在单线程改写（SpvSingleLane，Metal 专用）之前。顶点着色器照 Finish 的判据：
         /// 单线程改写后的 MSL 里有答案表没给类型的整数输入，就补进 attr 再译一遍（json 记的是这一遍）；Dsh.cs 在 dmsh_chain 的 FILES 里，这里只调不改。
         /// 工作文件同 Compile 留在本线程的内存表（XIo），不落临时目录（出包时整条路都不碰盘）。</summary>
-        static (byte[] Spv, JsonObject Res) VulkanSpv(string key, string stage, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, MeshSource mesh, bool storageWindow)
+        static (byte[] Spv, JsonObject Res) VulkanSpv(string key, string stage, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, MeshSource mesh, bool storageWindow, uint subgroupStages)
         {
             string w = Path.Combine(workRoot ?? Path.GetTempPath(), "dshvkb_" + key + "_" + Guid.NewGuid().ToString("N")[..8]);
-            var c = new DshCompiler.Ctx { Key = key, Out = w, W = w, Xc = xc, T = mesh != null ? DshTables.Empty() : DshTables.Get(tablesDir), ImageLoadRaw = imgLoadRaw, VulkanSpv = true };
+            var c = new DshCompiler.Ctx { Key = key, Out = w, W = w, Xc = xc, T = mesh != null ? DshTables.Empty() : DshTables.Get(tablesDir), ImageLoadRaw = imgLoadRaw, VulkanSpv = true, SubgroupStages = subgroupStages };
             var mem0 = XIo.Mem; XIo.Mem = new Dictionary<string, byte[]>();
             try
             {
@@ -664,18 +665,19 @@ namespace S2A.Dsh
         /// 再按它改写绑定号（BindToArgIds：参数号 × 6 + 3）。输出接口不配片元（翻译器不调 SetNextStage）：几何阶段只写着色器自己写的输出；单独翻的顶点 / 曲面细分求值阶段不同，写到的输出位置一律补满 4 个分量（没写的 (0, 0, 0, 1)，TranslatorContext.S2ASetStandaloneCompleteOutputs）。
         /// 运行时描述符数组（池）、认不出的资源类型、直通型几何头报 DshError，不出这支（设备现编）。</summary>
         /// <param name="imgLoadRaw">同 CompileWithSpv：出库目标档案的 shaderStorageImageReadWithoutFormat。</param>
-        public static Dictionary<string, byte[]> CompileGeometry(string key, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot = null)
+        public static Dictionary<string, byte[]> CompileGeometry(string key, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot = null,
+            uint subgroupStages = DshCompiler.AllSubgroupStages)
         {
             if (GeometrySkip(code, ctl) is string why) throw new DshError("export failed", why);
             var outFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             foreach (int t in GeometryTopologies)
             {
-                var (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: true);
+                var (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, subgroupStages, storageWindow: true);
                 var bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", SpvArgs(spv), res)));
                 bool storageWindow = HasWindowStorageSources(bindings);
                 if (!storageWindow)
                 {
-                    (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: false);
+                    (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, subgroupStages, storageWindow: false);
                     bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", SpvArgs(spv), res)));
                 }
                 var json = new JsonObject
@@ -691,10 +693,10 @@ namespace S2A.Dsh
         }
 
         /// <summary>一种输入图元的翻译：同 JobFor / 翻译器，任务带 gs_input_topology（不带 geometry_topology：那个是几何转计算）。工作文件留在本线程的内存表（XIo）</summary>
-        static (byte[] Spv, JsonObject Res) GeometryXlate(string key, byte[] code, byte[] ctl, int topology, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, bool storageWindow)
+        static (byte[] Spv, JsonObject Res) GeometryXlate(string key, byte[] code, byte[] ctl, int topology, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, uint subgroupStages, bool storageWindow)
         {
             string w = Path.Combine(workRoot ?? Path.GetTempPath(), "dshvkg_" + key + "_" + Guid.NewGuid().ToString("N")[..8]);
-            var c = new DshCompiler.Ctx { Key = key, Out = w, W = w, Xc = xc, T = DshTables.Get(tablesDir), ImageLoadRaw = imgLoadRaw, VulkanSpv = true };
+            var c = new DshCompiler.Ctx { Key = key, Out = w, W = w, Xc = xc, T = DshTables.Get(tablesDir), ImageLoadRaw = imgLoadRaw, VulkanSpv = true, SubgroupStages = subgroupStages };
             var mem0 = XIo.Mem; XIo.Mem = new Dictionary<string, byte[]>();
             try
             {
@@ -769,7 +771,7 @@ namespace S2A.Dsh
                 CheckMeshWarp(stage, spv);
             }
             else
-                (spv, res) = VulkanSpv(key, stage, code, ctl, null, null, false, workRoot, mesh, storageWindow: false);
+                (spv, res) = VulkanSpv(key, stage, code, ctl, null, null, false, workRoot, mesh, storageWindow: false, subgroupStages: DshCompiler.AllSubgroupStages);   // 网格 / 任务阶段：没有按阶段子组的设备事实，照全阶段
             var descs = Export(key, stage, spv, res);
             return Pack(stage, mesh.C1(code), AddFormatCaps(Rewrite(spv, stage)), descs);
         }

@@ -260,6 +260,9 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
         vkGetPhysicalDeviceProperties2(out->physical, &props2);
     }
     snprintf(out->driver_name, sizeof out->driver_name, "%.120s", driver.driverName);
+    // 子组阶段严格的驱动（vk_device.h subgroup_stages_strict）：名单按设备事实，目前只有 vendorID 0x19E5 的自研 GPU 一族
+    //   （只报计算阶段，片元 / 顶点用子组指令时驱动编译器直接中止；这个厂商 ID 只出现在它自研的这一族上）。别的驱动在不报的阶段实测照样跑对，不进名单
+    out->subgroup_stages_strict = out->properties.vendorID == 0x19E5u;
     snprintf(out->driver_info, sizeof out->driver_info, "%.120s", driver.driverInfo);
     out->driver_id = (int)driver.driverID;
 

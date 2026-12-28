@@ -158,6 +158,13 @@ internal static unsafe class Program
         0xEFF0000000000000UL | (0xFFUL << 39) | ((ulong)(0x80 + location * 16 + component * 4) << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
     private static ulong Ald(int location, int component = 0, int reg = 0) =>
         0xEFD8000000000000UL | (0xFFUL << 39) | ((ulong)(0x80 + location * 16 + component * 4) << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
+    // SHFL.IDX Rd, Ra, imm lane, imm 0x1f（InstTable 1110111100010…；B / C 立即数、谓词 PT、目的谓词 PT，见 InstShfl）
+    // FSETP.cmp Pd, PT, Ra, Rb, PT, AND（寄存器形式：顶层 010110111011 = 0x5BB；比较方式 bit 48..51，GT = 4；
+    //   目标谓词 bit 3..5，取反目标 bit 0..2 = PT，保护谓词 bit 16..18 = PT，源谓词 bit 39..41 = PT，组合 bit 45..46 = AND；字段同 InstFsetpR）
+    private static ulong FsetpR(int destPred, int a, int b, int fcomp) =>
+        0x5BB0000000000000UL | ((ulong)fcomp << 48) | (7UL << 39) | ((ulong)b << 20) | (7UL << 16) | ((ulong)a << 8) | ((ulong)destPred << 3) | 7UL;
+    private static ulong ShflIdx(int dest, int a, int lane) =>
+        0xEF10000000000000UL | (7UL << 48) | (0x1FUL << 34) | (1UL << 29) | (1UL << 28) | ((ulong)lane << 20) | (7UL << 16) | ((ulong)a << 8) | (uint)dest;
     // FADD32I Rd, RZ, imm：用于合成“片元输出常量”的已实现 Maxwell 指令（不是占位 shader）。
     private static ulong Fadd32i(int dest, float value) =>
         0x0800000000000000UL | ((ulong)BitConverter.SingleToUInt32Bits(value) << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)dest;
@@ -721,7 +728,7 @@ internal static unsafe class Program
     private static readonly string[] FragmentTypes = { "Float", "Uint", "Sint" };
 
     private static byte[] ProfileJson(string profileHash = null, uint maxTextures = 64,
-        string closure = null, bool transformFeedback = false, bool? vertexStores = null, int computeInvocations = 0, int subgroupSize = 32)
+        string closure = null, bool transformFeedback = false, bool? vertexStores = null, int computeInvocations = 0, int subgroupSize = 32, uint? subgroupStages = null)
     {
         SupportLayout support = SupportLayout.Compile();
         using var stream = new MemoryStream();
@@ -736,6 +743,7 @@ internal static unsafe class Program
             w.WriteString("apiVersion", "1.1");
             w.WriteString("spirvVersion", DirectProfile.SpirvVersion);
             w.WriteString("targetEnv", DirectProfile.TargetEnv);
+            if (subgroupStages != null) w.WriteNumber("subgroupStages", subgroupStages.Value);
             w.WriteStartObject("supportLayout");
             w.WriteNumber("requiredSize", support.RequiredSize);
             w.WriteNumber("binding", support.Binding);
@@ -1347,6 +1355,90 @@ internal static unsafe class Program
             }
         }
 
+        // 片元没有子组时 ballot / vote 走 2x2 块替代（Instructions.QuadBallotMask：每个邻居的谓词经精细导数取来）。「原子合并」写法在
+        //   if (!helper) 里 ballot(true) 选主、主通道替大家原子加 popcount：真机 ballot 只含进了分支的非 helper 通道；块替代把 helper 邻居也算成 1，
+        //   恒为 0xf、主恒为通道 3，部分覆盖的 2x2 块少计或多计。守卫块（块条件追到 IoVariable.ThreadKill、helper 进不来）里改成只含本通道：
+        //   ballot = pred ? 1 << pos : 0、All / Any = pred、AllEqual = 真，不再取邻居（没有 OpDPdxFine / OpDPdyFine）。期望按语义写：
+        //   ① 守卫块里的 ballot(true) / VOTE.ALL / ANY / EQ，子组 32 与 64（64 时 vote 由 InstEmitWarp.EmitVote 改成 ballot 比较），两种守卫写法
+        //      （ISETP.NE 后 @!P0、ISETP.EQ 后 @P0）：精细导数 0 条，模块过 spirv-val；
+        //   ② 同一程序不加守卫、守卫条件与 helper 无关（输入比较）、或块只让 helper 进（@P0，P0 = helper）：仍是块替代，精细导数 > 0
+        //      （不加守卫与输入比较两种，生成结果与改前逐字节相同，提交前对旧版核过）。
+        {
+            const int SrThreadKill = 19;
+            static ulong S2r(int dest, int sreg) => 0xF0C8000000000000UL | ((ulong)sreg << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)dest;
+            // ISETP.<cmp>.U32.AND Pd, PT, Ra, Rb, PT（寄存器形式 0x5B6；比较 bit 49..51：EQ = 2、NE = 5；源谓词 PT、取反目标 PT）
+            static ulong IsetpU32(int destPred, int a, int b, int icomp) =>
+                0x5B60000000000000UL | ((ulong)icomp << 49) | (7UL << 39) | ((ulong)b << 20) | (7UL << 16) | ((ulong)a << 8) | ((ulong)destPred << 3) | 7UL;
+            // VOTE.<mode> Rd, VPd, Ps（InstVote：模式 bit 48..49 All 0 / Any 1 / Eq 2，VPd bit 45..47，Ps bit 39..41，Rd = RZ 时不写 ballot）
+            static ulong Vote(int dest, int mode, int vpDest, int srcPred) =>
+                0x50D8000000000000UL | ((ulong)mode << 48) | ((ulong)vpDest << 45) | ((ulong)srcPred << 39) | (7UL << 16) | (uint)dest;
+            static ulong Guard(ulong op, int pred, bool inv) => (op & ~(0xFUL << 16)) | ((ulong)pred << 16) | ((inv ? 1UL : 0UL) << 19);   // @[!]Pn
+            byte[] profile32 = ProfileJson(subgroupStages: 0x20);
+            byte[] profile64 = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(profile32).Replace("\"shaderSubgroupSize\":32", "\"shaderSubgroupSize\":64"));
+            Check(Encoding.UTF8.GetString(profile64).Contains("\"shaderSubgroupSize\":64"), "helper-guard: 64-lane profile written");
+            // guard：0 = 无守卫，1 = ISETP.NE P0 = helper、@!P0，2 = ISETP.EQ P0 = !helper、@P0，3 = 守卫来自输入比较（与 helper 无关），4 = ISETP.NE P0 = helper、@P0
+            // op：-1 = ballot(true) 写 R0；0..2 = VOTE.ALL / ANY / EQ（谓词 P2 = 输入比较）写 P1，再 @P1 R0 = 1.0
+            (int Derivs, int Group, string Val) Run(byte[] prof, int guard, int op, string name)
+            {
+                var ops = new List<ulong> { Ald(0, 0, 4), Ald(0, 1, 5), FsetpR(2, 4, 5, 4), Fadd32i(0, 0f) };
+                bool inv = false;
+                if (guard is 1 or 4) { ops.Add(S2r(6, SrThreadKill)); ops.Add(IsetpU32(0, 6, 0xFF, 5)); inv = guard == 1; }
+                if (guard == 2) { ops.Add(S2r(6, SrThreadKill)); ops.Add(IsetpU32(0, 6, 0xFF, 2)); }
+                if (guard == 3) { ops.Add(FsetpR(0, 5, 4, 4)); }
+                ulong v = op < 0 ? Vote(0, 1, 7, 7) : Vote(0xFF, op, 1, 2);
+                ops.Add(guard == 0 ? v : Guard(v, 0, inv));
+                if (op >= 0) ops.Add(Guard(Fadd32i(0, 1f), 1, false));
+                // R1 = 本通道号（原子合并写法拿 FindUMsb(ballot) 与它比选主）：读了通道号，块替代才生效（UsesSubgroup 不看赋值右边的 ballot / vote）
+                ops.Add(S2r(1, 0)); ops.Add(Fadd32i(2, 0f)); ops.Add(Fadd32i(3, 1f));
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(prof, "graphics", 1, 1, name,
+                    Guest(false, new[] { Ald4(0), Ast4Pos(0) }), Guest(true, ops.ToArray(), new[] { 0 }))));
+                if (!doc.RootElement.TryGetProperty("content", out _)) return (-1, -1, "no content: " + doc.RootElement);
+                byte[] spv = doc.RootElement.GetProperty("content").GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64();
+                int derivs = 0, group = 0;
+                for (int i = 5; i < spv.Length / 4;)
+                {
+                    uint head = BinaryPrimitives.ReadUInt32LittleEndian(spv.AsSpan(i * 4)); int n = (int)(head >> 16); if (n == 0) break;
+                    int o = (int)(head & 0xffff);
+                    if (o == 210 || o == 211) derivs++;   // OpDPdxFine / OpDPdyFine
+                    if (o >= 333 && o <= 366) group++;    // OpGroupNonUniform*
+                    i += n;
+                }
+                string val = "skipped";
+                string spvPath = Path.Combine(Path.GetTempPath(), "s2a-" + name + "-" + Environment.ProcessId + ".spv");
+                File.WriteAllBytes(spvPath, spv);
+                try
+                {
+                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                        "--target-env vulkan1.1 \"" + spvPath + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+                    val = proc.ExitCode == 0 ? "ok" : msg.Trim();
+                }
+                catch (System.ComponentModel.Win32Exception) { Console.WriteLine("NOTE spirv-val not found: " + name + " not validated by SPIRV-Tools (set SPIRV_VAL)"); }
+                finally { File.Delete(spvPath); }
+                return (derivs, group, val);
+            }
+            string[] opNames = { "ballot", "all", "any", "eq" };
+            foreach (var (prof, lanes) in new[] { (profile32, 32), (profile64, 64) })
+            {
+                for (int op = -1; op <= 2; op++)
+                {
+                    string what = opNames[op + 1] + "-" + lanes;
+                    foreach (int guard in new[] { 1, 2 })
+                    {
+                        var g = Run(prof, guard, op, "helper-guard-" + guard + "-" + what);
+                        Check(g.Derivs == 0 && g.Group == 0 && g.Val is "ok" or "skipped",
+                            $"helper-guard ① {what} guard {guard}: own lane only, no fine derivatives (derivs {g.Derivs}, group ops {g.Group}, spirv-val {g.Val})");
+                    }
+                    foreach (int guard in new[] { 0, 3, 4 })
+                    {
+                        var u = Run(prof, guard, op, "helper-guard-" + guard + "-" + what);
+                        Check(u.Derivs > 0 && u.Group == 0 && u.Val is "ok" or "skipped",
+                            $"helper-guard ② {what} guard {guard}: stays the 2x2 quad replacement (derivs {u.Derivs}, group ops {u.Group}, spirv-val {u.Val})");
+                    }
+                }
+            }
+        }
+
         // Switch 2（NVN2）程序：控制段是 NVN2 的（魔数 0x98761234、版本 0xc9、0xd8 字节）时现编器开 Ampere 前端，答三个 Ampere 查询、计算阶段按 NVN2 控制段核线程组。
         //   机器码按公开编码手写（同 tests/ampere_isa/cases.py：NAK sm70_encode.rs 字段，128 位指令），期望值不跑被测实现就能写出：
         //   片元四条 MOV 立即数写出的位型必须作为常量出现在片元 SPIR-V 里；计算阶段读 c[0] 驱动常量时 c0 布局按控制段字节逐项手算。
@@ -1952,6 +2044,62 @@ internal static unsafe class Program
             }
         }
 
+        // 子组阶段能力：同一段带 SHFL 的片元程序。全阶段支持子组时片元 SPIR-V 有 OpGroupNonUniformShuffle（345）；
+        // profile 说只有计算阶段（0x20，一款移动 GPU 实测）时片元里不能有任何子组指令（OpGroupNonUniform* = 333..366）——
+        // 那块驱动的编译器遇到片元阶段的 shuffle 直接 abort（LLVM ERROR: Cannot select … group.non.uniform.shuffle）
+        {
+            int[] GroupOps(byte[] profileBytes, string name)
+            {
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(profileBytes, "graphics", 1, 1, name,
+                    Guest(false, new[] { Ald4(0), Ast4Pos(0) }),
+                    Guest(true, new[] { Ald(0, 0, 4), ShflIdx(0, 4, 1), Fadd32i(1, 0f), Fadd32i(2, 0f), Fadd32i(3, 1f) }, new[] { 0 }))));
+                byte[] spv = doc.RootElement.GetProperty("content").GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64();
+                string spvPath = Path.Combine(Path.GetTempPath(), "s2a-" + name + "-" + Environment.ProcessId + ".spv");   // 2x2 块交换的模块也要合法（FragCoord 补声明进接口）
+                File.WriteAllBytes(spvPath, spv);
+                try
+                {
+                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                        "--target-env vulkan1.1 \"" + spvPath + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+                    Check(proc.ExitCode == 0, name + " fragment SPIR-V passes spirv-val (vulkan1.1): " + msg.Trim());
+                }
+                catch (System.ComponentModel.Win32Exception) { Console.WriteLine("NOTE spirv-val not found: " + name + " not validated by SPIRV-Tools (set SPIRV_VAL)"); }
+                finally { File.Delete(spvPath); }
+                var found = new List<int>();
+                for (int i = 5; i < spv.Length / 4;)
+                {
+                    uint head = BinaryPrimitives.ReadUInt32LittleEndian(spv.AsSpan(i * 4)); int n = (int)(head >> 16); if (n == 0) break;
+                    int op = (int)(head & 0xffff);
+                    if (op >= 333 && op <= 366) found.Add(op);
+                    if (op == 210 || op == 211) found.Add(op);   // OpDPdxFine / OpDPdyFine
+                    if (op == 71 && n == 4 && BinaryPrimitives.ReadUInt32LittleEndian(spv.AsSpan((i + 2) * 4)) == 11 &&
+                        BinaryPrimitives.ReadUInt32LittleEndian(spv.AsSpan((i + 3) * 4)) == 15) found.Add(-15);   // OpDecorate BuiltIn FragCoord
+                    i += n;
+                }
+                return found.ToArray();
+            }
+            int[] all = GroupOps(ProfileJson(), "subgroup-all-stages");
+            int[] computeOnly = GroupOps(ProfileJson(subgroupStages: 0x20), "subgroup-compute-only");
+            bool IsGroupOp(int op) => op >= 333 && op <= 366;
+            Check(Array.IndexOf(all, 345) >= 0 && Array.IndexOf(all, 210) < 0, "fragment SHFL emits OpGroupNonUniformShuffle (no fine derivatives) when every stage has subgroups (ops " + string.Join(",", all) + ")");
+            Check(!Array.Exists(computeOnly, IsGroupOp), "fragment SHFL emits no subgroup instruction when only compute has subgroups (ops " + string.Join(",", computeOnly) + ")");
+            // 没有片元子组时 2x2 块内的交换走精细导数（Instructions.QuadLanes）：要有 OpDPdxFine / OpDPdyFine，块内位置取自 FragCoord（这段程序自己不读 FragCoord，是补声明的）
+            Check(Array.IndexOf(computeOnly, 210) >= 0 && Array.IndexOf(computeOnly, 211) >= 0 && Array.IndexOf(computeOnly, -15) >= 0,
+                "fragment SHFL without fragment subgroups exchanges within the quad through OpDPdxFine / OpDPdyFine and FragCoord (ops " + string.Join(",", computeOnly) + ")");
+            // 全阶段档案（除子组阶段严格的驱动外的全部设备，profile 里没有 subgroupStages）：结果里不记这一问，现编结果与没有这一问时逐字节相同；
+            //   部分阶段的档案才记（结果依赖它）
+            bool AsksSubgroup(byte[] profileBytes, string name)
+            {
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(profileBytes, "graphics", 1, 1, name,
+                    Guest(false, new[] { Ald4(0), Ast4Pos(0) }),
+                    Guest(true, new[] { Ald(0, 0, 4), ShflIdx(0, 4, 1), Fadd32i(1, 0f), Fadd32i(2, 0f), Fadd32i(3, 1f) }, new[] { 0 }))));
+                return doc.RootElement.GetProperty("content").GetProperty("dependencies").EnumerateArray()
+                    .Any(q => q.GetProperty("method").GetString() == "QueryHostSupportsSubgroupOperations");
+            }
+            Check(!AsksSubgroup(ProfileJson(), "subgroup-deps-all"), "all-stages profile: no QueryHostSupportsSubgroupOperations dependency row");
+            Check(AsksSubgroup(ProfileJson(subgroupStages: 0x20), "subgroup-deps-cs"), "partial-stages profile: QueryHostSupportsSubgroupOperations dependency rows recorded");
+        }
+
         if (args.Length == 1 && args[0] == "--legacy-artifact")
         {
             byte[] request = RequestJson(profile, "graphics", 1, 1, "legacy-artifact", vs, FsTwoTextures(), textureFacts: TwoTextureFacts);
@@ -1991,6 +2139,9 @@ internal static unsafe class Program
             File.WriteAllBytes(Path.Combine(directory, "profile.json"), profile);
             File.WriteAllBytes(Path.Combine(directory, "graphics.json"),
                 RequestJson(profile, "graphics", 1, 1, "cli-graphics", vs, fs));
+            File.WriteAllBytes(Path.Combine(directory, "subgroup-shfl.json"),   // 片元 SHFL（子组交换）：跨树对拍「全阶段档案逐字节不变」用
+                RequestJson(profile, "graphics", 1, 1, "cli-subgroup-shfl", Guest(false, new[] { Ald4(0), Ast4Pos(0) }),
+                    Guest(true, new[] { Ald(0, 0, 4), ShflIdx(0, 4, 1), Fadd32i(1, 0f), Fadd32i(2, 0f), Fadd32i(3, 1f) }, new[] { 0 })));
             File.WriteAllBytes(Path.Combine(directory, "compute.json"),
                 RequestJson(profile, "compute", 2, 1, "cli-compute", cs: cs));
             File.WriteAllBytes(Path.Combine(directory, "compute-storage-aligned.json"),
