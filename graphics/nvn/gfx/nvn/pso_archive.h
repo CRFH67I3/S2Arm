@@ -875,7 +875,9 @@ static id<MTLRenderPipelineState> par_render(MTLRenderPipelineDescriptor *d, NSS
     id got; ParFlight *mine;
     if (par_fl_enter(key, &got, &mine) && got) return got;
     ParSlow *sw = par_slow_begin(key, "render", [NSString stringWithFormat:@"%@ %@", d.vertexFunction.name ?: @"-", d.fragmentFunction.name ?: @"-"]);
-    id<MTLRenderPipelineState> ps = par_render_(d, key, e);
+    PxB *pxb; MTLRenderPipelineDescriptor *pxd = px_pso_a(d, &pxb);   // 超像素存储上限（Metal 3 / apple6）：只建 A 组、登记 B 组（nvn_px_split.inc）
+    id<MTLRenderPipelineState> ps = par_render_(pxd, key, e);
+    px_pso_tag(ps, pxb);
     par_slow_end(sw, ps != nil);
     par_fl_leave(key, mine, ps);
     return ps;
