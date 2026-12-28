@@ -787,6 +787,10 @@ _SHELL_BYTES = re.compile(r"依据：main 导入 0 个、[^\n]*?本体解出共 
 BASE_SHELL_REASON = "所选本体文件不完整（只有 {0} MB，缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
 BASE_SHELL_REASON_NOSIZE = "所选本体文件不完整（缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
 BASE_SHELL_ADVICE = "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。"
+# 自带图形驱动的完整程序（D-5MAY #2796 / #3274）：ExeFS 只有 main（没有官方 SDK 的 rtld / sdk）、main 一个不导入，图形驱动静态链进 main、直接推 GPU 命令，
+#   不经 NVN / Vulkan / OpenGL。外壳那类（带「：只剩外壳」）上面先归 content_invalid，到不了这里。码照旧 graphics_api_unsupported，只把原因说准
+_BUILTIN_DRIVER = re.compile(r"unsupported graphics API: unknown（[^\n]*?依据：main 导入 0 个、[^\n]*?ExeFS 模块 main main\.npdm(?:）|、)")  # 非玩家句
+BUILTIN_DRIVER_REASON = "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。"
 
 
 def player_words(code, log=None, texts=()):
@@ -806,6 +810,10 @@ def player_words(code, log=None, texts=()):
             if _SHELL_ONLY.search(text):
                 m = _SHELL_BYTES.search(text)
                 return (BASE_SHELL_REASON.format(m["mb"]) if m else BASE_SHELL_REASON_NOSIZE), BASE_SHELL_ADVICE
+    if code == "graphics_api_unsupported":
+        for _, text in gather_evidence(log, texts):
+            if _BUILTIN_DRIVER.search(text):
+                return BUILTIN_DRIVER_REASON, None
     said = player_reason(code)
     if code in VAGUE:   # 只说得出「哪一步没成」的码：把这一单自己的失败原因接在后面上屏（12-15 维护者：失败页要显示真实原因，#3235 原先只有「出包未完成。」）
         why = said_cause(log, texts)

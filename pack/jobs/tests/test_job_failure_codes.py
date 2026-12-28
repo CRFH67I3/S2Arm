@@ -613,6 +613,26 @@ class LogCauses(JobCase):
         self.assertEqual(error.code, "graphics_api_unsupported")
         self.assertEqual(d["suggestion"], RECOVERY["graphics_api_unsupported"])
         self.assertNotIn("本体文件不完整", d["summary"])
+        # 同一现场：ExeFS 只有 main、0 导入 = 自带图形驱动那类，上屏原因说准（D-5MAY），期望手写
+        self.assertEqual(d["summary"], "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。")
+
+    def test_builtin_driver_d5may(self):
+        # D-5MAY 现场（#2796，windows 0.7.2，010041500C0D1006）：依据串到「ExeFS 模块 main main.npdm）」收尾、不带本体大小。期望手写同上；不写「不支持」「做不了」
+        error, d = self.mac_refresh(["【黄】直连缺口：配置推导不支持本款：unsupported graphics API: unknown（没有 NVN / Vulkan / OpenGL 任一接口的证据；"
+                                     "依据：main 导入 0 个、按名查找（nn::ro::LookupSymbol）无、映像里 nvnBootstrapLoader 名字串无、带 nvn 的导入 无、ExeFS 模块 main main.npdm）",
+                                     "【红】010041500C0D1006 直连单轨停在 直连配置推导：直连缺口：配置推导不支持本款（direct_profile rc=3）"])
+        self.assertEqual(error.code, "graphics_api_unsupported")
+        self.assertEqual(d["summary"], "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。")
+        for bad in ("不支持", "做不了"):
+            self.assertNotIn(bad, d["summary"])
+
+    def test_zero_imports_with_sdk_modules_unchanged(self):
+        # 对照：main 0 导入但 ExeFS 有 rtld / sdk（官方 SDK 程序，图形在别的模块）→ 不是自带驱动那类，照旧原话术
+        error, d = self.mac_refresh(["【黄】直连缺口：配置推导不支持本款：unsupported graphics API: unknown（没有 NVN / Vulkan / OpenGL 任一接口的证据；"
+                                     "依据：main 导入 0 个、按名查找（nn::ro::LookupSymbol）无、映像里 nvnBootstrapLoader 名字串无、带 nvn 的导入 无、ExeFS 模块 main main.npdm rtld sdk）",
+                                     "【红】0100289584648000 直连单轨停在 直连配置推导：直连缺口：配置推导不支持本款（direct_profile rc=3）"])
+        self.assertEqual(error.code, "graphics_api_unsupported")
+        self.assertEqual(d["summary"], "这款游戏暂时出不了包：没认出它用的图形接口（NVN / Vulkan / OpenGL）。请把诊断发给我们，我们会核对是不是没认出来。")
 
     def test_unknown_api_with_imports_unchanged(self):
         # 对照：main 有导入（完整本体）、判不出图形接口 → 照旧 graphics_api_unsupported，不说本体不完整
