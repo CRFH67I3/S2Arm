@@ -292,6 +292,12 @@ BOT=; [ "${GATE_BUILD_ONLY:-}" = 1 ] && BOT="（只编）"
 slowest() { printf '%s' "$TM" | sort -rn | head -5 | awk '{printf "%s%s %s 秒", (NR > 1 ? "、" : ""), $2, $1}'; }
 # 最慢 5 组单独一行，打在末行之前（末行格式 tools/gate.sh 要解析，不动）
 timing() { ledger; [ -n "$TM" ] && echo "原生层单测最慢 5 组：$(slowest)；宿主构建 ${HB:-0} 秒"; }
+# *_linux：Linux 专用件的单测（同 build.mk 不收 runtime/src/*_linux.c），由同目录 <名>_test.sh 在 Linux 门禁台跑：
+#   不进原生层组（Mac 上编不过，SIGRTMAX / tgkill），也不要求 native-test 目标
+linux_only() { case $1 in *_linux) [ -f "runtime/tests/${1}_test.sh" ] || [ -f "graphics/nvn/tests/${1}_test.sh" ];; *) return 1;; esac; }
+#   点名只跑（GATE_ONLY，入车预检的只编也走这里）时同样剔掉：它们不是原生层组
+GO=; for k in ${GATE_ONLY:-}; do linux_only "$k" || GO="$GO $k"; done; [ -n "${GATE_ONLY:-}" ] && [ -z "${GO// /}" ] && { echo "原生层单测${BOT:-}（只跑 ${GATE_ONLY}）：全是 Linux 专用件（由 <名>_test.sh 在 Linux 门禁台跑），本组不编不跑"; exit 0; }
+[ -n "${GATE_ONLY:-}" ] && GATE_ONLY=${GO# }
 if [ -n "${GATE_ONLY:-}" ]; then
   n=0; for k in $GATE_ONLY; do n=$((n + 1)); done; OL="只跑 ${GATE_ONLY}"; [ "${NATIVE_GATE_PART:-}" = linux ] && OL="只跑 $LGF 的 $n 组"; run_groups $GATE_ONLY
   [ $R = 0 ] || { printf '%s' "$DET"; timing; echo "原生层单测${BOT}（${OL}）期望 $n 组全绿 → $(summary)"; exit 1; }
@@ -301,9 +307,9 @@ fi
 [ "$(uname -s)" = Darwin ] && make -s "${BUILD:-build}/tests/libs2a_vaguard.dylib" > /dev/null 2>&1
 { t0=$SECONDS; times > "$OUT/_host.c0"; make -s host > "$OUT/_host.out" 2>&1; r=$?; times > "$OUT/_host.c1"; echo "$r $((SECONDS - t0)) $(cpu_delta "$OUT/_host.c0" "$OUT/_host.c1")" > "$OUT/_host.rc"; } &
 # 组 = build.mk 登记的 native-test-* 目标 ∪ 单测文件（graphics/nvn/tests 的单测如 t_dsh_stats 也登记在 runtime/build.mk），减去 GATE_SKIP
-SK=" ${GATE_SKIP:-} "; TG=" $(grep -oE '^native-test-[a-z_0-9]+' <<< "$MP" | sed 's/^native-test-//' | sort -u | tr '\n' ' ') "
 # 不用 NVN 共用前置的组（按 make 依赖表算，见 uses_pre / run_groups）：算不出就空，退回前置先建完再放组
 PFREE=; [ -n "$MP" ] && PFREE=$(python3 -B tools/gate_prereq_free.py <<< "$MP" 2> /dev/null) && [ -n "$PFREE" ] && PFREE=" $PFREE " || PFREE=
+SK=" ${GATE_SKIP:-} "; TG=" $(grep -oE '^native-test-[a-z_0-9]+' <<< "$MP" | sed 's/^native-test-//' | sort -u | while read -r k; do linux_only "$k" || echo "$k"; done | tr '\n' ' ') "
 case $TG in (*[![:space:]]*) ;; (*) echo "原生层单测目标列表为空 → 红"; exit 1;; esac
 n=0
 RUN=(); for k in $TG; do case $SK in *" $k "*) continue;; esac; RUN+=("$k"); n=$((n + 1)); done
@@ -319,6 +325,7 @@ wait; read -r hrc HB _ < "$OUT/_host.rc" 2> /dev/null || { hrc=1; HB=0; }
 [ "$hrc" = 0 ] || { tail -20 "$OUT/_host.out"; echo "宿主构建 期望 成功 → 失败"; exit 1; }
 for f in runtime/tests/t_*.c runtime/tests/t_*.m graphics/nvn/tests/t_*.c; do
   [ -f "$f" ] || continue; k=${f##*/t_}; k=${k%.*}
+  linux_only "$k" && continue
   case $SK in *" $k "*) continue;; esac; case $TG in *" $k "*) continue;; esac
   n=$((n + 1)); R=$((R + 1)); WHY="${WHY}、${k} 没有构建目标（有 ${f}，build.mk 没登记 native-test-${k}）"
 done

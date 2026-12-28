@@ -16,7 +16,9 @@ S2A_WEAK_U = $(shell S2A_GATE_STEP=0 python3 tools/weak_link_decl.py flags $(1))
 ifndef S2A_UNAME   # 顶层 Makefile 已定义（只算一次）；t_present_settings / t_present_residency / t_fps_limit / tools/gate.sh 单独 make -f 本文件取 NVN_TEST_WEAK 时没有它，不补就整段 Darwin 分支落空、弱链接放行参数为空，三项上屏单测链接报未定义符号（11-15）
 S2A_UNAME := $(shell uname -s)
 endif
-NATIVE_SRCS := runtime/src/envfile.c $(filter-out runtime/src/envfile.c,$(sort $(wildcard runtime/src/*.c runtime/src/*.S)))
+# Apple 宿主源（Mac / iOS 壳与 Mac 宿主单测）：runtime/src 里 *_linux.c 是 Linux 平台（安卓等）共用的专用件（如 tdump_linux.c，
+#   /proc/self/task + tgkill），由 android/core-link/Runtime.cmake 点名收；通配不收它们，否则 Mac 上编不过（SYS_tgkill 未声明）。
+NATIVE_SRCS := runtime/src/envfile.c $(filter-out runtime/src/envfile.c runtime/src/%_linux.c,$(sort $(wildcard runtime/src/*.c runtime/src/*.S)))
 APPLE_PLAT_SRCS := platform/apple/plat_apple.c
 HOST_SRCS   := $(NATIVE_SRCS) $(APPLE_PLAT_SRCS) $(HOST_SRCS)
 NATIVE_INC  := -Iruntime/include

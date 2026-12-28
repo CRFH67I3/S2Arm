@@ -166,6 +166,7 @@ typedef struct thr {
 #if !defined(__APPLE__)   // 读的一端在 android/native/runtime/fault/thread_android.inc（停世界到期的线程明细），苹果不编、不付这份开销
     _Atomic uint64_t sig_pc, sig_lr;   // 诊断：最近一次 SIGURG 落点（宿主区也记）
     _Atomic uint64_t sig_bt[4];          // 诊断：落点往上 4 层帧指针链返回地址（只沿本栈 1 MiB 内的 fp 走）
+    uint64_t sig_x[29]; _Atomic uint32_t sig_n;   // 诊断：落点通用寄存器与送达次数（线程表对在跑线程点名采样：发 SIGURG、等 sig_n 涨了再读，见 s2a_thread_dump）
     _Atomic uint64_t blk_ra;   // 诊断：最外层 DM_BLOCK 的调用点（停世界到期时报出线程在哪段宿主活里）
     _Atomic uint32_t ipc_handle; _Atomic int32_t ipc_cmd;   // 诊断：正在进行的服务调用（会话句柄 + 命令号，0 = 不在服务里；gate.c 进出 C# 时写）
 #endif
@@ -1723,6 +1724,8 @@ static void on_preempt(int sig, siginfo_t *si, void *ctx) {
             atomic_store_explicit(&me->sig_bt[k], ra, memory_order_relaxed);
         }
     }
+    for (int k = 0; k < 29; ++k) me->sig_x[k] = uc->uc_mcontext.regs[k];
+    atomic_fetch_add_explicit(&me->sig_n, 1, memory_order_release);   // 上面几样写完才涨：读方见涨即可读
     int guest = module_of((void *)(uintptr_t)pc) != NULL;
     if (atomic_load_explicit(&g_wd_enabled, memory_order_relaxed)) {
         atomic_fetch_add_explicit(&me->pause_sig_seen, 1, memory_order_relaxed);
@@ -4436,6 +4439,35 @@ void s2a_thread_dump(void) {
             // 采样到的 pc / lr 落在宿主代码（core_acquire 里等核、宿主层阻塞）时上面一行打不出任何帧——
             //   而「持核者在哪」正是判「等核是不是被持核者卡住」的唯一线索，所以原样把地址打出来
             else if (run && (pc || lr)) LOG("    客体回溯（在跑，采样）：pc %#llx lr %#llx 不在游戏模块内（宿主代码），fp %#llx%s", (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)fp0, hn ? hb : "");
+        }
+#endif
+#if !defined(__APPLE__)
+        // 非苹果平台：在跑（游戏代码里、不在系统调用）的线程点名采样——发一次抢占信号 SIGURG，处理函数（on_preempt）本来就记落点 pc / lr / 4 层帧链，
+        //   另记通用寄存器与送达次数；这里等送达次数涨了（≤ 50 ms）再读。原先这一支只在苹果上有：12-12 一次停帧，线程表里三条「在跑」线程
+        //   （最近 svc 0xb 让出 / 0x1b 放锁）看不出在哪个循环里空转、等的是谁。抢占信号本身就是时钟抢占在用的正常路径（让核再重取），不另加副作用
+        if (!t->exited && t->started && t->pt && !t->wkind && !atomic_load(&t->in_svc) && !pthread_equal(t->pt, pthread_self())) {
+            const uint32_t n0 = atomic_load_explicit(&t->sig_n, memory_order_acquire); int got = 0;
+            if (!pthread_kill(t->pt, S2A_SIG_PREEMPT)) {
+                atomic_fetch_add(&g_sigurg_sent, 1);
+                for (int i = 0; i < 50 && !(got = atomic_load_explicit(&t->sig_n, memory_order_acquire) != n0); i++) usleep(1000);
+            }
+            if (!got) LOG("    客体回溯（在跑，采样）：抢占信号 50 ms 没送达（信号被屏蔽，或宿主线程在内核里不可中断等待）");
+            else {
+                const uint64_t at[6] = { atomic_load(&t->sig_pc), atomic_load(&t->sig_lr), atomic_load(&t->sig_bt[0]), atomic_load(&t->sig_bt[1]), atomic_load(&t->sig_bt[2]), atomic_load(&t->sig_bt[3]) };
+                static const char *const tag[6] = { "pc ", "lr ", "← ", "← ", "← ", "← " };
+                char bt[1600], w[256]; int bn = 0;
+                for (int k = 0; k < 6 && bn < (int)sizeof bt - 280; k++) {
+                    if (!at[k]) { if (k >= 2) break; continue; }
+                    if (s2a_guest_where(at[k], w, sizeof w)) bn += snprintf(bt + bn, sizeof bt - bn, " %s%s", tag[k], w);
+                    else { Dl_info di = {0}; const char *lib = dladdr((void *)(uintptr_t)at[k], &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+                        bn += snprintf(bt + bn, sizeof bt - bn, " %s宿主 %s:%s+%#llx", tag[k], lib ? lib + 1 : "?", di.dli_sname ? di.dli_sname : "?",
+                                       (unsigned long long)(at[k] - (uint64_t)(uintptr_t)(di.dli_saddr ? di.dli_saddr : di.dli_fbase))); }
+                }
+                LOG("    客体回溯（在跑，采样）%s", bt);
+                for (int i = 0; i < 29; i += 4)
+                    LOG("    寄存器 x%-2d %016llx %016llx %016llx %016llx", i, (unsigned long long)t->sig_x[i], (unsigned long long)(i + 1 < 29 ? t->sig_x[i + 1] : 0),
+                        (unsigned long long)(i + 2 < 29 ? t->sig_x[i + 2] : 0), (unsigned long long)(i + 3 < 29 ? t->sig_x[i + 3] : 0));
+            }
         }
 #endif
         if (t->tlr && !t->exited) { uint64_t tt = *(uint64_t *)((uint8_t *)t->tlr + 0x1f8);   // SDK 线程对象里的句柄字段（锁标签来源）与线程句柄不一致时打出
