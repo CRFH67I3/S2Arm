@@ -545,7 +545,7 @@ static void par_write_archive_(id<MTLBinaryArchive> a, NSArray<NSArray *> *items
 #define PAR_SEAL_MS 3000
 #endif
 enum { PAR_POOL = 16 };
-typedef struct { pthread_mutex_t mu; __strong id<MTLBinaryArchive> a; __strong NSMutableArray<NSArray *> *items; uint64_t gen; int ga_ok; } ParBatch;   // ga_ok：a 的工作目录已登记（par_compile_kept）
+typedef struct { pthread_mutex_t mu; __strong id<MTLBinaryArchive> a; __strong NSMutableArray<NSArray *> *items; _Atomic uint64_t gen; int ga_ok; } ParBatch;   // ga_ok：a 的工作目录已登记（par_compile_kept）
 static ParBatch g_par_pool[PAR_POOL];
 static _Atomic uint64_t g_par_kept_miss;   // 装进批了、却从这批取不出来（不该有）：照旧直接编
 // 装在内存批里、还没落盘的键 → 批在池里的下标与装进时的代号（(gen << 5) | 下标，g_par_mu）。12-17 iPhone 实机：键只在落盘后才查得到，同键在落盘前再来就再编一份，
@@ -581,10 +581,13 @@ static void par_batch_seal_gen(ParBatch *b, uint64_t gen) {
     pthread_mutex_unlock(&b->mu);
     par_batch_write(a, items, 1);
 }
-static ParBatch *par_batch_get(void) {
+// 池里一份没人在用的批（持着它的锁返回）。全被占（别的线程在往里编）时：预热 / 补编线程等一份；别的线程（提交线程的网格管线）不等别人的编译，返回 NULL、照旧直接编
+//   （D-MRKW 12-28：批锁在 par_compile_kept 里跨一次编译持有，提交线程等它就是等别人的编译服务）
+static ParBatch *par_batch_get(int may_wait) {
     par_pool_init();
     unsigned s = (unsigned)pthread_mach_thread_np(pthread_self());
     for (int i = 0; i < PAR_POOL; i++) { ParBatch *b = &g_par_pool[(s + i) % PAR_POOL]; if (!pthread_mutex_trylock(&b->mu)) return b; }
+    if (!may_wait) return NULL;
     ParBatch *b = &g_par_pool[s % PAR_POOL]; hl_mutex_lock(&b->mu); return b;
 }
 // e 非空才取 Metal 的错误（只在诊断开关 DM_PSO_REFUSE_WHY=1 下给，见 par_why_on）：#756 那次是序列化失败交回的 error 指针失效、读即崩；
@@ -615,18 +618,15 @@ static id par_build_with(id d, id<MTLBinaryArchive> a, NSError **e) {
     if (a) [d setBinaryArchives:nil];
     return ps;
 }
-// 同键还在内存批里没落盘：持那一批的锁从它取（只准命中，载入不编）。批已被取走写盘（代号变了）返回 nil，调用方照旧编
+// 同键还在内存批里没落盘：给编进批时建出的那个管线对象（建好即不可变、可跨线程共用）。不拿那一批的锁：批锁在 par_compile_kept 里跨一次编译持有，
+//   提交线程等它就是等别人的编译服务（D-MRKW 12-28，bf_fn 同类）。计数照旧分两种：批还在内存（代号没变）计「从批取」，已取走在写计「复用」
 static id par_from_kept(NSString *key, id d) {
+    (void)d;
     if (!key || !g_par_on) return nil;
-    hl_mutex_lock(&g_par_mu); NSNumber *v = g_par_kept[key]; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); NSNumber *v = g_par_kept[key]; id ps = g_par_kept_ps[key]; pthread_mutex_unlock(&g_par_mu);
     if (!v) return nil;
-    const uint64_t x = v.unsignedLongLongValue; ParBatch *b = &g_par_pool[x & 31];
-    hl_mutex_lock(&b->mu);
-    id ps = b->gen == x >> 5 && b->a ? par_build_with(d, b->a, NULL) : nil;
-    pthread_mutex_unlock(&b->mu);
-    if (ps) { atomic_fetch_add(&g_par_kept_hits, 1); return ps; }
-    hl_mutex_lock(&g_par_mu); ps = g_par_kept_ps[key]; pthread_mutex_unlock(&g_par_mu);   // 那一批在写：管线状态对象建好即不可变、可跨线程共用，直接给同一个
-    atomic_fetch_add(ps ? &g_par_kept_reuse : &g_par_kept_late, 1);
+    const uint64_t x = v.unsignedLongLongValue;
+    atomic_fetch_add(!ps ? &g_par_kept_late : atomic_load(&g_par_pool[x & 31].gen) == x >> 5 ? &g_par_kept_hits : &g_par_kept_reuse, 1);
     return ps;
 }
 static void par_refused_note(id d, int noarch) {
@@ -662,7 +662,9 @@ static void par_kept_line(const char *why) {
 // 没命中的一条：编进一批、从批里取，归档关着 / 不写 / 收局中照旧直接编
 static id par_compile_kept(NSString *key, id d, NSError **e) {
     if (!key || !g_par_on || g_par_harvest || g_par_nowrite || atomic_load(&g_par_ending) || atomic_load(&g_par_closing)) return PAR_INFLIGHT(par_build_with(d, nil, e));
-    ParBatch *b = par_batch_get(); id ps = nil; BOOL added = NO, first = NO; uint64_t gen; NSArray *full = nil; id<MTLBinaryArchive> fa = nil; int own = 0;
+    ParBatch *b = par_batch_get(par_write_in_place);
+    if (!b) return PAR_INFLIGHT(par_build_with(d, nil, e));
+    id ps = nil; BOOL added = NO, first = NO; uint64_t gen; NSArray *full = nil; id<MTLBinaryArchive> fa = nil; int own = 0;
     NSError *why = nil; const int rw = par_why_on(); BOOL tried = NO;
     if (!b->a || !b->ga_ok) {   // 这一批的工作目录还没登记（新建，或之前加的都被拒、Metal 还没建目录）：这次加管线在 g_par_gamu 里，新出现的目录记到这一批名下。
         //   Metal 在第一次「加成」时才建目录（被拒的不建）：只在新建时登记不够——12-18 iPhone 实机第三轮一批第一条被拒、下一条加成时建的目录没人登记，

@@ -258,6 +258,33 @@ int main(int argc, char **argv) { @autoreleasepool {
              "㉘ 批在写时同键再来：同一个对象 %s（期望是）；现编 +%llu、复用 +%llu、晚了 +%llu（期望 1、1、0）；写完后对象还留着 %s（期望否）",
              p2 == p1 ? "是" : "否", (unsigned long long)dm, (unsigned long long)dr, (unsigned long long)dl, held ? "是" : "否");
       par_seal_all(0); REQUIRE(par_left() == 0); }
+    // ㉛ 同键还在内存批里、那一批的锁被别的线程占着（它在往这批里编别的管线：批锁跨一次编译持有）：提交线程同键再来，当场拿到编进批时建出的那个对象，
+    //   不等那把锁（D-MRKW 12-28，iPhone 实机提交线程一次提交卡 1–2 秒的同类）。改前：持那一批的锁从它取，占锁的放手前不返回（占 2 秒判超时）
+    { REQUIRE(par_left() == 0);
+      id p1 = build1(@"t-kept-busy", descs[60], 1);
+      ParBatch *b = NULL; for (int i = 0; i < PAR_POOL; i++) { pthread_mutex_lock(&g_par_pool[i].mu); if (g_par_pool[i].items.count) b = &g_par_pool[i]; pthread_mutex_unlock(&g_par_pool[i].mu); }
+      REQUIRE(p1 && b);
+      dispatch_semaphore_t locked = dispatch_semaphore_create(0), go = dispatch_semaphore_create(0), done = dispatch_semaphore_create(0); dispatch_group_t g = dispatch_group_create();
+      dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&b->mu); dispatch_semaphore_signal(locked); dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER); pthread_mutex_unlock(&b->mu); });
+      dispatch_semaphore_wait(locked, DISPATCH_TIME_FOREVER);
+      __block id p2 = nil;
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ p2 = build1(@"t-kept-busy", descs[60], 0); dispatch_semaphore_signal(done); });
+      const long to = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+      dispatch_semaphore_signal(go); dispatch_group_wait(g, DISPATCH_TIME_FOREVER); if (to) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+      VERIFY(!to && p2 == p1, "㉛ 那一批的锁被占着时同键再来：当场返回 %s（期望是，2 秒内）、是编进批时那个对象 %s（期望是）", to ? "否" : "是", p2 == p1 ? "是" : "否");
+      par_seal_all(0); REQUIRE(par_left() == 0); }
+    // ㉜ 池里 16 份批全被别的线程占着时，非预热线程（提交线程的网格管线走这条）不等：当场直接编、不进批（D-MRKW 12-28 同上）。预热线程照旧等一份（㉗ 走那条）。
+    //   改前：等池里那一份的锁，占锁的放手前不返回（占 2 秒判超时）
+    { REQUIRE(par_left() == 0);
+      for (int i = 0; i < PAR_POOL; i++) pthread_mutex_lock(&g_par_pool[i].mu);
+      __block id ps = nil; dispatch_semaphore_t done = dispatch_semaphore_create(0); MTLComputePipelineDescriptor *d = descs[61];
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ par_write_in_place = 0; NSError *e = nil; ps = par_compile_kept(@"t-pool-full", d, &e); dispatch_semaphore_signal(done); });
+      const long to = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+      for (int i = 0; i < PAR_POOL; i++) pthread_mutex_unlock(&g_par_pool[i].mu);
+      if (to) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+      const long left = par_left();
+      VERIFY(!to && ps && left == 0, "㉜ 池全被占时非预热线程：当场返回 %s（期望是，2 秒内）、建出管线 %s（期望是）、进批 %ld 条（期望 0）", to ? "否" : "是", ps ? "是" : "否", left);
+      par_seal_all(0); REQUIRE(par_left() == 0); }
     // ㉚ 全部落盘要等别的线程已取走、还在写的批（12-23 门禁定因：补随包时定时落盘在负载高时先取走一批、慢慢写，补编线程的 par_seal_all 见池空就返回，
     //   「补完」时键还不在归档里）。按那个时序走：另一线程占住写锁 300 ms → 定时落盘那一步取走这一批、等写锁 → 本线程 par_seal_all(0) → 返回时键已在归档。
     //   判的是返回时的状态、不量墙钟；改前：池空即返回，键不在（写锁 300 ms 后才放）

@@ -14325,19 +14325,21 @@ static os_unfair_lock g_vin_lock = OS_UNFAIR_LOCK_INIT;
 static uint64_t g_vin_loaded, g_vin_failed, g_vin_psos;   // shadow-input libraries loaded / not usable, pipelines built with them
 static id<MTLFunction> vin_fn(NvShader *vs) {   // the shadow-input entry point, loaded on first need; a failure is final for the shader (it keeps the conversion)
     if (!vs->rf.has_vin || vin_cpu()) return nil;
+    hl_unfair_lock(&g_vin_lock); int st = vs->vfn_state; id<MTLFunction> f = vs->vfn; os_unfair_lock_unlock(&g_vin_lock);
+    if (st) return st == 1 ? f : nil;
+    // 读包、特化在锁外（同 fs_atms_fn）：锁是全局的，持着它等编译服务会把要别的着色器的提交线程一起卡住（D-MRKW 12-28，bf_fn 同类）；同时首遇同一支各建一份，先放回的算数
+    size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bv", (int)(kl > 2 ? kl - 2 : kl), vs->key];
+    NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e); f = lib && vs->ventry ? [lib newFunctionWithName:fnn(vs, vs->ventry)] : nil;   // a batched _bv library carries the _b batch's prefix (dmsh_build.py vin_flush)
+    if (f && f.functionConstantsDictionary.count) f = [lib newFunctionWithName:fnn(vs, vs->ventry) constantValues:[MTLFunctionConstantValues new] error:&e];   // as shader_load
+    const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+    if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }   // asks Metal only under S2A_ARGCHECK (shader_args_init)
     hl_unfair_lock(&g_vin_lock);
-    if (!vs->vfn_state) {
-        vs->vfn_state = 2;
-        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bv", (int)(kl > 2 ? kl - 2 : kl), vs->key];
-        NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e); id<MTLFunction> f = lib && vs->ventry ? [lib newFunctionWithName:fnn(vs, vs->ventry)] : nil;   // a batched _bv library carries the _b batch's prefix (dmsh_build.py vin_flush)
-        if (f && f.functionConstantsDictionary.count) f = [lib newFunctionWithName:fnn(vs, vs->ventry) constantValues:[MTLFunctionConstantValues new] error:&e];   // as shader_load
-        const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
-        if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }   // asks Metal only under S2A_ARGCHECK (shader_args_init)
-        if (f) { vs->vfn = f; vs->vfn_state = 1; g_vin_loaded++; }
-        else if (g_vin_failed++ < 8) MLOG("【红】 shadow-input library of %s not usable (%s%s%s): its integer inputs keep the CPU conversion", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
-    }
-    id<MTLFunction> f = vs->vfn_state == 1 ? vs->vfn : nil;
+    const int fresh = !vs->vfn_state;
+    if (fresh) { if (f) { vs->vfn = f; vs->vfn_state = 1; g_vin_loaded++; } else vs->vfn_state = 2; }
+    f = vs->vfn_state == 1 ? vs->vfn : nil;
+    const int say = fresh && !f && g_vin_failed++ < 8;
     os_unfair_lock_unlock(&g_vin_lock);
+    if (say) MLOG("【红】 shadow-input library of %s not usable (%s%s%s): its integer inputs keep the CPU conversion", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
     return f;
 }
 static inline int vin_fmt(const pso_key *k, int a) { return a >= 16 ? 0 : k ? k->attr[a].fmt : a < S.nattr ? S.attr[a].fmt : 0; }   // as pso_key_fill fills the key
@@ -14736,25 +14738,30 @@ static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, uint32
 static id<MTLFunction> fs_typed_fn(NvShader *fs, uint32_t need) {
     // #427: a library whose main0 takes its output types as function constants (Dsh.cs FsFout) is only specialized: no entry from the package's _ft, no source compile on the device
     if (fs->fout_fc) return fs_atms_fn(fs, 0, 0, 0, need, 0);
+    // 读包、特化、现编都在锁外（同 fs_atms_fn）：g_fnt_mu 是全局的，持着它等编译服务会把要别的着色器的提交线程一起卡住（D-MRKW 12-28，bf_fn 同类）；
+    //   同时首遇同一个变体各建一份，先放回的算数
     hl_mutex_lock(&g_fnt_mu);
-    id f = fs->fn_t[@(need)];
-    if (!f) {   // the library first: the package compiles the variants its pipeline seeds need into <key>_ft (dmsh_build.py ft_finish), so a new chain does not turn them into first-use builds
-        if (!fs->ft_tried) { fs->ft_tried = 1; char nm[32]; snprintf(nm, sizeof nm, "%.16s_ft", fs->key); fs->ft_lib = lib_from_pack(nm, NULL); }
-        id<MTLFunction> lf = lib_entry(fs->ft_lib, [NSString stringWithFormat:@"main0_t%x_%x", need & 0xff, need >> 8]);
-        if (lf) { if (!fs->fn_t) fs->fn_t = [NSMutableDictionary dictionary]; fs->fn_t[@(need)] = f = lf; }
-    }
+    id f = fs->fn_t[@(need)]; const int load = !f && !fs->ft_tried; id<MTLLibrary> lib = fs->ft_lib;
+    pthread_mutex_unlock(&g_fnt_mu);
+    if (f) return f == NSNull.null ? nil : f;
+    // the library first: the package compiles the variants its pipeline seeds need into <key>_ft (dmsh_build.py ft_finish), so a new chain does not turn them into first-use builds
+    if (load) { char nm[32]; snprintf(nm, sizeof nm, "%.16s_ft", fs->key); lib = lib_from_pack(nm, NULL); }
+    f = lib_entry(lib, [NSString stringWithFormat:@"main0_t%x_%x", need & 0xff, need >> 8]);
     const char *fb = getenv("DM_MSL_FALLBACK");
     if (!f && fb && *fb && dm_shader_fout_fresh(fs->key, need & 0xff, need >> 8)) {   // a variant from another translation chain or older than its source is not loaded (its bindings may not match fs->rf)
         char p[1200]; snprintf(p, sizeof p, "%s/%.16s_t%x_%x.metal", fb, fs->key, need & 0xff, need >> 8);
         NSError *e = nil; NSString *src = [NSString stringWithContentsOfFile:@(p) encoding:NSUTF8StringEncoding error:nil];
         if (src) {
-            id<MTLLibrary> lib = s2a_src_lib(g_dev, src, dm_msl_opts(), &e);
-            f = lib ? [lib newFunctionWithName:@"main0_t" constantValues:[MTLFunctionConstantValues new] error:&e] : nil;
+            id<MTLLibrary> slib = s2a_src_lib(g_dev, src, dm_msl_opts(), &e);
+            f = slib ? [slib newFunctionWithName:@"main0_t" constantValues:[MTLFunctionConstantValues new] error:&e] : nil;
             if (!f) { MLOG("【红】 fragment shader %s: typed-output variant %#x failed to build: %s", fs->key, need, e.localizedDescription.UTF8String); f = NSNull.null; }
-            if (!fs->fn_t) fs->fn_t = [NSMutableDictionary dictionary];
-            fs->fn_t[@(need)] = f;
         }
     }
+    hl_mutex_lock(&g_fnt_mu);
+    if (load && !fs->ft_tried) { fs->ft_tried = 1; fs->ft_lib = lib; }
+    id have = fs->fn_t[@(need)];
+    if (have) f = have;   // 别的线程先放回了
+    else if (f) { if (!fs->fn_t) fs->fn_t = [NSMutableDictionary dictionary]; fs->fn_t[@(need)] = f; }
     pthread_mutex_unlock(&g_fnt_mu);
     return f == NSNull.null ? nil : f;
 }

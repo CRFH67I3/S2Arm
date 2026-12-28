@@ -27,22 +27,24 @@ static _Atomic uint64_t g_pull_loaded, g_pull_failed;
 static NSString *pull_entry(NvShader *vs) { return vs->pull_rt ? @"main0_d" : vs->ventry; }
 static id<MTLFunction> pull_fn(NvShader *vs) {   // 拉取入口（pull_entry），第一次要时载入；不可用是定局（这对的首遇照旧等）
     if (!vs || !vs->has_pull || vs->layer_out) return nil;
+    hl_unfair_lock(&g_pull_lock); int st = vs->pfn_state; id<MTLFunction> f = vs->pfn; os_unfair_lock_unlock(&g_pull_lock);
+    if (st) return st == 1 ? f : nil;
+    // 读包、特化在锁外（同 nvn_mtl.m vin_fn）：g_pull_lock 是全局的，持着它等编译服务会把要别的着色器的提交线程一起卡住（D-MRKW 12-28）；同时首遇各建一份，先放回的算数
+    size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bp", (int)(kl > 2 ? kl - 2 : kl), vs->key];
+    // _bp 按批合编（12-09 起，Build.cs PullFinish → VarBatches，同 _se / _vp）：批库里入口是 s<键>_main0_d；一批编不过退回逐键、旧包逐键编的入口就叫 main0_d（旧包 main0 / main0_z）。
+    //   按库里有没有带前缀的那个名字认（同 nvn_mtl.m se_packed）
+    NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e);
+    NSString *pe = pull_entry(vs), *pb = [NSString stringWithFormat:@"s%.16s_%@", vs->key, pe];
+    f = lib_entry(lib, lib && [lib.functionNames containsObject:pb] ? pb : pe);
+    const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+    if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }
     hl_unfair_lock(&g_pull_lock);
-    if (!vs->pfn_state) {
-        vs->pfn_state = 2;
-        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bp", (int)(kl > 2 ? kl - 2 : kl), vs->key];
-        // _bp 按批合编（12-09 起，Build.cs PullFinish → VarBatches，同 _se / _vp）：批库里入口是 s<键>_main0_d；一批编不过退回逐键、旧包逐键编的入口就叫 main0_d（旧包 main0 / main0_z）。
-        //   按库里有没有带前缀的那个名字认（同 nvn_mtl.m se_packed）
-        NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e);
-        NSString *pe = pull_entry(vs), *pb = [NSString stringWithFormat:@"s%.16s_%@", vs->key, pe];
-        id<MTLFunction> f = lib_entry(lib, lib && [lib.functionNames containsObject:pb] ? pb : pe);
-        const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
-        if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }
-        if (f) { vs->pfn = f; vs->pull_lib = lib; vs->pfn_state = 1; g_pull_loaded++; }
-        else if (g_pull_failed++ < 8) MLOG("【红】 pulling library of %s not usable (%s%s%s): its first uses wait for their pipelines", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
-    }
-    id<MTLFunction> f = vs->pfn_state == 1 ? vs->pfn : nil;
+    const int fresh = !vs->pfn_state;
+    if (fresh) { if (f) { vs->pfn = f; vs->pull_lib = lib; vs->pfn_state = 1; g_pull_loaded++; } else vs->pfn_state = 2; }
+    f = vs->pfn_state == 1 ? vs->pfn : nil;
+    const int say = fresh && !f && g_pull_failed++ < 8;
     os_unfair_lock_unlock(&g_pull_lock);
+    if (say) MLOG("【红】 pulling library of %s not usable (%s%s%s): its first uses wait for their pipelines", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
     return f;
 }
 
