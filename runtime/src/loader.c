@@ -1403,7 +1403,7 @@ unsigned s2a_unresolved_count(void) { return g_unresolved; }
 typedef struct { char name[16]; uint8_t sha[32]; uint64_t size, bss; int mod, loaded, rt; } nro_mod_t;   // rt：1 = 安卓运行时现场改写、产物在缓存（nro_rewrite.c），不在包里   // loaded：0 没装、1 已装、2 即时存档恢复时按快照预装、等服务层重放 LoadNro 来认领（不另加字段：关着时表项大小不变）
 static nro_mod_t *g_nro; static int g_nnro = -1, g_cnro;   // nro_modules.tsv 的行，按需增长（无上限）
 static pthread_mutex_t g_nro_mu = PTHREAD_MUTEX_INITIALIZER;
-#if !defined(__OHOS__)   // NRO 映射表：苹果读模块目录的 nro_modules.tsv；安卓经起局读面读 nro/nro_modules.tsv（鸿蒙不装 NRO：签名映射路径，s2a_nro_map 回 5）
+#if !defined(__OHOS__)   // NRO 映射表：苹果读模块目录的 nro_modules.tsv；安卓经起局读面读 nro/nro_modules.tsv（另一平台不装 NRO：签名映射路径，s2a_nro_map 回 5）
 static int hexbyte(const char *p) { int v = 0; for (int i = 0; i < 2; i++) { char c = p[i]; v = v * 16 + (c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1000); } return v; }
 static void nro_table_line(const char *l) {   // 一行：名 SHA-256 NRO 大小 bss（其后各列不读：安卓表另带改写产物的哈希，给准入用）
     char name[16], sha[65]; unsigned long long size, bss; int bad = 0;
