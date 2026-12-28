@@ -54,9 +54,11 @@ s2a_gate_keys_init "$android_dir/tools/gate_keys.tsv" || exit 1
 #   峰值 400 MB：12-12 门禁 Linux 机单进程逐个实测 36 步，最大 324 MB（present_tc / present_cpatch_mutation_test），留约两成余量；新子步更吃内存要同笔改这里
 export S2A_GATE_PAR_KEYS=replay
 S2A_GATE_PAR_N=$(s2a_gate_par_n "${GATE2_PAR:-1}" "${S2A_GATE_PAR_MAX:-8}" "${S2A_GATE_PAR_PEAK_MB:-400}")
-# 只跑 replay 键时（门禁拆的子步）：编译依赖采集包装进 PATH 最前、CC 指它（android/tools/ccdeps/cc），每次编译的 .d 写 build/ccdeps，
-#   门禁 step.sh 收进实读、补学进 replay 键（replay 的声明只有子步脚本与脚手架，见 android/tools/gate_keys.py DEPS_KEYS）。CC 是别的编译器路径就不换
-if [ "${GATE_ONLY:-}" = replay ]; then
+# 门禁拆的子步（只跑一个键）：编译依赖采集包装进 PATH 最前、CC 指它（android/tools/ccdeps/cc），每次编译的 .d 写 build/ccdeps，
+#   门禁 step.sh 收进实读：replay 键补学进键（replay 的声明只有子步脚本与脚手架，见 android/tools/gate_keys.py DEPS_KEYS）；
+#   其余键（12-28）由门禁按这些 .d 判「这支改到这个键真实编到的源 / 头就合入前跑」——测试里直接调 cc 编的头（nvk_shutdown_test 严格 POSIX 编
+#   graphics/nvn/host/dm_hl.h）原先不写 .d，门禁看不到这层 #include 依赖，改这类共用头的支合入前不跑对应键。CC 是别的编译器路径就不换
+if [ -n "${GATE_ONLY:-}" ] && [ "${GATE_ONLY#* }" = "$GATE_ONLY" ]; then
     export S2A_CCDEPS_DIR="$repo_dir/build/ccdeps"
     rm -rf "$S2A_CCDEPS_DIR"; mkdir -p "$S2A_CCDEPS_DIR"
     case ${CC:-cc} in cc|clang|gcc) export CC="$android_dir/tools/ccdeps/${CC:-cc}";; esac
