@@ -38,6 +38,18 @@ static int g_hr_rc = -1; static uint64_t g_hr_lo, g_hr_hi;
 #include "../lib_pack.inc"
 #include <zlib.h>   // 客体输入用例：块用 zlib 库压（读端用 Foundation 解，两种实现对拍）
 static int fails, checks;
+// 本测试建的临时目录（12-28：原先一个不删，每跑一次在 /tmp 下留 8 个，一台门禁机上 t_lib_pack_h 一项攒了 189 份约 455 MB）：一律建在 $TMPDIR 下并登记，
+//   进程退出时整棵删掉——main 返回与失败路径的 exit(2) 都走 atexit
+static char g_tdir[16][PATH_MAX]; static int g_ntdir;
+static void tdir_rm(void) { for (int i = 0; i < g_ntdir; i++) [NSFileManager.defaultManager removeItemAtPath:@(g_tdir[i]) error:nil]; }
+static const char *tdir(const char *tag) {
+    if (g_ntdir == (int)(sizeof g_tdir / sizeof g_tdir[0])) { printf("临时目录登记满了\n"); exit(2); }
+    const char *t = getenv("TMPDIR"); if (!t || !*t) t = "/tmp"; size_t n = strlen(t); while (n > 1 && t[n - 1] == '/') n--;
+    char *d = g_tdir[g_ntdir]; snprintf(d, PATH_MAX, "%.*s/%s.XXXXXX", (int)n, t, tag);
+    if (!mkdtemp(d)) { printf("建不了临时目录 %s\n", d); exit(2); }
+    if (!g_ntdir++) atexit(tdir_rm);
+    return d;
+}
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("✗ " __VA_ARGS__); printf("\n"); } else { printf("✓ " __VA_ARGS__); printf("\n"); } } while (0)
 static NSData *rd(const char *p) { NSData *d = [NSData dataWithContentsOfFile:@(p)]; if (!d) { printf("读不到 %s\n", p); exit(2); } return d; }
 typedef struct { uint64_t key; uint8_t kind, shard; uint32_t len; uint64_t off; } rec;
@@ -74,7 +86,7 @@ static NSData *guest_seg(uint8_t st, int n, const uint64_t *keys, NSData *const 
 }
 static NSData *fill(size_t n, uint8_t seed) { NSMutableData *d = [NSMutableData dataWithLength:n]; uint8_t *b = d.mutableBytes; for (size_t i = 0; i < n; i++) b[i] = (uint8_t)(seed + i * 7); return d; }
 static void guest_cases(void) {
-    char dir[] = "/tmp/t_lib_guest.XXXXXX"; if (!mkdtemp(dir)) exit(2);
+    const char *dir = tdir("t_lib_guest");
     NSData *c10 = fill(300, 1), *d10 = fill(1000, 2), *c20 = fill(40, 3), *d20 = fill(7, 4), *c30 = fill(0x880, 5), *d30 = fill(64, 6);
     uint64_t k0[2] = {0x10, 0x20}, k1[1] = {0x30};
     NSData *b0 = guest_seg(0, 2, k0, (NSData *[]){c10, c20}, (NSData *[]){d10, d20}, 0), *b1 = guest_seg(1, 1, k1, (NSData *[]){c30}, (NSData *[]){d30}, 0), *bb = guest_seg(0, 2, k0, (NSData *[]){c10, c20}, (NSData *[]){d10, d20}, 1);
@@ -92,7 +104,7 @@ static void guest_cases(void) {
     CHECK(lp_guest_get(&p, 0x11, 0, &buf, &nc, &nk) == 1 && !buf && g_red == red0, "客体输入：没有的键 0x11：返回 1、不报红");
     CHECK(lp_guest_get(&p, 0x40, 0, &buf, &nc, &nk) == -1 && !buf && g_red == red0 + 1, "客体输入：键 0x40 的段 Adler-32 坏：返回 -1、报红一次");
     CHECK(lp_guest_get(&p, 0x50, 1, &buf, &nc, &nk) == -1 && !buf && g_red == red0 + 2, "客体输入：键 0x50 的记录指向不含它的块：返回 -1、报红一次");
-    char empty[] = "/tmp/t_lib_guest_e.XXXXXX"; if (!mkdtemp(empty)) exit(2);
+    const char *empty = tdir("t_lib_guest_e");
     uint64_t kq[1] = {0x10}; uint8_t kdq[1] = {0}, shq[1] = {0};
     write_pack(empty, "abcdef012345", @[c10], shq, kq, kdq, 1, -1);   // 旧包：只有库段、没有种类 56
     lp_pack q; CHECK(lp_open(&q, empty, "abcdef012345") == 1 && lp_guest_get(&q, 0x10, 0, &buf, &nc, &nk) == 1 && g_red == red0 + 2, "客体输入：旧包（没有种类 56）返回 1、不报红");
@@ -101,7 +113,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc < 3) { printf("用法：t_lib_pack <a.metallib> <b.metallib>\n"); return 2; }
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     NSData *la = rd(argv[1]), *lb = rd(argv[2]); NSData *ja = [@"{\"chain\":\"abcdef012345\",\"entry\":\"fa\"}" dataUsingEncoding:NSUTF8StringEncoding];
-    char dir[] = "/tmp/t_lib_pack.XXXXXX"; if (!mkdtemp(dir)) return 2;
+    const char *dir = tdir("t_lib_pack");
     // 键 A = 0x00000000000000aa（种类 0 库、1 json，分片 0），键 B = 0x0123456789abcdef（种类 0 库、3 影子输入库，分片 1）；按 (键, 种类) 升序
     // 另有两段 1 MB 填充（键 0xff…fe / 0xff…ff，各在一个分片尾，从不取）：分片远大于页，整片映射会让下面的映射字节判据红
     NSMutableData *pad = [NSMutableData dataWithLength:1 << 20];
@@ -145,12 +157,12 @@ int main(int argc, char **argv) { @autoreleasepool {
     lp_pack r2; int o = lp_open(&r2, dir, "abcdef012345"); int red0 = g_red;
     CHECK(o == 1 && lp_get(&r2, "00000000000000aa_b", 0) != NULL, "分片 0 照常取");
     CHECK(lp_get(&r2, "0123456789abcdef_b", 0) == NULL && g_red == red0 + 1, "分片 1 大小与索引不符：报红、返回空");
-    char empty[] = "/tmp/t_lib_pack_e.XXXXXX"; if (!mkdtemp(empty)) return 2;
+    const char *empty = tdir("t_lib_pack_e");
     lp_pack s; int red1 = g_red; CHECK(lp_open(&s, empty, "abcdef012345") == 0 && g_red == red1, "没有 lib.idx：返回 0、不报红（由调用方判旧格式）");
     {   // 同一段只建一个库（lp_library，11-05 时之笛：批库 1139 段被多键共用，最大一段 22 MB / 196 键；按键各建一个库，进 3D 时低区被吃掉约 800 MB）
         //   键 C1、C2 的种类 0 指向同一段 a.metallib（分片 0），键 C3 指向另一段 b.metallib（分片 1）。期望（由写进去的记录决定）：C1、C2 拿到同一个库对象、只建 1 次；
         //   C3 是另一个库；没有的键给 ENOENT。负对照：三个库都放掉后再取 C1，弱引用表里已没有它，要新建（计数 +1）——表不能把库续命
-        char d3[] = "/tmp/t_lib_pack_s.XXXXXX"; if (!mkdtemp(d3)) return 2;
+        const char *d3 = tdir("t_lib_pack_s");
         uint64_t k3[3] = {0xc1, 0xc2, 0xc3}; uint8_t kd3[3] = {0, 0, 0}, sh3[3] = {0, 0, 1};
         write_pack(d3, "abcdef012345", @[la, la, lb], sh3, k3, kd3, 3, -1);
         lp_pack t; int o3 = lp_open(&t, d3, "abcdef012345");
@@ -176,7 +188,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         //   期望（只由造的区间与写进去的字节决定）：6 段（各 1 MB、内容各不同）全落 [H, H + 64 MB)、字节逐段相等、H 之下的 .pak 映射字节不增长；
         //   高位区里的段建库取得到入口；段全部放掉后区里 .pak 字节回 0（释放路径 munmap）。区满（区间 4 MB、整块已被占）：段照样取到（退回低区，地址在 H 之下）、
         //   报红恰好 1 次（两段只报一次）；有原生层但没有高位区（LP_HI_RANGE 回 0）：同样退回、报红恰好 1 次
-        char d5[] = "/tmp/t_lib_pack_h.XXXXXX"; if (!mkdtemp(d5)) return 2; char r5[PATH_MAX]; if (!realpath(d5, r5)) return 2;
+        const char *d5 = tdir("t_lib_pack_h"); char r5[PATH_MAX]; if (!realpath(d5, r5)) return 2;
         enum { NS = 6 }; NSMutableArray<NSData *> *sg = [NSMutableArray array]; uint64_t k5[NS + 1]; uint8_t kd5[NS + 1], sh5[NS + 1];
         for (int i = 0; i < NS; i++) { NSMutableData *m = [NSMutableData dataWithLength:(1 << 20) + 4096 * i]; memset(m.mutableBytes, 0x11 * (i + 1), m.length); [sg addObject:m]; k5[i] = 0xd0 + i; kd5[i] = 0; sh5[i] = i & 1; }
         [sg addObject:la]; k5[NS] = 0xe0; kd5[NS] = 0; sh5[NS] = 0;
@@ -224,7 +236,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     {   // 覆盖层（lp_pick，S 级升级补的可读瓦片版放 <库目录>/bf/）：主容器键 A（种类 0 库、1 json「主」）、键 C（种类 1 json）；
         //   覆盖层键 A（种类 1 json「覆盖」、种类 2 _bf 库 = b.metallib）。期望（按写进去的字节手写）：A 的 json 取覆盖层那份、A 的 _bf 取覆盖层、
         //   A 的库（种类 0）覆盖层没有 → 主容器；C 只在主容器 → 主容器；覆盖层没开（idx 空）→ 一律主容器
-        char dm[] = "/tmp/t_lib_pack_m.XXXXXX"; if (!mkdtemp(dm)) return 2;
+        const char *dm = tdir("t_lib_pack_m");
         char dov[PATH_MAX]; snprintf(dov, sizeof dov, "%s/bf", dm); mkdir(dov, 0755);
         NSData *jm = [@"{\"entry\":\"main\"}" dataUsingEncoding:NSUTF8StringEncoding], *jo = [@"{\"entry\":\"main\",\"fetch\":{}}" dataUsingEncoding:NSUTF8StringEncoding], *jc = [@"{\"c\":1}" dataUsingEncoding:NSUTF8StringEncoding];
         uint64_t km[3] = {0xaa, 0xaa, 0xcc}; uint8_t kdm[3] = {0, 1, 1}, shm[3] = {0, 0, 1};
@@ -248,7 +260,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     {   // #1960：分片号超过 255（记录里 u8 低位 + 原保留的 u16 高位，lp_shard）。手造 300 片（各 16 字节占位，只有 3 号、299 号放真段），
         //   期望（手写）：打开、分片数 300；键 A 种类 0 在 299 号片 = a.metallib 原字节、能建库取到 fa；键 B 种类 1 在 3 号片 = json 原字节。
         //   反证：读端只取 u8 低位时 299 → 43（43 号片只有 16 字节占位），取回的字节不等、建库失败
-        char d3[] = "/tmp/t_lib_pack_300.XXXXXX"; if (!mkdtemp(d3)) return 2;
+        const char *d3 = tdir("t_lib_pack_300");
         enum { NS = 300 }; NSMutableData *pk[NS];
         for (int k = 0; k < NS; k++) pk[k] = [NSMutableData dataWithLength:16];
         uint64_t off_a = pk[299].length; [pk[299] appendData:la]; uint64_t off_j = pk[3].length; [pk[3] appendData:ja];
