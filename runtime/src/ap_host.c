@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   // dladdr / Dl_info（ap_sym 的本库句柄退路；musl、glibc 都要）
+#endif
 // 测试层（通用自动玩家，tests/autoplay/autoplay_host.h）要原生层提供的四项：上屏帧数、标称帧率、收局、写一行 host.log。
 // 上屏帧数由渲染器每上屏一帧调 s2a_frame_presented() 累加；标称帧率由各出图路径报进 s2a_nominal_fps_set()（见该函数）。s2a_ap_draws 归帧率能耗线、s2a_ap_audio_mark 归服务接入线，frames.tsv 由渲染器写。
 #include "native.h"
@@ -12,6 +15,20 @@
 #include <string.h>
 #include <time.h>
 #include "../../graphics/track/s2a_track.h"
+// 本文件按名字取运行时自己的函数（线程表 / 宿主线程栈 / 焦点与冻结状态 / 提示…）。苹果、安卓上运行时在全局作用域，RTLD_DEFAULT 取得到；
+//   运行时所在的 .so 由应用按局部作用域（RTLD_LOCAL）装的平台上，RTLD_DEFAULT 一个都取不到（12-12 一款 3D 游戏停帧 120 秒：「外因状态」四项全 -1、
+//   线程表与宿主栈一行都没打）。取不到时退回用本库自己的句柄（dladdr 取本函数所在文件，RTLD_NOLOAD 只认已装的那份）再取一次。
+static void *ap_sym(const char *name) {
+    void *p = dlsym(RTLD_DEFAULT, name);
+    if (p) return p;
+    static void *self; static int tried;
+    if (!tried) {
+        tried = 1;
+        Dl_info di;
+        if (dladdr((void *)ap_sym, &di) && di.dli_fname) self = dlopen(di.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    }
+    return self ? dlsym(self, name) : NULL;
+}
 static _Atomic uint64_t g_frames;
 static _Atomic int g_stall_stop;
 static pthread_t g_stall_thread;
@@ -77,11 +94,11 @@ void s2a_load_first_frame(uint64_t now);   // loadprog.c：首帧上屏 → 加�
 void s2a_frame_presented(void) { s2a_wg_frame(atomic_load_explicit(&g_nominal_fps, memory_order_relaxed)); uint64_t now = now_ns(); s2a_dguard_frame(now); s2a_playtime_frame(now, s2a_host_focused()); if (s2a_hud_on() || atomic_load_explicit(&g_hud_brief, memory_order_relaxed)) s2a_hud_frame(); uint64_t f = atomic_fetch_add_explicit(&g_frames, 1, memory_order_relaxed);
     resume_frame(f);
     if (!f) { BOOT_MARK("nnMain → 首帧上屏（游戏自身加载 + 渲染器首帧）"); s2a_load_first_frame(now_ns());
-              void (*cap_ok)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_window_cap_ok"); if (cap_ok) cap_ok(); }   // 按已知跨度收窄窗口后跑到首帧：删收窄标记（vawin.c；只链 ap_host 的单测没有）
+              void (*cap_ok)(void) = (void (*)(void))ap_sym("s2a_window_cap_ok"); if (cap_ok) cap_ok(); }   // 按已知跨度收窄窗口后跑到首帧：删收窄标记（vawin.c；只链 ap_host 的单测没有）
     if (!f && !g_stall_started) { int m = s2a_ap_stall_mode(1, stall_s());   // 11-17 拆开：停住现场只在真停住时打、只进日志（一局至多 3 次），归「诊断读数」玩家包也开；S2A_STALL_DUMP_S=0 关
         if (m) { g_stall_rescue_only = m == 1; atomic_store(&g_stall_stop, 0); if (!pthread_create(&g_stall_thread, NULL, stall_watch, NULL)) g_stall_started = 1; } }
     if (!f && !g_short_started && short_ms() > 0) { atomic_store(&g_short_stop, 0); if (!pthread_create(&g_short_thread, NULL, short_watch, NULL)) g_short_started = 1; }
-    if (dump_frame() && f + 1 == dump_frame()) { void (*td)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_thread_dump");   // 线程表在 thread.c；只链 ap_host 的单测里取不到就不打
+    if (dump_frame() && f + 1 == dump_frame()) { void (*td)(void) = (void (*)(void))ap_sym("s2a_thread_dump");   // 线程表在 thread.c；只链 ap_host 的单测里取不到就不打
         if (td) { LOG("线程表 [S2A_THREAD_DUMP_FRAME=%llu]：", (unsigned long long)(f + 1)); td(); } } }
 uint64_t s2a_ap_frames(void) { return atomic_load_explicit(&g_frames, memory_order_relaxed); }
 // 标称帧率（autoplay_host.h s2a_ap_nominal_fps）= 出图实际跟的节拍（30 / 60）：自动玩家的路线 / 录手柄帧数按 30 帧写，按它折算（10-28 名单线：原先恒回 0，
@@ -200,19 +217,22 @@ static void stall_tag(char *w, size_t n, uint64_t f, int sec, int foc, int frz) 
              (unsigned long long)f, sec, fp, av, thermal ? thermal() : -1, foc, frz);
 }
 static void *stall_watch(void *a) { s2a_thread_name("s2a-ap-stall");
-    (void)a; int (*frozen)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_guest_frozen");   // 两者都在 thread.c；只链 ap_host 的单测由桩提供
+    (void)a; int (*frozen)(void) = (int (*)(void))ap_sym("s2a_guest_frozen");   // 两者都在 thread.c；只链 ap_host 的单测由桩提供
     // 停帧「外因」四态：宿主焦点 / 失焦暂停（游戏 SetOutOfFocusSuspendingEnabled 要的值）/ 宿主睡眠 / 客机冻结。11-11 诊断包（Mac 局 9 次停帧
     //   与失焦区间秒级吻合、宿主冻结日志缺席）定不出是玩家切走还是引擎卡死，所以每份现场都带上这四项；全按 dlsym 取，缺符号记 -1，不冒充 0
-    int (*focused)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_host_focused");       // runtime/src/os.c
-    int (*suspend)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_focus_suspend");      // runtime/src/os.c
-    int (*sleeping)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_host_sleeping");     // runtime/src/os.c
-    int (*applet)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_applet_open");        // runtime/src/os.c：系统小程序开着的个数（接口 v2.18）
-    void (*td)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_thread_dump");
-    int (*hd)(const char *) = (int (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_dump_threads");   // tdump.c：宿主线程调用栈（10-24 xc3 停住靠它定出实化互等）
-    void (*msg)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_ios_show_message");   // 第 2 档：屏幕上给玩家一句话（见 s2a_ap_stall_notice_after）
-    void (*clr)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_ios_clear_message");   // 帧又走了收掉提示（只收这条，别的提示不动）
-    int (*rescue)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_cpatch_stall_rescue");   // 停帧救场：帧率补丁开着就当场关（runtime/src/cpatch.c）；只链本文件的单测取不到
-    void (*banner)(const char *, double) = (void (*)(const char *, double))dlsym(RTLD_DEFAULT, "s2a_ios_banner");   // 定时横幅（ios/dprompt.m），救场那句不随帧又走了收掉
+    int (*focused)(void) = (int (*)(void))ap_sym("s2a_host_focused");       // runtime/src/os.c
+    int (*suspend)(void) = (int (*)(void))ap_sym("s2a_focus_suspend");      // runtime/src/os.c
+    int (*sleeping)(void) = (int (*)(void))ap_sym("s2a_host_sleeping");     // runtime/src/os.c
+    int (*applet)(void) = (int (*)(void))ap_sym("s2a_applet_open");        // runtime/src/os.c：系统小程序开着的个数（接口 v2.18）
+    void (*td)(void) = (void (*)(void))ap_sym("s2a_thread_dump");
+    int (*hd)(const char *) = (int (*)(const char *))ap_sym("s2a_dump_threads");   // tdump.c：宿主线程调用栈（10-24 一款游戏停住靠它定出实化互等）
+    void (*msg)(const char *) = (void (*)(const char *))ap_sym("s2a_ios_show_message");   // 第 2 档：屏幕上给玩家一句话（见 s2a_ap_stall_notice_after）
+    void (*clr)(const char *) = (void (*)(const char *))ap_sym("s2a_ios_clear_message");   // 帧又走了收掉提示（只收这条，别的提示不动）
+    int (*rescue)(void) = (int (*)(void))ap_sym("s2a_cpatch_stall_rescue");   // 停帧救场：帧率补丁开着就当场关（runtime/src/cpatch.c）；只链本文件的单测取不到
+    void (*banner)(const char *, double) = (void (*)(const char *, double))ap_sym("s2a_ios_banner");   // 定时横幅（ios/dprompt.m），救场那句不随帧又走了收掉
+    // 起看门时打一次取到了哪些（1 = 取到）：停帧那一刻才发现取不到就晚了（12-12 局部作用域装库的平台上四项全 -1、现场一行没有）
+    LOG("出图停住看门：起看门，符号 冻结=%d 焦点=%d 失焦暂停=%d 睡眠=%d 小程序=%d 线程表=%d 宿主栈=%d",
+        !!frozen, !!focused, !!suspend, !!sleeping, !!applet, !!td, !!hd);
     char shown[512] = "";   // 正在屏幕上的那句提示（收的时候按它认）
     uint64_t last = s2a_ap_frames(); int idle = 0, armed = 1, n = 0, noticed = 0, lim = 4 * stall_s();
     uint64_t ring[30]; int rn = 0, rt = 0, crawled = 0;   // 停帧救场的 30 秒窗口：每秒记一次上屏帧数（客机冻结时清空重来）
@@ -265,7 +285,7 @@ static void *stall_watch(void *a) { s2a_thread_name("s2a-ap-stall");
                 "停帧就有外因，判引擎卡死前先看这一行）",
                 focused ? focused() : -1, suspend ? suspend() : -1, sleeping ? sleeping() : -1, frozen ? frozen() : -1);
             if (td) td();
-            { void (*wd)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_direct_wait_dump"); if (wd) wd(); }   // 直连：图形层各等待点（已提交 / 已完成栅栏、队列在等的别家事件；direct_host.c）——停帧多半是队列在等一个不来的事件；只链本文件的单测取不到就不打
+            { void (*wd)(void) = (void (*)(void))ap_sym("s2a_direct_wait_dump"); if (wd) wd(); }   // 直连：图形层各等待点（已提交 / 已完成栅栏、队列在等的别家事件；direct_host.c）——停帧多半是队列在等一个不来的事件；只链本文件的单测取不到就不打
             continue;
         }
         if (s2a_ap_stall_exit_due(idle, n, lim)) {   // 降级：现场已留 ≥1 份、又停了 S2A_STALL_EXIT_S 秒 → 主动退出，不再无限等
@@ -287,10 +307,10 @@ static int short_ms(void) { const char *e = getenv("DM_STALL_SHORT_MS"); int v =
 static int short_max(void) { const char *e = getenv("DM_STALL_SHORT_N"); int v = e && *e ? atoi(e) : 5; return v < 1 ? 1 : v > 50 ? 50 : v; }
 static void *short_watch(void *a) {
     (void)a; s2a_thread_name("s2a-stall-short");
-    int (*frozen)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_guest_frozen");
-    int (*focused)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_host_focused");
-    void (*td)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_thread_dump");
-    int (*hd)(const char *) = (int (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_dump_threads");
+    int (*frozen)(void) = (int (*)(void))ap_sym("s2a_guest_frozen");
+    int (*focused)(void) = (int (*)(void))ap_sym("s2a_host_focused");
+    void (*td)(void) = (void (*)(void))ap_sym("s2a_thread_dump");
+    int (*hd)(const char *) = (int (*)(const char *))ap_sym("s2a_dump_threads");
     const int thr = short_ms(), cap = short_max(); int n = 0, armed = 1; uint64_t last = s2a_ap_frames(), t_last = now_ns();
     LOG("短停顿现场：已开（上屏帧数停满 %d ms 打一份游戏线程表 + 宿主线程栈，一局至多 %d 份；DM_STALL_SHORT_MS）", thr, cap);
     while (!atomic_load(&g_short_stop) && n < cap) {

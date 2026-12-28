@@ -152,6 +152,7 @@ __attribute__((visibility("hidden"))) void s2a_android_version_lines_set(const c
         g_s2a_ver_lines[i][n] = 0;
     }
 }
+extern const char s2a_engine_ident[] __attribute__((weak));   // 平台链接脚本按需生成；不链进时为 NULL（不打印）
 // Android 私有启动接缝：runtime 单次准入后、loader / NativeAOT 服务启动前调用。
 // constructor 尚不知道 app 私有目录；此处不替换 LOG，也不在信号处理里调用 Android logger。
 __attribute__((visibility("hidden"))) int s2a_android_session_log_start(const char *state_dir, uint64_t session) {
@@ -186,6 +187,9 @@ __attribute__((visibility("hidden"))) int s2a_android_session_log_start(const ch
         (unsigned long long)session, (int)getpid(), uuid, path) < 0) { error = errno; goto done; }
     for (int i = 0; i < 2; i++)
         if (g_s2a_ver_lines[i][0] && dprintf(fd, "[s2a] %s\n", g_s2a_ver_lines[i]) < 0) { error = errno; goto done; }
+    // 引擎身份（链接时由平台链接脚本生成）：这一局跑的是哪个提交的引擎、有没有未提交改动。
+    //   设备上装好的引擎文件 shell 读不到，日志里这一行是「这局到底跑的哪个引擎」的唯一真值。没链进身份的平台不打印。
+    if (s2a_engine_ident && dprintf(fd, "[s2a] 引擎：%s\n", s2a_engine_ident) < 0) { error = errno; goto done; }
     // stdout 收 Ryujinx ConsoleLogTarget；stderr 收 Console.Error；native fd 保留原始行。
     for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++) {
         if (dup2(fd, targets[i]) < 0) { error = errno; goto done; }

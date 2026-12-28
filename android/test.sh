@@ -123,6 +123,11 @@ s2a_gate_step bash "$android_dir/tests/nvn_vk_sparse_heap_test.sh"
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"
 fi
+# 全线程现场 Linux 版（runtime/src/tdump_linux.c）：PC 采样取名字 / pc / 回溯、取完各线程照常跑、屏蔽信号的线程 1 秒内标「没应答」；
+#   两个负对照（不抄 pc、等采样不设上限）必须红。/proc/self/task 与 tgkill：只在 Linux 上跑
+if [ "$(uname -s)" = Linux ]; then
+    s2a_gate_step bash "$android_dir/../runtime/tests/tdump_linux_test.sh"
+fi
 # 游戏档（nvk_game_profile，plat_nvn.c 用 <link.h> 的 dl_iterate_phdr 认模块）：macOS 没有 <link.h>，只在 Linux 上跑
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step "$PY" "$android_dir/tests/nvk_game_profile_test.py"
