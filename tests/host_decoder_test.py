@@ -76,10 +76,13 @@ chk('① pak 版本 11 有 Oodle → 要', 1, case({'Game/Paks/a.pak': pak_v11([
 chk('① pak 版本 11 只有 Zlib → 不要', 0, case({'Game/Paks/a.pak': pak_v11(['Zlib'])}))
 chk('② 旧版 pak 版本 4 → 要', 2, case({'J/Paks/pakchunk0-Switch.pak': pak_v4(), 'J/Paks/pakchunk1-Switch.pak': pak_v4()}))
 # ⑰ 认不出的 Unreal pak 一律按要算（12-28 #3387：Windows 出包没判出 MK12-Switch.pak 要解码器，抽取到 ue_pak 才红「没有宿主」、直连库 0 支）；
-#   只有正面证明全是不压缩或本仓库自己能解的方式（Zlib / Gzip / Zstd、空槽）才判不要；文件尾没有 Unreal 魔数的 .pak 是别家引擎的（12-28 扫库：Retro RFRM、RE 引擎 KPKA），不归这道闸。每个 pak 都在 host_decoder.paks 里留一行（版本 / 方法名表 / 判定）
+#   只有正面证明全是不压缩或本仓库自己能解的方式（Zlib / Gzip / Zstd、空槽）才判不要；文件尾没有 Unreal 魔数的 .pak 是别家引擎的，不归这道闸
+#   （12-28 扫游戏库 210 款、44 款有 .pak：Retro RFRM 3 款、RE 引擎 KPKA 3 款、zip 式 PK 2 款；Unreal pak 有 36 款，新旧判法逐款一致、0 款漏判）。每个 pak 都在 host_decoder.paks 里留一行（版本 / 方法名表 / 判定）
 chk('⑰ pak 文件尾有 Unreal 魔数但布局认不出（版本 99）→ 要', 1, case({'MK/Paks/MK12-Switch.pak': b'\x01' * 300 + struct.pack('<IIQQ', MAGIC, 99, 0, 0) + b'\0' * 40}))
 chk('⑰ 负对照：别家引擎的 .pak（Retro RFRM 头、文件尾没有 Unreal 魔数）→ 不要', 0, case({'MiscData.pak': b'RFRM' + b'\x01' * 1000}))
 chk('⑰ 负对照：RE 引擎的 .pak（KPKA 头）→ 不要', 0, case({'re_chunk_000.pak': b'KPKA\x04\0\0\0' + b'\x02' * 2000}))
+chk('⑰ 负对照：zip 式 .pak（PK 头，一款开放世界丧尸游戏 / 一款合作射击）→ 不要', 0, case({'DataPC.pak': b'PK\x03\x04' + b'\x03' * 3000}))
+chk('⑰ 负对照：pak 版本 11 方法表 Zstd / Zlib（12-28 扫库 1 款）→ 不要', 0, case({'Game/Paks/z.pak': pak_v11(['Zstd', 'Zlib'])}))
 chk('⑰ pak 版本 11 方法名不以 Oodle / LZ5 开头、也不是自解的（Kraken）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Kraken'])}))
 chk('⑰ pak 版本 11 方法名混了一个认不出的（Zlib + Custom）→ 要', 1, case({'Game/Paks/a.pak': pak_v11(['Zlib', 'Custom'])}))
 chk('⑰ 负对照：pak 版本 11 方法表全空（不压缩）→ 不要', 0, case({'Game/Paks/a.pak': pak_v11([])}))
