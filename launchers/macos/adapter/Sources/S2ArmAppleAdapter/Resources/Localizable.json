@@ -6192,6 +6192,10 @@
   "en": "Delete the game and its build output"
  },
  {
+  "source": "删除文件",
+  "en": "Delete files"
+ },
+ {
   "source": "等这款游戏在跑的任务结束",
   "en": "Wait for this game's running tasks to finish"
  },

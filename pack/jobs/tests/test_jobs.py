@@ -24,6 +24,7 @@ JOBS = Path(__file__).resolve().parents[1]
 ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
 os.environ.setdefault("S2A_PATCH_BASE", "file:" + os.path.join(tempfile.gettempdir(), "s2a-jobtests-no-patch-site"))   # 出包用例不连补丁下载站，同 jobcase.py
+os.environ.setdefault("S2A_TRASH_BG", "0")   # 回收站在作业里删、删完即可断言（同 jobcase.py；门禁单独起这个文件，不先导入 jobcase）
 from core import Context, Failure, Cancelled, atomic, contained, digest
 import build
 import layout
@@ -2592,6 +2593,77 @@ class JobsTests(unittest.TestCase):
         library.clean(self.c)
         self.assertEqual([f for f in gone if f.exists()], [])
         self.assertTrue(all(f.exists() for f in keep + other))
+
+    def _trash_dirs(self):
+        return [t for t in self.root.rglob(library.TRASH) if t.is_dir()]
+
+    def test_clean_and_delete_end_before_the_real_delete(self):
+        # 12-28 D-Z7AW：清缓存在锁内当场删 10 GB 级中间产物、删游戏在作业里删回收站，慢盘上好几分钟停在 0%、启动器一直「游戏库忙」，玩家以为卡死关掉。
+        #   期望（手写）：真删很慢（每删一棵目录 3 秒）时，clean / delete 两个作业都在 2 秒内结束（作业结束 = 启动器放掉「游戏库忙」）；
+        #   要删的已不在原处（挪进了回收站、回收站里有东西），真删交给后台（trash_background 收到所在托管根）。
+        #   反证：改前 clean 锁内 _rm → 慢删 3 秒起；没有 trash_background
+        import time as _time
+        slow = lambda p: (_time.sleep(3), shutil.rmtree(p))
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        keep, gone, other = self._build_leftovers(game["id"])
+        asked = []
+        self.c.r.update(gameId=game["id"], kind="cache")
+        with patch.object(library, "_rmtree", slow), patch.object(library, "trash_background", lambda c, roots: asked.append(list(roots)) or True):
+            t0 = _time.monotonic(); library.clean(self.c); took = _time.monotonic() - t0
+            self.assertLess(took, 2, f"清缓存作业 {took:.1f} 秒才结束")
+            self.assertEqual([f for f in gone if f.exists()], [])
+            self.assertTrue(all(f.exists() for f in keep + other))
+            self.assertTrue(asked and any(library._trash_items(r) for r in asked[-1]), "回收站里有挪进来的、交给后台删")
+            self._build_leftovers(game["id"])
+            self.c.r["gameId"] = game["id"]
+            t0 = _time.monotonic(); library.delete(self.c); took = _time.monotonic() - t0
+            self.assertLess(took, 2, f"删除作业 {took:.1f} 秒才结束")
+            self.assertNotIn(game["id"], [g["id"] for g in self.c.catalog()["games"]])
+            self.assertEqual(len(asked), 2)
+
+    def test_trash_deleted_in_job_with_progress_when_background_cannot_start(self):
+        # 后台进程起不来（系统拒绝）：作业里删，报进度。期望（手写）：clean 后回收站空、要删的都没了；最后一条进度 done == total
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        keep, gone, other = self._build_leftovers(game["id"])
+        self.c.r.update(gameId=game["id"], kind="cache")
+        with patch.object(library, "trash_background", lambda c, roots: False):
+            library.clean(self.c)
+        self.assertEqual([f for f in gone if f.exists()], [])
+        self.assertEqual([t for t in self._trash_dirs() if any(t.iterdir())], [])
+        last = [e for e in self.events_of("progress") if e.get("total")][-1]
+        self.assertEqual(last["done"], last["total"])
+
+    def test_background_process_empties_the_trash(self):
+        # 真起后台进程（trash_bg.py）。期望（手写）：删除作业结束后 30 秒内各回收站都空了；后台锁文件在私有目录
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        self._build_leftovers(game["id"])
+        self.c.r["gameId"] = game["id"]
+        with patch.dict(os.environ, {"S2A_TRASH_BG": "1"}):
+            library.delete(self.c)
+        import time as _time
+        end = _time.monotonic() + 30
+        while _time.monotonic() < end and any(any(t.iterdir()) for t in self._trash_dirs()):
+            _time.sleep(0.2)
+        self.assertEqual([t for t in self._trash_dirs() if any(t.iterdir())], [])
+        self.assertTrue((self.c.private / library.TRASH_LOCK).exists())
+
+    def test_startup_marks_killed_jobs_interrupted_but_resumable(self):
+        # 12-28 D-Z7AW：被杀的任务记录一直停在 running，诊断包当成「在跑」收进去。期望（手写）：进程已不在的 running → interrupted、不写 ended，
+        #   resume 仍认它没跑完（canResume）；本进程自己的 running、已结束的 completed 不动；→ 改了 1 份
+        import core
+        from core import read
+        jobs = self.c.jobpath.parent; jobs.mkdir(parents=True, exist_ok=True)
+        dead = dict(schema=1, id="dead", operation="clean", state="running", started=1.0, pid=2 ** 22 + 12345, pidStart="x")
+        live = dict(schema=1, id="live", operation="delete", state="running", started=1.0, pid=os.getpid(), pidBirth=core.pid_birth(os.getpid()))
+        done = dict(schema=1, id="done", operation="delete", state="completed", started=1.0, ended=2.0, pid=2 ** 22 + 12346)
+        for r in (dead, live, done):
+            atomic(jobs / (r["id"] + ".json"), r)
+        self.assertEqual(core.mark_interrupted(self.c.private, now=5.0), 1)
+        got = {k: read(jobs / (k + ".json")) for k in ("dead", "live", "done")}
+        self.assertEqual((got["dead"]["state"], got["dead"].get("interruptedAt"), "ended" in got["dead"]), ("interrupted", 5.0, False))
+        self.assertEqual(got["live"]["state"], "running")
+        self.assertEqual(got["done"]["state"], "completed")
+        self.assertTrue(core.describe(self.c.private, "dead")["canResume"])
 
     def test_shared_caches_skipped_at_delete_are_cleared_at_next_startup(self):
         # #2916：删 B 时 A 在出包，共用编译缓存这次不动。期望（手写）：记下欠清；下次启动 A 还在出包 → 仍不动、标记留着；

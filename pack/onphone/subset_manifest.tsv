@@ -756,6 +756,7 @@
 文件	pack/jobs/store_meta_bg.py
 文件	pack/jobs/target.py
 文件	pack/jobs/toolchain.py
+文件	pack/jobs/trash_bg.py
 文件	pack/jobs/tvos.py
 文件	pack/jobs/upgrade_budget.py
 文件	pack/jobs/usbmuxd.py
