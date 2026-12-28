@@ -743,10 +743,17 @@ class SaveTests(unittest.TestCase):
     def test_recovery_failure_still_allows_status_backup_and_inspect(self):
         self.backup()
         j = self.broken_journal()
+        # savedAt = save files' newest mtime; system/prod.keys is not save data. Pin every mtime (keys newest) so the
+        #   expectation does not depend on how close together setup wrote the files (it flaked on a loaded host).
+        base, newest_save = 1_700_000_000_000_000_000, 0
+        for i, p in enumerate(sorted(p for p in self.root.rglob("*") if p.is_file())):
+            t = base + (10**12 if p.name == "prod.keys" else i * 10**9)
+            os.utime(p, ns=(t, t))
+            newest_save = newest_save if p.name == "prod.keys" else max(newest_save, t)
         state = saves.status(self.context(operation="saveStatus"))
         self.assertEqual(state["recoveryFailed"], str(j))
         self.assertTrue(state["hasSave"])
-        self.assertAlmostEqual(state["savedAt"], max(p.stat().st_mtime for p in self.root.rglob("*") if p.is_file()), places=3)
+        self.assertEqual(state["savedAt"], newest_save / 1e9)
         self.archive.unlink()
         self.assertGreater(self.backup()["fileCount"], 0)   # 当前存档照样能备份出去
         self.preview()
