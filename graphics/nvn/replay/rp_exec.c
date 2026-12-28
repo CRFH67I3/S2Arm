@@ -320,8 +320,9 @@ uint64_t nvn_gpu_cmd_staging_bytes(nvn_gpu_cmd c) __attribute__((weak));
 uint64_t rp_pre_stg_cap = 64ull << 20;
 static _Atomic uint64_t g_pre_cap_cuts;
 uint64_t rp_pre_cap_cuts(void) { return atomic_load_explicit(&g_pre_cap_cuts, memory_order_relaxed); }
+int rp_xq_gate_active(void);
 static void pre_cap_cut(struct rp_rec *const R) {
-    if (!g_pre || !rp_pre_stg_cap || !nvn_gpu_cmd_staging_bytes) return;
+    if (!g_pre || !rp_pre_stg_cap || !nvn_gpu_cmd_staging_bytes || rp_xq_gate_active()) return;
     const uint64_t held = nvn_gpu_cmd_staging_bytes(g_pre);
     if (held < rp_pre_stg_cap || !rp_pre_flush()) return;
     const uint64_t n = atomic_fetch_add_explicit(&g_pre_cap_cuts, 1, memory_order_relaxed) + 1;
@@ -705,10 +706,20 @@ static void rc_note(uint64_t a, int timestamp) {
     if (g_rc_npend == g_rc_pcap) { uint32_t nc = g_rc_pcap ? g_rc_pcap * 2 : 256; uint64_t *t = realloc(g_rc_pend, (size_t)nc * 8); if (!t) { red("%s", "条件渲染：时间戳报告表扩不了"); return; } g_rc_pend = t; g_rc_pcap = nc; }
     g_rc_pend[g_rc_npend++] = a;
 }
+static int rc_value(uint64_t a, uint64_t *v);
+int rp_xq_gate_active(void);
+int rp_xq_gate_try_release(void);
+void rp_xq_gate_wait_release(void);
+void rp_xq_gate_wait_early(void);
+static int rp_xq_gate_take_kick(void);
+static int rp_xq_gate_defer_op(uint8_t kind, const void *payload, size_t plen, const void *rec, uint64_t wr_addr, uint64_t wr_len);
+static int g_xq_batch_used;
+
 static int rc_value(uint64_t a, uint64_t *v) {   // 0 = 回放这一刻不知道
     if (rc_occ_has(a)) return 0;
     for (uint32_t i = g_rc_npend; i-- > 0;) if (g_rc_pend[i] == a) { *v = 0; return 1; }
     for (uint32_t i = g_rc_nsub; i-- > 0;) if (g_rc_sub[i].addr == a) { if (g_rc_sub[i].fence > __atomic_load_n(&g_done_fence, __ATOMIC_ACQUIRE)) { *v = 0; return 1; } break; }   // 已完成：之后 CPU 写的算数
+    if (rp_xq_gate_active()) rp_xq_gate_wait_early();
     memcpy(v, (const void *)(uintptr_t)a, 8); return 1;
 }
 static void rc_cond(const p_render_cond *rc) {
@@ -757,7 +768,7 @@ void nvn_be_sub_begin(void) {
     rc_retire(); g_rc_npend = 0; g_rc_skip = g_rc_active = 0;
     g_occ_seg = g_occ_used; g_occ_next = 0; g_occ_base = 0; g_occ_cur = -1; g_occ_pass = 0;
     nvn_gpu_err err = {0}; nvn_gpu_cmd_desc d = {g_occ_seg ? OCC_SLOTS : 0, "nvn submit"};
-    g_cmd = NULL; g_pre = NULL; g_sub_serial++; g_seg_serial++; g_mid = 0; g_pass_cuts = 0; { uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns); g_split_base = nd; }
+    g_cmd = NULL; g_pre = NULL; g_sub_serial++; g_seg_serial++; g_mid = 0; g_pass_cuts = 0; g_xq_batch_used = 0; { uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns); g_split_base = nd; }
     if (!nvn_gpu_ok(nvn_gpu_cmd_begin(&d, &g_cmd, &err))) { g_cmd = NULL; static int said; if (!said++) red("开提交段失败（之后同样的失败不再逐条报）：%s", err.why); }
     if (rp_res_tex_evict) rp_res_tex_evict(g_cmd);   // 本段还没取用任何贴图：先按预算 / 余量放闲置的贴图副本、换替身、换回缺页的（rp_res.c；替身的拷贝录进主段开头，排在本次全部绘制之前；
                                //   同线程开的窗口不挡本线程放句柄，后端等录了它的命令做完才真放）
@@ -808,11 +819,13 @@ static int split_reserved(const struct rp_rec *R) {
 }
 static void sub_split(int dispatch) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active() && !rp_xq_gate_try_release()) return;
+    const int gate_kick = rp_xq_gate_take_kick();
     int thr = nvn_plat_flag("nvk_split", rp_split_draws);
     if (thr <= 0 || !g_cmd || !g_sub || rp_pass_is_open()) return;
     uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns);
     if (dispatch && thr < 64) thr = 64;
-    const int early = nd - g_split_base < (uint64_t)thr;
+    const int early = (gate_kick && nd > g_split_base) ? 0 : (nd - g_split_base < (uint64_t)thr);
     if (dispatch && early) return;
     if (early) {
         // 未达常规笔数时，只有显式启用空闲早交且显卡空闲才会交段。
@@ -857,6 +870,7 @@ static int occ_cannot_resume(void) {
 }
 static void sub_split_pass(void) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active() && !rp_xq_gate_try_release()) return;
     const int thr = rp_split_idle_pass_draws >= 0 ? rp_split_idle_pass_draws : g_split_idle_pass_thr;
     if (thr <= 0 || rp_split_draws <= 0 || !g_cmd || !g_sub || !rp_pass_is_open()) return;
     uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns);
@@ -894,6 +908,7 @@ int rp_split_pass_draws = 600;   // 每段笔数（用例改小了测）
 int rp_split_pass_max = 8;       // 每次提交里通道中途最多切几次（防退化）
 static void pass_split(void) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active() && !rp_xq_gate_try_release()) return;
     if (!g_cmd || !g_sub || g_pass_cuts >= rp_split_pass_max || (!g_split_pass_occ && (g_occ_used || g_occ_seg))) return;
     if (g_split_pass_thr <= 0) return;
     const int draws = rp_pass_draws();
@@ -912,6 +927,7 @@ static void pass_split(void) {
 }
 static void submit_pre(nvn_gpu_err *err) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active()) rp_xq_gate_wait_release();
     if (!g_pre) return;
     nvn_gpu_cmd pc = g_pre;
     g_pre = NULL;
@@ -927,6 +943,7 @@ static void submit_pre(nvn_gpu_err *err) {
 // next_occ 是新段要不要声明槽。调用方保证 g_cmd / g_sub 在、通道已收、中间值没用完。
 static void seg_cut(int next_occ) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active()) rp_xq_gate_wait_release();
     struct mid *m = calloc(1, sizeof *m);
     if (!m) { nvn_unimpl("timestamp", "segment_context_oom", NULL); return; } // 保留当前段，不丢捕获入口
     nvn_gpu_err err = {0};
@@ -984,6 +1001,7 @@ uint64_t nvn_be_sub_commit(void) {
 void rp_pass_flush_submit(nvn_gpu_cmd c) __attribute__((weak));
 static uint64_t sub_commit_body(int *committed_ok) {
     struct rp_rec *const R = rp_rec_cur;
+    if (rp_xq_gate_active()) rp_xq_gate_wait_release();
     struct sub *s = g_sub;   // g_sub 留到线性回写登记之后再清（下面）
     if (rp_pass_flush_submit) rp_pass_flush_submit(g_cmd); else rp_pass_flush(g_cmd);   // 打开的通道与待折清除不跨提交（落地按「提交收尾」计数；单编本文件、通道换替身的宿主用例没有它）
     rp_tex_flush_linear_writes(g_cmd);   // 线性小渲染目标回写：拷进池镜像、登记 GPU 写（登记要 g_sub），做完由缓冲落地写回游戏内存
@@ -1814,6 +1832,7 @@ read_record:;
         }
         uint64_t t_cmd = tm ? now_ns() : 0;
         const void *a = p + 8;
+        if (h.op != OP_END && h.op != OP_JUMP && h.op != OP_CALL && h.op != OP_SIGNAL_EVENT) g_xq_batch_used = 1;
         switch (h.op) {
             case OP_END: goto out;   // 唯一出口：帧级账在那边按「是否最外层」累加一次
             case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
@@ -1878,9 +1897,26 @@ read_record:;
             case OP_COPY_B2T: rp_pass_flush_copy(g_cmd); rp_op_copy_b2t(g_cmd, a, p); break;   // 传输在通道外
             case OP_COPY_T2T: rp_pass_flush_copy(g_cmd); rp_op_copy_t2t(g_cmd, a, p); break;   // 先落地待折清除：拷贝可能读写那些目标
             case OP_DLSS: rp_pass_flush(g_cmd); rp_op_dlss(g_cmd, a, p); break;   // DLSS 求值：先收通道、落地待清，再放大写输出色
-            case OP_UPDATE_UB: if (!rp_op_update_ub_gpu(g_cmd, a, p)) rp_op_update_ub(a, p); break;   // 碰到还没落地的 GPU 写才走 GPU（#1022）
-            case OP_COPY_B2B: if (!rp_op_copy_b2b_gpu(g_cmd, a, p)) rp_op_copy_b2b(a, p); break;
-            case OP_CLEAR_BUF: if (!rp_op_clear_buf_gpu(g_cmd, a, p)) rp_op_clear_buf(a, p); break;
+            case OP_UPDATE_UB:
+                if (!rp_op_update_ub_gpu(g_cmd, a, p)) {
+                    uint64_t ud = 0, un = 0;
+                    if (h.size >= 24) { memcpy(&ud, a, 8); memcpy(&un, (const uint8_t *)a + 8, 8); }
+                    if (!rp_xq_gate_defer_op(XQ_GA_UPDATE_UB, a, h.size - 8, p, ud, un)) rp_op_update_ub(a, p);
+                }
+                break;   // 碰到还没落地的 GPU 写才走 GPU（#1022）
+            case OP_COPY_B2B:
+                if (!rp_op_copy_b2b_gpu(g_cmd, a, p)) {
+                    uint64_t cd = 0, cn = 0;
+                    if (h.size >= 32) { memcpy(&cd, (const uint8_t *)a + 8, 8); memcpy(&cn, (const uint8_t *)a + 16, 8); }
+                    if (!rp_xq_gate_defer_op(XQ_GA_COPY_B2B, a, h.size - 8, p, cd, cn)) rp_op_copy_b2b(a, p);
+                }
+                break;
+            case OP_CLEAR_BUF:
+                if (!rp_op_clear_buf_gpu(g_cmd, a, p)) {
+                    const p_clear_buf *cb = a;
+                    if (!rp_xq_gate_defer_op(XQ_GA_CLEAR_BUF, a, sizeof *cb, p, cb->addr, cb->size)) rp_op_clear_buf(a, p);
+                }
+                break;
             case OP_WAIT_SYNC:
                 if (!g_exec_skip_defer && exec_wait_sync(p, h.size)) goto out;
                 break;

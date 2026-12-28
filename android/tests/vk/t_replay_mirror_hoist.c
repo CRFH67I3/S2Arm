@@ -69,6 +69,9 @@ void rp_tex_gland_flush(nvn_gpu_cmd c) { (void)c; }   // 提交末尾的贴图�
 static struct rp_rec g_rec_stub = { .prim = ~0u, .quads = -1, .raster = -1 };
 __thread struct rp_rec *rp_rec_cur = &g_rec_stub;
 int rp_rec_on_default(void) { return rp_rec_cur == &g_rec_stub; }
+// 统一缓冲异步填充的围栏也在 rp_draw.c：本夹具没有填充队列，回放线程改游戏内存前没有要等的填充，替身空着即同语义。
+//   rp_buf.c 对跨队列门（rp_exec.c 的 rp_xqueue.inc）的弱引用在本夹具里解析成真定义，门放行路径带进 rp_op_update_ub / copy_b2b / clear_buf，才用到它
+void rp_ub_fill_fence(uint64_t addr, uint64_t len) { (void)addr; (void)len; }
 uint64_t rp_gpu_wr_gen;
 void rp_draw_stats(uint64_t *draws, uint64_t *skips) {
     if (draws) *draws = 0;

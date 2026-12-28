@@ -11,8 +11,10 @@
 #undef nvn_gpu_cmd_commit
 #undef nvn_gpu_fence_wait
 static int g_xq_chunks;
+static int g_xq_cpu_gate_test = -1;
 int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_par_chunks")) return g_xq_chunks;
+    if (!strcmp(name, "nvk_xq_cpu_gate") && g_xq_cpu_gate_test >= 0) return g_xq_cpu_gate_test;
     return fixture_flag(name, dflt);
 }
 #include "rp_rec.h"
@@ -159,7 +161,9 @@ static void signal_only(volatile uint32_t *val, uint32_t v) {
 // 打信号后紧接着到了一个放行点（下一次提交 / 冲刷）：顺序类用例只关心放行之后的次序
 static void cpu_signal(volatile uint32_t *val, uint32_t v) {
     signal_only(val, v);
+    xq_lock();
     if (nvn_be_xq_any()) nvn_be_xq_resume_ready();
+    xq_unlock();
 }
 // A1 已经恢复并排空，A2 才提交。此时调用方仍保留自己的状态，A2 只发绘制。
 enum tail_action { TAIL_NEXT, TAIL_FINALIZE, TAIL_SHUTDOWN };
@@ -864,6 +868,495 @@ static void t_late(void) {
     fake_complete(NVN_GPU_DONE_OK);
     sync_unreg(&s);
 }
+void rp_xq_gate_test_stats(uint64_t out[10]);
+int rp_xq_gate_test_waiting(void);
+
+struct gate_signaler {
+    volatile uint32_t *ev;
+    uint32_t val;
+    _Atomic int armed;       // 1 = 等主线程进入 rp_xq_gate_wait_release() 阻塞后再写内存并打信号
+    uint32_t *write_dst;
+    uint32_t write_val;
+    uint32_t *check_dst;     // 打信号前断言尚未被延迟 OP 覆盖
+    uint32_t check_expect;
+    int check_ok;
+    int bump_pg0;            // 1 = 写 g_pmem 第 0 页后推进脏页代号
+};
+static void *gate_signal_thread(void *arg) {
+    struct gate_signaler *g = arg;
+    if (atomic_load(&g->armed)) {
+        while (!rp_xq_gate_test_waiting()) sched_yield();
+        if (g->check_dst) g->check_ok = (*g->check_dst == g->check_expect);
+    }
+    if (g->write_dst) {
+        *g->write_dst = g->write_val;
+        if (g->bump_pg0) {
+            g_dirty_written = ++g_dirty_now;
+            g_pg_gen[0] = g_dirty_written;
+        }
+    }
+    __atomic_store_n(g->ev, g->val, __ATOMIC_SEQ_CST);
+    nvn_be_event_written(g->ev);
+    return NULL;
+}
+static void gate_register_other_thread(volatile uint32_t *ev, uint32_t val) {
+    struct gate_signaler g = {.ev = ev, .val = val};
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &g));
+    CHECK(!pthread_join(th, NULL));
+}
+
+static void put_update_ub_u32(stream *s, uint64_t addr, uint32_t v) {
+    uint8_t *a = put(s, OP_UPDATE_UB, 24);
+    uint64_t len = 4;
+    memcpy(a, &addr, 8);
+    memcpy(a + 8, &len, 8);
+    memcpy(a + 16, &v, 4);
+}
+static void put_copy_b2b(stream *s, uint64_t src, uint64_t dst, uint64_t len) {
+    uint8_t *a = put(s, OP_COPY_B2B, 24);
+    memcpy(a, &src, 8);
+    memcpy(a + 8, &dst, 8);
+    memcpy(a + 16, &len, 8);
+}
+
+// 1) 跨线程纯 CPU 事件进门控预录：不停车、延迟 OP_UPDATE_UB / OP_COPY_B2B 在 CPU_SIG 后按流序落地；
+//    负对照：nvk_xq_cpu_gate=0 时同一流必须停车。
+static void t_cpu_gate_defer_and_off(void) {
+    CHECK(!nvn_be_shutdown_session());
+    g_xq_cpu_gate_test = 1;
+    static _Alignas(4096) uint32_t pool[1024];
+    memset(pool, 0, sizeof pool);
+    pool[0] = 0x11111111u;   // src（写事件线程在 CPU_SIG 前改为 0x22222222）
+    pool[1] = 0xAAAAAAAAu;   // dst（OP_UPDATE_UB 应延迟到 CPU_SIG 后才改成 0x33333333）
+    pool[2] = 0x00000000u;   // copy_dst（OP_COPY_B2B 应看到新值 0x22222222）
+    nvn_be_pool_add(pool, sizeof pool);
+
+    volatile uint32_t gate = 0, mark = 0;
+    gate_register_other_thread(&gate, 1);
+
+    stream a = {0};
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    put_update_ub_u32(&a, (uint64_t)(uintptr_t)&pool[1], 0x33333333u);
+    put_copy_b2b(&a, (uint64_t)(uintptr_t)&pool[0], (uint64_t)(uintptr_t)&pool[2], 4);
+    event(&a, &mark, 0, 9);
+    end(&a);
+
+    struct gate_signaler sig = {
+        .ev = &gate, .val = 2, .armed = 1,
+        .write_dst = &pool[0], .write_val = 0x22222222u,
+        .check_dst = &pool[1], .check_expect = 0xAAAAAAAAu,
+    };
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &sig));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    fake_complete(NVN_GPU_DONE_OK);
+
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate defer: entered=%llu wait=%llu timeouts=%llu defer_ops=%llu pre_untouched=%d dst=0x%x copy=0x%x\n",
+           (unsigned long long)st[0], (unsigned long long)st[2], (unsigned long long)st[3],
+           (unsigned long long)st[5], sig.check_ok, pool[1], pool[2]);
+    CHECK(!nvn_be_xq_any() && st[0] == 1 && st[3] == 0 && st[5] == 2);
+    CHECK(sig.check_ok && pool[1] == 0x33333333u && pool[2] == 0x22222222u && mark == 9);
+
+    // 负对照：关闭 nvk_xq_cpu_gate 后，相同跨线程 CPU 事件必须走停车路径
+    CHECK(!nvn_be_shutdown_session());
+    g_xq_cpu_gate_test = 0;
+    nvn_be_pool_add(pool, sizeof pool);
+    gate = 0; mark = 0;
+    gate_register_other_thread(&gate, 1);
+    submit(&qa, &a);
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate off neg-ctrl: parked=%d entered=%llu\n", nvn_be_xq_any(), (unsigned long long)st[0]);
+    CHECK(nvn_be_xq_any() && st[0] == 0);
+    cpu_signal(&gate, 2);
+    fake_complete(NVN_GPU_DONE_OK);
+    CHECK(!nvn_be_xq_any() && mark == 9);
+
+    nvn_be_pool_del(pool);
+    g_xq_cpu_gate_test = -1;
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 2) 同线程 CPU 事件与混合/GPU 事件绝不进门控，必须走常规停车
+static void t_cpu_gate_exclusions(void) {
+    CHECK(!nvn_be_shutdown_session());
+    g_xq_cpu_gate_test = 1;
+    volatile uint32_t same_ev = 1, gpu_ev = 1;
+    nvn_be_event_written(&same_ev);   // 同线程写
+    gate_register_other_thread(&gpu_ev, 1);
+    nvn_be_event_gpu_recorded(&gpu_ev);   // 标记 GPU 也写过
+
+    stream a = {0}, b = {0};
+    event(&a, &same_ev, NVN_EV_WAIT, 2); end(&a);
+    event(&b, &gpu_ev, NVN_EV_WAIT, 2); end(&b);
+
+    submit(&qa, &a);
+    submit(&qb, &b);
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate exclusions: parked=%d entered=%llu\n", nvn_be_xq_any(), (unsigned long long)st[0]);
+    CHECK(nvn_be_xq_any() && st[0] == 0);
+    cpu_signal(&same_ev, 2);
+    cpu_signal(&gpu_ev, 2);
+    fake_complete(NVN_GPU_DONE_OK);
+    CHECK(!nvn_be_xq_any());
+    g_xq_cpu_gate_test = -1;
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 3) WaitEvent 之前已有非空命令（g_xq_batch_used=1）：拒绝进门控，计数 skip_dirty 并正常停车
+static void t_cpu_gate_dirty_batch(void) {
+    CHECK(!nvn_be_shutdown_session());
+    g_xq_cpu_gate_test = 1;
+    volatile uint32_t gate = 0;
+    gate_register_other_thread(&gate, 1);
+
+    stream a = {0};
+    put(&a, OP_BARRIER, 4);
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    end(&a);
+
+    submit(&qa, &a);
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate dirty batch: parked=%d entered=%llu skip_dirty=%llu\n",
+           nvn_be_xq_any(), (unsigned long long)st[0], (unsigned long long)st[7]);
+    CHECK(nvn_be_xq_any() && st[0] == 0 && st[7] == 1);
+    cpu_signal(&gate, 2);
+    fake_complete(NVN_GPU_DONE_OK);
+    CHECK(!nvn_be_xq_any());
+    g_xq_cpu_gate_test = -1;
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 4) 读写型 SSBO 当前提交登记（g->sub == sub）下，rp_buf_gate_resync 必须把 CPU_SIG 前的新脏页补录到 g_pre
+static void t_cpu_gate_buf_resync_ssbo(void) {
+    CHECK(!nvn_be_shutdown_session());
+    pass_fresh();
+    g_xq_cpu_gate_test = 1;
+    g_pg_tracked = 1;
+    memset(g_pmem, 0, sizeof g_pmem);
+    memset(g_pg_gen, 0, sizeof g_pg_gen);
+    uint32_t init_v = 0x12345678u;
+    memcpy(g_pmem, &init_v, 4);
+    g_dirty_written = ++g_dirty_now;
+    g_pg_gen[0] = g_dirty_written;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+
+    // 先做一次普通提交：把 g_pmem 第 0 页同步进镜像并标干净
+    stream warm = {0};
+    q_env(&warm);
+    g_fprog.nent[0] = 1;
+    g_fprog.ent[0][0] = (nvn_gpu_layout_ent){
+        .cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_SBUFP, .src_reg = 0,
+        .src_reg2 = UINT16_MAX, .access = NVN_GPU_ACC_R | NVN_GPU_ACC_W, .count = 1
+    };
+    p_bind_buf *sb = put(&warm, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&warm);
+    end(&warm);
+    submit(&qa, &warm);
+    fake_complete(NVN_GPU_DONE_OK);
+
+    // 第二笔：跨线程 CPU 事件进门控，绘制读写同一 SSBO（登记本次提交的 s->gw[0].sub == sub）；
+    // 门控期间另一线程把 g_pmem 第 0 页改成 0x778899AA 并打 CPU_SIG，放行时 rp_buf_gate_resync 须经 g_pre 上传新值。
+    volatile uint32_t gate = 0;
+    gate_register_other_thread(&gate, 1);
+    stream a = {0};
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    q_draw(&a);
+    end(&a);
+
+    g_nbw = 0;
+    g_gx_rec = 1; g_ngx = 0;
+    struct gate_signaler sig = {
+        .ev = &gate, .val = 2, .armed = 1,
+        .write_dst = (uint32_t *)g_pmem, .write_val = 0x778899AAu, .bump_pg0 = 1,
+    };
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &sig));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    g_gx_rec = 0;
+    fake_complete(NVN_GPU_DONE_OK);
+
+    int saw_pre = 0;
+    for (int i = 0; i < g_nbw; i++) {
+        uint32_t head = 0;
+        memcpy(&head, g_bw[i].head, 4);
+        if (g_bw[i].pre && g_bw[i].off == 0 && head == 0x778899AAu) saw_pre = 1;
+    }
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate SSBO resync: entered=%llu resync_pages=%llu saw_pre_newval=%d nbw=%d\n",
+           (unsigned long long)st[0], (unsigned long long)st[9], saw_pre, g_nbw);
+    CHECK(!nvn_be_xq_any() && st[0] == 1 && st[9] >= 1 && saw_pre);
+
+    nvn_be_pool_del(g_pmem);
+    g_xq_cpu_gate_test = -1;
+    pass_fresh();
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 5) 延迟句柄表（state_bind_handles_deferred）自适应门控：
+//    静态表不早放（early=0, hdef_dirty=0）；检测到事件前改写后置 hdef_dirty=1；下一轮立即走早放（early=1）。
+static void t_cpu_gate_hdef_adaptive(void) {
+    CHECK(!nvn_be_shutdown_session());
+    g_xq_cpu_gate_test = 1;
+    uint64_t htbl[2] = {0x11ull, 0x22ull};
+    volatile uint32_t gate = 0;
+    gate_register_other_thread(&gate, 1);
+
+    stream a = {0};
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    p_bind_handles *bh = put(&a, OP_BIND_TEX, sizeof *bh + sizeof(p_bind_pool_bases));
+    bh->stage = 1; bh->first = 0; bh->n = 2; bh->defer = 1; bh->src = (uint64_t)(uintptr_t)htbl;
+    p_bind_pool_bases bases = {0, 0};
+    memcpy(bh->h + bh->n, &bases, sizeof bases);
+    end(&a);
+
+    // 轮 1：静态表不改写
+    struct gate_signaler s1 = {.ev = &gate, .val = 2, .armed = 1};
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &s1));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    fake_complete(NVN_GPU_DONE_OK);
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    CHECK(st[0] == 1 && st[6] == 0 && st[8] == 0);
+
+    // 轮 2：写事件线程在 CPU_SIG 前改写 htbl[0] → 释放核对发现变化，置 hdef_dirty=1
+    a.n = 0;
+    event(&a, &gate, NVN_EV_WAIT, 3);
+    bh = put(&a, OP_BIND_TEX, sizeof *bh + sizeof(p_bind_pool_bases));
+    bh->stage = 1; bh->first = 0; bh->n = 2; bh->defer = 1; bh->src = (uint64_t)(uintptr_t)htbl;
+    memcpy(bh->h + bh->n, &bases, sizeof bases);
+    end(&a);
+    struct gate_signaler s2 = {.ev = &gate, .val = 3, .armed = 1, .write_dst = (uint32_t *)&htbl[0], .write_val = 0x55u};
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &s2));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    fake_complete(NVN_GPU_DONE_OK);
+    rp_xq_gate_test_stats(st);
+    CHECK(st[0] == 2 && st[6] == 0 && st[8] == 1);
+
+    // 轮 3：hdef_dirty=1 已锁存，遇到延迟句柄绑定立刻走早放（early_rel +1）
+    a.n = 0;
+    event(&a, &gate, NVN_EV_WAIT, 4);
+    bh = put(&a, OP_BIND_TEX, sizeof *bh + sizeof(p_bind_pool_bases));
+    bh->stage = 1; bh->first = 0; bh->n = 2; bh->defer = 1; bh->src = (uint64_t)(uintptr_t)htbl;
+    memcpy(bh->h + bh->n, &bases, sizeof bases);
+    end(&a);
+    struct gate_signaler s3 = {.ev = &gate, .val = 4, .armed = 1, .write_dst = (uint32_t *)&htbl[0], .write_val = 0x99u};
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &s3));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    fake_complete(NVN_GPU_DONE_OK);
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate hdef adaptive: entered=%llu early_rel=%llu hdef_dirty=%llu bound=0x%llx\n",
+           (unsigned long long)st[0], (unsigned long long)st[6], (unsigned long long)st[8],
+           (unsigned long long)rp_S.tex[1][0]);
+    CHECK(st[0] == 3 && st[6] == 1 && st[8] == 1 && (rp_S.tex[1][0] & 0xfffffu) == 0x99u);
+
+    g_xq_cpu_gate_test = -1;
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 6) 门控期内读写型 SSBO 已登记本次提交 GPU 写（g->sub == cur_sub）后，同一页被中途改脏并被后续绘制解析：
+//    sync_run 必须按 gw_prev_covers_page 不跳过、sync_cpu_run 必须传 ignore_sub = cur_sub 经 g_pre 延拷；
+//    释放后 g_pre 暂存片须拿到 CPU_SIG 前的最终值（即使之后不再触发新缺页，rp_buf_gate_resync 不介入）。
+static int g_mid_ssbo_draw_n;
+static void mid_ssbo_on_draw(void) {
+    if (++g_mid_ssbo_draw_n == 1) {
+        g_ngx = 0;   // 只统计 Draw 2（已登记本次提交 s->gw[0] 之后）是否经 g_pre 延拷
+        uint32_t mid_v = 0x22222222u;
+        memcpy(g_pmem, &mid_v, 4);
+        g_dirty_written = ++g_dirty_now;
+        g_pg_gen[0] = g_dirty_written;
+    }
+}
+static void t_cpu_gate_mid_ssbo_sync_run(void) {
+    CHECK(!nvn_be_shutdown_session());
+    pass_fresh();
+    g_xq_cpu_gate_test = 1;
+    g_pg_tracked = 1;
+    memset(g_pmem, 0, sizeof g_pmem);
+    memset(g_pg_gen, 0, sizeof g_pg_gen);
+    uint32_t init_v = 0x11111111u;
+    memcpy(g_pmem, &init_v, 4);
+    g_dirty_written = ++g_dirty_now;
+    g_pg_gen[0] = g_dirty_written;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+
+    // 预热：把第 0 页同步进镜像并标干净
+    stream warm = {0};
+    q_env(&warm);
+    g_fprog.nent[0] = 1;
+    g_fprog.ent[0][0] = (nvn_gpu_layout_ent){
+        .cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_SBUFP, .src_reg = 0,
+        .src_reg2 = UINT16_MAX, .access = NVN_GPU_ACC_R | NVN_GPU_ACC_W, .count = 1
+    };
+    p_bind_buf *sb = put(&warm, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&warm);
+    end(&warm);
+    submit(&qa, &warm);
+    fake_complete(NVN_GPU_DONE_OK);
+
+    // 门控提交：Draw 1 登记 s->gw[0]（sub == cur_sub），随后 mid_ssbo_on_draw 改脏第 0 页；
+    // Draw 2 再次解析第 0 页（重绑触发解析），必须经 g_pre 分配暂存片并登记延拷。
+    volatile uint32_t gate = 0;
+    gate_register_other_thread(&gate, 1);
+    stream a = {0};
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    q_draw(&a);
+    sb = put(&a, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&a);
+    end(&a);
+
+    g_mid_ssbo_draw_n = 0;
+    g_prebind_observe_draw = mid_ssbo_on_draw;
+    g_gx_rec = 1; g_ngx = 0;
+    // bump_pg0 = 0：模拟写线程在 CPU_SIG 前落最终值但未再产生新缺页，确保只有 Draw 2 的 g_pre 延拷能把它带进镜像
+    struct gate_signaler sig = {
+        .ev = &gate, .val = 2, .armed = 1,
+        .write_dst = (uint32_t *)g_pmem, .write_val = 0x55667788u, .bump_pg0 = 0,
+    };
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &sig));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    g_prebind_observe_draw = NULL;
+    g_gx_rec = 0;
+    fake_complete(NVN_GPU_DONE_OK);
+
+    int saw_arena_newval = 0;
+    for (int i = 0; i < g_ngx; i++) {
+        if (g_gx[i].op == 'c' && g_gx[i].s == &g_arena_buf && g_gx[i].doff == 0 && g_gx[i].n == PG) {
+            uint32_t head = 0;
+            memcpy(&head, g_arena + g_gx[i].soff, 4);
+            if (head == 0x55667788u) saw_arena_newval = 1;
+        }
+    }
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate mid-SSBO sync_run: entered=%llu copy_n=%llu resync=%llu ngx=%d saw_arena_newval=%d\n",
+           (unsigned long long)st[0], (unsigned long long)st[4], (unsigned long long)st[9], g_ngx, saw_arena_newval);
+    CHECK(!nvn_be_xq_any() && st[0] == 1 && st[4] >= 1 && st[9] == 0 && saw_arena_newval);
+
+    nvn_be_pool_del(g_pmem);
+    g_xq_cpu_gate_test = -1;
+    pass_fresh();
+    CHECK(!nvn_be_shutdown_session());
+}
+
+// 7) 门控期内延迟 OP_UPDATE_UB 与缓冲解析的交互：
+//    a) 改写无关地址（other_pool）不触发早放（early_rel == 0），避免纯 UBO 误卡顿；
+//    b) 改写与后续镜像解析重叠的地址（g_pmem）必须触发 rp_xq_gate_wait_early()（early_rel == 1），
+//       落地新值后再同步镜像，镜像收到 0xCAFE1234。
+static void t_cpu_gate_defer_ub_then_resolve(void) {
+    CHECK(!nvn_be_shutdown_session());
+    pass_fresh();
+    g_xq_cpu_gate_test = 1;
+    // 宿主单测无 mprotect 缺页信号，rp_op_update_ub 的 memcpy 不会自动推进 g_pg_gen；
+    // 设 g_pg_tracked = 0 让每次新提交的 rp_buf_resolve 真实读取客体内存并同步到镜像，
+    // 从而同时验证「未提前放行就会拷到旧值 0x11111111，早放落地后拷到 0xCAFE1234」。
+    g_pg_tracked = 0;
+    static _Alignas(4096) uint32_t other_pool[1024];
+    memset(other_pool, 0, sizeof other_pool);
+    other_pool[0] = 0xBBBBBBBBu;
+    memset(g_pmem, 0, sizeof g_pmem);
+    uint32_t init_v = 0x11111111u;
+    memcpy(g_pmem, &init_v, 4);
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_pool_add(other_pool, sizeof other_pool);
+
+    // 预热：把 g_pmem 第 0 页作为只读 SSBO 同步进镜像
+    stream warm = {0};
+    q_env(&warm);
+    g_fprog.nent[0] = 1;
+    g_fprog.ent[0][0] = (nvn_gpu_layout_ent){
+        .cls = NVN_GPU_RES_SSBO, .src_kind = NVN_RB_SBUFP, .src_reg = 0,
+        .src_reg2 = UINT16_MAX, .access = NVN_GPU_ACC_R, .count = 1
+    };
+    p_bind_buf *sb = put(&warm, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&warm);
+    end(&warm);
+    submit(&qa, &warm);
+    fake_complete(NVN_GPU_DONE_OK);
+
+    // 轮 A：延迟 OP_UPDATE_UB 写 other_pool，绘制解析 g_pmem → 不应早放
+    volatile uint32_t gate = 0;
+    gate_register_other_thread(&gate, 1);
+    stream a = {0};
+    event(&a, &gate, NVN_EV_WAIT, 2);
+    put_update_ub_u32(&a, (uint64_t)(uintptr_t)&other_pool[0], 0x44444444u);
+    sb = put(&a, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&a);
+    end(&a);
+
+    struct gate_signaler sa = {
+        .ev = &gate, .val = 2, .armed = 1,
+        .check_dst = &other_pool[0], .check_expect = 0xBBBBBBBBu,
+    };
+    pthread_t th;
+    g_gx_rec = 1; g_ngx = 0;
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &sa));
+    submit(&qa, &a);
+    CHECK(!pthread_join(th, NULL));
+    g_gx_rec = 0;
+    fake_complete(NVN_GPU_DONE_OK);
+    uint64_t st[10] = {0};
+    rp_xq_gate_test_stats(st);
+    CHECK(st[0] == 1 && st[5] == 1 && st[6] == 0 && sa.check_ok && other_pool[0] == 0x44444444u);
+
+    // 轮 B：延迟 OP_UPDATE_UB 写 g_pmem，随后绘制解析 g_pmem → 必须触发早放并在同步前落地 0xCAFE1234
+    stream b = {0};
+    event(&b, &gate, NVN_EV_WAIT, 3);
+    put_update_ub_u32(&b, (uint64_t)(uintptr_t)g_pmem, 0xCAFE1234u);
+    sb = put(&b, OP_BIND_SSBO, sizeof *sb);
+    sb->stage = 0; sb->index = 0; sb->addr = (uint64_t)(uintptr_t)g_pmem; sb->size = PG;
+    q_draw(&b);
+    end(&b);
+
+    g_nbw = 0;
+    struct gate_signaler sb_sig = {
+        .ev = &gate, .val = 3, .armed = 1,
+        .check_dst = (uint32_t *)g_pmem, .check_expect = 0x11111111u,
+    };
+    CHECK(!pthread_create(&th, NULL, gate_signal_thread, &sb_sig));
+    submit(&qa, &b);
+    CHECK(!pthread_join(th, NULL));
+    fake_complete(NVN_GPU_DONE_OK);
+
+    uint32_t ram_v = 0;
+    memcpy(&ram_v, g_pmem, 4);
+    int saw_mirror_cafe = 0;
+    for (int i = 0; i < g_nbw; i++) {
+        uint32_t head = 0;
+        memcpy(&head, g_bw[i].head, 4);
+        if (g_bw[i].off == 0 && head == 0xCAFE1234u) saw_mirror_cafe = 1;
+    }
+    rp_xq_gate_test_stats(st);
+    printf("CPU gate defer UB then resolve: entered=%llu defer_ops=%llu early_rel=%llu pre_ok=%d ram=0x%x mirror_ok=%d nbw=%d\n",
+           (unsigned long long)st[0], (unsigned long long)st[5], (unsigned long long)st[6],
+           sb_sig.check_ok, ram_v, saw_mirror_cafe, g_nbw);
+    CHECK(!nvn_be_xq_any() && st[0] == 2 && st[5] == 2 && st[6] == 1 && sb_sig.check_ok && ram_v == 0xCAFE1234u && saw_mirror_cafe);
+
+    nvn_be_pool_del(other_pool);
+    nvn_be_pool_del(g_pmem);
+    g_xq_cpu_gate_test = -1;
+    pass_fresh();
+    CHECK(!nvn_be_shutdown_session());
+}
+
 int main(void) {
     rp_perf_refresh();
     t_order();
@@ -889,6 +1382,13 @@ int main(void) {
     t_signal_syncwait();
     t_signal_wakes_waiter();
     t_signal_spin_present();
+    t_cpu_gate_defer_and_off();
+    t_cpu_gate_exclusions();
+    t_cpu_gate_dirty_batch();
+    t_cpu_gate_buf_resync_ssbo();
+    t_cpu_gate_hdef_adaptive();
+    t_cpu_gate_mid_ssbo_sync_run();
+    t_cpu_gate_defer_ub_then_resolve();
     CHECK(!nvn_be_shutdown_session());
     printf("%s t_rp_xqueue：%d 项检查，%d 项不通\n", g_fail ? "✗" : "✓", g_checks, g_fail);
     return g_fail != 0;
