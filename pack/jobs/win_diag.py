@@ -4,7 +4,10 @@
   · logs/windows-events.log（只 Windows）：应用程序日志里 Application Error / Windows Error Reporting / .NET Runtime 近 14 天、
     提到我们工具的条目（dsh_batch、dotnet、python、metal、S2Arm），加 Windows Defender 运行日志里的检测 / 处置 / 受控文件夹访问拦截条目；
     读不了（没有 wevtutil、没权限、超时）写一行原因，不挡导出。
-  · logs/direct-build-<游戏号>.log：这几款最近一次直连出库的 build.log 末尾 TAIL 行（出库失败时 direct_lib 保留 work.stage.<进程号>/）。"""
+  · logs/direct-build-<游戏号>.log：这几款最近一次直连出库的 build.log 末尾 TAIL 行（出库失败时 direct_lib 保留 work.stage.<进程号>/）。
+  · logs/direct-<游戏号>/<名>.log：直连缓存 logs/ 下抽取各步的日志（extract.log、ue_pak.log、split / s2x / glslc 等；直连库走空库兜底时
+    graphics/tools/direct/runtime_only_lib.py --logs-to 拷进去的那份），每份末尾 CACHE_TAIL 行、至多 CACHE_FILES 份
+    （12-28 #3387：玩家那款 0 支的原因只在 extract.log / ue_pak.log 里，诊断包里没有，只能回帖找玩家要）。"""
 from __future__ import annotations
 import os
 import re
@@ -12,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 TAIL = 80
+CACHE_TAIL, CACHE_FILES = 200, 12
 DAYS = 14
 OURS = re.compile(r"dsh_batch|dotnet|python|metal\.exe|metallib|s2arm|s2a[_\\/]", re.I)   # 事件里提到我们工具的才收（别的程序崩溃与我们无关、也不该带走）
 APP_PROVIDERS = ("Application Error", "Windows Error Reporting", ".NET Runtime")
@@ -94,13 +98,37 @@ def build_tail(cache_dir, tail=TAIL):
     return "\n".join(lines[-tail:]) + "\n", p.stat().st_mtime
 
 
+def _tail_lines(p, tail):
+    """文件末尾 tail 行（只读最后 256 KB）→ 正文 / None"""
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2); size = f.tell(); f.seek(max(0, size - (256 << 10)))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    return "\n".join(lines[-tail:]) + "\n"
+
+
+def cache_logs(cache_dir, tail=CACHE_TAIL, most=CACHE_FILES):
+    """直连缓存 logs/ 下的 *.log（按名字排）→ [(名字, 末尾 tail 行)]，至多 most 份；目录不在 / 读不了 → []"""
+    try:
+        names = sorted(n for n in os.listdir(Path(cache_dir, "logs")) if n.endswith(".log") and Path(cache_dir, "logs", n).is_file())
+    except OSError:
+        return []
+    out = []
+    for n in names[:most]:
+        body = _tail_lines(Path(cache_dir, "logs", n), tail)
+        if body is not None: out.append((n, body))
+    return out
+
+
 def collect(c, games, cache_dir_of):
     """诊断包要补的成员 → dict(files=[(成员名, 正文)], summary=…)；games = 这次导出收了出包任务的游戏号，cache_dir_of(c, 游戏号) = 直连缓存目录"""
     files, summary = [], {}
     text, ev = windows_events()
     if text is not None:
         files.append(("logs/windows-events.log", text)); summary["events"] = ev
-    builds = {}
+    builds, caches = {}, {}
     for gid in sorted({str(g).upper() for g in games if g}):
         try:
             body, mtime = build_tail(cache_dir_of(c, gid))
@@ -109,5 +137,12 @@ def collect(c, games, cache_dir_of):
         builds[gid] = bool(body)
         if body:
             files.append((f"logs/direct-build-{gid}.log", body))
+        try:
+            got = cache_logs(cache_dir_of(c, gid))
+        except OSError:
+            got = []
+        for n, text in got: files.append((f"logs/direct-{gid}/{n}", text))
+        caches[gid] = [n for n, _ in got]
     summary["directBuildLogs"] = builds
+    summary["directCacheLogs"] = caches
     return dict(files=files, summary=summary)

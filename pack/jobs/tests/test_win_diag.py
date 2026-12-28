@@ -105,6 +105,25 @@ class BuildTail(unittest.TestCase):
         self.assertEqual(names, ["logs/direct-build-0400A3A01EE4C000.log"])
         self.assertEqual(got["summary"]["directBuildLogs"], {"0100000000010000": False, "0400A3A01EE4C000": True})
 
+    def test_cache_logs_3387(self):   # 12-28 #3387：空库兜底拷进直连缓存 logs/ 的抽取日志（extract.log / ue_pak.log）要进诊断包
+        lg = self.t / "logs"; lg.mkdir()
+        (lg / "extract.log").write_text("[抽取] 第 1/4 步 Unreal 着色器存档\n[抽取] 🔴 直连库失败：没有宿主\n", encoding="utf-8")
+        (lg / "ue_pak.log").write_text("".join(f"第 {i} 行\n" for i in range(1, 501)), encoding="utf-8")
+        (lg / "说明.txt").write_text("不是 .log，不收\n", encoding="utf-8")
+        dirs = {"01006560184E6000": self.t, "0100000000010000": self.t / "空"}
+        got = win_diag.collect(None, ["01006560184e6000", "0100000000010000"], lambda c, g: dirs[g])
+        files = dict(got["files"])
+        self.assertEqual(sorted(m for m in files if m.startswith("logs/direct-0")), ["logs/direct-01006560184E6000/extract.log", "logs/direct-01006560184E6000/ue_pak.log"])
+        self.assertIn("没有宿主", files["logs/direct-01006560184E6000/extract.log"])
+        ue = files["logs/direct-01006560184E6000/ue_pak.log"].splitlines()   # 只留末尾 200 行：第 301 到 500 行
+        self.assertEqual((len(ue), ue[0], ue[-1]), (200, "第 301 行", "第 500 行"))
+        self.assertEqual(got["summary"]["directCacheLogs"], {"0100000000010000": [], "01006560184E6000": ["extract.log", "ue_pak.log"]})
+
+    def test_cache_logs_cap(self):   # 至多 12 份，按名字排取前 12
+        lg = self.t / "logs"; lg.mkdir()
+        for i in range(15): (lg / f"s{i:02d}.log").write_text("x\n", encoding="utf-8")
+        self.assertEqual([n for n, _ in win_diag.cache_logs(self.t)], [f"s{i:02d}.log" for i in range(12)])
+
 
 if __name__ == "__main__":
     unittest.main()
