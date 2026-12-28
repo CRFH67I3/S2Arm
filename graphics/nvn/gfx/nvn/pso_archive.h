@@ -849,23 +849,46 @@ static void par_slow_keep_src(const char *src) {
     NSError *e = nil; BOOL ok = [NSFileManager.defaultManager copyItemAtPath:s toPath:d error:&e];
     MLOG("%s MSL source %s kept as %s for the diagnostic package%s%s", ok ? "slow pipeline:" : "【红】 slow pipeline:", s.lastPathComponent.UTF8String, d.lastPathComponent.UTF8String, ok ? "" : ": ", ok ? "" : e.localizedDescription.UTF8String);
 }
-typedef struct { _Atomic int done; char key[96]; char kind[8]; char thread[32]; char fns[160]; char note[224]; char src[1024]; uint64_t t0; } ParSlow;
+// 慢编译那一行带「替谁编的」与「那一刻编译服务里还有谁在编」（D-MRKW 12-28：iPhone 一局 3 次卡 5 秒，行里只有键、线程名是「?」——预热工人是无名的派发线程——
+//   定不了卡的是精确遍、基础遍、前瞻踢的还是首遇，也不知道当时排着多少）。t_par_who 由派活的地方设（预热工人各遍、准备工人、前瞻 / 首遇踢到后台的块），
+//   其余（提交线程首遇现建与杂项）= 0；在编按发起者计数（par_slow_begin 加、par_slow_end 减），写手正在序列化另报（g_par_in_ser）
+enum { PAR_WHO_OTHER, PAR_WHO_PREP, PAR_WHO_PRE, PAR_WHO_EXACT, PAR_WHO_BASE, PAR_WHO_KICK, PAR_WHO_N };
+static const char *const g_par_who_name[PAR_WHO_N] = { "the submit thread or other", "a prepare worker", "the base lookup pass", "the exact pass", "the base pass", "a lookahead / first-use kick" };
+static __thread int t_par_who;
+// 设发起者，同时给本线程起名（预热工人是无名的派发线程：慢编译行、全线程现场里原先都是「?」/「无名」）
+static void par_who_set(int w) {
+    static const char *const nm[PAR_WHO_N] = { "", "s2a.warm.prepare", "s2a.warm.lookup", "s2a.warm.exact", "s2a.warm.base", "s2a.pso.kick" };
+    t_par_who = w; pthread_setname_np(nm[w >= 0 && w < PAR_WHO_N ? w : 0]);
+}
+static void par_who_end(int *v) { (void)v; par_who_set(PAR_WHO_OTHER); }   // 派发线程会被别的活复用：块 / 函数出口清零、名字还回去
+#define PAR_WHO_SCOPE(w) par_who_set(w); int par_who_ __attribute__((cleanup(par_who_end), unused)) = 0
+static _Atomic int g_par_fly_who[PAR_WHO_N];
+typedef struct { _Atomic int done; int who; char key[96]; char kind[8]; char thread[32]; char fns[160]; char note[224]; char src[1024]; uint64_t t0; } ParSlow;
+// 慢编译行的后半：替谁编的 + 此刻在编各几条 + 写手在不在序列化（纯格式化，单测直接调）
+static size_t par_slow_ctx(char *out, size_t cap, int who) {
+    int c[PAR_WHO_N]; for (int i = 0; i < PAR_WHO_N; i++) c[i] = atomic_load(&g_par_fly_who[i]);
+    return (size_t)snprintf(out, cap, "built for %s; compiling now: submit thread / other %d, prepare %d, base lookup %d, exact %d, base %d, kicks %d; archive writer %s",
+                            g_par_who_name[who >= 0 && who < PAR_WHO_N ? who : 0], c[PAR_WHO_OTHER], c[PAR_WHO_PREP], c[PAR_WHO_PRE], c[PAR_WHO_EXACT], c[PAR_WHO_BASE], c[PAR_WHO_KICK],
+                            atomic_load(&g_par_in_ser) ? "serializing a batch" : "idle");
+}
 static ParSlow *par_slow_begin(NSString *key, const char *kind, NSString *fns) {
     ParSlow *w = calloc(1, sizeof *w); if (!w) return NULL;
     snprintf(w->key, sizeof w->key, "%s", key ? key.UTF8String : "-"); snprintf(w->kind, sizeof w->kind, "%s", kind); snprintf(w->fns, sizeof w->fns, "%s", fns ? fns.UTF8String : "-");
     snprintf(w->note, sizeof w->note, "%s", t_par_msl_note ? t_par_msl_note : "unknown"); snprintf(w->src, sizeof w->src, "%s", t_par_msl_src ? t_par_msl_src : "");
     pthread_getname_np(pthread_self(), w->thread, sizeof w->thread); w->t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    w->who = t_par_who >= 0 && t_par_who < PAR_WHO_N ? t_par_who : 0; atomic_fetch_add(&g_par_fly_who[w->who], 1);
     atomic_store(&w->done, 0);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)g_par_slow_ms * 1000000), s2a_qos_global(S2A_QOS_IO_BG), ^{
         if (atomic_exchange(&w->done, 2) == 1) { free(w); return; }   // the build returned first: its end freed nothing and left the memory to this block
-        MLOG("【红】 %s pipeline %s (functions %s) still compiling after %d ms on thread %s; MSL: %s", w->kind, w->key, w->fns, g_par_slow_ms, w->thread[0] ? w->thread : "?", w->note);
+        char cx[320]; par_slow_ctx(cx, sizeof cx, w->who);
+        MLOG("【红】 %s pipeline %s (functions %s) still compiling after %d ms on thread %s; MSL: %s; %s", w->kind, w->key, w->fns, g_par_slow_ms, w->thread[0] ? w->thread : "?", w->note, cx);
         if (w->src[0]) par_slow_keep_src(w->src);   // 编完先返回就不进这里：只留真慢的
     });
     return w;
 }
 static void par_slow_end(ParSlow *w, int ok) {
     if (!w) return;
-    double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w->t0) / 1e6;
+    double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w->t0) / 1e6; atomic_fetch_sub(&g_par_fly_who[w->who], 1);
     if (ms >= g_par_slow_ms) MLOG("%s%s pipeline %s (functions %s) %s after %.0f ms on thread %s", ok ? "" : "【红】 ", w->kind, w->key, w->fns, ok ? "built" : "FAILED", ms, w->thread[0] ? w->thread : "?");
     if (atomic_exchange(&w->done, 1) == 2) free(w);   // the timer already ran: the memory is the end's to free
     else atomic_fetch_add(&g_par_slow_fast, 1);

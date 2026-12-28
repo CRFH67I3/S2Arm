@@ -3574,6 +3574,34 @@ NVN(nvnVertexStreamStateGetDivisor, int, const NVNvertexStreamState *s) { return
 NVN(nvnVertexAttribStateGetFormat, void, const NVNvertexAttribState *s, NVNformat *f, ptrdiff_t *off) { const va_st *o = (const va_st *)s; if (f) *f = (NVNformat)o->fmt; if (off) *off = (ptrdiff_t)o->offset; }
 NVN(nvnVertexAttribStateGetStreamIndex, int, const NVNvertexAttribState *s) { return ((const va_st *)s)->stream; }
 
+// 一次提交卡住时的现场（D-MRKW 12-28：iPhone 一局 4 帧提交墙钟 1.0–2.1 s、本线程 CPU 只 11–16 ms，长帧行各阶段加起来不到 20 ms——提交线程在等什么，
+//   日志里看不出）：提交开始时刻记在 g_sub_open_ns（0 = 没在提交），看门线程每 100 ms 看一次，同一次提交满 SUB_WATCH_MS 还没返回就打一次全线程现场
+//   （runtime/src/tdump.c，同出图停住看门），一局至多 SUB_WATCH_MAX 次。只记、不改行为
+enum { SUB_WATCH_MS = 700, SUB_WATCH_MAX = 3 };
+static _Atomic uint64_t g_sub_open_ns;
+#if defined(__APPLE__)
+static void *sub_watch(void *u) {
+    (void)u; pthread_setname_np("s2a.sub_watch");
+    uint64_t seen = 0; int n = 0;
+    for (;;) {
+        usleep(100000);   // hl:raw 自起的看门线程，不是游戏线程、不持核
+        uint64_t t = atomic_load(&g_sub_open_ns), now = now_ns();
+        if (!t || t == seen || now - t < (uint64_t)SUB_WATCH_MS * 1000000ull) continue;
+        seen = t;
+        int (*hd)(const char *) = (int (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_dump_threads");
+        if (!hd) return NULL;
+        char w[128]; snprintf(w, sizeof w, "提交线程一次提交已 %.0f ms 没返回（第 %d 次，每局至多 %d 次）", (now - t) / 1e6, n + 1, SUB_WATCH_MAX);
+        LOG("[卡顿·提交] %s，全线程现场：", w);
+        const uint64_t d0 = now_ns(); hd(w);   // 挂起全部线程取栈的耗时记下来：现场不能反过来造成卡顿（一局至多 3 次）
+        LOG("[卡顿·提交] 现场取完，挂起取栈与写日志共 %.1f ms；这次提交%s", (now_ns() - d0) / 1e6, atomic_load(&g_sub_open_ns) == t ? "还没返回" : "已在取栈期间返回");
+        if (++n >= SUB_WATCH_MAX) return NULL;
+    }
+}
+static void sub_watch_spawn(void) { pthread_t th; if (!pthread_create(&th, NULL, sub_watch, NULL)) pthread_detach(th); }
+static void sub_watch_start(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, sub_watch_spawn); }
+#else
+static void sub_watch_start(void) {}
+#endif
 static _Atomic uint64_t g_sub_wall_ns, g_sub_cpu_ns, g_sub_instr;   // Wall clock / this thread's CPU time / this thread's retired instruction count for submit (excluding present) (taken away per frame)
 static _Atomic uint64_t g_cum_sub_instr, g_cum_sub_cpu_ns;   // Cumulative versions of the above (the "translation" summary row every 300 frames takes the difference; on a real device read through the log port: instructions per draw / submit CPU per frame)
 extern int thread_selfcounts(int type, void *buf, size_t nbytes);   // This thread's cumulative {instructions, cycles} (libSystem private interface, present on both Mac and iOS)
@@ -4131,6 +4159,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     render_thread_qos();
     thsc_lv lv0[2]; thr_counts_lv(lv0);
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
+    sub_watch_start(); atomic_store(&g_sub_open_ns, t0);
     ((queue_t *)q)->submits++; g_err_queue = q;
     // 帧录和异步队列都必须拿到此次提交的宿主列表，不让随后覆盖的控制描述改变已提交的工作。
     NVNcommandHandle local[16], *handles = NULL;
@@ -4157,7 +4186,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     if (!queued) nvn_be_submit(q, (const uint64_t *)h, n);
     if (handles && handles != local) free(handles);
     pthread_mutex_unlock(&g_sub_mu);
-    uint64_t dw = now_ns() - t0;
+    uint64_t dw = now_ns() - t0; atomic_store(&g_sub_open_ns, 0);
     atomic_fetch_add(&g_nvn_ns, dw); atomic_fetch_add(&g_sub_wall_ns, dw);
     uint64_t i1, y1; thr_counts(&i1, &y1); uint64_t dc = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0, di = i1 - i0;
     atomic_fetch_add(&g_cum_sub_cyc, y1 - y0); atomic_fetch_add(&g_cum_sub_sys_ns, thr_sys_ns() - s0); atomic_fetch_add(&g_cum_sub_wall_ns, dw);
