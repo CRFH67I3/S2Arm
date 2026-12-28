@@ -181,6 +181,7 @@ static class RomfsExtraction {
                 result = AttemptImage(open, stage, IntegrityCheckLevel.None, chunkSize, parallelism) with { Bypassed = true, FirstBad = first };
             }
             File.Move(stage, destination);
+            OutputSpace.Published();
             return result;
         } finally {
             if (File.Exists(stage)) File.Delete(stage);

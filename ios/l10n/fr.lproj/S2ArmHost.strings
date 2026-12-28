@@ -927,6 +927,7 @@
 "onphonePack.src.next" = "Choisissez maintenant le fichier du jeu. Si le jeu, la mise à jour et les DLC sont séparés, sélectionnez-les tous à la fois.";
 "onphonePack.src.many" = "%@ et autres (%d fichiers)";
 "onphonePack.note.unused" = "Ces fichiers appartiennent à un autre jeu et n’ont pas été utilisés :\n%@";
+"onphonePack.note.space" = "L’espace risque de manquer : ce jeu nécessite environ %.1f Go et %.1f Go sont disponibles. Il est conseillé de libérer %.1f Go. La préparation continue ; si l’espace vient vraiment à manquer, nous vous indiquerons combien il en faut encore.";
 "onphonePack.note.older" = "Votre bibliothèque contient déjà une version plus récente (%@). Elle sera remplacée par la %@. Pour la garder, touchez Annuler et sélectionnez aussi le fichier de mise à jour.";
 "onphonePack.note.noShadersHere" = "Les shaders de ce jeu ne peuvent pas être préparés sur iPhone : il saccadera davantage. Pour plus de fluidité, créez le paquet sur un ordinateur.";
 "onphonePack.note.saveBackup" = "Votre sauvegarde a été copiée avant l’installation : Fichiers → S2Arm → %@";
