@@ -34,7 +34,9 @@ native-test-rp_xqueue:
 	$(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) -DS2A_RP_PREFIX_TEST -I$(BUILD)/tests -o $(BUILD)/tests/t_rp_xqueue graphics/nvn/tests/t_rp_xqueue.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_rp_xqueue
 .PHONY: native-test-nvn_replay
-native-test-nvn_replay: native-test-rp_xqueue
+# 不把 native-test-rp_xqueue 列成先决（12-28）：它是自己的一组，门禁各组并行在同一棵树里跑，列成先决会让它的配方在两个 make 里同时跑、
+#   一边重链 build/tests/t_rp_xqueue 一边执行它（Error 127）。组之间不互为先决由 tests/runtime_group_deps_test.sh 核
+native-test-nvn_replay:
 	@mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) -o $(BUILD)/tests/t_nvn_replay $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	@bad=$$($(NVN_REPLAY_SCAN) | grep -nE '\b(MTL[A-Za-z0-9_]*|CAMetal[A-Za-z]*|Vk[A-Z][A-Za-z0-9]*|VK_[A-Z0-9_]+|vk[A-Z][A-Za-z]*|ANativeWindow|AHardwareBuffer|OHNativeWindow|__system_property_get|getenv)\b|#(include|import) *[<"](Metal|QuartzCore|vulkan|android|jni|hilog)' || true); \
