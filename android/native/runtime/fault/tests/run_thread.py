@@ -125,7 +125,7 @@ def main():
     try:
         exe=build(ROOT,'thread-test')
         for state in ('0','1'):
-            for mode in ('','cores','claimed-signal','deadline-scope'):
+            for mode in ('','claimed-signal','deadline-scope'):
                 run([exe,*([mode] if mode else [])],(mode or 'positive')+'-switch-'+state,
                     contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':state},guest=True)
         for mode in ('pause-waits','pause-vm-orders'):

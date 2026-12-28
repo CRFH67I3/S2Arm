@@ -11,6 +11,7 @@
 // 只走 Metal 4 + 有窗口的出图线程（开着时从启动就不建显示链接）；系统不支持、任何一步建不出来就整段回退到原来的出图，报红一次。
 // 线程：全部在出图线程上编码（g_fi_enc_mu 护着与出图共用的状态：遍描述、管线缓存、驻留集提交）。
 // MetalFX 头由 nvn_mtl.m 先包含的 nvn_present_fx.inc 带进来（本文件只在它之后被包含；不在共用文件里再直接包含苹果头，分层规则 R-02）
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "nvn_fi_rule.h"   // 逐帧判定：只补 30 帧档或更低档、跑满的帧（dm_fi_should_interp）
 
 API_AVAILABLE(macos(26.0), ios(26.0))
@@ -47,7 +48,7 @@ static int g_link_owns_layer, g_classic_busy;   // 暂定定义：同 nvn_mtl.m 
 static int g_fi_inflight;                       // 已派出、两张画布还没交完的补帧任务数
 static int link_layer_busy(void) { return g_classic_busy || g_fi_inflight; }   // 显示链还不能挂图层
 static int fi_may_take_drawable(void) { return !g_link_owns_layer; }           // 补帧任务这时能不能 nextDrawable
-static void fi_inflight_add(int d) { pthread_mutex_lock(&g_pq_mu); g_fi_inflight += d; if (d < 0) pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
+static void fi_inflight_add(int d) { hl_mutex_lock(&g_pq_mu); g_fi_inflight += d; if (d < 0) pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
 // 局中当场开 / 关补帧（iOS 齿轮菜单「补帧」调 s2a_fi_set_live，起局按这款的设置设）。关 = 这一帧起走原出图路径（同社区帧率补丁暂停那支），开 = 接着补
 static _Atomic int g_fi_live = 1;
 __attribute__((visibility("default"))) void s2a_fi_set_live(int on) { atomic_store(&g_fi_live, on ? 1 : 0); }
@@ -88,7 +89,7 @@ static int fi_drain(NvPresentFI *f) {   // 1 = 三个槽都做完了、可以出
     static NSMutableArray *graveyard;
     for (int i = 0; i < 3; i++) {
         if (!f->slot_free[i]) continue;
-        if (dispatch_semaphore_wait(f->slot_free[i], dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) {
+        if (hl_sem_wait(f->slot_free[i], dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) {
             MLOG("【红】 frame interpolation: command slot %d of the interpolator being replaced did not finish within 2 s; its textures stay resident and are kept (not freed)", i);
             if (!graveyard) graveyard = [NSMutableArray array];
             [graveyard addObject:f];
@@ -330,7 +331,7 @@ static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
             id<MTLCommandBuffer> c = [[g_dev newCommandQueue] commandBuffer]; MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
             rp.colorAttachments[0].texture = f->depth; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore; rp.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 0);
             rp.colorAttachments[1].texture = f->motion; rp.colorAttachments[1].loadAction = MTLLoadActionClear; rp.colorAttachments[1].storeAction = MTLStoreActionStore; rp.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
-            [[c renderCommandEncoderWithDescriptor:rp] endEncoding]; [c commit]; [c waitUntilCompleted];
+            [[c renderCommandEncoderWithDescriptor:rp] endEncoding]; [c commit]; hl_cb_wait(c);
         }
         NSError *te = nil;
         for (int i = 0; i < 4; i++) { f->uv[i] = [g_dev newBufferWithLength:16 * sizeof(float) options:MTLResourceStorageModeShared]; res_add(f->uv[i]); f->tab[i] = tab_new(i == 2 ? 2 : 1, i == 2 ? 2 : 1, 1, &te); if (!f->uv[i] || !f->tab[i]) { fi_release(f); fi_off("cannot create the blit tables"); return nil; } }   // PR3b：16 浮点（uv[2]/uv[3] 也喂 present_blit_m4 的共享着色器，Crop 全量读；fi_pass 自家 fsCopy/fsMid 的 32 字节 Crop 不变）
@@ -387,8 +388,8 @@ static int fi_pass(id cb, id<MTLRenderPipelineState> pso, id table, id<MTLBuffer
 // 在命令槽 s 上编码并提交（dr 非空 = 这次画进画布）。after 在 GPU 做完的回调里调。槽的分配器要等它上一次提交做完才能重用
 API_AVAILABLE(macos(26.0), ios(26.0))
 static int fi_commit(NvPresentFI *f, int s, id<CAMetalDrawable> dr, int (^enc)(id cb), void (^after)(int ok, double gpu_ms)) {
-    dispatch_semaphore_wait(f->slot_free[s], DISPATCH_TIME_FOREVER);
-    pthread_mutex_lock(&g_fi_enc_mu);
+    hl_sem_wait(f->slot_free[s], DISPATCH_TIME_FOREVER);
+    hl_mutex_lock(&g_fi_enc_mu);
     present_pipeline(MTLPixelFormatBGRA8Unorm);   // 取样器（g_blit_samp）在这里建
     if (dr) [g_q4 waitForDrawable:dr];
     id cb = f->cb[s]; m4_begin_on(cb, f->alloc[s]);
@@ -408,7 +409,7 @@ static int fi_commit(NvPresentFI *f, int s, id<CAMetalDrawable> dr, int (^enc)(i
     pthread_mutex_unlock(&g_fi_enc_mu);
     return 1;
 }
-static void fi_ticket_done(uint64_t ticket) { pthread_mutex_lock(&g_pq_mu); if (ticket > g_pq_done) g_pq_done = ticket; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
+static void fi_ticket_done(uint64_t ticket) { hl_mutex_lock(&g_pq_mu); if (ticket > g_pq_done) g_pq_done = ticket; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
 // 出图线程上的一帧（游戏原图 src 已在上屏队列里画好）：good = 这一帧写进输入图并可能插值（0 = 只上真帧，回退 / 单测用）；allow = 规则允许补这一帧。
 //   槽 1：缩拷进输入图 k → 1/4 亮度 →（与上一帧成对时）块匹配 + MetalFX 插值 → 补出的帧画进画布；槽 2：真帧画进第二张画布。两槽连着提交到上屏队列，CPU 不等 GPU
 API_AVAILABLE(macos(26.0), ios(26.0))
@@ -417,7 +418,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
     static int novt = -1; if (novt < 0) novt = getenv("DM_PRESENT_FI_NOVT") != NULL;   // 拆账用：不调 MetalFX，中间那一帧直接用上一帧
     int dup = fi_dup();   // 拆账用：每个游戏帧原图上屏两次
     // 图层已归显示链（正在切过去）：两张都不取，只记票完成；这一帧没进输入图，下一帧不跟它配对
-    pthread_mutex_lock(&g_pq_mu); int mine = fi_may_take_drawable(); pthread_mutex_unlock(&g_pq_mu);
+    hl_mutex_lock(&g_pq_mu); int mine = fi_may_take_drawable(); pthread_mutex_unlock(&g_pq_mu);
     if (!mine) { static _Atomic int said; if (!atomic_fetch_add(&said, 1)) MLOG("present frame interpolation: the display link owns the layer; this frame takes no drawable (frame %llu dropped, no two presenters)", (unsigned long long)seq);
                  f->last_seq = UINT64_MAX; fi_ticket_done(ticket); fi_inflight_add(-1); return; }
     int cont = good && seq > 0 && f->last_seq == seq - 1;   // 上一帧也写进了输入图（k ^ 1）
@@ -465,7 +466,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
             return fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh);
         }, use_fx ? ^(int gok, double gms) {
             int cut = fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
-            pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; f->gpu_ema = f->gpu_ema > 0 ? f->gpu_ema * 0.9 + gms * 0.1 : gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+            hl_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; f->gpu_ema = f->gpu_ema > 0 ? f->gpu_ema * 0.9 + gms * 0.1 : gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
             if (cut) atomic_store(&f->cut_seq, seq); } : nil);
         if (ok) {
             f->last_seq = seq;
@@ -487,7 +488,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
 #endif
     } else fi_ticket_done(ticket);
     if (++f->jobs % 300 == 0) {
-        pthread_mutex_lock(&g_pq_mu); uint64_t gn = f->gpu_n, cuts = f->cuts; double gsum = f->gpu_sum, gmax = f->gpu_max; f->gpu_n = 0; f->gpu_sum = f->gpu_max = 0; pthread_mutex_unlock(&g_pq_mu);
+        hl_mutex_lock(&g_pq_mu); uint64_t gn = f->gpu_n, cuts = f->cuts; double gsum = f->gpu_sum, gmax = f->gpu_max; f->gpu_n = 0; f->gpu_sum = f->gpu_max = 0; pthread_mutex_unlock(&g_pq_mu);
         MLOG("present frame interpolation up to game frame %llu: interpolated %llu (scene cuts shown as the game frame %llu), not interpolated by the rule %llu (60 fps tier or frame late; of them over the GPU budget %llu, %llu switches, %u retries), not paired %llu (previous frame not in the input or no drawable), shown %llu; "
              "GPU per interpolation (copy + motion + MetalFX + present, on the present queue) mean %.2f ms, max %.2f ms over %llu; on screen (system reported) interpolated %llu, game frames %llu",
              (unsigned long long)f->jobs, (unsigned long long)f->made, (unsigned long long)cuts, (unsigned long long)f->declined, (unsigned long long)f->budget_skips, (unsigned long long)f->budget_flips, f->gate.trials, (unsigned long long)f->unpaired, (unsigned long long)f->shown_mid,
@@ -518,11 +519,11 @@ static int fi_frame(id<MTLTexture> src, const int crop[4], CAMetalLayer *layer, 
     uint64_t now = FI_NOW_NS(); double gap = f->last_in_ns ? (now - f->last_in_ns) / 1e9 : 0; f->last_in_ns = now;
     int allow = dm_fi_should_interp(period, gap);   // 游戏声明的节拍（period，由交换间隔折成）+ 这一帧是否跑满；60 帧档一律不补
     if (dm_fi_tier(period)) {   // GPU 预算：游戏画面 + 一次插值装不进声明周期就不补（dm_fi_budget_ok）
-        pthread_mutex_lock(&g_pq_mu); double fims = f->gpu_ema; pthread_mutex_unlock(&g_pq_mu);
+        hl_mutex_lock(&g_pq_mu); double fims = f->gpu_ema; pthread_mutex_unlock(&g_pq_mu);
         double gms = fi_game_gpu_ms();
         int trial = 0, was = f->gate.over;
         int ok = dm_fi_gate_step(&f->gate, now / 1e9, period, gms / 1e3, fims / 1e3, &trial);
-        if (trial) { pthread_mutex_lock(&g_pq_mu); f->gpu_ema = 0; pthread_mutex_unlock(&g_pq_mu); }   // 试恢复：插值耗时均值从这几帧的新样本重算（不拿停补前冻住的旧值）
+        if (trial) { hl_mutex_lock(&g_pq_mu); f->gpu_ema = 0; pthread_mutex_unlock(&g_pq_mu); }   // 试恢复：插值耗时均值从这几帧的新样本重算（不拿停补前冻住的旧值）
         if (f->gate.over != was) {
             f->over_budget = f->gate.over; f->budget_flips++;
             if (f->budget_flips <= 8) MLOG("present frame interpolation: %s the GPU budget (game picture %.1f ms + interpolation %.1f ms vs period %.1f ms; out above %.0f%%, back below %.0f%%; retry every %.0f s while paused)%s",

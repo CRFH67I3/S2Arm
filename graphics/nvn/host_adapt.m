@@ -3,6 +3,7 @@
 //   写跟踪接点（缺页钩子 / 写前回调 / 宿主写前通知，接原生层线 runtime/include/s2a_direct_host.h）、崩溃等待点 / 资源行、
 //   切栈 dm_bigstack_enter、出图层 front_metal_layer、每款参数表 s2a_nvn_prof、SDK 版本 dm_sdk_major、回溯、起点时刻、
 //   每上屏一帧通知 s2a_frame_presented、模式开关给出的对外入口（s2a_nvn_bootstrap_entry / s2a_direct_frame_count / s2a_direct_suspend）。
+#include "host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "host/dm.h"
 #include "host/front.h"
 #include "../../runtime/include/s2a_gfx_mode.h"
@@ -370,7 +371,7 @@ void *front_metal_layer(void) {
             [NSNotificationCenter.defaultCenter addObserverForName:UIScreenDidDisconnectNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *n) { (void)n; hdr_tick_ios(); }];
         };
-        if (NSThread.isMainThread) mk(); else dispatch_sync(dispatch_get_main_queue(), mk);
+        if (NSThread.isMainThread) mk(); else hl_dispatch_sync(dispatch_get_main_queue(), mk);
         if (g_layer) LOG("直连：出图层已挂到根视图 %.0fx%.0f 像素（宽高比 %.3f，居中；宽屏第二层%s）", g_layer.drawableSize.width, g_layer.drawableSize.height,
                          g_layer.drawableSize.width / g_layer.drawableSize.height, s2a_widen_game() ? "开" : out_wide() ? "关、直连第三层整套放宽" : out_tall() ? "关、直连第三层上下加高" : "关");
         else LOG("【红】直连：根视图还没建好，没挂上出图层");
@@ -401,7 +402,7 @@ void *front_metal_layer(void) {
     dispatch_once(&once, ^{ f = (void *(*)(void))dlsym(RTLD_DEFAULT, "s2a_mac_front_layer"); });
     CAMetalLayer *l = f ? (__bridge CAMetalLayer *)f() : nil;
     if (l && (__bridge void *)l != atomic_load_explicit(&set_id, memory_order_acquire)) {
-        os_unfair_lock_lock(&mu);
+        hl_unfair_lock(&mu);
         if ((__bridge void *)l != atomic_load_explicit(&set_id, memory_order_relaxed)) {
             l.device = MTLCreateSystemDefaultDevice(); l.pixelFormat = MTLPixelFormatBGRA8Unorm; l.framebufferOnly = !fb_readback(); set = l;
             atomic_store_explicit(&set_id, (__bridge void *)l, memory_order_release);
@@ -750,7 +751,7 @@ void s2a_direct_fail(const char *why) {
     for (const char *q = why; *q; q++) if (!strncmp(q, "：", strlen("：")) || !strncmp(q, "（", strlen("（"))) { n = (size_t)(q - why); break; }
     if (n >= sizeof k) n = sizeof k - 1;
     memcpy(k, why, n); k[n] = 0;
-    pthread_mutex_lock(&g_anom_mu);
+    hl_mutex_lock(&g_anom_mu);
     int seen = 0; for (int i = 0; i < g_anom_n; i++) if (!strcmp(g_anom_seen[i], k)) { seen = 1; break; }
     if (!seen && g_anom_n < 16) snprintf(g_anom_seen[g_anom_n++], sizeof *g_anom_seen, "%s", k);
     pthread_mutex_unlock(&g_anom_mu);
@@ -859,7 +860,7 @@ static void shot_arm(void) {
     mtl_grab_next_present(^(const uint8_t *px, size_t w, size_t h, size_t row) {   // 原始 BGRA8 字节，只在回调里有效：拷一次进缓存（不再经 CGImage 再画一遍）
         if (px) {
             int32_t need = (int32_t)(w * h * 4);
-            pthread_mutex_lock(&g_shot_mu);
+            hl_mutex_lock(&g_shot_mu);
             if (need > g_shot_cap) { uint8_t *b = realloc(g_shot, (size_t)need); if (b) { g_shot = b; g_shot_cap = need; } }
             if (need <= g_shot_cap) { if (row == w * 4) memcpy(g_shot, px, (size_t)need); else for (size_t y = 0; y < h; y++) memcpy(g_shot + y * w * 4, px + y * row, w * 4);
                 g_shot_w = (int32_t)w; g_shot_h = (int32_t)h; g_shot_tok = mtl_grab_fit_token(); }
@@ -870,7 +871,7 @@ static void shot_arm(void) {
 }
 int32_t s2a_direct_screenshot(void *out, int32_t cap, int32_t *w, int32_t *h) {
     shot_arm();
-    pthread_mutex_lock(&g_shot_mu);
+    hl_mutex_lock(&g_shot_mu);
     int32_t need = g_shot_w * g_shot_h * 4;
     if (w) *w = g_shot_w; if (h) *h = g_shot_h;
     uint64_t tok = 0; size_t sw = (size_t)g_shot_w, sh = (size_t)g_shot_h;
@@ -919,8 +920,8 @@ static pthread_cond_t g_ftb_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t g_ft_thread; static int g_ft_started, g_ft_stop;
 static char g_ftw[FT_BUF];   // 只由 writer 使用；退出方 join 完成后才能取缓冲
 static int ft_take_write(int wait) {
-    pthread_mutex_lock(&g_ftb_mu);
-    while (wait && !g_ftb_n && !g_ft_stop) pthread_cond_wait(&g_ftb_cv, &g_ftb_mu);
+    hl_mutex_lock(&g_ftb_mu);
+    while (wait && !g_ftb_n && !g_ft_stop) hl_cond_wait(&g_ftb_cv, &g_ftb_mu);
     size_t n = g_ftb_n; memcpy(g_ftw, g_ftb, n); g_ftb_n = 0;
     pthread_mutex_unlock(&g_ftb_mu);
     for (size_t o = 0; o < n;) { ssize_t w = write(g_ft_fd, g_ftw + o, n - o); if (w <= 0) break; o += (size_t)w; }
@@ -932,14 +933,14 @@ static void *ft_writer(void *a) {
     return NULL;
 }
 static void ft_exit_flush(void) {
-    pthread_mutex_lock(&g_fte_mu);   // 重复 / 并发退出不能同时 join 同一个 writer
+    hl_mutex_lock(&g_fte_mu);   // 重复 / 并发退出不能同时 join 同一个 writer
     if (g_ft_fd < 0) { pthread_mutex_unlock(&g_fte_mu); return; }
-    pthread_mutex_lock(&g_ftb_mu);
+    hl_mutex_lock(&g_ftb_mu);
     g_ft_stop = 1;
     pthread_cond_broadcast(&g_ftb_cv);
     pthread_mutex_unlock(&g_ftb_mu);
     if (g_ft_started) {
-        int e = pthread_join(g_ft_thread, NULL);
+        int e = hl_join(g_ft_thread, NULL);
         if (e) { LOG("【红】直连：frames.tsv 等待写盘线程失败（%d）", e); pthread_mutex_unlock(&g_fte_mu); return; }
         g_ft_started = 0;
     }
@@ -948,7 +949,7 @@ static void ft_exit_flush(void) {
     pthread_mutex_unlock(&g_fte_mu);
 }
 static void ft_put(const char *b, size_t n) {
-    pthread_mutex_lock(&g_ftb_mu);
+    hl_mutex_lock(&g_ftb_mu);
     if (!g_ft_stop && g_ftb_n + n <= FT_BUF) { memcpy(g_ftb + g_ftb_n, b, n); g_ftb_n += n; pthread_cond_signal(&g_ftb_cv); }
     else if (!g_ft_stop) g_ftb_drop++;
     pthread_mutex_unlock(&g_ftb_mu);
@@ -1039,7 +1040,7 @@ void dm_gfx_begin_host_state(void) {
 void dm_gfx_retire_host_state(void) {
     // Late compilation has no caller left after the guest and backend drain.
     // Cold keys never drawn still own their copied control sections here.
-    pthread_mutex_lock(&g_dsh_pend_mu);
+    hl_mutex_lock(&g_dsh_pend_mu);
     for (int i = 0; i < DSH_PEND_BUCKETS; i++) {
         dsh_pend *entry = g_dsh_pend[i];
         while (entry) { dsh_pend *next = entry->next; free(entry); entry = next; }
@@ -1050,9 +1051,9 @@ void dm_gfx_retire_host_state(void) {
     atomic_store(&g_dsh_ok, 0); atomic_store(&g_dsh_failed, 0); atomic_store(&g_dsh_skipped, 0);
     atomic_store(&g_dsh_reused, 0); atomic_store(&g_dsh_typed, 0); atomic_store(&g_dsh_bad, 0);
     mtl_grab_next_present(nil);
-    pthread_mutex_lock(&g_shot_mu); free(g_shot); g_shot = NULL; g_shot_w = g_shot_h = g_shot_cap = 0; pthread_mutex_unlock(&g_shot_mu);
+    hl_mutex_lock(&g_shot_mu); free(g_shot); g_shot = NULL; g_shot_w = g_shot_h = g_shot_cap = 0; pthread_mutex_unlock(&g_shot_mu);
     atomic_store(&g_shot_armed, 0); g_wprep = NULL; g_suspended = 0;
-    pthread_mutex_lock(&g_anom_mu); memset(g_anom_seen, 0, sizeof g_anom_seen); g_anom_n = 0; pthread_mutex_unlock(&g_anom_mu);
+    hl_mutex_lock(&g_anom_mu); memset(g_anom_seen, 0, sizeof g_anom_seen); g_anom_n = 0; pthread_mutex_unlock(&g_anom_mu);
     if (g_ft_fd >= 0) close(g_ft_fd); g_ft_fd = -2; g_ft_c = g_ft_last = 0; g_ft_pace_last = g_ft_gc = 0; g_ft_sample = NULL;
     memset(g_ft, 0, sizeof g_ft); g_ap_draws = g_ap_prev = 0;
 }

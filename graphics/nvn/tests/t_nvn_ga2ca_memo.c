@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../../runtime/include/s2a_hlock.h"   // 被测段经 hl_rwlock_* 取锁（D-E2KY）：数的是它，真取锁仍走头里的实现
 
 static _Thread_local unsigned read_locks;
 static _Thread_local int probe_rdlock, pause_move;
@@ -15,7 +16,7 @@ static _Atomic int writer_in_move, reader_trying_lock;
 static int count_rdlock(pthread_rwlock_t *lock) {
     read_locks++;
     if (probe_rdlock) atomic_store(&reader_trying_lock, 1);
-    return pthread_rwlock_rdlock(lock);
+    return hl_rwlock_rdlock(lock);
 }
 static void *pause_memmove(void *dst, const void *src, size_t len) {
     if (pause_move) {
@@ -24,12 +25,12 @@ static void *pause_memmove(void *dst, const void *src, size_t len) {
     }
     return memmove(dst, src, len);
 }
-#define pthread_rwlock_rdlock count_rdlock
+#define hl_rwlock_rdlock count_rdlock
 #undef memmove
 #define memmove pause_memmove
 #define LOG(...) do { if (0) fprintf(stderr, __VA_ARGS__); } while (0)
 #include "gva_under_test.inc"
-#undef pthread_rwlock_rdlock
+#undef hl_rwlock_rdlock
 #undef memmove
 
 #define CHECK(ok, why) do { if (!(ok)) { fprintf(stderr, "FAIL ga2ca: %s (line %d)\n", why, __LINE__); exit(1); } } while (0)

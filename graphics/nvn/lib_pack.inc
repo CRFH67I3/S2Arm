@@ -12,6 +12,7 @@
 //   现在每段带地址提示映射进宿主高位区（runtime/src/vawin.c s2a_host_hi_range：窗口下方的宿主保留段，或窗口之上），核落点；放不下 / 没有高位区报红一次、退回 mmap(NULL)
 // 由 nvn_mtl.m 与单测各自 #include；包含方先定义 LP_LOG(fmt, ...)（一行日志，红行自带 【红】）与 LP_HI_RANGE(&lo, &hi)
 //   （1 = 宿主高位区 [lo, hi)；0 = 有原生层但没有高位区，报红一次、退回低区；-1 = 没链原生层（图形单测），照旧 mmap(NULL)、不报红）。线程：库在提交线程、预热线程、预载线程上都会取，每次取各开各读（无共享可变状态）
+#include "host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "lib_pack_core.inc"
 #include <errno.h>
 #include <stdatomic.h>
@@ -144,7 +145,7 @@ static id<MTLLibrary> lp_library(lp_pack *p, id<MTLDevice> dev, const char *name
     if (!r) { if (err) *err = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%s is not in the library container", name]}];
               return nil; }
     NSString *bk = [NSString stringWithFormat:@"%p/%u/%llx", (void *)p->idx, lp_shard(r), (unsigned long long)r->off];
-    os_unfair_lock_lock(&g_lp_lib_mu);
+    hl_unfair_lock(&g_lp_lib_mu);
     if (!g_lp_libs) { g_lp_libs = [NSMapTable strongToWeakObjectsMapTable]; g_lp_layer = [NSMutableDictionary dictionary]; }
     id<MTLLibrary> lib = [g_lp_libs objectForKey:bk]; int ly = g_lp_layer[bk].intValue;
     os_unfair_lock_unlock(&g_lp_lib_mu);
@@ -158,7 +159,7 @@ static id<MTLLibrary> lp_library(lp_pack *p, id<MTLDevice> dev, const char *name
     ly = b && memmem(b, n, "render_target_array_index", 25) != NULL;
     lib = [dev newLibraryWithData:d error:err];
     if (!lib) return nil;
-    os_unfair_lock_lock(&g_lp_lib_mu);   // two threads may build the same segment at once: the first one in is kept, the other's library goes with this call
+    hl_unfair_lock(&g_lp_lib_mu);   // two threads may build the same segment at once: the first one in is kept, the other's library goes with this call
     id<MTLLibrary> cur = [g_lp_libs objectForKey:bk];
     if (cur) { lib = cur; ly = g_lp_layer[bk].intValue; } else { [g_lp_libs setObject:lib forKey:bk]; g_lp_layer[bk] = @(ly); }
     os_unfair_lock_unlock(&g_lp_lib_mu);

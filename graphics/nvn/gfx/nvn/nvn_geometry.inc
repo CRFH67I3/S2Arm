@@ -1,5 +1,6 @@
 // General geometry replay: native VS capture -> GS compute -> ordered index
 // compaction -> ordinary rendering. Included after the resource/pipeline helpers.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #define GEO_RED(...) do { nvn_be_bad_draw_feat(); MLOG(__VA_ARGS__); } while (0)   // S2Arm: a geometry draw dropped counts for the picture check (mtl_bad_draws)
 static NvProg *g_geo_program;
 static uint64_t g_geo_indices, g_geo_index_bytes, g_geo_args;
@@ -152,13 +153,13 @@ static void mtk_inherit_drawn_locked(id orig, id opt) {
     if ([g_mtk_drawn containsObject:orig]) [g_mtk_drawn addObject:opt];
 }
 static NSMapTable *g_mtk_names;   // pipeline → "task … mesh … fragment …" for the #770 logs (not the pipeline's label: -label is also a Metal 4 encoder selector, t_nvn_rec_cover); under g_pso_mtk_lock
-static const char *mtk_name(id p) { if (!p || p == NSNull.null) return "(refused)"; os_unfair_lock_lock(&g_pso_mtk_lock); NSString *n = [g_mtk_names objectForKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock); return n ? n.UTF8String : "?"; }
+static const char *mtk_name(id p) { if (!p || p == NSNull.null) return "(refused)"; hl_unfair_lock(&g_pso_mtk_lock); NSString *n = [g_mtk_names objectForKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock); return n ? n.UTF8String : "?"; }
 static void mtk_publish(void) {   // pace on, submit thread, before a mesh draw looks its pipeline up
     int pace = mtk_pace(); if (!pace || !g_mtk_ready.count) return;
     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); int fly = atomic_load(&g_mtk_inflight);
     if (pace == 1 && fly) return;
     if (pace == 2 && f == g_mtk_pub_frame) return;
-    os_unfair_lock_lock(&g_pso_mtk_lock);
+    hl_unfair_lock(&g_pso_mtk_lock);
     NSUInteger n = pace == 2 ? 1 : g_mtk_ready.count;
     for (NSUInteger i = 0; i < n; i++) { NSArray *r = g_mtk_ready[i]; mtk_key kk; [(NSData *)r[0] getBytes:&kk length:sizeof kk]; mtk_put_locked(&kk, r[1]); }
     NSArray *done = [g_mtk_ready subarrayWithRange:NSMakeRange(0, n)]; [g_mtk_ready removeObjectsInRange:NSMakeRange(0, n)]; NSUInteger left = g_mtk_ready.count;
@@ -369,7 +370,7 @@ static NSString *mxd_patch(NSString *src, const char *key) {
     [o insertString:@"\n#endif\n" atIndex:em.location]; [o insertString:@"#if 0\n" atIndex:ms.location];
     [o replaceOccurrencesOfString:@"kernel void main0_mc(" withString:@"kernel void main0_md(" options:0 range:NSMakeRange(0, o.length)];
     [o replaceOccurrencesOfString:@"kernel void main0_mc_z(" withString:@"kernel void main0_md_z(" options:0 range:NSMakeRange(0, o.length)];
-    os_unfair_lock_lock(&g_mxl_lock); if (!g_mxd_sw) g_mxd_sw = [NSMutableDictionary dictionary]; g_mxd_sw[@(key)] = @(sw); os_unfair_lock_unlock(&g_mxl_lock);
+    hl_unfair_lock(&g_mxl_lock); if (!g_mxd_sw) g_mxd_sw = [NSMutableDictionary dictionary]; g_mxd_sw[@(key)] = @(sw); os_unfair_lock_unlock(&g_mxl_lock);
     return o;
 }
 static NSArray *mxl_build(const char *key, int st, char *why, size_t nw) {
@@ -393,21 +394,21 @@ static NSArray *mxl_build(const char *key, int st, char *why, size_t nw) {
 // (键, 阶段) 的库与源码：后台编好的直接拿；在编的等它；都没有就在这里编（首局照旧）。bg：开局预编调的——编不成不记失败，留给绘制时照原路再试
 static NSArray *mxl_get(const char *key, int st, char *why, size_t nw, int bg) {
     NSString *k = [NSString stringWithFormat:@"%s/%d", key, st];
-    os_unfair_lock_lock(&g_mxl_lock); if (!g_mxl) g_mxl = [NSMutableDictionary dictionary];
+    hl_unfair_lock(&g_mxl_lock); if (!g_mxl) g_mxl = [NSMutableDictionary dictionary];
     id v = g_mxl[k];
     if (!v) {
         dispatch_group_t g = dispatch_group_create(); dispatch_group_enter(g); g_mxl[k] = g;
         os_unfair_lock_unlock(&g_mxl_lock);
         NSArray *r = mxl_build(key, st, why, nw);
-        os_unfair_lock_lock(&g_mxl_lock); if (r || !bg) g_mxl[k] = r ?: (id)NSNull.null; else [g_mxl removeObjectForKey:k]; os_unfair_lock_unlock(&g_mxl_lock);
+        hl_unfair_lock(&g_mxl_lock); if (r || !bg) g_mxl[k] = r ?: (id)NSNull.null; else [g_mxl removeObjectForKey:k]; os_unfair_lock_unlock(&g_mxl_lock);
         dispatch_group_leave(g);
         if (bg && r) atomic_fetch_add(&g_mxl_built_bg, 1);
         return r;
     }
     os_unfair_lock_unlock(&g_mxl_lock);
     if (![v isKindOfClass:NSArray.class] && v != NSNull.null) {   // 在编：等它
-        uint64_t t0 = bp_now(); dispatch_group_wait((dispatch_group_t)v, DISPATCH_TIME_FOREVER); atomic_fetch_add(&g_mxl_wait_ns, bp_now() - t0);
-        os_unfair_lock_lock(&g_mxl_lock); v = g_mxl[k]; os_unfair_lock_unlock(&g_mxl_lock);
+        uint64_t t0 = bp_now(); hl_group_wait((dispatch_group_t)v, DISPATCH_TIME_FOREVER); atomic_fetch_add(&g_mxl_wait_ns, bp_now() - t0);
+        hl_unfair_lock(&g_mxl_lock); v = g_mxl[k]; os_unfair_lock_unlock(&g_mxl_lock);
     } else if (!bg) atomic_fetch_add(&g_mxl_hits, 1);
     if (!v && !bg) return mxl_get(key, st, why, nw, 0);   // 等的是一次没编成的预编（已撤掉）：自己编
     if (v == NSNull.null || ![v isKindOfClass:NSArray.class]) { if (!why[0]) snprintf(why, nw, "no translation of it on this device"); return nil; }
@@ -416,7 +417,7 @@ static NSArray *mxl_get(const char *key, int st, char *why, size_t nw, int bg) {
 static void mxl_record(const char *key, int st, NSString *entry) {
     NSString *path = mxl_list_path(); if (!path) return;
     NSString *line = [NSString stringWithFormat:@"%s\t%d\t%@", key, st, entry];
-    os_unfair_lock_lock(&g_mxl_lock);
+    hl_unfair_lock(&g_mxl_lock);
     if (!g_mxl_listed) g_mxl_listed = [NSMutableSet set];
     BOOL seen = [g_mxl_listed containsObject:line]; if (!seen) [g_mxl_listed addObject:line];
     os_unfair_lock_unlock(&g_mxl_lock);
@@ -435,7 +436,7 @@ static void mtk_emu_prebuild(void) {
         NSArray *c = [l componentsSeparatedByString:@"\t"]; if (c.count != 3 || [c[0] length] < 16) continue;
         [rows addObject:c]; [libs addObject:[NSString stringWithFormat:@"%@/%@", c[0], c[1]]];
     }
-    os_unfair_lock_lock(&g_mxl_lock);   // warm_start 不一定在提交线程上（换目录时重起预热），跟 mxl_record 共用一把锁
+    hl_unfair_lock(&g_mxl_lock);   // warm_start 不一定在提交线程上（换目录时重起预热），跟 mxl_record 共用一把锁
     if (!g_mxl_listed) g_mxl_listed = [NSMutableSet set];
     for (NSArray *c in rows) [g_mxl_listed addObject:[c componentsJoinedByString:@"\t"]];
     os_unfair_lock_unlock(&g_mxl_lock);
@@ -446,14 +447,14 @@ static void mtk_emu_prebuild(void) {
     dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     __block _Atomic int nlib = 0, npso = 0;
     for (NSArray *c in rows) dispatch_group_async(g, q, ^{ @autoreleasepool {
-        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        hl_sem_wait(sem, DISPATCH_TIME_FOREVER);
         if (!dm_gfx_session_stopping()) {
             char why[300] = ""; const char *key = [c[0] UTF8String]; int st = [c[1] intValue]; NSString *entry = c[2];
             NSArray *r = (st & 0x100) && !mxd_on() ? nil : mxl_get(key, st, why, sizeof why, 1);   // main0_md 的行只在开着设备内存时预建
             if (r) { atomic_fetch_add(&nlib, 1);
                 if (st == 4 || [entry hasPrefix:@"main0_mc"] || [entry hasPrefix:@"main0_md"]) { id<MTLFunction> f = lib_entry(r[0], entry); NSError *e = nil;
                     id<MTLComputePipelineState> ps = f ? [g_dev newComputePipelineStateWithFunction:f error:&e] : nil;
-                    if (ps) { os_unfair_lock_lock(&g_mxl_lock); if (!g_mxp) g_mxp = [NSMutableDictionary dictionary]; g_mxp[[NSString stringWithFormat:@"%@/%@", c[0], entry]] = ps; os_unfair_lock_unlock(&g_mxl_lock); atomic_fetch_add(&npso, 1); } } }
+                    if (ps) { hl_unfair_lock(&g_mxl_lock); if (!g_mxp) g_mxp = [NSMutableDictionary dictionary]; g_mxp[[NSString stringWithFormat:@"%@/%@", c[0], entry]] = ps; os_unfair_lock_unlock(&g_mxl_lock); atomic_fetch_add(&npso, 1); } } }
         }
         dispatch_semaphore_signal(sem);
     } });
@@ -477,7 +478,7 @@ static id mtk_emu_get(NvShader *sh, int st, NSString *entry) {
         NSUInteger al = [entry isEqualToString:@"main0_mv"] ? sh->arg_len : fn_arg_len(f, sh);   // main0_mv takes the vertex records alone
         if (!f || al != sh->arg_len) { snprintf(why, sizeof why, "%s", f ? "it takes another argument buffer than the library's" : "no such entry"); break; }
         if (st == 4 || [entry hasPrefix:@"main0_mc"] || [entry hasPrefix:@"main0_md"]) {
-            os_unfair_lock_lock(&g_mxl_lock); r = g_mxp[k]; os_unfair_lock_unlock(&g_mxl_lock);   // 开局后台预建的（mtk_emu_prebuild）
+            hl_unfair_lock(&g_mxl_lock); r = g_mxp[k]; os_unfair_lock_unlock(&g_mxl_lock);   // 开局后台预建的（mtk_emu_prebuild）
             if (!r) { r = [g_dev newComputePipelineStateWithFunction:f error:&e]; if (!r) snprintf(why, sizeof why, "its compute pipeline failed: %s", e.localizedDescription.UTF8String); } }
         else r = f;
         if (r && st == 5) {   // the vertex record's stride: the float4 members of dm_vertex_t, or of dm_xvertex_t (per-primitive outputs: one record a triangle corner) (S2A.Dsh MeshStage)
@@ -509,11 +510,11 @@ static int mesh_run_on(void) { static int v = -1; if (v < 0) { const char *e = g
         if (v) MLOG("DM_NVN_MESH_RUN=1: consecutive task / mesh draws share a geometry run (host stages in its compute lane, draws in its main pass)"); } return v; }
 static NSMutableDictionary *g_mxe_need; static os_unfair_lock g_mxe_need_lock = OS_UNFAIR_LOCK_INIT; static _Atomic uint64_t g_mxe_short;
 static void mtk_emu_need(NSString *k, uint32_t *tasks, uint32_t *meshes) {
-    os_unfair_lock_lock(&g_mxe_need_lock); NSArray *v = g_mxe_need[k]; os_unfair_lock_unlock(&g_mxe_need_lock);
+    hl_unfair_lock(&g_mxe_need_lock); NSArray *v = g_mxe_need[k]; os_unfair_lock_unlock(&g_mxe_need_lock);
     *tasks = v ? [v[0] unsignedIntValue] : 0; *meshes = v ? [v[1] unsignedIntValue] : 0;
 }
 static void mtk_emu_saw(NSString *k, uint32_t tasks, uint32_t meshes) {
-    os_unfair_lock_lock(&g_mxe_need_lock); if (!g_mxe_need) g_mxe_need = [NSMutableDictionary dictionary];
+    hl_unfair_lock(&g_mxe_need_lock); if (!g_mxe_need) g_mxe_need = [NSMutableDictionary dictionary];
     NSArray *v = g_mxe_need[k]; uint32_t t0 = v ? [v[0] unsignedIntValue] : 0, m0 = v ? [v[1] unsignedIntValue] : 0;
     if (tasks > t0 || meshes > m0 || !v) g_mxe_need[k] = @[@(MAX(tasks, t0)), @(MAX(meshes, m0))];
     os_unfair_lock_unlock(&g_mxe_need_lock);
@@ -547,7 +548,7 @@ static int mtk_emu_prep(const p_draw *dw, NvShader *ts, NvShader *ms, uint64_t i
     id<MTLComputePipelineState> tp = ts ? mtk_emu_get(ts, 4, @"main0_tc") : nil, mp = mtk_emu_get(ms, 5, z ? @"main0_mc_z" : @"main0_mc");
     id<MTLComputePipelineState> mp0 = mp; uint32_t dsw = 0;   // 阶段内存在设备内存的那份（mxd_patch）：一组一片 dsw 字；mp0 = 线程组那份
     if (!ms->mesh_relay && mxd_on()) { id<MTLComputePipelineState> dp = mtk_emu_get(ms, 5 | 0x100, z ? @"main0_md_z" : @"main0_md");
-        os_unfair_lock_lock(&g_mxl_lock); dsw = [g_mxd_sw[@(ms->key)] unsignedIntValue]; os_unfair_lock_unlock(&g_mxl_lock);
+        hl_unfair_lock(&g_mxl_lock); dsw = [g_mxd_sw[@(ms->key)] unsignedIntValue]; os_unfair_lock_unlock(&g_mxl_lock);
         if (dp && dsw) mp = dp; else dsw = 0; }
     id<MTLFunction> vf = mtk_emu_get(ms, 5, @"main0_mv");
     uint32_t vsx = [g_mxe_vs[@(ms->key)] unsignedIntValue], vs = vsx & ~1u, maxp = MAX(ms->mesh_maxp, 1u), maxv = vsx & 1 ? maxp * 3 : MAX(ms->mesh_maxv, 1u);   // expanded: one record a triangle corner
@@ -692,7 +693,7 @@ static _Atomic uint64_t g_mtk_scratch_gpu_atomic;
 static uint64_t mtk_scratch_gpu(void) {
     uint64_t cached = atomic_load_explicit(&g_mtk_scratch_gpu_atomic, memory_order_acquire);
     if (cached) return cached;
-    os_unfair_lock_lock(&g_mtk_scratch_lock);
+    hl_unfair_lock(&g_mtk_scratch_lock);
     if (!g_mtk_scratch) {
         unsigned slots = TARGET_OS_IPHONE ? 1024 : 4096;
         const char *e = getenv("DM_NVN_MESH_SCRATCH_SLOTS");
@@ -728,12 +729,12 @@ static os_unfair_lock g_mopt_lock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary *g_mopt_libs, *g_mopt_meta;
 static NSMutableSet<NSData *> *g_mopt_upgrading;
 static void mtk_scratch_reset(void) {
-    os_unfair_lock_lock(&g_mtk_scratch_lock);
+    hl_unfair_lock(&g_mtk_scratch_lock);
     if (g_mtk_scratch) { res_remove(g_mtk_scratch); g_mtk_scratch = nil; }
     g_mtk_scratch_gpu = 0; g_mtk_scratch_slots = 0;
     atomic_store_explicit(&g_mtk_scratch_gpu_atomic, 0, memory_order_release);
     os_unfair_lock_unlock(&g_mtk_scratch_lock);
-    os_unfair_lock_lock(&g_mopt_lock);
+    hl_unfair_lock(&g_mopt_lock);
     [g_mopt_libs removeAllObjects];
     [g_mopt_meta removeAllObjects];
     [g_mopt_upgrading removeAllObjects];
@@ -1070,7 +1071,7 @@ static int mtk_pack_pair_src(NSString *msrcIn, NSString *fsrcIn, NSString **out_
 
 static id<MTLLibrary> mtk_opt_compile(NSString *cacheKey, NSString *src) {
     if (!cacheKey.length || !src.length) return nil;
-    os_unfair_lock_lock(&g_mopt_lock);
+    hl_unfair_lock(&g_mopt_lock);
     if (!g_mopt_libs) g_mopt_libs = [NSMutableDictionary dictionary];
     id existing = g_mopt_libs[cacheKey];
     if (!existing) {
@@ -1079,7 +1080,7 @@ static id<MTLLibrary> mtk_opt_compile(NSString *cacheKey, NSString *src) {
         NSError *e = nil;
         id<MTLLibrary> lib = s2a_src_lib(g_dev, src, dm_msl_opts(), &e);
         if (!lib && e) MLOG("【黄】 [mesh-opt] %s compile skipped: %s", cacheKey.UTF8String, e.localizedDescription.UTF8String);
-        os_unfair_lock_lock(&g_mopt_lock);
+        hl_unfair_lock(&g_mopt_lock);
         g_mopt_libs[cacheKey] = lib ?: (id)NSNull.null;
         os_unfair_lock_unlock(&g_mopt_lock);
         dispatch_group_leave(grp);
@@ -1087,8 +1088,8 @@ static id<MTLLibrary> mtk_opt_compile(NSString *cacheKey, NSString *src) {
     }
     os_unfair_lock_unlock(&g_mopt_lock);
     if (![existing conformsToProtocol:@protocol(MTLLibrary)] && existing != NSNull.null) {
-        dispatch_group_wait((dispatch_group_t)existing, DISPATCH_TIME_FOREVER);
-        os_unfair_lock_lock(&g_mopt_lock);
+        hl_group_wait((dispatch_group_t)existing, DISPATCH_TIME_FOREVER);
+        hl_unfair_lock(&g_mopt_lock);
         existing = g_mopt_libs[cacheKey];
         os_unfair_lock_unlock(&g_mopt_lock);
     }
@@ -1167,7 +1168,7 @@ static id<MTLRenderPipelineState> mtk_build_with_opt(MTLMeshRenderPipelineDescri
         if (mf && ff) {
             m.meshFunction = mf;
             if (fsSrc) m.fragmentFunction = ff;
-            os_unfair_lock_lock(&g_mopt_lock);
+            hl_unfair_lock(&g_mopt_lock);
             if (!g_mopt_meta) g_mopt_meta = [NSMutableDictionary dictionary];
             NSString *logKey = fsSrc ? [NSString stringWithFormat:@"%s/%s", ms->key, fs->key] : @(ms->key);
             if (!g_mopt_meta[logKey]) {
@@ -1246,13 +1247,13 @@ static id mtk_warm(const pso_skey *sk, NSString *mkey, NSString *fkey, NSString 
     id<MTLRenderPipelineState> p = mtk_build_with_opt(m, &mk.k, ts, ms, fs, pad, 0, NO, 0, NULL, &e);
     if (!p) { MLOG("【红】 prewarm: task / mesh pipeline refused (task %s mesh %s fragment %s): %s", ts ? ts->key : "-", ms->key, fs ? fs->key : "-", e.localizedDescription.UTF8String); return nil; }
     NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, pf ? " (padded)" : "", fs ? fs->key : "-"];
-    os_unfair_lock_lock(&g_pso_mtk_lock); if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable]; [g_mtk_names setObject:names forKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock);
+    hl_unfair_lock(&g_pso_mtk_lock); if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable]; [g_mtk_names setObject:names forKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock);
     (void)t0; *key = [NSData dataWithBytes:&mk length:sizeof mk]; return p;
 }
 static uint64_t g_mtk_warm_claimed;
 static void mtk_warm_claim(NSData *key, id ps) {   // submit thread (warm_claim): a pipeline the prewarm built goes where the draw looks, unless the draw already has one
     mtk_key mk; if (key.length != sizeof mk) return; [key getBytes:&mk length:sizeof mk];
-    os_unfair_lock_lock(&g_pso_mtk_lock); __unsafe_unretained id cur = hm_get_id(&g_pso_mtk, &mk); int put = !cur || cur == g_pso_mtk_building;
+    hl_unfair_lock(&g_pso_mtk_lock); __unsafe_unretained id cur = hm_get_id(&g_pso_mtk, &mk); int put = !cur || cur == g_pso_mtk_building;
     if (put) mtk_put_locked(&mk, ps); os_unfair_lock_unlock(&g_pso_mtk_lock);
     if (put) { uint64_t n = ++g_mtk_warm_claimed; if (!(n & (n - 1))) MLOG("task / mesh pipelines from the prewarm taken by the draws' table: %llu so far", (unsigned long long)n); }
 }
@@ -1264,19 +1265,19 @@ static dispatch_queue_t g_mtk_opt_q;
 static void mtk_opt_upgrade(id m, pso_key pk_copy, NvShader *ts, NvShader *ms, NvShader *fs, int merged, int has_fsfn, NSString *names, mtk_key kk, id<MTLRenderPipelineState> orig) {
     if (![m isKindOfClass:[MTLMeshRenderPipelineDescriptor class]]) return;
     NSData *kd = [NSData dataWithBytes:&kk length:sizeof kk];
-    os_unfair_lock_lock(&g_mopt_lock);
+    hl_unfair_lock(&g_mopt_lock);
     if (!g_mopt_upgrading) g_mopt_upgrading = [NSMutableSet set];
     BOOL busy = [g_mopt_upgrading containsObject:kd];
     if (!busy) [g_mopt_upgrading addObject:kd];
     os_unfair_lock_unlock(&g_mopt_lock);
     if (busy) return;
     dispatch_group_async(g_mtk_group, g_mtk_opt_q, ^{ @autoreleasepool {
-        dispatch_semaphore_wait(g_mtk_opt_sem, DISPATCH_TIME_FOREVER);
+        hl_sem_wait(g_mtk_opt_sem, DISPATCH_TIME_FOREVER);
         NSError *e = nil;
         id<MTLRenderPipelineState> opt = mtk_build_with_opt((MTLMeshRenderPipelineDescriptor *)m, &pk_copy, ts, ms, fs, kk.pad, merged, has_fsfn, 0, NULL, &e);
         dispatch_semaphore_signal(g_mtk_opt_sem);
         if (opt && opt != orig) {
-            os_unfair_lock_lock(&g_pso_mtk_lock);
+            hl_unfair_lock(&g_pso_mtk_lock);
             if (hm_get_id(&g_pso_mtk, &kk) == orig) {
                 hm_put_id(&g_pso_mtk, &kk, opt);
                 if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable];
@@ -1287,7 +1288,7 @@ static void mtk_opt_upgrade(id m, pso_key pk_copy, NvShader *ts, NvShader *ms, N
             }
             os_unfair_lock_unlock(&g_pso_mtk_lock);
         }
-        os_unfair_lock_lock(&g_mopt_lock);
+        hl_unfair_lock(&g_mopt_lock);
         [g_mopt_upgrading removeObject:kd];
         os_unfair_lock_unlock(&g_mopt_lock);
     } });
@@ -1303,7 +1304,7 @@ static void mtk_kick(id m, const pso_key *pk, NvShader *ts, NvShader *ms, NvShad
         g_mtk_opt_sem = dispatch_semaphore_create(2);
     }
     dispatch_group_async(g_mtk_group, g_mtk_q, ^{ @autoreleasepool {
-        dispatch_semaphore_wait(g_mtk_sem, DISPATCH_TIME_FOREVER);
+        hl_sem_wait(g_mtk_sem, DISPATCH_TIME_FOREVER);
         NSError *e = nil; uint64_t t0 = bp_now(); BOOL need_up = NO;
         id<MTLRenderPipelineState> p = [m isKindOfClass:[MTLMeshRenderPipelineDescriptor class]] ? mtk_build_with_opt((MTLMeshRenderPipelineDescriptor *)m, &pk_copy, ts, ms, fs, kk.pad, merged, has_fsfn, urgent, &need_up, &e)
                                                                                                  : [g_dev newRenderPipelineStateWithDescriptor:m error:&e];
@@ -1312,7 +1313,7 @@ static void mtk_kick(id m, const pso_key *pk, NvShader *ts, NvShader *ms, NvShad
         if (p) MLOG("task / mesh pipeline: %s, %.1f ms in the background (frame %llu, still building %d)", names.UTF8String, (bp_now() - t0) / 1e6,
                     (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), left);
         else MLOG("【红】 task / mesh pipeline refused (%s): %s; its draws are skipped", names.UTF8String, e.localizedDescription.UTF8String);
-        os_unfair_lock_lock(&g_pso_mtk_lock);
+        hl_unfair_lock(&g_pso_mtk_lock);
         if (p) { if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable]; [g_mtk_names setObject:names forKey:p]; }
         if (mtk_pace()) { if (!g_mtk_ready) g_mtk_ready = [NSMutableArray array]; [g_mtk_ready addObject:@[[NSData dataWithBytes:&kk length:sizeof kk], p ? (id)p : NSNull.null]]; }   // held: mtk_publish delivers
         else if (hm_get_id(&g_pso_mtk, &kk) == g_pso_mtk_building) mtk_put_locked(&kk, p ?: NSNull.null);   // the prewarm may have handed one over meanwhile: keep that one
@@ -1329,7 +1330,7 @@ static id mtk_wait(const mtk_key *mk, const char *why, int *first) {
     uint64_t cap = (uint64_t)pso_unsafe_wait_ms() * 1000000ull, t0 = bp_now(); id p = nil; int done = 0;
     *first = 0;
     while (!mtk_pace()) {
-        os_unfair_lock_lock(&g_pso_mtk_lock);
+        hl_unfair_lock(&g_pso_mtk_lock);
         __unsafe_unretained id cur = hm_get_id(&g_pso_mtk, mk);
         done = cur != g_pso_mtk_building;
         if (mtk_real(cur)) {
@@ -1339,7 +1340,7 @@ static id mtk_wait(const mtk_key *mk, const char *why, int *first) {
         os_unfair_lock_unlock(&g_pso_mtk_lock);
         if (done) break;
         if (cap && bp_now() - t0 >= cap) break;
-        usleep(200);
+        hl_usleep(200);
     }
     uint64_t dt = bp_now() - t0; g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;
     if (!done) g_mtk_wait_over++;
@@ -1388,7 +1389,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
     if (quar_has(ms, fs)) { g_mtk_quar_skip++; static int qn; if (qn++ < 4) MLOG("【红】 GPU error quarantine: task / mesh pipeline (task %s mesh %s fragment %s) skipped (it faulted the GPU before)",
                                                                            ts ? ts->key : "-", ms->key, fs ? fs->key : "-"); return nil; }
     int first = 0;
-    os_unfair_lock_lock(&g_pso_mtk_lock);
+    hl_unfair_lock(&g_pso_mtk_lock);
     id ps = hm_get_id(&g_pso_mtk, &mk);
     if (!ps) { if (!g_pso_mtk_building) g_pso_mtk_building = [NSObject new]; mtk_put_locked(&mk, g_pso_mtk_building); }
     else if (mtk_real(ps)) {
@@ -1409,7 +1410,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
         id m;
         if (mk.emu) { MTLRenderPipelineDescriptor *d = pso_desc(k, nil, fs, g_pso_fsfn, merged); d.vertexFunction = g_mtk.emu_fn; d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; m = d; }
         else if (!(m = mtk_desc(k, ts, ms, fs, pf, merged, g_pso_fsfn))) {   // #351: never hand Metal a mesh descriptor without a fragment function (it aborts the process)
-            os_unfair_lock_lock(&g_pso_mtk_lock); mtk_put_locked(&mk, NSNull.null); os_unfair_lock_unlock(&g_pso_mtk_lock);
+            hl_unfair_lock(&g_pso_mtk_lock); mtk_put_locked(&mk, NSNull.null); os_unfair_lock_unlock(&g_pso_mtk_lock);
             MLOG("【红】 task / mesh pipeline (task %s mesh %s fragment %s): the fragment shader has no function, not built; its draws are skipped", ts ? ts->key : "-", ms->key, fs ? fs->key : "-");
             return nil; }
         NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, mk.emu ? " (host stages)" : pf ? " (padded)" : "", fs ? fs->key : "-"];
@@ -1545,7 +1546,7 @@ enum { GEO_GML_N = 256 };
 static struct { int n; geo_rg r[GEO_GML_N]; } g_geo_gml = {-1};
 static void geo_gml_snap(void) {
     if (!g_gml_on) { g_geo_gml.n = -1; return; }   // 还没有带池表写的着色器跑过：不可能在预测
-    pthread_mutex_lock(&g_gml_mu);
+    hl_mutex_lock(&g_gml_mu);
     int n = !g_gml_over && g_gml_stable >= GML_STABLE && g_gml_n <= GEO_GML_N ? g_gml_n : -1;   // 同 gml_take 的 predict
     for (int i = 0; i < n; i++) g_geo_gml.r[i] = (geo_rg){g_gml_lo[i], g_gml_hi[i]};
     g_geo_gml.n = n;
@@ -1666,7 +1667,7 @@ static void geo_runset_note(geo_runset *s, const geo_rg *x, int n) {   // x：�
 static void geo_runset_gsr(const geo_runset *s) {
     if (!s->gml || !g_gml_on) return;
     const geo_rg *x = s->xall ? &s->xb : s->x; int n = s->xall ? (s->xb.hi > s->xb.lo) : s->nx;
-    pthread_mutex_lock(&g_gsr_mu);
+    hl_mutex_lock(&g_gsr_mu);
     for (int i = 0; i < n; i++) { uint64_t k = g_gsr_n++ % GSR_N; g_gsr[k].fence = g_fence + 1; g_gsr[k].lo = x[i].lo; g_gsr[k].hi = x[i].hi; }
     pthread_mutex_unlock(&g_gsr_mu);
 }

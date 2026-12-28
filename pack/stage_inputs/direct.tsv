@@ -35,6 +35,8 @@
 入	graphics/nvn/gfx/gl/gl_glsl_es.c	gl_shaders.py 编它的命令行入口（S2A_GLSL_ES_MAIN）做 GLSL 版本行 / ES 1.00 / 旧纹理函数改写，与宿主运行时兜底（gl_xlate.c）共用一份
 入	graphics/nvn/gfx/gl/gl_glsl_es.h	gl_glsl_es.c 包含的头文件
 入	graphics/nvn/gfx/nvn/dmsh_chain.h
+入	graphics/nvn/host/dm_hl.h	图形层宿主阻塞原语（D-E2KY）：直连出库链进的宿主代码经它拿锁 / 等待
+入	runtime/include/s2a_hlock.h	dm_hl.h 包含的宿主阻塞原语头（try 不中才放核；弱缺省）
 入	graphics/nvn/gfx/nvn/include/nvn.h
 入	graphics/nvn/gfx/nvn/nvn_obj.h
 入	graphics/nvn/gfx/nvn/nvn_pfkind.h

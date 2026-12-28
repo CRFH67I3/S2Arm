@@ -19,7 +19,9 @@ exe=build(str(a.svc_source) if a.svc_source else 'runtime/src/svc_mem.c','')
 # lockorder-wired：hle_nvn.c 的 vp_lock() 必须真的调断言；主机不链接 NVN 前端，做源码级接线检查。
 hle=(root/'graphics/nvn/gfx/nvn/hle_nvn.c').read_text()
 start=hle.find('static void vp_lock'); end=hle.find('static void vp_unlock')
-if start<0 or end<start or 's2a_mem_lockorder_vp_enter();' not in hle[start:end] or 'pthread_mutex_lock(&g_vp_mu)' not in hle[start:end]:
+body=hle[start:end] if 0<=start<end else ''
+lk=max(body.find('pthread_mutex_lock(&g_vp_mu)'),body.find('hl_mutex_lock(&g_vp_mu)'))   # 宿主锁（s2a_hlock.h）或裸 pthread 都算取锁
+if not body or body.find('s2a_mem_lockorder_vp_enter();')<0 or lk<0 or body.find('s2a_mem_lockorder_vp_enter();')>lk:
     raise SystemExit('lockorder-wired FAIL: hle_nvn.c 的 vp_lock 没有按序调断言 / 取 g_vp_mu')
 print('lockorder-wired PASS',flush=True)
 # vpalias-wired：vpool_map 的「只进页表」早退必须在别名表 / 背板 ref 之前；否则 4K 对齐、16K 不对齐的请求会撞 add/remove 的对齐断言。

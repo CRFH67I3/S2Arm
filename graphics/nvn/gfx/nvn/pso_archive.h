@@ -11,6 +11,7 @@
 // same key) is removed and written again. Valid for one OS version, GPU and translation chain (pipelines/identity.json; otherwise the folder is removed).
 // Every archive written leaves a build folder (com.apple.gpuarchiver/gpuarchiver-*, about 380 KB) that Metal never removes: par_write removes the one its own write made, and the
 // app's own leftovers are removed at start. DM_PSO_ARCHIVE=0 turns it off. Included by nvn_mtl.m after MLOG, g_dev and pso_user_path.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #pragma once
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -41,7 +42,7 @@ static pthread_mutex_t g_par_mkmu = PTHREAD_MUTEX_INITIALIZER;   // 起一批写
 #define PAR_WRITING @".writing"   // 老版本（11-23 之前）写归档时留的标记文件名：只认来删
 // 起一批写之前问：已在收局返回 0、不写（#618：收局 _exit 时写线程正写在 Metal 里也无妨，丢一批下次再写）
 static int par_may_write(void) {
-    pthread_mutex_lock(&g_par_mkmu);
+    hl_mutex_lock(&g_par_mkmu);
     int go = !atomic_load(&g_par_closing);
     pthread_mutex_unlock(&g_par_mkmu);
     return go;
@@ -176,7 +177,7 @@ static int par_ga_lock(void) {
     return -1;
 #else
     static int fd = -2;
-    pthread_mutex_lock(&g_par_xmu);
+    hl_mutex_lock(&g_par_xmu);
     if (fd == -2) { NSArray *d = par_ga_dirs(); fd = -1;
         if (d.count) { NSString *lp = [[d[0][@"path"] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"s2a-gpuarchiver.lock"]; fd = open(lp.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC, 0644); }
         if (fd < 0) MLOG("pipeline archive: no cross-process lock for Metal's build folder (open failed): concurrent hosts may remove each other's folders"); }
@@ -192,7 +193,7 @@ static int par_ga_lock(void) {
 }
 static void par_ga_unlock(int fd) {
     if (fd < 0) return;
-    pthread_mutex_lock(&g_par_xmu); if (--g_par_xn == 0) flock(fd, LOCK_UN); pthread_mutex_unlock(&g_par_xmu);
+    hl_mutex_lock(&g_par_xmu); if (--g_par_xn == 0) flock(fd, LOCK_UN); pthread_mutex_unlock(&g_par_xmu);
 }
 // 删不掉的（12-17 iPhone 实机：写完当场删，每局约 4 个报「没有访问许可」，下一局起局清旧目录时都删得掉——是 Metal 的编译服务那一刻还占着）：
 //   记下，下一次写完、预热结束、收局各再删一次；收局还删不掉的留给下一局起局清（par_ga_cleanup 同一批），只记数、不报红。g_par_wmu 保护
@@ -221,7 +222,7 @@ static pthread_mutex_t g_par_gamu = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary<NSNumber *, NSSet<NSString *> *> *g_par_ga_own;   // 归档对象地址 → 名下目录，g_par_gamu
 static NSMutableSet<NSString *> *g_par_ga_live;                              // 上面全部的并集，g_par_gamu
 // 开始建：持跨进程锁（par_ga_lock，别的进程此时不在写批的列目录窗口里）+ g_par_gamu 到 par_ga_own_end
-static NSSet<NSString *> *par_ga_hold(int *lk) { *lk = par_ga_lock(); pthread_mutex_lock(&g_par_gamu); return par_ga_list(0); }
+static NSSet<NSString *> *par_ga_hold(int *lk) { *lk = par_ga_lock(); hl_mutex_lock(&g_par_gamu); return par_ga_list(0); }
 static NSUInteger par_ga_own_end(id a, NSSet<NSString *> *before, int lk) {   // par_ga_hold 之后：before 以来新出现的目录记到 a 名下，放两把锁；返回新记的个数
     NSUInteger n = 0;
     if (a) { NSMutableSet<NSString *> *m = [par_ga_list(0) mutableCopy]; [m minusSet:before];
@@ -231,12 +232,12 @@ static NSUInteger par_ga_own_end(id a, NSSet<NSString *> *before, int lk) {   //
     pthread_mutex_unlock(&g_par_gamu); par_ga_unlock(lk);
     return n;
 }
-static NSSet<NSString *> *par_ga_snap(void) { pthread_mutex_lock(&g_par_gamu); NSSet *s = par_ga_list(0); pthread_mutex_unlock(&g_par_gamu); return s; }
-static uint64_t par_ga_owned_n(void) { pthread_mutex_lock(&g_par_gamu); uint64_t n = g_par_ga_live.count; pthread_mutex_unlock(&g_par_gamu); return n; }
+static NSSet<NSString *> *par_ga_snap(void) { hl_mutex_lock(&g_par_gamu); NSSet *s = par_ga_list(0); pthread_mutex_unlock(&g_par_gamu); return s; }
+static uint64_t par_ga_owned_n(void) { hl_mutex_lock(&g_par_gamu); uint64_t n = g_par_ga_live.count; pthread_mutex_unlock(&g_par_gamu); return n; }
 // 写完：删 a 名下的（a 这份已写完、不再用）+ before 以来新出现、不在任何活着的归档名下的。持 g_par_wmu；before 由 par_ga_snap 取
 static void par_ga_remove_new(NSSet<NSString *> *before, id a) {
     par_ga_retry_later();
-    pthread_mutex_lock(&g_par_gamu);
+    hl_mutex_lock(&g_par_gamu);
     NSMutableSet<NSString *> *made = [par_ga_list(0) mutableCopy]; [made minusSet:before];
     if (a) { NSNumber *k = @((uintptr_t)(__bridge void *)a); NSSet *o = g_par_ga_own[k];
              if (o) { [made unionSet:o]; [g_par_ga_own removeObjectForKey:k]; [g_par_ga_live minusSet:o]; } }
@@ -283,7 +284,7 @@ static void par_open_dir(void) {
         NSFileManager *fm = NSFileManager.defaultManager;
         NSSet<NSString *> *stale = par_ga_list(1);   // 当场列（本局还没建归档）、后台删：后台再列会把本局刚建的批的工作目录也删掉（12-17 拒收定因同类）
         dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{   // the app's own build folders left by earlier runs (a crash in a write)
-            pthread_mutex_lock(&g_par_wmu); NSUInteger n = 0;
+            hl_mutex_lock(&g_par_wmu); NSUInteger n = 0;
             for (NSString *path in stale) if ([NSFileManager.defaultManager removeItemAtPath:path error:nil]) n++;
             pthread_mutex_unlock(&g_par_wmu);
             if (n) MLOG("pipeline archive: removed %lu build folders Metal left behind in earlier runs", (unsigned long)n);
@@ -355,7 +356,7 @@ static void par_open_dir(void) {
 static id<MTLBinaryArchive> par_bundle_for(NSString *key) {   // the package's file for this key, or nil (kept open like the device's)
     par_open_dir();
     if (!key) return nil;
-    pthread_mutex_lock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu);
     // Shader loading and pipeline lookup can both reach this set. Failed opens also remove keys.
     if (![g_par_bhave containsObject:key]) { pthread_mutex_unlock(&g_par_mu); return nil; }
     NSString *k = [@"b/" stringByAppendingString:key];
@@ -371,7 +372,7 @@ static id<MTLBinaryArchive> par_bundle_for(NSString *key) {   // the package's f
 static id<MTLBinaryArchive> par_archive_for(NSString *key) {
     par_open_dir();
     if (!g_par_on || !key) return nil;
-    pthread_mutex_lock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu);
     id<MTLBinaryArchive> a = g_par_open[key];
     NSString *bf = a ? nil : g_par_bmap[key];
     if (bf) {   // in a batch file: one open archive per file, shared by its keys
@@ -391,13 +392,13 @@ static id<MTLBinaryArchive> par_archive_for(NSString *key) {
 static BOOL par_has_key(NSString *key) {
     par_open_dir();
     if (!g_par_on || !key) return NO;
-    pthread_mutex_lock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu);
     BOOL have = (g_par_bhave && [g_par_bhave containsObject:key]) || (g_par_have && [g_par_have containsObject:key]);
     pthread_mutex_unlock(&g_par_mu);
     return have;
 }
 static void par_drop(NSString *key) {   // its file did not give the pipeline (another package's libraries under the same key): written again by the next write
-    pthread_mutex_lock(&g_par_mu); [g_par_open removeObjectForKey:key]; [g_par_have removeObject:key];
+    hl_mutex_lock(&g_par_mu); [g_par_open removeObjectForKey:key]; [g_par_have removeObject:key];
     BOOL batched = g_par_bmap[key] != nil; [g_par_bmap removeObjectForKey:key]; pthread_mutex_unlock(&g_par_mu);
     if (!batched) [NSFileManager.defaultManager removeItemAtPath:par_file(key) error:nil];   // a batch file holds others' pipelines: kept, the key is written again into a new one
     atomic_fetch_add(&g_par_stale, 1);
@@ -414,11 +415,11 @@ static BOOL par_serialize(id<MTLBinaryArchive> a, NSString *path) {
     return ser(a, @selector(serializeToURL:error:), [NSURL fileURLWithPath:path], &unread);
 }
 static void par_write(NSString *key, id desc) {
-    pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
     if (have) return;
     NSError *e = nil; BOOL ok;
     NSString *path = par_file(key), *temp = [path stringByAppendingString:@".tmp"];
-    pthread_mutex_lock(&g_par_wmu); int lk = par_ga_lock();   // 跨进程串行（见 par_ga_lock）
+    hl_mutex_lock(&g_par_wmu); int lk = par_ga_lock();   // 跨进程串行（见 par_ga_lock）
     NSSet<NSString *> *before = par_ga_snap();
     @autoreleasepool {
         id<MTLBinaryArchive> a = [g_dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&e];
@@ -433,7 +434,7 @@ static void par_write(NSString *key, id desc) {
     par_ga_unlock(lk); pthread_mutex_unlock(&g_par_wmu);
     if (!ok) { unlink(temp.fileSystemRepresentation);
                if (atomic_fetch_add(&g_par_write_failed, 1) < 4) MLOG("【红】 pipeline archive: cannot write %s: %s", path.UTF8String, e ? e.localizedDescription.UTF8String : "adding / serializing failed (Metal's error not read) or rename failed"); return; }
-    pthread_mutex_lock(&g_par_mu); [g_par_have addObject:key]; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); [g_par_have addObject:key]; pthread_mutex_unlock(&g_par_mu);
     atomic_fetch_add(&g_par_written, 1);
 }
 // Written as they are compiled, not after the prewarm: 11-02 on an iPhone 17 Pro (thermal state serious) the first frame waited 64 s for 12,741 of 17,630 lines and the rest
@@ -526,11 +527,11 @@ static void par_write_archive_(id<MTLBinaryArchive> a, NSArray<NSArray *> *items
         ok = f && fputs(lines.UTF8String, f) >= 0; if (f) ok = (fclose(f) == 0) && ok;
     }
     par_ga_unlock(lk);
-    pthread_mutex_lock(&g_par_mu); for (NSString *k in keys) { [g_par_kept removeObjectForKey:k]; [g_par_kept_ps removeObjectForKey:k]; } pthread_mutex_unlock(&g_par_mu);   // 写成：下面记进索引；没写成：下一局再编
+    hl_mutex_lock(&g_par_mu); for (NSString *k in keys) { [g_par_kept removeObjectForKey:k]; [g_par_kept_ps removeObjectForKey:k]; } pthread_mutex_unlock(&g_par_mu);   // 写成：下面记进索引；没写成：下一局再编
     if (!ok) { unlink(temp.fileSystemRepresentation);
                if (atomic_fetch_add(&g_par_write_failed, 1) < 4) MLOG("【红】 pipeline archive: cannot write the batch %s (%lu pipelines): serializing failed (Metal's error not read), or rename / index failed (serializations failed so far %llu)",
                                                                      name.UTF8String, (unsigned long)keys.count, (unsigned long long)atomic_load(&g_par_ser_failed)); return; }
-    pthread_mutex_lock(&g_par_mu); for (NSString *k in keys) { g_par_bmap[k] = name; [g_par_have addObject:k]; } pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); for (NSString *k in keys) { g_par_bmap[k] = name; [g_par_have addObject:k]; } pthread_mutex_unlock(&g_par_mu);
     atomic_fetch_add(&g_par_written, keys.count);
 }
 // ---------- 编即进批（12-17 根修）----------
@@ -562,20 +563,20 @@ static pthread_cond_t g_par_flight_cv = PTHREAD_COND_INITIALIZER;
 static long g_par_flight;
 static NSArray<NSArray *> *par_batch_take(ParBatch *b, id<MTLBinaryArchive> *a) {
     NSArray *items = b->items; *a = b->a; b->a = nil; b->items = nil; b->gen++; b->ga_ok = 0;
-    if (items.count) { atomic_fetch_sub(&g_par_pending, (long)items.count); pthread_mutex_lock(&g_par_flight_mu); g_par_flight++; pthread_mutex_unlock(&g_par_flight_mu); }
+    if (items.count) { atomic_fetch_sub(&g_par_pending, (long)items.count); hl_mutex_lock(&g_par_flight_mu); g_par_flight++; pthread_mutex_unlock(&g_par_flight_mu); }
     return items;
 }
 // 写 par_batch_take 取出的那一批（取出的每一批都要经这里写，计数才归零）
 static void par_batch_write(id<MTLBinaryArchive> a, NSArray<NSArray *> *items, int wait) {   // 不持 b->mu 调；wait = 0 时调用方已持 g_par_wmu
     if (!items.count) { if (!wait) pthread_mutex_unlock(&g_par_wmu); return; }
-    if (wait) pthread_mutex_lock(&g_par_wmu);
+    if (wait) hl_mutex_lock(&g_par_wmu);
     par_write_archive(a, items);
     pthread_mutex_unlock(&g_par_wmu);
-    pthread_mutex_lock(&g_par_flight_mu); g_par_flight--; pthread_cond_broadcast(&g_par_flight_cv); pthread_mutex_unlock(&g_par_flight_mu);
+    hl_mutex_lock(&g_par_flight_mu); g_par_flight--; pthread_cond_broadcast(&g_par_flight_cv); pthread_mutex_unlock(&g_par_flight_mu);
 }
 // 这一批若还是 gen 那一批、有条目，落盘（定时器与非预热线程装满时用，在后台队列上）
 static void par_batch_seal_gen(ParBatch *b, uint64_t gen) {
-    pthread_mutex_lock(&b->mu);
+    hl_mutex_lock(&b->mu);
     id<MTLBinaryArchive> a = nil; NSArray *items = b->gen == gen && b->items.count ? par_batch_take(b, &a) : nil;
     pthread_mutex_unlock(&b->mu);
     par_batch_write(a, items, 1);
@@ -584,7 +585,7 @@ static ParBatch *par_batch_get(void) {
     par_pool_init();
     unsigned s = (unsigned)pthread_mach_thread_np(pthread_self());
     for (int i = 0; i < PAR_POOL; i++) { ParBatch *b = &g_par_pool[(s + i) % PAR_POOL]; if (!pthread_mutex_trylock(&b->mu)) return b; }
-    ParBatch *b = &g_par_pool[s % PAR_POOL]; pthread_mutex_lock(&b->mu); return b;
+    ParBatch *b = &g_par_pool[s % PAR_POOL]; hl_mutex_lock(&b->mu); return b;
 }
 // e 非空才取 Metal 的错误（只在诊断开关 DM_PSO_REFUSE_WHY=1 下给，见 par_why_on）：#756 那次是序列化失败交回的 error 指针失效、读即崩；
 //   加管线这条路有没有同样的坑没证过，所以缺省不取、玩家机上不取，验收局开开关读拒收原因
@@ -601,7 +602,7 @@ static void par_why_note(id d, NSError *err) {
     const char *cls = [d isKindOfClass:MTLMeshRenderPipelineDescriptor.class] ? "mesh" : [d isKindOfClass:MTLComputePipelineDescriptor.class] ? "compute"
                     : ((MTLRenderPipelineDescriptor *)d).depthAttachmentPixelFormat != MTLPixelFormatInvalid ? "render+depth" : "render";
     NSString *k = [NSString stringWithFormat:@"%s | %@:%ld", cls, err ? err.domain : @"(no error)", err ? (long)err.code : 0L];
-    pthread_mutex_lock(&g_par_mu); if (!g_par_why) g_par_why = [NSMutableDictionary dictionary]; g_par_why[k] = @(g_par_why[k].unsignedLongLongValue + 1); pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); if (!g_par_why) g_par_why = [NSMutableDictionary dictionary]; g_par_why[k] = @(g_par_why[k].unsignedLongLongValue + 1); pthread_mutex_unlock(&g_par_mu);
     if (atomic_fetch_add(&g_par_why_said, 1) < 16) MLOG("pipeline archive refused (%s): %.300s", k.UTF8String, err ? err.localizedDescription.UTF8String : "Metal gave no error");
 }
 // a = nil：照旧编（error 交给调用方）；a 给了：只准从 a 取（不命中返回 nil）
@@ -617,14 +618,14 @@ static id par_build_with(id d, id<MTLBinaryArchive> a, NSError **e) {
 // 同键还在内存批里没落盘：持那一批的锁从它取（只准命中，载入不编）。批已被取走写盘（代号变了）返回 nil，调用方照旧编
 static id par_from_kept(NSString *key, id d) {
     if (!key || !g_par_on) return nil;
-    pthread_mutex_lock(&g_par_mu); NSNumber *v = g_par_kept[key]; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); NSNumber *v = g_par_kept[key]; pthread_mutex_unlock(&g_par_mu);
     if (!v) return nil;
     const uint64_t x = v.unsignedLongLongValue; ParBatch *b = &g_par_pool[x & 31];
-    pthread_mutex_lock(&b->mu);
+    hl_mutex_lock(&b->mu);
     id ps = b->gen == x >> 5 && b->a ? par_build_with(d, b->a, NULL) : nil;
     pthread_mutex_unlock(&b->mu);
     if (ps) { atomic_fetch_add(&g_par_kept_hits, 1); return ps; }
-    pthread_mutex_lock(&g_par_mu); ps = g_par_kept_ps[key]; pthread_mutex_unlock(&g_par_mu);   // 那一批在写：管线状态对象建好即不可变、可跨线程共用，直接给同一个
+    hl_mutex_lock(&g_par_mu); ps = g_par_kept_ps[key]; pthread_mutex_unlock(&g_par_mu);   // 那一批在写：管线状态对象建好即不可变、可跨线程共用，直接给同一个
     atomic_fetch_add(ps ? &g_par_kept_reuse : &g_par_kept_late, 1);
     return ps;
 }
@@ -654,7 +655,7 @@ static void par_kept_line(const char *why) {
     MLOG("pipeline archive at the %s: cross-process lock for Metal's build folders taken %llu times, waited %.1f ms in all, %.1f ms at most", why,
          (unsigned long long)atomic_load(&g_par_xlk_n), atomic_load(&g_par_xlk_wait_ns) / 1e6, atomic_load(&g_par_xlk_wait_max_ns) / 1e6);
 #endif
-    pthread_mutex_lock(&g_par_mu); NSDictionary<NSString *, NSNumber *> *w = [g_par_why copy]; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); NSDictionary<NSString *, NSNumber *> *w = [g_par_why copy]; pthread_mutex_unlock(&g_par_mu);
     for (NSString *k in [w keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *x, NSNumber *y) { return [y compare:x]; }])
         MLOG("pipeline archive refused at the %s: %llu × %s", why, w[k].unsignedLongLongValue, k.UTF8String);
 }
@@ -674,7 +675,7 @@ static id par_compile_kept(NSString *key, id d, NSError **e) {
     if (b->a && !tried) added = PAR_INFLIGHT(par_add_to_e(b->a, d, rw ? &why : NULL));   // 这一条唯一的一次编译
     if (added) ps = par_build_with(d, b->a, NULL);           // 从这一批取：载入，不编
     if (ps) { if (!b->items) b->items = [NSMutableArray array]; first = !b->items.count; [b->items addObject:@[key, d]]; atomic_fetch_add(&g_par_pending, 1);
-              pthread_mutex_lock(&g_par_mu); if (!g_par_kept) g_par_kept = [NSMutableDictionary dictionary];
+              hl_mutex_lock(&g_par_mu); if (!g_par_kept) g_par_kept = [NSMutableDictionary dictionary];
               g_par_kept[key] = @((b->gen << 5) | (uint64_t)(b - g_par_pool));
               if (!g_par_kept_ps) g_par_kept_ps = [NSMutableDictionary dictionary]; g_par_kept_ps[key] = ps; pthread_mutex_unlock(&g_par_mu); }   // 落盘前同键再来从这一批取（par_from_kept）
     NSUInteger n = b->items.count; gen = b->gen;
@@ -683,7 +684,7 @@ static id par_compile_kept(NSString *key, id d, NSError **e) {
         if (!pthread_mutex_trylock(&g_par_wmu)) own = 1;
         if (own || n >= 2 * PAR_BATCH) full = par_batch_take(b, &fa);
     }
-    if (!g_par_w_t0 && ps) { pthread_mutex_lock(&g_par_mu); if (!g_par_w_t0) { g_par_w_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_par_w_n0 = atomic_load(&g_par_written); } pthread_mutex_unlock(&g_par_mu); }
+    if (!g_par_w_t0 && ps) { hl_mutex_lock(&g_par_mu); if (!g_par_w_t0) { g_par_w_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_par_w_n0 = atomic_load(&g_par_written); } pthread_mutex_unlock(&g_par_mu); }
     pthread_mutex_unlock(&b->mu);
     if (full) par_batch_write(fa, full, !own);
     else if (n >= PAR_BATCH && !par_write_in_place) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_batch_seal_gen(b, gen); });
@@ -708,7 +709,7 @@ static void par_seal_all(uint64_t deadline) {
     par_pool_init();
     for (int i = 0; i < PAR_POOL; i++) @autoreleasepool {
         ParBatch *b = &g_par_pool[i];
-        pthread_mutex_lock(&b->mu);
+        hl_mutex_lock(&b->mu);
         NSUInteger n = b->items.count; uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), per = atomic_load(&g_par_item_ns);
         int fits = !deadline || (now < deadline && (!per || n * per <= deadline - now));
         id<MTLBinaryArchive> a = nil; NSArray *items = n && fits ? par_batch_take(b, &a) : nil;
@@ -718,12 +719,12 @@ static void par_seal_all(uint64_t deadline) {
         atomic_store(&g_par_item_ns, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / items.count);
     }
     // 别的线程（定时落盘、装满它的线程）已取走、还在写的批也写完才返回；限时的到点就走
-    pthread_mutex_lock(&g_par_flight_mu);
+    hl_mutex_lock(&g_par_flight_mu);
     while (g_par_flight) {
-        if (!deadline) { pthread_cond_wait(&g_par_flight_cv, &g_par_flight_mu); continue; }
+        if (!deadline) { hl_cond_wait(&g_par_flight_cv, &g_par_flight_mu); continue; }
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= deadline) break;
         struct timespec rel = {(time_t)((deadline - now) / 1000000000ull), (long)((deadline - now) % 1000000000ull)};
-        pthread_cond_timedwait_relative_np(&g_par_flight_cv, &g_par_flight_mu, &rel);
+        hl_cond_timedwait_relative_np(&g_par_flight_cv, &g_par_flight_mu, &rel);
     }
     pthread_mutex_unlock(&g_par_flight_mu);
 }
@@ -739,7 +740,7 @@ static long par_flush_for(int ms, const char *why) {
     if (!n0) return 0;
     uint64_t w0 = atomic_load(&g_par_written); dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ par_seal_all(dl); dispatch_semaphore_signal(sem); });
-    long late = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * 1000000)), left = par_left();
+    long late = hl_sem_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * 1000000)), left = par_left();
     MLOG("pipeline archive: writing what was kept in memory, at the %s: %ld waiting, %llu written, %ld left for the next run, %.0f ms (limit %d ms%s)", why, n0,
          (unsigned long long)(atomic_load(&g_par_written) - w0), left, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6, ms, late ? ", reached" : "");
     return left;
@@ -753,7 +754,7 @@ void s2a_pso_archive_exit(void) {
     par_flush_for(g_par_exit_ms, "run end");
     par_kept_line("run end");
     par_footprint_mark("run end");   // 收局常驻（同首帧那行一起判预建没往上加）
-    pthread_mutex_lock(&g_par_mkmu);
+    hl_mutex_lock(&g_par_mkmu);
     atomic_store(&g_par_closing, 1);
     pthread_mutex_unlock(&g_par_mkmu);
 }
@@ -761,7 +762,7 @@ void s2a_pso_archive_exit(void) {
 static void par_flush_bg(void) {
     if (!g_par_on) return;
     par_seal_all(0);
-    pthread_mutex_lock(&g_par_mu); uint64_t t0 = g_par_w_t0, n0 = g_par_w_n0; pthread_mutex_unlock(&g_par_mu);
+    hl_mutex_lock(&g_par_mu); uint64_t t0 = g_par_w_t0, n0 = g_par_w_n0; pthread_mutex_unlock(&g_par_mu);
     if (!t0) return;
     MLOG("pipeline archive: %llu pipelines compiled into the archive in %.1f s since the first miss, %ld still in memory (Metal build folders removed so far %llu)",
          (unsigned long long)(atomic_load(&g_par_written) - n0), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e9, par_left(), (unsigned long long)atomic_load(&g_par_ga_removed));
@@ -798,7 +799,7 @@ static os_unfair_lock g_par_fl_lock = OS_UNFAIR_LOCK_INIT;
 static int par_fl_enter_wait(NSString *key, id *out, ParFlight **mine, int64_t wait_ns, int *gave_up) {
     *mine = nil; *out = nil; if (gave_up) *gave_up = 0;
     if (!key) return 0;
-    os_unfair_lock_lock(&g_par_fl_lock);
+    hl_unfair_lock(&g_par_fl_lock);
     id late = g_par_late[key];
     if (late) { [g_par_late removeObjectForKey:key]; os_unfair_lock_unlock(&g_par_fl_lock); *out = late; return 1; }
     ParFlight *f = g_par_flights[key];
@@ -807,7 +808,7 @@ static int par_fl_enter_wait(NSString *key, id *out, ParFlight **mine, int64_t w
         pthread_override_t ov = f->builder && !pthread_equal(f->builder, pthread_self()) ? pthread_override_qos_class_start_np(f->builder, qos_class_self(), 0) : NULL;
         os_unfair_lock_unlock(&g_par_fl_lock);
         struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); atomic_fetch_add(&g_par_wait_enter, 1);
-        long w = dispatch_group_wait(f->done, wait_ns < 0 ? DISPATCH_TIME_FOREVER : dispatch_time(DISPATCH_TIME_NOW, wait_ns));
+        long w = hl_group_wait(f->done, wait_ns < 0 ? DISPATCH_TIME_FOREVER : dispatch_time(DISPATCH_TIME_NOW, wait_ns));
         clock_gettime(CLOCK_MONOTONIC, &t1);
         if (ov) pthread_override_qos_class_end_np(ov);
         atomic_fetch_add(&g_par_dedup, 1); atomic_fetch_add(&g_par_dedup_ns, (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
@@ -823,7 +824,7 @@ static int par_fl_enter_wait(NSString *key, id *out, ParFlight **mine, int64_t w
 static int par_fl_enter(NSString *key, id *out, ParFlight **mine) { return par_fl_enter_wait(key, out, mine, -1, NULL); }
 static void par_fl_leave(NSString *key, ParFlight *mine, id result) {   // 编者编完：登记结果、摘掉在途、放行等它的；有人等超时先走了的，结果留给下一次同键请求
     if (!mine) return;
-    os_unfair_lock_lock(&g_par_fl_lock); mine->result = result; [g_par_flights removeObjectForKey:key];
+    hl_unfair_lock(&g_par_fl_lock); mine->result = result; [g_par_flights removeObjectForKey:key];
     if (result && atomic_load(&mine->gave_up)) { if (!g_par_late) g_par_late = [NSMutableDictionary dictionary]; g_par_late[key] = result; }
     os_unfair_lock_unlock(&g_par_fl_lock);
     dispatch_group_leave(mine->done);
@@ -958,7 +959,7 @@ static id<MTLComputePipelineState> par_compute_wait(id<MTLFunction> fn, NSString
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int64_t cap = wait_ns, race_at = race ? (int64_t)g_par_slow_ms * 1000000 : -1;
     for (;;) {
         int64_t el = (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0), until = race_at >= 0 && race_at < cap ? race_at : cap;
-        long to = until > el ? dispatch_semaphore_wait(w->sem, dispatch_time(DISPATCH_TIME_NOW, until - el)) : 1;
+        long to = until > el ? hl_sem_wait(w->sem, dispatch_time(DISPATCH_TIME_NOW, until - el)) : 1;
         if (__atomic_load_n(&w->odone, __ATOMIC_ACQUIRE)) {
             if (__atomic_load_n(&w->rstate, __ATOMIC_ACQUIRE) == 1) atomic_fetch_add(&g_par_race_lost, 1);
             if (e) *e = w->oerr;
@@ -966,7 +967,7 @@ static id<MTLComputePipelineState> par_compute_wait(id<MTLFunction> fn, NSString
         }
         int rs = __atomic_load_n(&w->rstate, __ATOMIC_ACQUIRE);
         if (rs == 2) {   // 原管线还在编：在途记录照「等超时过」处理，同键后到的有界请求不再等满（结果仍登记给下一次，g_par_late）
-            if (m2) { os_unfair_lock_lock(&g_par_fl_lock); if (!m2->result) atomic_store(&m2->gave_up, 1); os_unfair_lock_unlock(&g_par_fl_lock); }
+            if (m2) { hl_unfair_lock(&g_par_fl_lock); if (!m2->result) atomic_store(&m2->gave_up, 1); os_unfair_lock_unlock(&g_par_fl_lock); }
             atomic_fetch_add(&g_par_race_won, 1); return w->rres;
         }
         if (rs == 3) { __atomic_store_n(&w->rstate, 4, __ATOMIC_RELEASE); cap = wait_ns; continue; }   // 抢跑做不了：回到原上限（已过就立刻跳过）
@@ -981,7 +982,7 @@ static id<MTLComputePipelineState> par_compute_wait(id<MTLFunction> fn, NSString
             continue;
         }
         if (el < cap) continue;
-        if (m2) { os_unfair_lock_lock(&g_par_fl_lock); if (!m2->result) atomic_store(&m2->gave_up, 1); os_unfair_lock_unlock(&g_par_fl_lock); }
+        if (m2) { hl_unfair_lock(&g_par_fl_lock); if (!m2->result) atomic_store(&m2->gave_up, 1); os_unfair_lock_unlock(&g_par_fl_lock); }
         if (gave_up) *gave_up = 1;
         return nil;
     }

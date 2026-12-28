@@ -1,25 +1,26 @@
 // Included after the backend implementation. Only the session coordinator calls
 // these after joining every guest thread. Device/compiler caches stay reusable;
 // guest-address tables and all resources wrapping guest memory do not.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 static uint64_t session_deadline(void) { return mono_now_ns() + 10000000000ull; }   // 单调钟（mono_wait.h）：墙钟被校时会让 10 秒上限提前到或拉长
 int nvn_be_request_stop(void) {
     mtl_gpu_waits_release("收局");   // 收局后没人再放 GPU 上等宿主事件的命令缓冲（D-MN9Q：退出卡住、整台手机被挡）
-    os_unfair_lock_lock(&g_shpre_mu);
+    hl_unfair_lock(&g_shpre_mu);
     atomic_store(&g_shpre_stopping, 1);
     os_unfair_lock_unlock(&g_shpre_mu);
     atomic_store(&g_present_discard, 1);
     atomic_store(&g_link_stop, 1);
-    pthread_mutex_lock(&g_pq_mu);
+    hl_mutex_lock(&g_pq_mu);
     g_pq_read = g_pq_in; // queued frames have not been submitted and can be dropped
     pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
-    pthread_mutex_lock(&g_mu); pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu);
-    pthread_mutex_lock(&g_link_mu); pthread_cond_broadcast(&g_link_cv); pthread_mutex_unlock(&g_link_mu);
+    hl_mutex_lock(&g_mu); pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu);
+    hl_mutex_lock(&g_link_mu); pthread_cond_broadcast(&g_link_cv); pthread_mutex_unlock(&g_link_mu);
     return 0;
 }
 int nvn_be_present_shutdown(void) {
     nvn_be_request_stop();
     const uint64_t dl = session_deadline();
-    pthread_mutex_lock(&g_pq_mu);
+    hl_mutex_lock(&g_pq_mu);
     while (g_link_started || g_classic_busy || g_pq_inflight) {
         link_stop_locked();
         if (mono_cond_wait_until(&g_pq_cv, &g_pq_mu, dl) == ETIMEDOUT) {
@@ -42,21 +43,21 @@ static int session_wait_backend(void) {
     const uint64_t dl = session_deadline();
     // Both lane sets (the prefetch and the lookahead's loads): stopping is set and enqueues happen under g_shpre_mu, so no load can be queued after these markers
     dispatch_group_t prefetch_done = dispatch_group_create();
-    os_unfair_lock_lock(&g_shpre_mu);
+    hl_unfair_lock(&g_shpre_mu);
     shq_mark(&g_shpre, prefetch_done); shq_mark(&g_shurg, prefetch_done);
     for (int i = 0; i < PAIRPRE_LANES; i++) if (g_pairpre_q[i]) dispatch_group_async(prefetch_done, g_pairpre_q[i], ^{});   // 登记时先取拉取基础管线的四条道（nvn_be_pair_prefetch）：停时等预热的循环也看 g_shpre_stopping
     os_unfair_lock_unlock(&g_shpre_mu);
-    if (dispatch_group_wait(prefetch_done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return -ETIMEDOUT;
+    if (hl_group_wait(prefetch_done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return -ETIMEDOUT;
     // A guest submit returns only after publishing its encode records. No
     // producer remains here; neither queue can gain new work after this point.
-    pthread_mutex_lock(&g_rb_mu);
+    hl_mutex_lock(&g_rb_mu);
     while (g_rb_head || g_rb_busy) {
         if (mono_cond_wait_until(&g_rb_idle, &g_rb_mu, dl) == ETIMEDOUT) { pthread_mutex_unlock(&g_rb_mu); return -ETIMEDOUT; }
     }
     pthread_mutex_unlock(&g_rb_mu);
     if (atomic_load(&g_ubc_done) != atomic_load(&g_ubc_head) || g_cb || g_up_cb) return -EBUSY;
     if (g_nubd) { MLOG("【红】重启：仍有 %d 项常量更新未落地，保留旧会话", g_nubd); return -EBUSY; }
-    pthread_mutex_lock(&g_mu);
+    hl_mutex_lock(&g_mu);
     while (g_done < g_fence) {
         if (mono_cond_wait_until(&g_cv, &g_mu, dl) == ETIMEDOUT) { pthread_mutex_unlock(&g_mu); return -ETIMEDOUT; }
     }
@@ -64,9 +65,9 @@ static int session_wait_backend(void) {
     uint64_t end = now_ns() + 10000000000ull;
     while (atomic_load(&g_up_pending) || atomic_load(&g_warm_running)) {
         if (now_ns() >= end) return -ETIMEDOUT;
-        usleep(1000);
+        hl_usleep(1000);
     }
-    pthread_mutex_lock(&g_pp_mu);
+    hl_mutex_lock(&g_pp_mu);
     for (;;) {
         int busy = 0; for (int i = 0; i < PSO_PEND_MAX; i++) busy |= g_pp[i].used && !g_pp[i].done;
         if (!busy) break;
@@ -76,7 +77,7 @@ static int session_wait_backend(void) {
     if (g_feedback_q) {
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         dispatch_async(g_feedback_q, ^{ dispatch_semaphore_signal(done); });
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return -ETIMEDOUT;
+        if (hl_sem_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return -ETIMEDOUT;
     }
     return 0;
 }
@@ -111,7 +112,7 @@ static int nvn_be_shutdown_session_body(void) {
     // 「贴图序号 → 登记号」随登记表一起清：留着的话指向已释放的旧表（平时新一局序号一路往上不会撞；按快照恢复会把序号拨回快照时的值，撞上旧表项、链表越界写崩）
     nvn_hm_clear(&g_treg_ser, NULL);
     // 同理按贴图序号 / 上一局游戏内存建的：未压缩贴图 → 池、即时存档的贴图地址表与待写回表（新一局的池、贴图对象都是新的）
-    pthread_mutex_lock(&g_cpu_tex_mu); nvn_hm_clear(&g_cpu_unc, NULL); pthread_mutex_unlock(&g_cpu_tex_mu);
+    hl_mutex_lock(&g_cpu_tex_mu); nvn_hm_clear(&g_cpu_unc, NULL); pthread_mutex_unlock(&g_cpu_tex_mu);
     nvn_hm_clear(&g_snap_texaddr, NULL); nvn_hm_clear(&g_snap_ghost_pend, session_resource_release);   // 这些贴图读进来时登记进了常驻集（snap_al_load），只放引用的话常驻集还攥着，每回一次快照留一批
     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
@@ -128,13 +129,13 @@ static int nvn_be_shutdown_session_body(void) {
     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
     // 与上面几张同键的两张也清：共享存储「最后一次 GPU 写在几号栅栏」（号倒回后旧的大号让活着的渲染目标被判成「之后被覆盖」）、幽灵贴图的淘汰环（旧序号会把新局同序号的幽灵淘汰掉）
     nvn_hm_clear(&g_alias_wrote, NULL); memset(g_ghost_ring, 0, sizeof g_ghost_ring); g_ghost_next = 0;
-    pthread_mutex_lock(&g_gpw_mu);
+    hl_mutex_lock(&g_gpw_mu);
     nvn_hm_clear(&g_gpw, free); nvn_hm_clear(&g_gpw_ser, free);
     nvn_hm_clear(&g_gpw_own, free);   // 贴图序号 → GPU 写过的存储范围，同上两张（序号按快照拨回后会撞上旧项，CPU 写入不再重传）
     g_gpw_skips = 0; g_gpw_gen = 1; atomic_store(&g_gpw_nblk, 0);
     pthread_mutex_unlock(&g_gpw_mu);
     // 「GPU 写过的池」按池对象地址记：新局同地址的池一上来就算写过，未压缩贴图不再按 CPU 内容重传。抬代数让每线程缓存失效
-    pthread_mutex_lock(&g_pool_gpuw_mu); nvn_hm_clear(&g_pool_gpuw, NULL); atomic_fetch_add(&g_pool_gpuw_gen, 1); atomic_store(&g_pool_gpuw_new, 0); pthread_mutex_unlock(&g_pool_gpuw_mu);
+    hl_mutex_lock(&g_pool_gpuw_mu); nvn_hm_clear(&g_pool_gpuw, NULL); atomic_fetch_add(&g_pool_gpuw_gen, 1); atomic_store(&g_pool_gpuw_new, 0); pthread_mutex_unlock(&g_pool_gpuw_mu);
     free(g_gone); g_gone = NULL; g_gone_n = g_gone_cap = 0;
     if (g_alias_set) CFSetRemoveAllValues(g_alias_set);
     for (uint32_t i = 0; i < g_tbuf_views.cap; i++) {
@@ -148,7 +149,7 @@ static int nvn_be_shutdown_session_body(void) {
     ph_session_reset();
     // Atomic texture upgrades use the same serial/alias owners above. Their
     // weak usage registry and queued descriptor ids belong to this session.
-    pthread_mutex_lock(&g_atomic_mu); g_atomic_images = nil; pthread_mutex_unlock(&g_atomic_mu);
+    hl_mutex_lock(&g_atomic_mu); g_atomic_images = nil; pthread_mutex_unlock(&g_atomic_mu);
     g_imfit_npend = g_imwr_npend = 0;
     memset(g_red_once, 0, sizeof g_red_once);
     g_noload_wrong = 0;   // the lookahead-wrong red lines: the first 8 of each session (sd_finish)
@@ -177,9 +178,9 @@ static int nvn_be_shutdown_session_body(void) {
     // Keys for these caches include program/guest buffer identity. Reuse only
     // the compiled shader cache (its keys are content hashes).
     nvn_hm_clear(&g_pso, hm_rel); nvn_hm_clear(&g_cps, hm_rel);
-    if (g_mtk_group) dispatch_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
+    if (g_mtk_group) hl_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
     mtk_scratch_reset();
-    os_unfair_lock_lock(&g_pso_mtk_lock); nvn_hm_clear(&g_pso_mtk, hm_rel); atomic_store(&g_pb_mtk, 0); os_unfair_lock_unlock(&g_pso_mtk_lock);   // g_pb_mtk: 网格管线条数（管线额度 ⑦）
+    hl_unfair_lock(&g_pso_mtk_lock); nvn_hm_clear(&g_pso_mtk, hm_rel); atomic_store(&g_pb_mtk, 0); os_unfair_lock_unlock(&g_pso_mtk_lock);   // g_pb_mtk: 网格管线条数（管线额度 ⑦）
     nvn_hm_clear(&g_pso_fail, hm_rel); nvn_hm_clear(&g_pso_retry, hm_rel);
     ir_clear(); nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL); nvn_hm_clear(&g_rt_fresh, NULL);
     g_rt_history_frame = 0; g_rt_history_valid = 0;
@@ -234,7 +235,7 @@ static int nvn_be_shutdown_session_body(void) {
     size_abi_reset();
     g_rs = -1; atomic_store(&g_rs_over, 0);   // 内部分辨率的比例：下一局按当时的 S2A_RES_SCALE 重读。只在第一次用时读一次，同一进程里改了设置重启游戏，直连层还按上一局的比例画（iOS 进程内重启会重写环境变量）
     res_remove(g_ubs_buf); g_ubs_buf = nil; g_ubs_off = g_ubs_size = 0;
-    pthread_mutex_lock(&g_rb_mu);
+    hl_mutex_lock(&g_rb_mu);
     while (g_rb_free) { rec_blk *b = g_rb_free; g_rb_free = b->next; free(b); }
     if (g_rb_cur) { free(g_rb_cur); g_rb_cur = NULL; }
     g_rx_cb = g_rx_enc = nil;
@@ -249,7 +250,7 @@ static int nvn_be_shutdown_session_body(void) {
     g_wd_fskey = "-";
     // All prefetch producers are drained. Compiled code stays resident, but
     // widening ids and the first-use recording bit belong to the retired run.
-    os_unfair_lock_lock(&g_shader_lock);
+    hl_unfair_lock(&g_shader_lock);
     NSDictionary<NSString *, NvShader *> *shaders = [g_shcache copy];
     os_unfair_lock_unlock(&g_shader_lock);
     NSMutableSet<NSString *> *cached_prefetch = [NSMutableSet set];
@@ -268,7 +269,7 @@ static int nvn_be_shutdown_session_body(void) {
             [cached_prefetch addObject:hash];
     }
     rmu_unlock();
-    os_unfair_lock_lock(&g_shpre_mu);
+    hl_unfair_lock(&g_shpre_mu);
     // Previously skipped cold keys may now be available. Already cached
     // libraries need no second background load just because a run restarted.
     g_shpre_seen = cached_prefetch;
@@ -302,7 +303,7 @@ static int nvn_be_shutdown_session_body(void) {
     return 0;
 }
 void nvn_be_begin_session(void) {
-    os_unfair_lock_lock(&g_shpre_mu);
+    hl_unfair_lock(&g_shpre_mu);
     atomic_store(&g_shpre_stopping, 0);
     os_unfair_lock_unlock(&g_shpre_mu);
     atomic_store(&g_link_stop, 0); atomic_store(&g_present_discard, 0);

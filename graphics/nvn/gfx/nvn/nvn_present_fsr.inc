@@ -38,6 +38,7 @@
 // 出图补帧（nvn_present_fi.inc）接手的帧：真帧与补出的帧各自过 FSR（4 / 5 号槽，挂在那一代补帧对象上，槽的空闲由那一代自己的命令槽信号量保证；
 //   补帧对象重建时旧的一代的图延后释放，见 NvPresentFSR 的 dealloc）；补帧路径本来就不做抗锯齿，这里也不做。
 // 做不了（着色器 / 管线建不出、图 / 缓冲 / 参数表分配失败）：报红一次（206 / 207），这一帧起照旧双线性。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include <math.h>
 
 static float g_present_fsr_level = 80;   // Ryujinx ScalingFilterLevel
@@ -249,7 +250,7 @@ static id<MTLRenderPipelineState> present_fsr_pso(id<MTLLibrary> lib, NSString *
     return [g_dev newRenderPipelineStateWithDescriptor:pd error:e];
 }
 static int present_fsr_pipelines(void) {
-    pthread_mutex_lock(&g_fsr_mu);
+    hl_mutex_lock(&g_fsr_mu);
     if (!g_fsr_state) {
         NSError *e = nil; id<MTLLibrary> lib = s2a_helper_lib(&h_fsr, g_dev, &e);
         NSString *names[3] = {@"fsr_down", @"fsr_easu", @"fsr_rcas"}; int ok = lib != nil;
@@ -316,7 +317,7 @@ static NvPresentFSR *present_fsr_prepare(int slot, id owner, NSUInteger ow, NSUI
 static void present_fsr_note(NSUInteger cw, NSUInteger ch, NSUInteger ow, NSUInteger oh, BOOL down, BOOL aa, BOOL m4, int slot) {
     enum { N = 16 }; static uint64_t seen[N][5]; static int n;
     uint64_t key[5] = {cw, ch, ow, oh, (uint64_t)(down | aa << 1 | m4 << 2 | (slot >= FSR_SLOT_FI_MID) << 3)};
-    pthread_mutex_lock(&g_fsr_mu);
+    hl_mutex_lock(&g_fsr_mu);
     int hit = 0; for (int i = 0; i < n && !hit; i++) hit = !memcmp(seen[i], key, sizeof key);
     int add = !hit && n < N;   // 记满 16 种之后的新组合不记也不打（否则逐帧刷日志）
     if (add) memcpy(seen[n++], key, sizeof key);
@@ -430,7 +431,7 @@ static int present_fsr_encode(id cb, id<MTLTexture> src, id<MTLTexture> dst, con
     id<MTLRenderPipelineState> blit_pso = present_pso(dst.pixelFormat);   // PR3c 按目标格式取槽：旧单槽时上面抗锯齿的输入拷贝（BGRA8 中间图）会把 g_blit_pso 换成中间图格式的、这里要重建回画布格式——多槽后两格式并存互不挤占
     if (!blit_pso) return 0;   // 死槽防御（HDR 槽建不出、负缓存）：present_now 已把层回退 SDR 基线，正常路径到不了这里
     { static uint64_t last[10]; uint64_t meta[10] = {src.width, src.height, cx, cy, cw, ch, dst.width, dst.height, (uint64_t)pv.x << 32 | (uint64_t)pv.y, (uint64_t)pv.w << 32 | (uint64_t)pv.h};
-      pthread_mutex_lock(&g_fsr_mu); int changed = memcmp(meta, last, sizeof meta) != 0; if (changed) memcpy(last, meta, sizeof meta); pthread_mutex_unlock(&g_fsr_mu);
+      hl_mutex_lock(&g_fsr_mu); int changed = memcmp(meta, last, sizeof meta) != 0; if (changed) memcpy(last, meta, sizeof meta); pthread_mutex_unlock(&g_fsr_mu);
       if (changed) { MLOG("present crop: source texture %lux%lu, valid %lu,%lu %lux%lu → target %lux%lu", (unsigned long)src.width, (unsigned long)src.height,
                           (unsigned long)cx, (unsigned long)cy, (unsigned long)cw, (unsigned long)ch, (unsigned long)dst.width, (unsigned long)dst.height);
                      MLOG("present viewport %.0f,%.0f %.0fx%.0f / canvas %.0fx%.0f (game image %lux%lu)", pv.x, pv.y, pv.w, pv.h, (double)dst.width, (double)dst.height, (unsigned long)src.width, (unsigned long)src.height); } }

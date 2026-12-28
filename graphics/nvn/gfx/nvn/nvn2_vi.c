@@ -2,6 +2,7 @@
 //   12-05 从 nvn2_codec.c（Apple 视频解码，安卓不链）搬出：原先只在那里的构造函数登记，安卓单库里 nvn2_vi_entry 拿不到实现，
 //   Switch 2 款导入 GetDisplayVsyncEvent 照原路径进 sdk（要 nn::gs 已启动），起局后崩（诊断 D-3XCK 四局都有这条红）。
 //   这里只依赖原生层事件（s2a_event_*）与客体符号表（guest_sym），没有平台框架。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "nvn2.h"
 #include "../../host/hle.h"
 #include <pthread.h>
@@ -38,7 +39,7 @@ static void *vi_vsync_thread(void *p) {
     vi_vs_arg a = *(vi_vs_arg *)p; free(p);
     const uint64_t period = 1000000000ull / 60;
     for (uint64_t next = mono_ns() + period;; next += period) {
-        uint64_t t = mono_ns(); if (next > t) { struct timespec ts = {(time_t)((next - t) / 1000000000ull), (long)((next - t) % 1000000000ull)}; nanosleep(&ts, NULL); }
+        uint64_t t = mono_ns(); if (next > t) { struct timespec ts = {(time_t)((next - t) / 1000000000ull), (long)((next - t) % 1000000000ull)}; hl_nanosleep(&ts, NULL); }
         if (s2a_session_generation && s2a_session_generation() != a.gen) break;   // 这一局结束了
         s2a_event_signal(a.ev);
         if (mono_ns() > next + 4 * period) next = mono_ns();   // 落后太多不追（机器卡住后不连发）

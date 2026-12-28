@@ -97,7 +97,8 @@ int main(int argc, char **argv) {
             static const char *incs[] = {"graphics/nvn/widen_glue.inc", "graphics/nvn/gfx/nvn/nvn_rscale_ops.inc", "graphics/nvn/gfx/nvn/nvn_tensor.inc",
                                          "graphics/nvn/gfx/nvn/nvn_session.inc", "graphics/nvn/gfx/nvn/nvn_frame_rec.inc", "graphics/nvn/gfx/nvn/nvn_snap.inc"};
             const char *m = "graphics/nvn/gfx/nvn/nvn_mtl.m";
-            int l = count_file(m, "os_unfair_lock_lock(&g_rmu)"), u = count_file(m, "os_unfair_lock_unlock(&g_rmu)"), t = count_file(m, "os_unfair_lock_trylock(&g_rmu)"), inc = 0;
+            int l = count_file(m, "os_unfair_lock_lock(&g_rmu)") + count_file(m, "hl_unfair_lock(&g_rmu)"),   // 宿主阻塞原语（s2a_hlock.h）包着的也算那一处
+                u = count_file(m, "os_unfair_lock_unlock(&g_rmu)"), t = count_file(m, "os_unfair_lock_trylock(&g_rmu)"), inc = 0;
             for (size_t i = 0; i < sizeof incs / sizeof *incs; i++) { int c = count_file(incs[i], "(&g_rmu)"); inc += c < 0 ? 100 : c; }
             CHECK(l == 1 && u == 1 && t == 1 && inc == 0, "⑦ g_rmu 只经包装拿放：nvn_mtl.m 裸 lock %d / unlock %d / trylock %d（期望各 1，在包装里），.inc 里 %d（期望 0）", l, u, t, inc);
         }

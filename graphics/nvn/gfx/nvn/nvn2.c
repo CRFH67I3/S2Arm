@@ -1,5 +1,6 @@
 // NVN2（Switch 2）宿主侧：平台判别、nvnDeviceGetInteger 的 NVN2 答复、着色器键（nvn2.h）
 // 设备值表与驱动常量的读法移植自 参考实现（MIT）hle_nvn.c g_devinfo2 / loader.c dm_sdk_nvn2_item（c4b0618c、163a9905）
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include <dlfcn.h>
 #include "nvn2.h"
 #include "nvn_hdr_policy.h"   // HDR 上屏策略（评审稿 v3 §2.2 / §4 PR3a）：hdr_snapshot + choose_mode + 层 tick / peak 纯函数 + nvn2_hdr_* 入口
@@ -122,7 +123,7 @@ RED64(0) RED64(1) RED64(2) RED64(3)   // 256 个桩（名字按四进制位拼�
 static void *const g_red_fn[NS2_RED_SLOTS] = { REF64(0) REF64(1) REF64(2) REF64(3) };
 void *nvn2_red(const char *name, const char *why) {
     void *f = NULL;
-    pthread_mutex_lock(&g_red_mu);
+    hl_mutex_lock(&g_red_mu);
     int n = atomic_load(&g_red_n), k = 0;
     while (k < n && strcmp(g_red[k].name, name)) k++;
     if (k == n && n < NS2_RED_SLOTS) { g_red[k].name = strdup(name); g_red[k].why = why; atomic_store(&g_red_n, n + 1); }
@@ -452,7 +453,7 @@ static int hdr_chg_log(unsigned long long *n) { return ++*n && (*n & (*n - 1)) =
 static uint32_t vi_ok_cap(void *disp, unsigned on) {
     (void)disp;
     on &= 0xff;   // bool 参数：寄存器只有低 8 位有定义，高位垃圾不能算成「变了」
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.cap != on; if (ch) g_hdr.cap = on;
     int first = ch && hdr_chg_log(&g_hdr.chg[0]);
     pthread_mutex_unlock(&g_hdr_mu);
@@ -462,7 +463,7 @@ static uint32_t vi_ok_cap(void *disp, unsigned on) {
 static uint32_t vi_ok_hdr(void *layer, unsigned lo, unsigned hi) {
     (void)layer;
     lo &= 0xffff; hi &= 0xffff;   // u16 亮度：只取原宽度，高位垃圾不能算成「变了」、也不进日志
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.lo != lo || g_hdr.hi != hi; if (ch) { g_hdr.lo = lo; g_hdr.hi = hi; }
     int first = ch && hdr_chg_log(&g_hdr.chg[1]);
     pthread_mutex_unlock(&g_hdr_mu);
@@ -513,7 +514,7 @@ static uint32_t vi_ext_swap(void *layer, int a, int b) { (void)layer; static _At
 static uint32_t vi_ext_swap_clear(void *layer) { (void)layer; return 0; }
 static uint32_t vi_hdr_gamut(void *layer, int g) {
     (void)layer;
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.gamut != g; if (ch) g_hdr.gamut = g;
     int first = ch && hdr_chg_log(&g_hdr.chg[2]);
     pthread_mutex_unlock(&g_hdr_mu);
@@ -522,7 +523,7 @@ static uint32_t vi_hdr_gamut(void *layer, int g) {
 }
 static uint32_t vi_hdr_bezier(void *layer, float a, float b, float c) {
     (void)layer;
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.bezier[0] != a || g_hdr.bezier[1] != b || g_hdr.bezier[2] != c;
     if (ch) { g_hdr.bezier[0] = a; g_hdr.bezier[1] = b; g_hdr.bezier[2] = c; }
     int first = ch && hdr_chg_log(&g_hdr.chg[4]);
@@ -535,7 +536,7 @@ static uint32_t vi_hdr_bezier(void *layer, float a, float b, float c) {
 //   事实取自 参考实现（MIT）dm/gfx/hle_vi.c、dm/host/hle_sdk16.c h_vi_VsyncEvent（777a5f6c），代码自写
 static uint32_t vi_hdr_tonemap(void *layer, int m) {
     (void)layer;
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.tonemap != m; if (ch) g_hdr.tonemap = m;
     int first = ch && hdr_chg_log(&g_hdr.chg[3]);
     pthread_mutex_unlock(&g_hdr_mu);
@@ -544,7 +545,7 @@ static uint32_t vi_hdr_tonemap(void *layer, int m) {
 }
 static uint32_t vi_layer_clear(void *layer) {
     (void)layer;
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     int ch = g_hdr.lo || g_hdr.hi || g_hdr.gamut || g_hdr.tonemap || g_hdr.bezier[0] || g_hdr.bezier[1] || g_hdr.bezier[2];
     if (ch) { g_hdr.lo = g_hdr.hi = 0; g_hdr.gamut = g_hdr.tonemap = 0; g_hdr.bezier[0] = g_hdr.bezier[1] = g_hdr.bezier[2] = 0; }
     int first = ch && hdr_chg_log(&g_hdr.chg[5]);
@@ -554,7 +555,7 @@ static uint32_t vi_layer_clear(void *layer) {
 }
 // PR1 探针读数：宿主 / 单测取游戏 Set* 交来的当前值（整份拷出，空指针跳项）。只读不触发日志；层级三组之上还有显示级 cap（不随 Clear）
 void nvn2_vi_hdr_probe(unsigned *cap, unsigned *lo, unsigned *hi, int *gamut, int *tonemap, float bez[3]) {
-    pthread_mutex_lock(&g_hdr_mu);
+    hl_mutex_lock(&g_hdr_mu);
     if (cap) *cap = g_hdr.cap; if (lo) *lo = g_hdr.lo; if (hi) *hi = g_hdr.hi;
     if (gamut) *gamut = g_hdr.gamut; if (tonemap) *tonemap = g_hdr.tonemap;
     if (bez) { bez[0] = g_hdr.bezier[0]; bez[1] = g_hdr.bezier[1]; bez[2] = g_hdr.bezier[2]; }
@@ -714,7 +715,7 @@ static _Atomic int g_hdr_told_peak;
 
 void nvn2_hdr_snapshot_publish(const hdr_snapshot *s) {
     if (!s) return;
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     hdr_snapshot kept = g_hdr_snap;   // 发布 = 环境读数刷新（potential_edr / current_headroom / s1_ready / paper_white）：层状态机簿记
     kept.potential_edr = s->potential_edr;   // （can_settled / layer_pq / sdr_run / 滞回时间戳）归 hdr_layer_tick_* 所有，发布不回卷——
     kept.current_headroom = s->current_headroom;   // 换屏 / 拨 HDR 开关后的重探不把层状态打回 SDR（PR4 排空语义的前提）
@@ -725,7 +726,7 @@ void nvn2_hdr_snapshot_publish(const hdr_snapshot *s) {
 }
 void nvn2_hdr_snapshot_probe(hdr_snapshot *out) {
     if (!out) return;
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     *out = g_hdr_snap;
     pthread_mutex_unlock(&g_hdr_snap_mu);
 }
@@ -751,17 +752,17 @@ int nvn2_hdr_layer_sw(void) {
     return sw == HDR_OFF && nvn2_hdr_sdr_map() ? HDR_AUTO : sw;
 }
 void nvn2_hdr_tick(int sw, int raw_can, unsigned long long now_ms) {   // 层 tick——can 滞回 + 进层（事件档，PR4 接线）
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     hdr_layer_tick_can(&g_hdr_snap, sw, raw_can, now_ms);
     pthread_mutex_unlock(&g_hdr_snap_mu);
 }
 void nvn2_hdr_tick_frame(int sw, int frame_is_pq) {   // 层 tick——排空喂入（每帧，PR4 接线）
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     hdr_layer_tick_frame(&g_hdr_snap, sw, frame_is_pq);
     pthread_mutex_unlock(&g_hdr_snap_mu);
 }
 void nvn2_hdr_preattach(int raw_can, unsigned long long now_ms) {   // PR4 开机预挂的存储侧（§4 PR4 ③：识别 Switch 2 游戏即进层，赶在首查询前——Bananza 首查询即定窗口，nxnative dm_hdr_boot 形态）。
-    pthread_mutex_lock(&g_hdr_snap_mu);   // 开机无翻屏史，滞回防的是运行中拖窗沿两屏边缘的 flap——这里 can 直接按持稳记，后续 tick 无缝衔接；
+    hl_mutex_lock(&g_hdr_snap_mu);   // 开机无翻屏史，滞回防的是运行中拖窗沿两屏边缘的 flap——这里 can 直接按持稳记，后续 tick 无缝衔接；
     if (raw_can && g_hdr_snap.s1_ready && !g_hdr_snap.layer_pq && nvn2_hdr_layer_sw() != HDR_OFF) {   // SDR 屏 / s1_ready 未过 / 已在层内 / 层视角 off 各自让位（PR-B 终稿：开关判层视角——S4 开而玩家 off 也进层，S4 只让出图层持 PQ；玩家 off 且 S4 关 ⇒ 层恒 S0）
         g_hdr_snap.last_can_raw = raw_can;
         g_hdr_snap.can_chg_ms = now_ms;
@@ -789,13 +790,13 @@ static int nvn2_hdr_peak_override(void) {
 }
 hdr_decision nvn2_hdr_answer(int src_hdr, unsigned long long now_ms) {   // 同源答案入口：三态开关 + 已发布快照 + 存储的 peak 状态进 choose_mode
     hdr_snapshot s; hdr_peak_state pk;
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     s = g_hdr_snap; pk = g_hdr_peak;
     pthread_mutex_unlock(&g_hdr_snap_mu);
     hdr_decision d = hdr_choose_mode(nvn2_hdr_switch(), src_hdr, &s, &pk, now_ms);
     {   int pkov = nvn2_hdr_peak_override();   // S2A_HDR_PEAK 固定值（诊断）：vi on=1 时盖过步进算法的 peak 答案（步进记忆不动）
         if (d.vi_on && pkov > 0) d.vi_peak = pkov; }
-    pthread_mutex_lock(&g_hdr_snap_mu);
+    hl_mutex_lock(&g_hdr_snap_mu);
     g_hdr_peak = pk;
     pthread_mutex_unlock(&g_hdr_snap_mu);
     if (d.vi_on) {   // PR3b：vi 答过 latch + 已告知 peak（答过永不清——游戏保持 HDR 窗期间 present 照解码）
@@ -871,9 +872,9 @@ int nvn2_hdr_present(float p[8], int src_pf, int dst_pt) {   // PR3b 出图热�
     }
     int told = atomic_load_explicit(&g_hdr_told_peak, memory_order_relaxed);
     unsigned declared = 0;
-    pthread_mutex_lock(&g_hdr_mu); declared = g_hdr.hi; pthread_mutex_unlock(&g_hdr_mu);   // PR1 存储的声明范围 hi（同一把锁）
+    hl_mutex_lock(&g_hdr_mu); declared = g_hdr.hi; pthread_mutex_unlock(&g_hdr_mu);   // PR1 存储的声明范围 hi（同一把锁）
     double headroom = 0;
-    pthread_mutex_lock(&g_hdr_snap_mu); headroom = g_hdr_snap.current_headroom; pthread_mutex_unlock(&g_hdr_snap_mu);   // mode 4 的 target = 纸白 × 当前净空
+    hl_mutex_lock(&g_hdr_snap_mu); headroom = g_hdr_snap.current_headroom; pthread_mutex_unlock(&g_hdr_snap_mu);   // mode 4 的 target = 纸白 × 当前净空
     // PR-B（#625 第二阶段）：S4 开关关 ⇒ 双参 0,0（关的语义收口在调用侧——设计稿 §2.4 填充落点）⇒ fill 门不过 ⇒ p[2]=p[3]=0 纯 mode 2
     //   （off 不变量；缺省局走上面的快路径，这里只多一次静态整型读）。直连与 gal 两路都经本入口取参（gal_present.m present_hdr_uv 经 dlsym），接线对两条路径同时生效
     double sdr_map = 0.0, sdr_target = 0.0;

@@ -3,6 +3,7 @@
 //   截止时刻一律用 mono_now_ns() 算，等待交给 mono_cond_wait_until：
 //   安卓（bionic，minSdk 30）/ 鸿蒙（musl）/ Linux glibc 2.30+ 用 pthread_cond_clockwait(CLOCK_MONOTONIC)，条件变量不用改属性；
 //   macOS / iOS 没有它，用相对时长等，剩余时长每次按单调钟重算。返回 0 / ETIMEDOUT（到点才报），语义同 pthread_cond_timedwait。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #pragma once
 #include <errno.h>
 #include <pthread.h>
@@ -25,7 +26,7 @@ static inline int mono_cond_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, 
 #ifdef __APPLE__
     const uint64_t left = deadline_ns - now;
     const struct timespec rel = {(time_t)(left / 1000000000ull), (long)(left % 1000000000ull)};
-    const int rc = pthread_cond_timedwait_relative_np(cv, mu, &rel);
+    const int rc = hl_cond_timedwait_relative_np(cv, mu, &rel);
 #else
     const struct timespec at = {(time_t)(deadline_ns / 1000000000ull), (long)(deadline_ns % 1000000000ull)};
     const int rc = pthread_cond_clockwait(cv, mu, CLOCK_MONOTONIC, &at);

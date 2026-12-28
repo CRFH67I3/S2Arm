@@ -1,3 +1,4 @@
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "../../../../runtime/src/snapfmt.h"
 // 即时存档（苹果端缺省开、S2A_SNAP_MODE=0 关，见 runtime/src/snapsw.c；恢复局 S2A_SNAP_RESTORE）：直连图形层的实时状态存 / 取。nvn_mtl.m 末尾包含（读回放层的静态表），复用帧录的存取函数（nvn_frame_rec.inc）。
 //   存：冻结后（游戏线程全停在门里）排空 GPU，存回放层表（state / 程序键 / 虚拟池）、命令记录宿主块（命令记录区固定地址，S2A_CMD_ARENA=1）、栅栏与出图序号计数器。
@@ -46,7 +47,7 @@ static int g_snap_pkg_gone;   // 上一次 snap_dump_pkg 没存的张数（日�
 static int snap_dump_pkg(const char *path, uint64_t *bytes) {
     FILE *f = fopen(path, "wb"); if (!f) return -1; int n = 0; *bytes = 0; g_snap_pkg_gone = 0;
     NSMutableArray *objs = [NSMutableArray array]; NSMutableArray<NSNumber *> *sers = [NSMutableArray array];
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     { uint64_t c[3] = {0}, b[3] = {0};   // 统计：预排布贴图 全部 / 稀疏池 / GPU 写过（张数、显存字节）
       for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i); if (![o isKindOfClass:[NvPkg class]] || !((NvPkg *)o)->tex) continue;
           NvPkg *pk = o; uint64_t sz = pk->tex.allocatedSize; c[0]++; b[0] += sz; if (pk->sparse) { c[1]++; b[1] += sz; } if (pk->pgpu) { c[2]++; b[2] += sz; } }
@@ -56,7 +57,7 @@ static int snap_dump_pkg(const char *path, uint64_t *bytes) {
     pthread_mutex_unlock(&g_smu);
     for (NSUInteger k = 0; k < objs.count; k++) {
         id<MTLTexture> t = ((NvPkg *)objs[k])->tex; int pin, r = 0;
-        pthread_mutex_lock(&g_bg_purge_mu);
+        hl_mutex_lock(&g_bg_purge_mu);
         int gone = snap_tex_gone(t, &pin); if (!gone) r = snap_dump_tex(f, sers[k].unsignedLongLongValue, t, bytes); if (pin) [t setPurgeableState:MTLPurgeableStateVolatile];
         pthread_mutex_unlock(&g_bg_purge_mu);
         if (gone) { g_snap_pkg_gone++; continue; }
@@ -67,7 +68,7 @@ static int snap_dump_pkg(const char *path, uint64_t *bytes) {
 static int snap_dump_plain(const char *path, uint64_t *bytes, int *skipped) {
     FILE *f = fopen(path, "wb"); if (!f) return -1; int n = 0; *bytes = 0; *skipped = 0;
     NSMutableArray *objs = [NSMutableArray array]; NSMutableArray<NSNumber *> *sers = [NSMutableArray array];
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i);
         if (![o conformsToProtocol:@protocol(MTLTexture)]) continue; id<MTLTexture> t = o;
         if ((t.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) || t.buffer || t.parentTexture || t.storageMode != MTLStorageModePrivate) continue;
@@ -176,10 +177,10 @@ static int snap_mtl_save(FILE *f) {
     if (g_nxq) MLOG("【红】 即时存档：跨队列挂起的命令还有 %d 段（冻结排空后应为空），恢复后这段不会再执行", g_nxq);
     uint64_t ab[2] = {(uint64_t)(uintptr_t)&g_bind_cache, (uint64_t)(uintptr_t)&R};
     ok &= ms_w(f, &mg, 4) && ms_w(f, ab, sizeof ab) && ms_w(f, &S, sizeof S) && ms_w(f, &R, sizeof R) && ms_w(f, &g_bind_cache, sizeof g_bind_cache) && ms_w(f, &g_push_seq, 8);
-    pthread_mutex_lock(&g_mu); vis_fold(); pthread_mutex_unlock(&g_mu);
+    hl_mutex_lock(&g_mu); vis_fold(); pthread_mutex_unlock(&g_mu);
     int vv[3] = {g_vis_on, g_vis_counting, g_nvs}; ok &= ms_w(f, vv, sizeof vv) && ms_w(f, &g_vis_base, 8);
     if (g_nvs) MLOG("【黄】 即时存档：遮挡计数还有 %d 格没折进累计（提交没完成）", g_nvs);
-    pthread_mutex_lock(&g_gpw_mu);
+    hl_mutex_lock(&g_gpw_mu);
     uint32_t n = g_gpw.n; ok &= ms_w(f, &g_gpw_gen, 8) && ms_w(f, &n, 4);
     for (uint32_t i = 0; i < g_gpw.cap; i++) if (nvn_hm_val_at(&g_gpw, i)) ok &= ms_w(f, nvn_hm_key_at_c(&g_gpw, i), 8) && ms_w(f, nvn_hm_val_at(&g_gpw, i), sizeof(gpw_blk));
     n = g_gpw_ser.n; ok &= ms_w(f, &n, 4);
@@ -188,11 +189,11 @@ static int snap_mtl_save(FILE *f) {
     n = g_gpw_own.n; ok &= ms_w(f, &n, 4);
     for (uint32_t i = 0; i < g_gpw_own.cap; i++) if (nvn_hm_val_at(&g_gpw_own, i)) ok &= ms_w(f, nvn_hm_key_at_c(&g_gpw_own, i), 8) && ms_w(f, nvn_hm_val_at(&g_gpw_own, i), sizeof(gpw_own));
     pthread_mutex_unlock(&g_gpw_mu);
-    pthread_mutex_lock(&g_pool_gpuw_mu); n = g_pool_gpuw.n; ok &= ms_w(f, &n, 4);
+    hl_mutex_lock(&g_pool_gpuw_mu); n = g_pool_gpuw.n; ok &= ms_w(f, &n, 4);
     for (uint32_t i = 0; i < g_pool_gpuw.cap; i++) if (nvn_hm_val_at(&g_pool_gpuw, i)) ok &= ms_w(f, nvn_hm_key_at_c(&g_pool_gpuw, i), 8);
     pthread_mutex_unlock(&g_pool_gpuw_mu);
     rmu_lock(); ok &= ms_w(f, g_seen_done, sizeof g_seen_done); rmu_unlock();
-    pthread_mutex_lock(&g_mu); n = 0; for (int i = 0; i < g_npool; i++) n += g_pools[i].reg != 0; ok &= ms_w(f, &n, 4);
+    hl_mutex_lock(&g_mu); n = 0; for (int i = 0; i < g_npool; i++) n += g_pools[i].reg != 0; ok &= ms_w(f, &n, 4);
     for (int i = 0; i < g_npool; i++) if (g_pools[i].reg) { uint64_t lo = g_pools[i].lo; ok &= ms_w(f, &lo, 8); }
     pthread_mutex_unlock(&g_mu);
     // 变换反馈：按控制缓冲记的各次捕获字节数（GPU 计数在 g_tf_cnt / g_tf_snapbuf 里，排空后可直接读）
@@ -216,7 +217,7 @@ static int snap_mtl_restore(FILE *f) {
     int vv[3]; ok = ms_r(f, vv, sizeof vv) && ms_r(f, &g_vis_base, 8); if (!ok) return -1;
     g_vis_on = vv[0]; g_vis_counting = vv[1]; g_nvs = 0; g_vis_cur = -1;
     uint32_t n, nb = 0, nd = 0, no = 0, np = 0;
-    pthread_mutex_lock(&g_gpw_mu);
+    hl_mutex_lock(&g_gpw_mu);
     ok = ms_r(f, &g_gpw_gen, 8) && ms_r(f, &n, 4);
     for (uint32_t i = 0; ok && i < n; i++) { uint64_t k; gpw_blk *b = calloc(1, sizeof *b); ok = b && ms_r(f, &k, 8) && snap_fread(b, sizeof *b, 1, f, "mtl.gpw_blk"); if (ok) { nvn_hm_put(&g_gpw, &k, b); atomic_fetch_add(&g_gpw_nblk, 1); nb++; } }
     ok = ok && ms_r(f, &n, 4);
@@ -226,7 +227,7 @@ static int snap_mtl_restore(FILE *f) {
     for (uint32_t i = 0; ok && i < n; i++) { uint64_t k; gpw_own *o = calloc(1, sizeof *o); ok = o && ms_r(f, &k, 8) && snap_fread(o, sizeof *o, 1, f, "mtl.gpw_own"); if (ok) { nvn_hm_put(&g_gpw_own, &k, o); no++; } }
     pthread_mutex_unlock(&g_gpw_mu);
     ok = ok && ms_r(f, &n, 4);
-    pthread_mutex_lock(&g_pool_gpuw_mu);
+    hl_mutex_lock(&g_pool_gpuw_mu);
     for (uint32_t i = 0; ok && i < n; i++) { uint64_t k; ok = ms_r(f, &k, 8); if (ok) { nvn_hm_put(&g_pool_gpuw, &k, (void *)1); np++; } }
     pthread_mutex_unlock(&g_pool_gpuw_mu); if (np) atomic_store(&g_pool_gpuw_new, 1);
     if (!ok) return -1;
@@ -234,7 +235,7 @@ static int snap_mtl_restore(FILE *f) {
     rmu_lock(); ok = ms_r(f, g_seen_done, sizeof g_seen_done); memcpy(g_seen_todo, g_seen_done, sizeof g_seen_todo); g_seen_sub = ~0ull; g_seen_dirty = ~0ull; rmu_unlock();
     uint32_t nseen = 0; for (unsigned i = 0; i < POOL_SEEN_WORDS; i++) nseen += (uint32_t)__builtin_popcount(g_seen_done[i]);
     uint32_t nreg = 0, hit = 0; ok = ok && ms_r(f, &nreg, 4);
-    pthread_mutex_lock(&g_mu);
+    hl_mutex_lock(&g_mu);
     for (uint32_t i = 0; ok && i < nreg; i++) { uint64_t lo; ok = ms_r(f, &lo, 8); if (!ok) break; for (int j = 0; j < g_npool; j++) if (g_pools[j].lo == lo) { pool_res(j); hit++; break; } }
     pthread_mutex_unlock(&g_mu);
     { int has = 0; uint8_t c[16], sb[16 * TFS_N];
@@ -321,7 +322,7 @@ void *nvn_snap_tex_load(FILE *f) {
 static int snap_alias_save(const char *path) {
     FILE *f = fopen(path, "wb"); if (!f) return -1;
     NSMutableArray *objs = [NSMutableArray array]; NSMutableData *keys = [NSMutableData data]; NSMutableArray *gobj = [NSMutableArray array]; NSMutableData *gser = [NSMutableData data];
-    pthread_mutex_lock(&g_smu);
+    hl_mutex_lock(&g_smu);
     for (uint32_t i = 0; i < g_alias.cap; i++) if (nvn_hm_val_at(&g_alias, i)) { [keys appendBytes:nvn_hm_key_at_c(&g_alias, i) length:sizeof(alias_key)]; [objs addObject:(__bridge id)nvn_hm_val_at(&g_alias, i)]; }
     for (unsigned r = 0; r < NGHOST; r++) { uint64_t k = g_ghost_ring[(g_ghost_next + r) % NGHOST]; id o = k ? hm_get_id(&g_ghost, &k) : nil; if (o) { [gser appendBytes:&k length:8]; [gobj addObject:o]; } }   // 由旧到新
     pthread_mutex_unlock(&g_smu);
@@ -341,7 +342,7 @@ static int snap_alias_save(const char *path) {
         id o = gobj[i]; uint64_t ser; memcpy(&ser, (const uint8_t *)gser.bytes + (size_t)i * 8, 8); uint32_t ai = UINT32_MAX;
         for (uint32_t j = 0; j < n; j++) if (objs[j] == o) { ai = j; break; }
         id po = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : nil;   // 预排布贴图（已销毁）：存它的显卡内容，恢复时按登记表里的描述重建对象再写回
-        int pin = 0; id<MTLTexture> pt = po; if (pt) pthread_mutex_lock(&g_bg_purge_mu);   // 内容已经没了的不存（同 snap_dump_pkg），按「不存」记；锁到本轮末尾标回之后
+        int pin = 0; id<MTLTexture> pt = po; if (pt) hl_mutex_lock(&g_bg_purge_mu);   // 内容已经没了的不存（同 snap_dump_pkg），按「不存」记；锁到本轮末尾标回之后
         if (po && snap_tex_gone(po, &pin)) po = nil;
         uint8_t kind = ai != UINT32_MAX ? 1 : [o conformsToProtocol:@protocol(MTLTexture)] ? 2 : po ? 3 : 0; if (kind == 3) o = po;
         ok = fr_w(f, &ser, 8) && fr_w(f, &kind, 1);
@@ -385,13 +386,13 @@ static int snap_alias_restore(const char *path) {
     FILE *f = fopen(path, "rb"); if (!f) return -1;
     uint32_t n = 0, put = 0, miss = 0; int ok = fr_r(f, &n, 4);
     NSMutableArray *objs = [NSMutableArray arrayWithCapacity:n];
-    pthread_mutex_lock(&g_smu); if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL); pthread_mutex_unlock(&g_smu);
+    hl_mutex_lock(&g_smu); if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL); pthread_mutex_unlock(&g_smu);
     for (uint32_t i = 0; ok && i < n; i++) {
         alias_key ak; uint8_t has; ok = snap_fread(&ak, sizeof ak, 1, f, "mtl.alias_key") && fr_r(f, &has, 1); if (!ok) break;
         id<MTLTexture> t = nil; if (has) { t = snap_al_load(f); if (!t && errno == EIO) { ok = 0; break; } }
         [objs addObject:t ? (id)t : (id)[NSNull null]];
         if (!t) { miss++; continue; }
-        pthread_mutex_lock(&g_smu); alias_put_locked(&ak, t); nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1)); pthread_mutex_unlock(&g_smu);
+        hl_mutex_lock(&g_smu); alias_put_locked(&ak, t); nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1)); pthread_mutex_unlock(&g_smu);
         put++;
     }
     uint32_t ng = 0, gp = 0, gm = 0, gw = 0, gz = 0; ok = ok && fr_r(f, &ng, 4);
@@ -403,7 +404,7 @@ static int snap_alias_restore(const char *path) {
         if (!o) { gm++; continue; }
         if (kind == 3 && g_snap_pkg_old && g_snap_al_zero) { res_remove(o); gm++; gz++; continue; }   // 旧快照里按全零存的已销毁打包贴图：不放回，重建时按客体内存上传
         if (kind == 3) { int r = snap_ghost_pkg(ser, o); if (r == 1) gp++; else if (r == 2) gw++; else gm++; if (r != 2) res_remove(o); continue; }   // 当场写回 / 没放回的，来源贴图出常驻集（等重建的留到 snap_ghost_apply / 会话销毁）
-        pthread_mutex_lock(&g_smu); tex_put_locked(ser, o); pthread_mutex_unlock(&g_smu); gp++;
+        hl_mutex_lock(&g_smu); tex_put_locked(ser, o); pthread_mutex_unlock(&g_smu); gp++;
     }
     fclose(f);
     MLOG("%s即时存档恢复：共享存储贴图放回 %u 张（没放回 %u），已销毁贴图环放回 %u 个（等重建时写回 %u、没放回 %u）", ok ? "" : "【红】", put, miss, gp, gw, gm);
@@ -449,8 +450,8 @@ static int nvn_snap_save_body(const char *dir) {
     { snprintf(p, sizeof p, "%s/gfx_shadow.bin", dir); FILE *f = fopen(p, "wb"); ok &= f != NULL;
       if (f) { nseg = s2a_hle_cmdshadow_list ? s2a_hle_cmdshadow_list(fr_seg_cb, f) : 0; uint32_t e = FR_REC_END; fr_w(f, &e, 4); ok &= fclose(f) == 0; } }
     nvn_snap_live lv = {0x31534E4Eu, 2 /* 2 = 打包贴图只存显卡内容还在的（snap_tex_gone）；读的一方只拿它判 g_snap_pkg_old */, 0, 0, 0, 0, 0, nvn_serial_now(), atomic_load(&g_cur_frame), ca, cu, vu};
-    pthread_mutex_lock(&g_mu); lv.fence = g_fence; lv.done = g_done; pthread_mutex_unlock(&g_mu);
-    pthread_mutex_lock(&g_pq_mu); lv.pq_in = g_pq_in; lv.pq_done = g_pq_done; lv.pq_read = g_pq_read; pthread_mutex_unlock(&g_pq_mu);
+    hl_mutex_lock(&g_mu); lv.fence = g_fence; lv.done = g_done; pthread_mutex_unlock(&g_mu);
+    hl_mutex_lock(&g_pq_mu); lv.pq_in = g_pq_in; lv.pq_done = g_pq_done; lv.pq_read = g_pq_read; pthread_mutex_unlock(&g_pq_mu);
     SNAP_AT("图形 gfx_live");
     { snprintf(p, sizeof p, "%s/gfx_live.bin", dir); FILE *f = fopen(p, "wb"); ok &= f && fr_w(f, &lv, sizeof lv); if (f) ok &= fclose(f) == 0; }
     SNAP_AT("图形 gfx_hle");
@@ -462,7 +463,7 @@ static int nvn_snap_save_body(const char *dir) {
     //   g_smu 下只拷出（序号, 地址）；查可读（每项一次 vm_region 系统调用）、读对象、写文件都在锁外（游戏线程已冻结，对象不会变）——持 g_smu 不做系统调用和 IO。
     //   不在了的（内存已还 / 序号已换：没 Finalize 就释放）最后持锁从表里删，表只剩活对象
     { snprintf(p, sizeof p, "%s/gfx_texaddr.bin", dir); FILE *f = fopen(p, "wb"); uint32_t n = 0, nfree = 0, nstale = 0, tot = 0; ok &= f != NULL;
-      pthread_mutex_lock(&g_smu);
+      hl_mutex_lock(&g_smu);
       uint64_t (*ta)[2] = g_snap_texaddr.n ? malloc((size_t)g_snap_texaddr.n * sizeof *ta) : NULL;
       for (uint32_t i = 0; ta && i < g_snap_texaddr.cap; i++) if (nvn_hm_val_at(&g_snap_texaddr, i)) { memcpy(&ta[tot][0], nvn_hm_key_at_c(&g_snap_texaddr, i), 8); ta[tot][1] = (uint64_t)(uintptr_t)nvn_hm_val_at(&g_snap_texaddr, i); tot++; }
       pthread_mutex_unlock(&g_smu);
@@ -473,7 +474,7 @@ static int nvn_snap_save_body(const char *dir) {
           if (!live) { if (span_readable(t, sizeof *t)) nstale++; else nfree++; ta[ndead++][0] = ta[i][0]; continue; }   // 游戏已把放对象的内存还掉 / 收成不可访问，或那块已是别的对象：不存
           uint64_t r[2] = {ta[i][0], ta[i][1]}; if (f) ok &= fr_w(f, r, sizeof r); n++;
       }
-      if (ndead) { pthread_mutex_lock(&g_smu); for (uint32_t i = 0; i < ndead; i++) nvn_hm_del(&g_snap_texaddr, &ta[i][0]); pthread_mutex_unlock(&g_smu); }
+      if (ndead) { hl_mutex_lock(&g_smu); for (uint32_t i = 0; i < ndead; i++) nvn_hm_del(&g_snap_texaddr, &ta[i][0]); pthread_mutex_unlock(&g_smu); }
       free(ta); if (f) ok &= fclose(f) == 0;
       MLOG("即时存档：活着的贴图对象 %u 个（表里 %u 项；对象内存已不可读 %u 个、已换成别的对象 %u 个，已从表里删）", n, tot, nfree, nstale); }
     SNAP_AT("图形 gfx_gpu");
@@ -501,14 +502,14 @@ static int nvn_snap_save_body(const char *dir) {
 //   进程内恢复时不清就等不到。走到这里时旧局的提交与上屏都已排空（session_wait_backend / nvn_be_present_shutdown），清零即「全部空闲」；冷启动恢复本来就是零。
 //   上屏分配器不按票号记（g_present_alloc_busy：GPU 做完那次提交就清），票号倒回不用动它
 static void snap_seq_rewind(uint64_t fence, uint64_t pq_in) {
-    pthread_mutex_lock(&g_mu); g_fence = g_done = fence; memset(g_alloc_fence, 0, sizeof g_alloc_fence); pthread_mutex_unlock(&g_mu);
+    hl_mutex_lock(&g_mu); g_fence = g_done = fence; memset(g_alloc_fence, 0, sizeof g_alloc_fence); pthread_mutex_unlock(&g_mu);
     // 同理「这段内存的 GPU 写入到几号栅栏才落地」的表：会话清理只清 g_gw / g_gw_all，大范围写入表与在途内联常量更新表的旧号留着，
     //   ubo_wait_submitted 会在提交线程上等它（等的线程自己就是推进栅栏号的那个）。ifw 清桶头即可，表项按 seq 核对、够不着就不算
     memset(g_gw, 0, sizeof g_gw); g_gw_all = 0; memset(g_gw_wide, 0, sizeof g_gw_wide); memset(g_ifw_head, 0, sizeof g_ifw_head);
     g_ifw_nfb = 0; g_ifw_spill = (ifw_fbox){0};   // ifw 在途外包随桶头一起清（旧局大号栅栏留着会让查询一直走桶链）
     g_reclaim_next = 0;   // 低内存贴图回收「下一次到几号栅栏」：留着旧的大号，追上之前不回收
     g_ev.signaledValue = fence;
-    pthread_mutex_lock(&g_pq_mu); g_pq_in = g_pq_done = g_pq_read = pq_in; pthread_mutex_unlock(&g_pq_mu);
+    hl_mutex_lock(&g_pq_mu); g_pq_in = g_pq_done = g_pq_read = pq_in; pthread_mutex_unlock(&g_pq_mu);
 }
 static nvn_hmap *g_snap_addr_lk;
 static const void *snap_addr_lookup(uint64_t ser) { return g_snap_addr_lk ? nvn_hm_get(g_snap_addr_lk, &ser) : NULL; }
@@ -568,7 +569,7 @@ static int nvn_snap_restore_body(const char *dir) {
         nvn_hmap addr = {0}; nvn_hm_init(&addr, 8); uint64_t r[2]; int na = 0, made = 0, put = 0, miss = 0; g_snap_dead_tex = 0;
         snprintf(p, sizeof p, "%s/gfx_texaddr.bin", dir); FILE *f = fopen(p, "rb");
         while (f && fr_r(f, r, sizeof r)) { nvn_hm_put(&addr, &r[0], (void *)(uintptr_t)r[1]); na++;
-            if (snap_on()) { pthread_mutex_lock(&g_smu); if (!g_snap_texaddr.klen) nvn_hm_init(&g_snap_texaddr, 8); nvn_hm_put(&g_snap_texaddr, &r[0], (void *)(uintptr_t)r[1]); pthread_mutex_unlock(&g_smu); } }   // 恢复局里再存：快照前建的贴图也要在表里
+            if (snap_on()) { hl_mutex_lock(&g_smu); if (!g_snap_texaddr.klen) nvn_hm_init(&g_snap_texaddr, 8); nvn_hm_put(&g_snap_texaddr, &r[0], (void *)(uintptr_t)r[1]); pthread_mutex_unlock(&g_smu); } }   // 恢复局里再存：快照前建的贴图也要在表里
         if (f) fclose(f);
         snprintf(p, sizeof p, "%s/gfx_gpu.bin", dir); f = fopen(p, "rb"); uint32_t mg = 0;
         if (f && fr_r(f, &mg, 4) && mg == FR_GPU_MAGIC) { fr_tex_hd hd;
@@ -623,7 +624,7 @@ int nvn_snap_redump(const char *dir) {   // 诊断：游戏跑着时重存预排
     MLOG("即时存档诊断：恢复后重存 预排布 %d 张、GPU 贴图 %d 张", n1, n2);
     // 往返自检：每张预排布贴图 读出 → 写进同描述新贴图 → 再读出，两次字节比对（判写回函数是否与导出互逆）
     NSMutableArray *objs = [NSMutableArray array];
-    pthread_mutex_lock(&g_smu); for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i); if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex) [objs addObject:((NvPkg *)o)->tex]; } pthread_mutex_unlock(&g_smu);
+    hl_mutex_lock(&g_smu); for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i); if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex) [objs addObject:((NvPkg *)o)->tex]; } pthread_mutex_unlock(&g_smu);
     int same = 0, diff = 0, skip = 0;
     for (id<MTLTexture> t in objs) {
         fr_tex_hd hd = {0, (uint32_t)t.textureType, (uint32_t)t.pixelFormat, (uint32_t)t.width, (uint32_t)t.height, (uint32_t)t.depth, (uint32_t)fr_slices(t), (uint32_t)t.mipmapLevelCount, FR_TK_PLAIN, 1};
@@ -673,7 +674,7 @@ int nvn_snap_grab(const char *path) {
             uint8_t *cp = malloc(row * h); if (cp) { memcpy(cp, bgra, row * h); fr_png(pp, cp, w, h, row); free(cp); }
             MLOG("即时存档：验证截图 %s 取自第 %llu 帧（第 %d 次请求）", pp, (unsigned long long)atomic_load(&g_cur_frame), at);
             free(pp); __atomic_store_n(&done, 1, __ATOMIC_RELEASE); });
-        for (int i = 0; i < 300 && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); i++) usleep(10000);
+        for (int i = 0; i < 300 && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); i++) hl_usleep(10000);
         { int d = __atomic_load_n(&done, __ATOMIC_ACQUIRE); if (d) return d == 1 ? 0 : -1; }
         MLOG("【黄】 即时存档：验证截图 %s 第 %d 次请求 3 秒内没等到（取图槽可能被别的请求占了），重新请求", path, attempt);
     }

@@ -2,6 +2,7 @@
 // before use, check the write generation of the covered pages and re-upload if newer than at upload time. NVN semantics: a texture descriptor points to pool memory, and the GPU reads the current content every time
 // (measured: the game writes streamed assets into texture storage that is still being sampled, without re-registering).
 // Signal handler constraint: the page-fault path uses only atomic operations and mprotect, no allocation, no locks.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "nvn_dirty.h"
 #include "nvn_longframe.h"
 #include "../../host/dm.h"
@@ -160,7 +161,7 @@ static void unmap_alias(rw_alias *list) {
 }
 static void collect_alias(void) {
     if (!atomic_load(&g_retired_pending)) return;
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     rw_alias *list = detach_alias(g_alias_done);
     pthread_mutex_unlock(&g_slot_mu);
     unmap_alias(list);
@@ -318,7 +319,7 @@ uint32_t nvn_dirty_chunk_pages(void) { return atomic_load(&g_chunk_pages); }
 void nvn_dirty_set_rearm_max_chunks(uint32_t max_chunks) { atomic_store(&g_rearm_max_chunks, max_chunks); }
 uint32_t nvn_dirty_rearm_max_chunks(void) { return atomic_load(&g_rearm_max_chunks); }
 int nvn_dirty_log_configure(int enabled) {
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     int ok = atomic_load(&g_live) == 0;
     if (enabled && (ATOMIC_LLONG_LOCK_FREE != 2 || ATOMIC_LONG_LOCK_FREE != 2 ||
                     ATOMIC_INT_LOCK_FREE != 2 || ATOMIC_POINTER_LOCK_FREE != 2)) ok = 0;
@@ -405,7 +406,7 @@ static _Atomic int g_busy_red;
 // All guest fault handlers and graphics callbacks have been joined before this
 // entry. Old protections belong to the native window that is remapped next.
 void nvn_dirty_reset_session(void) {
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     table_write_begin();
     log_inval_begin();
     span_reset();
@@ -833,7 +834,7 @@ static void rw_disarm_range(uintptr_t a, uintptr_t e) {   // 与 [a, e) 有交�
 }
 void *nvn_dirty_rw_alias(const void *addr, size_t len) {
     if (!g_alias_map || !rw_nowait || !len) return (void *)addr;
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     range_t *r = find_span((uintptr_t)addr, len);
     void *p = r && r->alias ? (uint8_t *)r->alias->ptr + ((uintptr_t)addr - r->base) : (void *)addr;
     pthread_mutex_unlock(&g_slot_mu);
@@ -842,7 +843,7 @@ void *nvn_dirty_rw_alias(const void *addr, size_t len) {
 void nvn_dirty_rw_written(const void *addr, size_t len) {
     if (!g_alias_map || !rw_nowait || !len) return;
     const uintptr_t a = (uintptr_t)addr, end = a + len;
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     for (int i = 0; i < atomic_load(&g_nr); i++) {
         range_t *r = rg(i);
         if (!live_at(i) || end <= r->base || a >= r->end) continue;
@@ -918,7 +919,7 @@ static int rw_drain_pool(range_t *r) {
         if (rw_nowait || rw_lock_depth) { rwp_force_off(a, e); break; }
         pthread_mutex_unlock(&g_slot_mu);
         nvn_dirty_rw_prep(a, e - a);
-        pthread_mutex_lock(&g_slot_mu);
+        hl_mutex_lock(&g_slot_mu);
         if (!atomic_load(&r->live) || r->alias_generation != generation) return 0;
     }
     return 1;
@@ -970,7 +971,7 @@ static int rw_alias_ready(range_t *r) {
             a->ptr = g_alias_map((void *)base, size);
             if (!a->ptr) { free(a); a = NULL; }
         }
-        pthread_mutex_lock(&g_slot_mu);
+        hl_mutex_lock(&g_slot_mu);
         if (!atomic_load(&r->live) || r->alias_generation != generation || r->aliases) {
             retire_alias(&a);
             return 0;
@@ -987,7 +988,7 @@ int nvn_dirty_rw_arm(const void *addr, size_t len, uint64_t fence) {
     if (!atomic_load(&g_rw_on) || !len || !g_pg || len > UINTPTR_MAX - a || a + len > UINTPTR_MAX - (g_pg - 1)) return 0;
     uintptr_t lo = a & ~(g_pg - 1), last = (a + len - 1) & ~(g_pg - 1);
     if (last - lo >= RW_N * g_pg) return 0;
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     range_t *r = find_span(lo, last - lo + g_pg);
     int ok = r && !rw_nowait && !nvn_dirty_tracking_unreliable() && rw_alias_ready(r);
     if (ok && !g_rw_done(fence)) {
@@ -1002,7 +1003,7 @@ int nvn_dirty_rw_arm(const void *addr, size_t len, uint64_t fence) {
 }
 void nvn_dirty_rw_land(uint64_t fence) {
     if (!g_alias_map) return;
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     for (int i = 0; i < RW_N; i++) {
         rwp_t *q = &g_rwp[i];
         uint64_t tag = atomic_load(&q->tag);
@@ -1028,7 +1029,7 @@ static int rwp_wait(rwp_t *q, uint64_t tag) {
             atomic_fetch_add(&g_rw_st[NVN_DIRTY_RW_TIMEOUT], 1);
             if (!atomic_exchange(&g_rw_to_red, 1)) LOG("【红】 回写读时等：等提交 %llu 落地超过 %d 毫秒，继续等", (unsigned long long)fence, RW_WAIT_US / 1000);
         }
-        struct timespec ts = {0, 50000}; nanosleep(&ts, NULL);
+        struct timespec ts = {0, 50000}; hl_nanosleep(&ts, NULL);
     }
     uint64_t us = (dirty_tick() - t0) * num / den / 1000;
     atomic_fetch_add(&g_rw_st[NVN_DIRTY_RW_WAIT_N], 1);
@@ -1106,7 +1107,7 @@ static int lw_wait(rw_t *q, uint64_t id, int ev, uint64_t cap_us, uintptr_t a, u
         if (us > LW_HOST_CAP_US && !to) { to = 1; atomic_fetch_add(&g_lw_st[NVN_LW_TIMEOUT], 1);
             if (!atomic_exchange(&g_lw_red, 1)) LOG("【红】 落回读时等：等贴图内容落回超过 %d 毫秒还没到，%s", LW_HOST_CAP_US / 1000, cap_us ? "宿主代码先放行（这次可能读到旧内容）" : "接着等（不读旧内容）"); }
         if (cap_us && us > cap_us) { ok = 0; atomic_store(&g_lw_letgo_pc, atomic_load(&g_lw_host_pc)); atomic_fetch_add(&g_lw_st[NVN_LW_LETGO], 1); rw_disarm(q); break; }
-        struct timespec ts = {0, 20000}; nanosleep(&ts, NULL); }
+        struct timespec ts = {0, 20000}; hl_nanosleep(&ts, NULL); }
     const uint64_t us = (dirty_tick() - t0) * num / den / 1000;
     if (q->wo) { int b = 0; while (b < NVN_LW_WO_HN - 1 && (us >> b) > 1) b++; atomic_fetch_add(&g_lw_wo_h[b], 1); atomic_fetch_add(&g_lw_st[NVN_LW_WO_WAIT], 1); }   // 写陷阱：等了多久按 2 的幂分桶（算 p95）
     atomic_fetch_add(&g_lw_st[NVN_LW_WAIT_US], us); uint64_t mx = atomic_load(&g_lw_st[NVN_LW_WAIT_MAX]); while (us > mx && !atomic_compare_exchange_weak(&g_lw_st[NVN_LW_WAIT_MAX], &mx, us)) {}
@@ -1577,7 +1578,7 @@ static void dirty_add(const void *own, const void *mem, size_t size);
 static void dirty_remove(const void *own, const void *mem);
 int nvn_dirty_replace_range(const void *mem, size_t size) {
     if (!g_pg) { g_pg = (uintptr_t)getpagesize(); g_shift = __builtin_ctzl(g_pg); }
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     range_t *r = NULL;
     int n = atomic_load(&g_nr);
     for (int i = 0; i < n && !r; i++) if (live_at(i) && rg(i)->mem == (uintptr_t)mem) r = rg(i);
@@ -1663,7 +1664,7 @@ static void dirty_add(const void *own, const void *mem, size_t size) {
     atomic_fetch_add(&g_adds_total, 1);
     // 新池与在飞的旧池共页时，先让旧页落地，避免新池以独立页状态改掉它的保护。
     for (;;) {
-        pthread_mutex_lock(&g_slot_mu);
+        hl_mutex_lock(&g_slot_mu);
         if (!atomic_load(&g_rwp_live)) break;
         int overlap = 0;
         for (int i = 0; i < RW_N; i++) {
@@ -1766,7 +1767,7 @@ void nvn_dirty_remove_range_obj(const void *obj, const void *mem) { dirty_remove
 // Pool destruction: first restore still-protected pages to writable (the pool memory may be reused for something else once returned to the game), then mark invalid
 // 注销：按「池对象 + 起点」认登记（own 为空 = 宿主自己登记的那条）。两个池对象同起点同时活着时，注销一个不能删到另一个的跟踪区间
 static void dirty_remove(const void *own, const void *mem) {
-    pthread_mutex_lock(&g_slot_mu);
+    hl_mutex_lock(&g_slot_mu);
     range_t *r; int n, slot;
     for (;;) {   // rw_drain_pool 放锁等过：期间同址换底（代号变）或删除重建都要按 own+mem 重找，只在真找不到时什么也不删
         r = NULL; n = atomic_load(&g_nr); slot = -1;

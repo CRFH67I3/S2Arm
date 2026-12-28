@@ -14,6 +14,7 @@
 //   · 照旧（不记）：稀疏池 / 放置式稀疏 / 没有脏页跟踪的、显卡写过且游戏之后没改的。
 // 没有这个文件的快照（加这张表之前存的）全部照旧，里面已经存成旧内容的贴图读出来仍是旧的，等游戏改到那几页才更新。
 // 文件格式：4 字节 "PSRC"，之后每条 { u64 序号; u32 种类; u32 页数 n; u64 页位图[(n + 63) / 64] }，只有按页补传的 n 非 0。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #define SNAP_SRC_MAGIC 0x43525350u   // "PSRC"
 enum { SNAP_SRC_SAVED = 0, SNAP_SRC_GUEST = 1, SNAP_SRC_PAGES = 2 };
 typedef struct { uint32_t kind, nbits, use; uint64_t *bits; } snap_src_e;
@@ -42,7 +43,7 @@ static int snap_src_save(const char *dir, int *nguest, int *npages) {
     char p[1200]; snprintf(p, sizeof p, "%s/gfx_pkgsrc.bin", dir); FILE *f = fopen(p, "wb"); if (!f) return -1;
     uint32_t mg = SNAP_SRC_MAGIC; int ok = fwrite(&mg, 4, 1, f) == 1;
     __attribute__((objc_precise_lifetime)) NSMutableArray *objs = [NSMutableArray array]; uint64_t *sr = NULL; const tex_t **tv = NULL; size_t n = 0, cap = 0;
-    pthread_mutex_lock(&g_smu);   // 锁里只拷出（序号, 对象, 对象地址），读游戏内存、算哈希、写文件都在锁外
+    hl_mutex_lock(&g_smu);   // 锁里只拷出（序号, 对象, 对象地址），读游戏内存、算哈希、写文件都在锁外
     for (uint32_t i = 0; i < g_by_serial.cap; i++) if (nvn_hm_val_at(&g_by_serial, i)) { id o = (__bridge id)nvn_hm_val_at(&g_by_serial, i);
         if (![o isKindOfClass:[NvPkg class]] || !((NvPkg *)o)->tex) continue;
         if (n == cap) { size_t c = cap ? cap * 2 : 1024; uint64_t *a = realloc(sr, c * sizeof *a); if (a) sr = a; const tex_t **b = a ? realloc(tv, c * sizeof *b) : NULL; if (b) tv = b; if (!a || !b) { ok = 0; break; } cap = c; }

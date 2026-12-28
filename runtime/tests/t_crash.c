@@ -20,6 +20,9 @@ int s2a_track_store_ok(uint64_t a, uint64_t n) { (void)a; (void)n; return 0; }
 int s2a_far_fault(void *c, uint64_t a, int w) { (void)c; (void)a; (void)w; return 0; }
 static void (*g_df_side)(void *);   // ⑩：钩子里先做一件事（模拟「别的线程刚把这页放开」），照旧不认领
 int s2a_direct_fault(void *a, int w, void *c) { (void)w; (void)c; if (g_df_side) g_df_side(a); return 0; }
+// 直连钩子前后的「在缺页处理里」计数在线程层（thread.c，本单测不链）：不配桩时动态查找留空，信号里跳 0 地址、子进程反复缺页卡死（12-27 ④ 卡 40 分钟之鉴）
+static int g_fault_scope;
+void s2a_thread_fault_scope(int d) { g_fault_scope += d; }
 int s2a_track_fault(void *a, int w) { (void)a; (void)w; return 0; }
 int s2a_det_watch_fault(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { (void)a; (void)b; (void)c; (void)d; return 0; }
 void s2a_touch_thread_init(void) {} void s2a_alias_thread_init(void) {}
@@ -50,7 +53,8 @@ static int frames_logged(uint64_t fp, char *out, size_t cap) {
     return c;
 }
 static void *ww_hammer(void *p) { volatile uint64_t *c = p; for (int i = 0; i < 100000; i++) { uint64_t v = *c; *c = v + 1; } return NULL; }   // ⑧：本线程那格反复读改写
-static void df_release(void *a) { mprotect((void *)((uintptr_t)a & ~(uintptr_t)0x3fff), 0x4000, PROT_READ | PROT_WRITE); }
+static int g_scope_in = -1;   // ⑩b：钩子里看到的「在缺页处理里」计数
+static void df_release(void *a) { g_scope_in = g_fault_scope; mprotect((void *)((uintptr_t)a & ~(uintptr_t)0x3fff), 0x4000, PROT_READ | PROT_WRITE); }
 int main(void) {
     char log[4096];
     static uint64_t st[64] __attribute__((aligned(16)));   // 手搭帧：每帧 {上一帧 fp, 返回地址}，地址递增（同真栈：调用者帧在高处）
@@ -245,9 +249,11 @@ int main(void) {
     { char path[] = "/tmp/t_crash_stale_XXXXXX"; int fd = mkstemp(path);
       volatile uint8_t *ro = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); ro[0] = 1; mprotect((void *)ro, 0x4000, PROT_READ);   // 先写一次装进页表，再设只读：之后的写是权限错（ESR DFSC 0x0F，同真机现场）
       pid_t c = fork();
-      if (c == 0) { g_s2a_logfd = fd; s2a_crash_install(); g_df_side = df_release; ro[0x20] = 0x5a; _exit(ro[0x20] == 0x5a ? 0 : 3); }
+      if (c == 0) { g_s2a_logfd = fd; s2a_crash_install(); g_df_side = df_release; ro[0x20] = 0x5a; _exit(ro[0x20] != 0x5a ? 3 : g_scope_in != 1 || g_fault_scope != 0 ? 4 : 0); }
       int ws = 0; waitpid(c, &ws, 0); close(fd); unlink(path);
       eq("⑩ 页已被放开、钩子没认领：重执行后写成功（子进程退 0）", 1, WIFEXITED(ws) && WEXITSTATUS(ws) == 0);
+      // ⑩b 直连钩子要在「缺页处理里」范围内调（钩子里走宿主阻塞原语不放核，s2a_hlock.h）：钩子里计数 = 1、返回后回 0，否则子进程退 4
+      eq("⑩b 直连钩子在缺页处理范围内调（钩子里计数 1、出来回 0）", 1, !(WIFEXITED(ws) && WEXITSTATUS(ws) == 4));
       munmap((void *)ro, 0x4000); }
     // ⑪ 最近绑定的管线环（runtime/src/fatal_pipe_ring.inc，苹果接在崩溃原始现场第一行尾）：子进程里另一条线程记 3 笔（图形、计算、图形）后主线程读空指针。
     //   期望按记法手算写死：新在前，图形「vs:fs」、计算「cs<键>」，16 位十六进制；行尾就是它（之后紧跟换行）

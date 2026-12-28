@@ -1,5 +1,6 @@
 // Production lifecycle is a separate static-archive member: frontend-only
 // tools do not call it, while the host and session probe link real tracking.
+#include "host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include "graphics_session.h"
 #include "../track/s2a_track.h"
 #include <errno.h>
@@ -20,7 +21,7 @@ static pthread_mutex_t g_graphics_session_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_graphics_may_begin = 1;
 
 void s2a_graphics_native_seal_process_exit(void) {
-    pthread_mutex_lock(&g_graphics_session_mu);
+    hl_mutex_lock(&g_graphics_session_mu);
     atomic_store(&g_graphics_process_exit, 1);
     pthread_mutex_unlock(&g_graphics_session_mu);
 }
@@ -36,7 +37,7 @@ static int graphics_native_request_stop(void) {
 }
 
 int s2a_graphics_native_request_stop(void) {
-    pthread_mutex_lock(&g_graphics_session_mu);
+    hl_mutex_lock(&g_graphics_session_mu);
     g_graphics_may_begin = 0;
     int error = graphics_native_request_stop();
     pthread_mutex_unlock(&g_graphics_session_mu);
@@ -54,7 +55,7 @@ static int graphics_native_retire(void) {
 }
 
 int s2a_graphics_native_shutdown_session(void) {
-    pthread_mutex_lock(&g_graphics_session_mu);
+    hl_mutex_lock(&g_graphics_session_mu);
     int error = graphics_native_retire();
     if (!error) g_graphics_may_begin = 1;
     pthread_mutex_unlock(&g_graphics_session_mu);
@@ -62,7 +63,7 @@ int s2a_graphics_native_shutdown_session(void) {
 }
 
 int s2a_graphics_native_begin_session(void) {
-    pthread_mutex_lock(&g_graphics_session_mu);
+    hl_mutex_lock(&g_graphics_session_mu);
     int error = atomic_load(&g_graphics_process_exit) ? -ESHUTDOWN : !g_graphics_may_begin ? -EBUSY : 0;
     if (!error) { s2a_track_bind_host(); dm_nvn_begin_session(); dm_gfx_begin_host_state(); g_graphics_may_begin = 0; }
     pthread_mutex_unlock(&g_graphics_session_mu);

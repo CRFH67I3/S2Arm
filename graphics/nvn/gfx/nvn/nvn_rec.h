@@ -20,6 +20,7 @@
 // push would not wake it and every later wait would hang. Waiters are counted for the same reason. No mutex: before, ubc_wait locked a mutex and signalled a condition on every spin
 // while the copy thread slept, and the woken thread could not get that mutex back (nxnative's measurement: the replay thread spent half its busy time there, 170-330k instructions a
 // draw against 32-48k)
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 typedef struct { void *d; const void *s; size_t n; } ubc_op;
 enum { UBC_N = 8192, UBC_SPIN = 4096 };   // UBC_SPIN: a waiter's spins before it sleeps (the copies it waits for are usually a few KB)
 static ubc_op g_ubc[UBC_N];
@@ -157,7 +158,7 @@ static void rec_exec(const rec_t *r) {
         if (r->op == RO_COMMIT) ubc_wait(a[2]);   // the uniform shadows this command buffer reads
         id<MTL4CommandBuffer> buffers[] = {r->op == RO_COMMIT ? g_rx_cb : rec_id(a[1])}; MTL4CommitOptions *o = rec_id(a[0]);
         if (gpu_go()) {   // GPU 安全停（nvn_mtl.m mtl_gpu_halt）后不交
-            pthread_mutex_lock(&g_res_mu);
+            hl_mutex_lock(&g_res_mu);
             id q = r->op == RO_COMMIT && a[1] && g_q4b ? g_q4b : g_q4;   // XQ2
             if (o) [q commit:buffers count:1 options:o]; else [q commit:buffers count:1];
             pthread_mutex_unlock(&g_res_mu);
@@ -279,8 +280,8 @@ static void *rec_thread(void *arg) {
     (void)arg; pthread_setname_np("dm-encode");
     s2a_qos_set_self(S2A_QOS_ENCODE);
     for (;;) {
-        pthread_mutex_lock(&g_rb_mu);
-        while (!g_rb_head) { g_rb_sleeping = 1; pthread_cond_wait(&g_rb_work, &g_rb_mu); g_rb_sleeping = 0; }
+        hl_mutex_lock(&g_rb_mu);
+        while (!g_rb_head) { g_rb_sleeping = 1; hl_cond_wait(&g_rb_work, &g_rb_mu); g_rb_sleeping = 0; }
         rec_blk *b = g_rb_head; g_rb_head = b->next; if (!g_rb_head) g_rb_tail = NULL; g_rb_busy = 1;
         pthread_mutex_unlock(&g_rb_mu);
         if (s2a_wg_member_tick) s2a_wg_member_tick("dm-encode");
@@ -288,7 +289,7 @@ static void *rec_thread(void *arg) {
         @autoreleasepool { for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]); }
         thr_lv_take(lv1); thr_lv_add(0, lv0, lv1);
         if (dm_rt_encode_tick) dm_rt_encode_tick();   // DM_RT_SUBMIT 含 2 时给本线程实时声明（hle_nvn.c rt_work_tick；单测里没有 hle_nvn.c）
-        pthread_mutex_lock(&g_rb_mu);
+        hl_mutex_lock(&g_rb_mu);
         b->n = 0; b->next = g_rb_free; g_rb_free = b; g_rb_busy = 0;
         if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
         pthread_mutex_unlock(&g_rb_mu);
@@ -299,7 +300,7 @@ static void *rec_thread(void *arg) {
 // ---------- The submit thread's side ----------
 static void rec_publish(void) {
     if (!g_rb_cur || !g_rb_cur->n) return;
-    pthread_mutex_lock(&g_rb_mu);
+    hl_mutex_lock(&g_rb_mu);
     g_rb_cur->next = NULL; if (g_rb_tail) g_rb_tail->next = g_rb_cur; else g_rb_head = g_rb_cur; g_rb_tail = g_rb_cur; g_rb_cur = NULL;
     if (g_rb_sleeping) pthread_cond_signal(&g_rb_work);
     pthread_mutex_unlock(&g_rb_mu);
@@ -310,7 +311,7 @@ static void rec_publish(void) {
 static int g_rlane;
 static rec_blk *g_lane_head[3], *g_lane_tail[3];
 static rec_blk *rec_blk_get(void) {
-    pthread_mutex_lock(&g_rb_mu); rec_blk *b = g_rb_free; if (b) g_rb_free = b->next; pthread_mutex_unlock(&g_rb_mu);
+    hl_mutex_lock(&g_rb_mu); rec_blk *b = g_rb_free; if (b) g_rb_free = b->next; pthread_mutex_unlock(&g_rb_mu);
     if (!b) { b = malloc(sizeof *b); if (!b) MDIE("deferred encoding: out of memory"); }
     b->n = 0; b->next = NULL; return b;
 }
@@ -318,7 +319,7 @@ static void rec_lane(int k) { g_rlane = k; }
 static void rec_lane_splice(void) {
     if (g_rlane) MDIE("deferred encoding: lanes spliced from lane %d", g_rlane);
     rec_publish();
-    pthread_mutex_lock(&g_rb_mu);
+    hl_mutex_lock(&g_rb_mu);
     for (int k = 1; k < 3; k++) { if (!g_lane_head[k]) continue;
         if (g_rb_tail) g_rb_tail->next = g_lane_head[k]; else g_rb_head = g_lane_head[k];
         g_rb_tail = g_lane_tail[k]; g_lane_head[k] = g_lane_tail[k] = NULL; }
@@ -331,7 +332,7 @@ static rec_t *rec_put(uint32_t op, uint32_t nobj) {
         rec_t *r = &b->r[b->n++]; r->op = op; r->nobj = nobj; return r; }
     if (g_rb_cur && g_rb_cur->n == REC_BLK) rec_publish();
     if (!g_rb_cur) {
-        pthread_mutex_lock(&g_rb_mu);
+        hl_mutex_lock(&g_rb_mu);
         if (!g_rb_started) { pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20);
             if (pthread_create(&th, &at, rec_thread, NULL)) MDIE("deferred encoding: cannot start the encode thread"); pthread_attr_destroy(&at); g_rb_started = 1; }
         g_rb_cur = g_rb_free; if (g_rb_cur) g_rb_free = g_rb_cur->next;
@@ -367,8 +368,8 @@ static void rec_drain(void) {
     int lane = g_rlane; g_rlane = 0;
     if (!g_rb_started) { g_rlane = lane; return; }
     rec_publish();
-    pthread_mutex_lock(&g_rb_mu);
-    while (g_rb_head || g_rb_busy) pthread_cond_wait(&g_rb_idle, &g_rb_mu);
+    hl_mutex_lock(&g_rb_mu);
+    while (g_rb_head || g_rb_busy) hl_cond_wait(&g_rb_idle, &g_rb_mu);
     pthread_mutex_unlock(&g_rb_mu);
     g_rlane = lane;
 }

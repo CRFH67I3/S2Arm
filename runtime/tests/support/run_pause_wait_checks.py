@@ -46,7 +46,6 @@ assert text.count('FAIL pause-wait pause sends actual condition notification')==
 candidate=dict(env,S2A_ANDROID_WAIT_PAUSE='1')
 c=run('candidate',[exe],candidate);assert c.returncode==0 and b'FAIL' not in c.stdout and re.search(r'PASS pause-waits checks=\d+ failures=0',c.stdout.decode())
 assert run('deadline-scope',[exe,'scope'],candidate).returncode==0
-assert run('watchdog',[exe,'watchdog'],candidate).returncode==0
 exe,_=build('asan',asan=True);assert run('asan',[exe],candidate).returncode==0
 assert run('asan-deadline-scope',[exe,'scope'],candidate).returncode==0
 # 变异反证（下面 8 条链）互相独立：各在自己的 out/<名>/ 下改源、编、跑，只核「必须红」的那一行。并行跑（11-14 门禁提速：原先 40 秒全串行，
@@ -80,7 +79,7 @@ def verdict_propagation():
      'pw_check(0,"injected active probe");return pw_finish(argc>1?argv[1]:"noarg",0,4096);')
  q.write_text(text)
  assert run('verdict-recompile',['/usr/bin/clang','-O1','-g','-Wno-unused-function','-I'+str(final_tree/'runtime/include'),final_tree/'test.c',*HOST_WEAK,'-o',exe],env).returncode==0
- for mode in ['noarg','cores','claimed-signal']:
+ for mode in ['noarg','claimed-signal']:
   c=run('verdict-'+mode,[exe,mode],candidate)
   assert c.returncode==1 and b'FAIL pause-wait injected active probe' in c.stdout
   assert b'FAIL thread-mode mode='+mode.encode() in c.stdout

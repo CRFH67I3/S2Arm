@@ -373,6 +373,7 @@ lib graphics/nvn/gfx/vk/vk_vin.inc
 lib graphics/nvn/gfx/vk/vk_widen.inc
 lib graphics/nvn/host/addr_wait.h
 lib graphics/nvn/host/dm.h
+lib graphics/nvn/host/dm_hl.h
 lib graphics/nvn/host/dsh_cold.inc
 lib graphics/nvn/host/dsh_miss.inc
 lib graphics/nvn/host/dsh_salvage.inc
@@ -403,6 +404,7 @@ lib graphics/third_party/spirv_cross/spirv_glsl.cpp
 lib graphics/third_party/spirv_cross/spirv_msl.cpp
 lib graphics/third_party/spirv_cross/spirv_parser.cpp
 lib graphics/widen/export/s2a_widen.h
+lib runtime/include/s2a_hlock.h
 dyn _S2A_LdnSetServer
 dyn _S2A_SnapAudioFp
 dyn _S2A_SnapAudioRestore

@@ -6,6 +6,7 @@
 //   超了先淘汰出现次数最少、其中最早的（本局见过的不淘汰）；放不下就不存、只计数。不进玩家日常日志：收局汇总一行。
 //   位置：S2A_SHADER_SALVAGE=<目录> 指定；否则跟兜底现编目录（DM_MSL_FALLBACK = <…>/wire/<号>/shaders）同级的 shader_miss；都没有就不存
 //   kind 位：1 不在映射表（库里没有），2 现编失败，4 管线建不起来，8 补齐变体做不了
+#include "dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 enum { DSV_NOMAP = 1, DSV_COMPFAIL = 2, DSV_PSOFAIL = 4, DSV_VPADFAIL = 8 };
 typedef struct { char key[17]; int st; unsigned kinds, count; uint32_t nctl, ncode; char build[17]; char why[160]; uint8_t run, isnew; } dsv_ent;
 static struct { pthread_mutex_t mu; int init, off; char dir[1100]; size_t cap, bytes; dsv_ent *e; size_t n, nalloc; uint64_t new_run, dropped, kinds_run[4]; } g_dsv = { .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -52,7 +53,7 @@ static int dsv_write(const char *k, const void *ctl, uint32_t nctl, const void *
 // 补料里这个键的控制段 + 代码区（翻译器换了之后按单支重译用，dsh_miss.inc dm_shader_refresh）：0 取到（*buf = 控制段紧跟代码区，调用方 free），1 没有
 static int dsv_material(const char *k, uint8_t **buf, uint32_t *nctl, uint32_t *ncode) {
     char dir[1100];
-    pthread_mutex_lock(&g_dsv.mu); if (!g_dsv.init) dsv_load(); int off = g_dsv.off; snprintf(dir, sizeof dir, "%s", g_dsv.dir); pthread_mutex_unlock(&g_dsv.mu);
+    hl_mutex_lock(&g_dsv.mu); if (!g_dsv.init) dsv_load(); int off = g_dsv.off; snprintf(dir, sizeof dir, "%s", g_dsv.dir); pthread_mutex_unlock(&g_dsv.mu);
     if (off || !dir[0]) return 1;
     char pc[1200], pd[1200]; struct stat a, b;
     snprintf(pc, sizeof pc, "%s/%.16s.ctl", dir, k); snprintf(pd, sizeof pd, "%s/%.16s.code", dir, k);
@@ -66,7 +67,7 @@ static int dsv_material(const char *k, uint8_t **buf, uint32_t *nctl, uint32_t *
 // k：16 位十六进制键；st：dsh_stage 的阶段号（< 0 = 认不出：只记索引不存字节）；ctl / code：此刻有效的控制段 / 代码区（调用方保证）；why：失败原文（可空）
 static void dsh_salvage_put(const char *k, int kind, int st, const void *ctl, uint32_t nctl, const void *code, uint32_t ncode, const char *why) {
     if (!k || strlen(k) < 16) return;
-    pthread_mutex_lock(&g_dsv.mu);
+    hl_mutex_lock(&g_dsv.mu);
     if (!g_dsv.init) dsv_load();
     if (g_dsv.off) { pthread_mutex_unlock(&g_dsv.mu); return; }
     for (int b = 0; b < 4; b++) if (kind >> b & 1) g_dsv.kinds_run[b]++;
@@ -104,7 +105,7 @@ static void dsh_salvage_put(const char *k, int kind, int st, const void *ctl, ui
     pthread_mutex_unlock(&g_dsv.mu);
 }
 static void dsh_salvage_summary(void) {   // dsh_summary 收局时调（不另登记汇总回调）
-    pthread_mutex_lock(&g_dsv.mu);
+    hl_mutex_lock(&g_dsv.mu);
     if (g_dsv.init && !g_dsv.off && (g_dsv.new_run || g_dsv.dropped || g_dsv.kinds_run[0] || g_dsv.kinds_run[1] || g_dsv.kinds_run[2] || g_dsv.kinds_run[3]))
         LOG("着色器补料：本局新存 %llu 支（不在映射表 %llu、现编失败 %llu、管线建不起来 %llu、补齐做不了 %llu 次），满额没存 %llu 支；本款累计 %zu 支 %zu KB（上限 %zu MB，%s）",
             (unsigned long long)g_dsv.new_run, (unsigned long long)g_dsv.kinds_run[0], (unsigned long long)g_dsv.kinds_run[1], (unsigned long long)g_dsv.kinds_run[2], (unsigned long long)g_dsv.kinds_run[3],

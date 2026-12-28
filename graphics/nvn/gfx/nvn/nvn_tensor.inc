@@ -20,6 +20,7 @@
 //   输入有效宽 = c[6].x × c[6].z × 输入图宽。整张输入图交 MetalFX 时有效画面只落在输出左上、其余是输入图里没画的区域。
 //   规则：带平方的出口层、绑定恰好 1 张贴图 + 1 张图 + 1 个推常量槽 → 按本次派发的推常量给 MetalFX 设输入内容宽高；输出区域不是整张图时先放大进同尺寸临时图，
 //   再拷到输出图的起点。参数不成立（宽高 ≤ 0、步长非正 / 非有限、越出图）报红一次、照整张图做
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 static uint64_t g_tensor_skip, g_tensor_up, g_tensor_red, g_tensor_off;
 #include "tensor_widen.h"   // 满屏放宽下挑不出输入几时退回 16:9（#726）
 #include "tensor_rules.h"   // 识别与规则（选图、两族有效区域、输出域）：与安卓回放层 rp_tensor.inc 同一份
@@ -131,7 +132,7 @@ static void tensor_sq_build(void) {
     g_tsrgb_ps = g_tsq_ps && g ? [g_dev newComputePipelineStateWithFunction:g error:&e] : nil; g_tsq_err = e;
 }
 static void tensor_sq_prewarm(void) { if (!nvn2_on() || !tensor_standin_enabled() || g_tsq_pre) return; g_tsq_pre = dispatch_group_create(); dispatch_group_async(g_tsq_pre, s2a_qos_global(S2A_QOS_SHADER_PREFETCH), ^{ @autoreleasepool { tensor_sq_build(); } }); }
-static id<MTLComputePipelineState> tensor_sq_ready(void) { if (g_tsq_pre) dispatch_group_wait(g_tsq_pre, DISPATCH_TIME_FOREVER); else tensor_sq_build(); return g_tsq_ps; }   // once: tensor_sq_pass keeps the table (g_tsrgb_ps is built with it)
+static id<MTLComputePipelineState> tensor_sq_ready(void) { if (g_tsq_pre) hl_group_wait(g_tsq_pre, DISPATCH_TIME_FOREVER); else tensor_sq_build(); return g_tsq_ps; }   // once: tensor_sq_pass keeps the table (g_tsrgb_ps is built with it)
 static uint64_t g_tensor_srgb_runs;
 // dom：1 = 带符号平方（tensor_sq）、2 = sRGB 解码（tensor_srgb）；两个核同一份源码、同一张参数表
 static int tensor_sq_pass(id<MTLTexture> s, id<MTLTexture> d, int dom) {
@@ -318,7 +319,7 @@ static void tensor_standin(NvShader *cs) {
     }
     zskip_del(to->serial);
     pkg_gpu_wrote(to, 0, 0, 1, 0, 0, (uint32_t)to->d.width, (uint32_t)to->d.height);
-    if (g_wd > 0) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
+    if (g_wd > 0) { hl_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
     rp_flush();
     int had_barrier = 0;
     if (crop) {   // 裁块：把输入块拷进临时图左上角，拷贝编码器关了即全屏障，换域那一遍 / MetalFX 读到拷完的临时图
