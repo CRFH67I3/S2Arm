@@ -222,10 +222,32 @@ static void reclaim_visit(void) {
     g_rcs = stats;
 }
 
+// 会话收尾清在账（#3589）：活表 g_by_serial 在会话收尾整张清掉，在账 g_held_ser / g_held_bytes 是活表的增量影子，也要一起归零；
+//   不清的话进程内重启后新一局的在账一上来就多出上一局全部贴图字节（玩家读数：增量账 − 全扫 = 716,042,880 B，连报 8 次），
+//   回收按虚高的在账判超预算。期望：收尾后在账 0 字节、0 个序号，新一局放进一张 4096 B 的贴图后在账正好 4096。
+static void held_reset_on_shutdown(void) {
+    ReclaimVisit *probe = [ReclaimVisit new];
+    const uint64_t ser = nvn_new_serial();
+    pthread_mutex_lock(&g_smu); ser_map_put_locked(SR_LIVE, &g_by_serial, ser, probe); pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes >= 4096 && g_held_ser.n >= 1);
+    REQUIRE(!nvn_be_shutdown_session());
+    pthread_mutex_lock(&g_smu); const uint64_t b0 = g_held_bytes; const uint32_t n0 = g_held_ser.n; pthread_mutex_unlock(&g_smu);
+    nvn_be_begin_session();
+    ReclaimVisit *p2 = [ReclaimVisit new];
+    const uint64_t s2 = nvn_new_serial();
+    pthread_mutex_lock(&g_smu); ser_map_put_locked(SR_LIVE, &g_by_serial, s2, p2); const uint64_t b1 = g_held_bytes; pthread_mutex_unlock(&g_smu);
+    VERIFY(b0 == 0 && n0 == 0 && b1 == 4096,
+           "会话收尾后在账 %llu 字节、%u 个序号（都应 0）；新一局放一张 4096 B 后在账 %llu（应 4096）",
+           (unsigned long long)b0, n0, (unsigned long long)b1);
+    pthread_mutex_lock(&g_smu); ser_map_del_locked(SR_LIVE, &g_by_serial, s2); pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes == 0);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     mtl_init();
     reclaim_visit();
+    held_reset_on_shutdown();
     REQUIRE(!posix_memalign((void **)&memory, 65536, MEM)); memset(memory, 0, MEM);
     pool = calloc(1, sizeof *pool); REQUIRE(pool);
     *pool = (pool_t){.magic = MAGIC('P', 'O', 'O', 'L'), .flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED, .mem = memory, .size = MEM};
