@@ -67,7 +67,7 @@ namespace S2A.Services
             _applicationId = 0;
             _nacp = default;
             SaveOwner.Reset();
-            Ryujinx.HLE.S2AHooks.DataStorageAliasIndex = -1;
+            Ryujinx.HLE.S2AHooks.OtherProgramData = null;
             LazyHostFile.CloseAll();
         }
 
@@ -100,8 +100,8 @@ namespace S2A.Services
             if (ownIndex != programIndex && !standalone)
                 Red.Report("多程序合集：程序号末位与用户通道序号不一致", $"程序号 {ProgramId:X16}，序号 {programIndex}，目录 {programDir}");
             ProgramIndex = standalone ? ownIndex : programIndex;
-            // 单独导出的程序 n：包里只有它这一份 RomFS，游戏按序号 0 要的资源（Switch 2 版程序 1 读程序 0 的数据）给这一份；别的序号照旧报未支持
-            Ryujinx.HLE.S2AHooks.DataStorageAliasIndex = standalone ? 0 : -1;
+            // fs 205 跨程序：游戏按别的序号要资源（OtherProgramData）
+            Ryujinx.HLE.S2AHooks.OtherProgramData = OtherProgramData(device, pid, gameDir, ProgramId & ~0xFul, standalone);
             if (standalone)
                 Console.Error.WriteLine($"S2A 单独导出的程序 {ownIndex}（程序号 {ProgramId:X16}）：身份序号 {ownIndex}，序号 0 的资源请求给本程序这一份");
             // 应用号 = 程序号去掉末位（Ryujinx NcaExtensions.Load：多程序应用的存档按主程序号建）；单程序款末位本来就是 0
@@ -141,70 +141,14 @@ namespace S2A.Services
             // Ryujinx 加载器（FileSystemExtensions）同一步：LibHac 的 bcat 等按它找当前应用（漏了 bcat 建投递缓存存储回 0x147a，对拍查出）
             device.System.LibHacHorizonManager.ArpIReader.ApplicationId = new LibHac.ApplicationId(ProgramId);
 
-            string romfs = Path.Combine(programDir, "romfs");
-
-            string overlayDir = Path.Combine(programDir, "ui_overlay", "romfs");   // 界面布局覆盖层（RomFsIndex.OverlayFiles）：同路径读覆盖层那份
             string readLogAs = $"程序 {programIndex}";   // 诊断读记录（S2A_ROMFS_READLOG，RomFsIndex.ReadLog）里的来源名
-
-            // 单一 IMG v1（v0.3.0）：有 game.img 就用它（Mac 运行目录里的是 iPhone 资源包那份的硬链接，0.6.0 一款一份资源）；旧形态（romfs.img 三件套 / romfs/ 目录）照旧支持。
-            //   Mac 运行目录的界面覆盖层在 ui_overlay/romfs（iPhone 资源包是 romfs_overlay，OpenImg 缺省）
-            IStorage given = null;   // 交给游戏的本体 RomFS（下面四种来源之一），推支持语言用
-            IStorage imgV1 = RomFsIndex.OpenImg(programDir, Directory.Exists(overlayDir) ? overlayDir : null);
-            if (imgV1 != null)
-            {
-                // programIndex 是目录槽（0 = 这个包的根程序，单独导出的程序 n 也在槽 0），不是程序身份序号：没标目标的 romfs/ Mod 给根程序，按身份序号改会错
-                imgV1 = RomFsMods.ApplyAtLaunch(imgV1, programIndex, ProgramId);   // 资源替换类 mod（RomFsMods.cs）：没有 mod 原对象返回；下面几处同
-                device.Configuration.VirtualFileSystem.SetRomFs(pid, RomFsLanguages.ReadProbe(RomFsIndex.ReadLog(imgV1, readLogAs)));
-                given = imgV1;
-                Native.Mark("服务：RomFS 单一 IMG\0"u8);
-            }
-            // 标准 RomFS 镜像（Mac 运行版本 / 产物根里 romfs/ 不在、只有 romfs.std）：整个文件就是游戏要的 RomFS，直接交（RomFsIndex.OpenStd）；romfs/ 在照旧读目录
-            string std = imgV1 != null ? null : RomFsIndex.StdOf(romfs);
-            if (std != null)
-            {
-                IStorage image = RomFsMods.ApplyAtLaunch(RomFsIndex.OpenStd(std, overlayDir), programIndex, ProgramId);
-                device.Configuration.VirtualFileSystem.SetRomFs(pid, RomFsLanguages.ReadProbe(RomFsIndex.ReadLog(image, readLogAs)));
-                given = image;
-                Native.Mark("服务：RomFS 标准镜像\0"u8);
-            }
-            IStorage imageStorage = imgV1 != null || std != null ? null : RomFsIndex.OpenImage(programDir);
-            RomFsIndex.Source source = imgV1 != null || std != null ? RomFsIndex.Source.Missing : RomFsIndex.Decide(imageStorage != null, File.Exists(Path.Combine(programDir, RomFsIndex.ImageName)), Directory.Exists(romfs), programDir);
-
-            if (source == RomFsIndex.Source.Image)
-            {
-                imageStorage = RomFsMods.ApplyAtLaunch(imageStorage, programIndex, ProgramId);
-                device.Configuration.VirtualFileSystem.SetRomFs(pid, RomFsLanguages.ReadProbe(RomFsIndex.ReadLog(imageStorage, readLogAs)));
-                given = imageStorage;
-                Native.Mark("服务：RomFS 单文件镜像\0"u8);
-            }
-            else if (source == RomFsIndex.Source.Directory)
-            {
-                if (File.Exists(Path.Combine(programDir, RomFsIndex.ImageName)))
-                    Red.Report("RomFS 单文件镜像不完整（多半推到一半），这局改读 romfs/ 目录", programDir);   // 审计 P1-151：不静默改读
-                // 出包时预建的索引（RomFsIndex）优先：免去起局枚举十几万文件；没有就按目录现建（慢，打一行提示）
-                string index = Path.Combine(programDir, RomFsIndex.FileName);
-                string overlay = overlayDir;
-                IStorage image;
-
-                if (File.Exists(index))
-                {
-                    image = RomFsIndex.Open(romfs, index, overlay);
-                }
-                else
-                {
-                    Console.Error.WriteLine($"S2A RomFS：游戏数据里没有预建索引 {RomFsIndex.FileName}，按目录现建（慢；出包应生成）");
-                    image = RomFsFromDirectory(romfs, overlay);
-                }
-
-                image = RomFsMods.ApplyAtLaunch(image, programIndex, ProgramId);
-                given = image;
-                device.Configuration.VirtualFileSystem.SetRomFs(pid, RomFsLanguages.ReadProbe(RomFsIndex.ReadLog(image, readLogAs)));   // 镜像本身按偏移读：各数据存储会话互不共享读位置（#883），大读也不租中间数组
-                Native.Mark("服务：RomFS 目录表建\0"u8);
-            }
-            else if (imgV1 == null && std == null)
-            {
-                Red.Report("游戏数据缺 romfs/（也没有 romfs.std）", programDir);
-            }
+            IStorage given = OpenRomFs(programDir, programIndex, ProgramId, out int romFsKind);   // 交给游戏的本体 RomFS，推支持语言用
+            if (given != null)
+                device.Configuration.VirtualFileSystem.SetRomFs(pid, RomFsLanguages.ReadProbe(RomFsIndex.ReadLog(given, readLogAs)));   // 镜像本身按偏移读：各数据存储会话互不共享读位置（#883），大读也不租中间数组
+            if (romFsKind == 1) Native.Mark("服务：RomFS 单一 IMG\0"u8);
+            else if (romFsKind == 2) Native.Mark("服务：RomFS 标准镜像\0"u8);
+            else if (romFsKind == 3) Native.Mark("服务：RomFS 单文件镜像\0"u8);
+            else if (romFsKind == 4) Native.Mark("服务：RomFS 目录表建\0"u8);
 
             DeriveLanguages(given, nacp.Value);
 
@@ -237,6 +181,101 @@ namespace S2A.Services
 
             Native.Mark("服务：arp 登记\0"u8);
             Console.Error.WriteLine($"S2A 应用登记：程序号 {ProgramId:X16}、pid {pid}、{result.Name} {result.DisplayVersion}");
+        }
+
+        // 程序目录里的 RomFS（单一 IMG / 标准镜像 / 单文件镜像 / romfs/ 目录四种来源之一，已套资源替换类 mod；slot = 目录槽、programId = 该程序的程序号）。
+        //   kind 1–4 依上面次序，给起局打点；都没有返回 null（已报红）。本程序起局与 fs 205 跨程序读别的程序都走这里
+        internal static IStorage OpenRomFs(string programDir, int slot, ulong programId, out int kind)
+        {
+            string romfs = Path.Combine(programDir, "romfs");
+
+            string overlayDir = Path.Combine(programDir, "ui_overlay", "romfs");   // 界面布局覆盖层（RomFsIndex.OverlayFiles）：同路径读覆盖层那份
+
+            // 单一 IMG v1（v0.3.0）：有 game.img 就用它（Mac 运行目录里的是 iPhone 资源包那份的硬链接，0.6.0 一款一份资源）；旧形态（romfs.img 三件套 / romfs/ 目录）照旧支持。
+            //   Mac 运行目录的界面覆盖层在 ui_overlay/romfs（iPhone 资源包是 romfs_overlay，OpenImg 缺省）
+            IStorage given = null;
+            kind = 0;
+            IStorage imgV1 = RomFsIndex.OpenImg(programDir, Directory.Exists(overlayDir) ? overlayDir : null);
+            if (imgV1 != null)
+            {
+                // slot 是目录槽（0 = 这个包的根程序，单独导出的程序 n 也在槽 0），不是程序身份序号：没标目标的 romfs/ Mod 给根程序，按身份序号改会错
+                imgV1 = RomFsMods.ApplyAtLaunch(imgV1, slot, programId);   // 资源替换类 mod（RomFsMods.cs）：没有 mod 原对象返回；下面几处同
+                given = imgV1;
+                kind = 1;
+            }
+            // 标准 RomFS 镜像（Mac 运行版本 / 产物根里 romfs/ 不在、只有 romfs.std）：整个文件就是游戏要的 RomFS，直接交（RomFsIndex.OpenStd）；romfs/ 在照旧读目录
+            string std = imgV1 != null ? null : RomFsIndex.StdOf(romfs);
+            if (std != null)
+            {
+                IStorage image = RomFsMods.ApplyAtLaunch(RomFsIndex.OpenStd(std, overlayDir), slot, programId);
+                given = image;
+                kind = 2;
+            }
+            IStorage imageStorage = imgV1 != null || std != null ? null : RomFsIndex.OpenImage(programDir);
+            RomFsIndex.Source source = imgV1 != null || std != null ? RomFsIndex.Source.Missing : RomFsIndex.Decide(imageStorage != null, File.Exists(Path.Combine(programDir, RomFsIndex.ImageName)), Directory.Exists(romfs), programDir);
+
+            if (source == RomFsIndex.Source.Image)
+            {
+                imageStorage = RomFsMods.ApplyAtLaunch(imageStorage, slot, programId);
+                given = imageStorage;
+                kind = 3;
+            }
+            else if (source == RomFsIndex.Source.Directory)
+            {
+                if (File.Exists(Path.Combine(programDir, RomFsIndex.ImageName)))
+                    Red.Report("RomFS 单文件镜像不完整（多半推到一半），这局改读 romfs/ 目录", programDir);   // 审计 P1-151：不静默改读
+                // 出包时预建的索引（RomFsIndex）优先：免去起局枚举十几万文件；没有就按目录现建（慢，打一行提示）
+                string index = Path.Combine(programDir, RomFsIndex.FileName);
+                string overlay = overlayDir;
+                IStorage image;
+
+                if (File.Exists(index))
+                {
+                    image = RomFsIndex.Open(romfs, index, overlay);
+                }
+                else
+                {
+                    Console.Error.WriteLine($"S2A RomFS：游戏数据里没有预建索引 {RomFsIndex.FileName}，按目录现建（慢；出包应生成）");
+                    image = RomFsFromDirectory(romfs, overlay);
+                }
+
+                image = RomFsMods.ApplyAtLaunch(image, slot, programId);
+                given = image;
+                kind = 4;
+            }
+            else if (imgV1 == null && std == null)
+            {
+                Red.Report("游戏数据缺 romfs/（也没有 romfs.std）", programDir);
+            }
+            return given;
+        }
+
+        // fs 205 跨程序（OpenDataStorageWithProgramIndex 序号不是本程序的）：
+        //   单独导出的程序 n：包里只有它这一份 RomFS，游戏按序号 0 要的资源（Switch 2 版程序 1 读程序 0 的数据）给这一份（#1567）；
+        //   多程序合集：给包里程序 m 那份（programs/<m>/，序号 0 = 数据根）。没有自己数据分区的程序（RomFS 只几百字节）靠它读程序 0 的资源（#3254）。
+        //   每个序号首次请求时打开、本局复用；序号不在包里返回 null（fs 照旧报未支持）
+        internal static Func<byte, IStorage> OtherProgramData(Switch device, ulong pid, string gameDir, ulong applicationId, bool standalone)
+        {
+            if (standalone) return index => index == 0 ? device.FileSystem.GetRomFs(pid) : null;
+            int count = ProgramCount(gameDir);
+            Dictionary<byte, IStorage> opened = new();
+            return index =>
+            {
+                if (index >= count) return null;
+                lock (opened)
+                {
+                    if (opened.TryGetValue(index, out IStorage storage)) return storage;
+                    string dir = ProgramDir(gameDir, index);
+                    storage = OpenRomFs(dir, index, applicationId + index, out _);
+                    if (storage != null)
+                    {
+                        storage = RomFsIndex.ReadLog(storage, $"程序 {index}");
+                        Console.Error.WriteLine($"S2A 多程序合集：本局程序按序号 {index} 读资源，给包里程序 {index} 那份（{dir}）");
+                    }
+                    opened[index] = storage;
+                    return storage;
+                }
+            };
         }
 
         // D-7FZ6：控制数据是导入时合成的（显示版本 ?）或没声明已知语言 → 从 RomFS 文件路径推游戏支持的语言（RomFsLanguages），交 GetDesiredLanguage 当真表用；

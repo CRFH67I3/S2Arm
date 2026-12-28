@@ -1,6 +1,8 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using LibHac;
+using LibHac.Tools.FsSystem.RomFs;
 using Ryujinx.Audio.Backends.Dummy;
 using Ryujinx.HLE.HOS.SystemState;
 using Ryujinx.Horizon.Sdk.Arp;
@@ -10,7 +12,7 @@ namespace S2A.Services.Tests
     // 单独导出的程序 n（#1567：一款 Switch 2 版游戏 0400453019AA8001，NUP 里只有这一支程序、放在数据根）：目录槽 0、程序身份序号 1。
     //   期望按规则手写（不跑被测实现推）：
     //   ① Switch 2 布局、程序号末位 1、数据根单独一支：Application.ProgramIndex 1、进程身份 ProgramIndex 1、ARP 进程属性 ProgramIndex 1、
-    //      fs 205 别名序号 0（S2AHooks.DataStorageAliasIndex）、不报红
+    //      fs 205 跨程序（S2AHooks.OtherProgramData）序号 0 给本程序这一份 RomFS（读得到根下 own.bin 8×0x61）、序号 2 为 null、不报红
     //   ③ StandaloneProgram 真值表：根下还有 programs/ → 否；目录槽不是 0 → 否；末位 0 → 否；不是 Switch 2（如自制程序 …100D，末位不是序号）→ 否
     public static unsafe partial class Program
     {
@@ -30,7 +32,7 @@ namespace S2A.Services.Tests
                 FakeNative.Install();
                 string state = Path.Combine(root, "state");
                 string game = Path.Combine(root, "game");
-                Directory.CreateDirectory(Path.Combine(game, "exefs")); Directory.CreateDirectory(Path.Combine(game, "ctl")); Directory.CreateDirectory(Path.Combine(game, "romfs"));
+                Directory.CreateDirectory(Path.Combine(game, "exefs")); Directory.CreateDirectory(Path.Combine(game, "ctl")); RomFsModsFixture.Put(Path.Combine(game, "romfs"), "own.bin", 8, 0x61);
                 File.WriteAllBytes(Path.Combine(game, "ctl", "control.nacp"), new byte[0x4000]);
                 AttachTestTimeZone(game);
                 var config = new HostConfiguration(game, state, SystemLanguage.AmericanEnglish, RegionCode.USA, "UTC", false, new HostUi());
@@ -49,9 +51,11 @@ namespace S2A.Services.Tests
                 reader.GetApplicationInstanceId(out ulong id, FakeNative.GamePid);
                 reader.GetApplicationProcessProperty(out ApplicationProcessProperty prop, id);
                 Host.Device.Processes.TryGetProcess(FakeNative.GamePid, out var proc);
-                Row("① Switch 2 单独导出的程序 1：程序号 / 身份序号 / 进程身份 / ARP / 别名 / 报红",
-                    "0400453019AA8001 / 1 / 1 / 1 / 0 / +0",
-                    $"{Application.ProgramId:X16} / {Application.ProgramIndex} / {proc?.Identity.ProgramIndex} / {prop.ProgramIndex} / {Ryujinx.HLE.S2AHooks.DataStorageAliasIndex} / +{Red.Total - red0}");
+                var other = Ryujinx.HLE.S2AHooks.OtherProgramData;
+                Row("① Switch 2 单独导出的程序 1：程序号 / 身份序号 / 进程身份 / ARP / 序号 0 的 own.bin / 序号 2 / 报红",
+                    "0400453019AA8001 / 1 / 1 / 1 / 8×0x61 / null / +0",
+                    $"{Application.ProgramId:X16} / {Application.ProgramIndex} / {proc?.Identity.ProgramIndex} / {prop.ProgramIndex} / " +
+                    $"{RomRead(other?.Invoke(0), "/own.bin")} / {(other?.Invoke(2) == null ? "null" : "有")} / +{Red.Total - red0}");
 
                 // ③ 真值表
                 bool alone = Application.StandaloneProgram(game, 0, 1, true);
@@ -65,6 +69,17 @@ namespace S2A.Services.Tests
             Console.WriteLine($"单独导出的程序 n：{(ok ? "全过 ✓" : "有不符 ✗")}");
             Environment.Exit(ok ? 0 : 1);   // 起过 Horizon 服务线程（前台线程），同 --multi-program 显式退出
             return ok ? 0 : 1;
+        }
+
+        private static string RomRead(LibHac.Fs.IStorage image, string path)
+        {
+            if (image == null) return "无镜像";
+            var fs = new RomFsFileSystem(image);
+            if (!fs.FileTable.TryOpenFile(path, out RomFileInfo info)) return "没有";
+            byte[] b = new byte[info.Length];
+            Result r = image.Read(fs.Header.DataOffset + info.Offset, b);
+            if (r.IsFailure()) return r.ToString();
+            return b.Length == 0 ? "0" : Array.TrueForAll(b, x => x == b[0]) ? $"{b.Length}×0x{b[0]:X2}" : $"{b.Length} 内容不齐";
         }
 
         // Switch 1 布局 npdm → Switch 2 布局（展开法同 NpdmSwitch2Test）

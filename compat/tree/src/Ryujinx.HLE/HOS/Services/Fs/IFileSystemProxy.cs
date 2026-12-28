@@ -910,12 +910,15 @@ namespace Ryujinx.HLE.HOS.Services.Fs
         {
             byte programIndex = context.RequestData.ReadByte();
 
-            if (context.Device.Processes.GetProcess(_pid).Identity.ProgramIndex != programIndex && programIndex != S2AHooks.DataStorageAliasIndex)
+            LibHac.Fs.IStorage storage = context.Device.Processes.GetProcess(_pid).Identity.ProgramIndex == programIndex
+                ? context.Device.FileSystem.GetRomFs(_pid)
+                : S2AHooks.OtherProgramData?.Invoke(programIndex);
+
+            if (storage == null)
             {
                 throw new NotImplementedException($"Accessing storage from other programs is not supported (program index = {programIndex}).");
             }
 
-            LibHac.Fs.IStorage storage = context.Device.FileSystem.GetRomFs(_pid);
             using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(storage);
             using SharedRef<IStorage> sfStorage = new(new StorageInterfaceAdapter(ref sharedStorage.Ref));
 
