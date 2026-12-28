@@ -1018,6 +1018,13 @@ static unsigned g_ubo_need_n;     // 有坐标的项数：0 时 input_sig / fill
 static int g_ubo_learned;         // 本次现编学到了新坐标（resolve_slow 据此当场重编一次）
 static _Atomic uint64_t g_ubo_seeded, g_ubo_learnt;   // 程序累计行「句柄坐标 种 / 学」：种 = 照库补上的坐标数，学 = 编译器报缺后学到的
 static int ubo_coord_unpack(uint32_t handle, int32_t cbuf, unsigned *cb0, unsigned *w0, unsigned *cb1, unsigned *w1, unsigned *type) {
+    // c2 分离贴图表的贴图字（字 90 + 2×槽，槽 0..127）：编译器报缺学到的「这一槽要事实」坐标（例如某些空分离槽场景：
+    //   fs 字 126 = 槽 18 整局为空）。事实由分离表那两个循环按登记快照 / 默认描述符出，不读用户常量缓冲；
+    //   ubo_tex_id 不收这一类（ubo_facts_into / ubo_fact_sig 先按 cbuf==2 跳过），type = 4 只是内部判别值。
+    if (cbuf == 2 && handle >= 90 && handle <= 344 && !(handle & 1)) {
+        *cb0 = 2u; *w0 = handle; *cb1 = 0; *w1 = 0; *type = 4;
+        return 1;
+    }
     if (cbuf >= 3 && cbuf <= 18 && handle < 0x10000u / 4u) {
         *cb0 = (unsigned)cbuf; *w0 = handle; *cb1 = 0; *w1 = 0; *type = 0;
         return 1;
@@ -1113,10 +1120,22 @@ static void ubo_cache_append(int st, const uint8_t key[8], uint32_t handle, int3
     fwrite(b, 1, sizeof b, f);
     fclose(f);
 }
+// 这份着色器被编译器报缺学过的分离贴图字（c2 字 90 + 2×槽）：分离表循环只对它按默认描述符补事实，不对全表灌——
+//   每程序 128×stage 条空槽默认事实会淹没事实复用 golden 与探查键 / 准备产物的负对照（038b8a341 的教训）。
+//   落盘的坐标在这里先种回来：ubo_need_seed 要等 ubo_facts_into 才跑，分离表循环在它前面。
+static int sep_slot_learned(const struct rp_state *S, int st, uint32_t word) {
+    ubo_cache_load();
+    if (!g_ubo_need_n) return 0;
+    const struct ubo_need *e = ubo_need_find(S, st);
+    for (unsigned i = 0; e && i < e->n; i++)
+        if (e->c[i].cbuf == 2 && e->c[i].handle == word) return 1;
+    return 0;
+}
 // 现编失败的摘要里带编译器错误 JSON；只认 MISSING_FACT 且坐标是用户常量缓冲（普通 c3..c18 或分离双槽类型 1/2 且两槽都在 c3..c18）的那种。1 = 学到新坐标
 // 阶段号 = NVN 阶段（0 顶点 / 1 片元 / 2 几何 / 5 计算）；keys[st] 是该阶段的键，nst 是 keys 的项数，st_mask 是调用方这份请求里有的阶段
 // （图形传 0x7 = 顶点 / 片元 / 几何，计算传 1 << 5）：编译器报的阶段不在里面的不学，免得把别的阶段的坐标记到不相干的键名下。
-static int ubo_need_learn(const char *summary, const uint8_t (*keys)[8], int nst, unsigned st_mask) {
+static int ubo_need_learn(const char *summary, const uint8_t (*keys)[8], int nst, unsigned st_mask,
+                          const struct img_miss (*sep_miss)[128]) {
     if (!summary || !strstr(summary, "\"code\":\"MISSING_FACT\"")) return 0;
     const char *m = strstr(summary, " has no source (stage=");
     if (!m) return 0;
@@ -1138,6 +1157,13 @@ static int ubo_need_learn(const char *summary, const uint8_t (*keys)[8], int nst
         return 1;
     }
     if (st < 0 || st >= nst || !(st_mask >> st & 1u) || sscanf(m + nlen, "handle=%u,cbufSlot=%d%c", &word, &cbuf, &close) != 3 || close != ')') return 0;
+    // 分离贴图字的立即句柄查询（cbufSlot=-1，NeedTexture 回落到同字 c2 事实）与 c2 查询同一事实坐标，归一成 2 再学
+    if (cbuf == -1 && word >= 90 && word <= 344 && !(word & 1)) cbuf = 2;
+    if (cbuf == 2 && word >= 90 && word <= 344 && !(word & 1) && sep_miss) {
+        const int sep_slot = (int)((word - 90) >> 1);
+        const uint8_t why = sep_miss[st][sep_slot].why;
+        if (why != IMGF_UNBOUND && why != IMGF_NO_TEXTURE) return 0;
+    }
     unsigned cb0, w0, cb1, w1, type;
     if (!ubo_coord_unpack(word, cbuf, &cb0, &w0, &cb1, &w1, &type)) return 0;
     struct ubo_need *e = ubo_need_at(st, keys[st], 1);
@@ -1290,6 +1316,7 @@ static int ubo_facts_into(const struct rp_state *S, int st, struct s2a_compile_t
     const struct ubo_need *e = ubo_need_find(S, st);
     int ntex = n0;
     for (unsigned i = 0; e && i < e->n && ntex < cap; i++) {
+        if (e->c[i].cbuf == 2) continue;   // 分离贴图字的坐标：事实由分离表循环按 sep_slot_learned 出，不当成用户常量缓冲去读
         long id = ubo_tex_id(S, st, e->c[i].cbuf, e->c[i].handle);
         struct s2a_nvn_texture_fact nf; char why[96];
         if (id < 0) continue;   // ubo_tex_id 已具名报过
@@ -1318,6 +1345,7 @@ static uint64_t ubo_fact_sig(const struct rp_state *S, int st) {
     uint64_t h = 1469598103934665603ull;
     #define UMIX(v) do { h ^= (uint64_t)(v); h *= 1099511628211ull; } while (0)
     for (unsigned i = 0; i < e->n; i++) {
+        if (e->c[i].cbuf == 2) continue;   // 同 ubo_facts_into：分离贴图字的坐标不按用户常量缓冲读；事实变化由 sep_fact_sig（分离表句柄 + 代号）覆盖
         long id = ubo_tex_id(S, st, e->c[i].cbuf, e->c[i].handle);
         tex_t t; view_t tv; int has_tv = 0;
         if (id >= 0 && rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) {
@@ -1454,13 +1482,29 @@ static void fill_facts(const struct rp_state *S, const struct rp_shader_req *q, 
     // Separate texture table c2: 0x168 + 8*slot, mapped to replay slot 128+slot.
     // Only registered descriptors are facts. A zero handle names pool entry zero,
     // just like the existing combined-table producer; no descriptor means no fact.
+    //   例外（方案A；空分离槽采样场景）：分离槽整局为空时着色器照样采样（句柄 90 + 2×槽），main 上
+    //   永远 MISSING_FACT、整笔 program_unresolved，而回放层取视图那一侧（rp_res 空贴图槽）早已按「声明类型的
+    //   零贴图、不跳整笔」画——两层口径不一致。只对编译器报缺学过的槽（sep_slot_learned）按 Ryujinx 的默认描述符
+    //   补一条（IsValidId 池内 1d 不归一 / 池外 2d 归一，同组合槽 / 用户常量缓冲两条路径）；不学的不补：全表灌
+    //   默认事实（每程序 128×stage）会淹没事实复用 golden 与探查键负对照。每槽至多一条（登记 OR 学习默认），
+    //   事实总数不越过 main 的既有上限（每阶段 32 组合 + 128 分离 + 64 学到的常量槽）。
     for (int st = 0; st < nst; st++) if (stages & (1u << st)) for (int slot = 0; slot < 128; slot++) {
         uint64_t h = S->tex[st][128 + slot];
         long id = h ? (long)(h & 0xFFFFF) : (long)S->tex_base;
         const struct gfx_slot_fact *m = gfx_slot_fact(S, &cache, st, 40 + slot, (int)id, memo, registry, &tmp);
         struct img_miss *miss = &f->sep[st][slot];
         *miss = (struct img_miss){IMGF_GIVEN, (int32_t)id, (uint32_t)h, 0, 0, 0};
-        if (!m->snap.present) { miss->why = h ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue; }
+        if (!m->snap.present) {
+            int sep_learn_default = sep_slot_learned(S, st, (uint32_t)(90 + 2 * slot));
+            if (!sep_learn_default) { miss->why = h ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue; }
+            struct s2a_nvn_texture_fact nf;
+            s2a_nvn_default_texture_fact(id, S->tex_base, (uint32_t)S->tex_pool_n, &nf);
+            int n = f->ntex++;
+            memcpy(f->tfmt[n], nf.format, sizeof f->tfmt[n]); memcpy(f->tsmp[n], nf.sampler_type, sizeof f->tsmp[n]);
+            f->tex[n] = (struct s2a_compile_texture_src){ubo_st_name(st),
+                (uint32_t)(90 + 2 * slot), 2, f->tsmp[n], f->tfmt[n], nf.is_buffer, nf.normalized, 1, nf.array_length};
+            continue;
+        }
         miss->fmt = m->snap.format; miss->target = m->snap.target; miss->layers = m->snap.layers;
         if (!m->valid) { miss->why = (uint8_t)IMGF_NO_FACT; continue; }
         const struct s2a_nvn_texture_fact *nf = &m->fact;
@@ -3796,7 +3840,7 @@ static struct entry *work_run(const struct work_snap *s, enum nvn_lf_event lf_re
             atomic_fetch_add_explicit(&g_n_failed, 1, memory_order_relaxed);
             // 编译器报缺的是用户常量缓冲里的句柄事实、且学到了新坐标：resolve_slow 会带上它当场重编，这次拒绝是学习的一步，
             // 不记成「未接 compile_failed」（不然每份着色器第一次见这类句柄都多几条假红）。学不到 / 重编到上限仍失败的，下一次照常报红。
-            const int learned = ubo_need_learn(oc.summary, (const uint8_t (*)[8])s->keys, s->nst, s->stages);
+            const int learned = ubo_need_learn(oc.summary, (const uint8_t (*)[8])s->keys, s->nst, s->stages, s->f.sep);
             if (learned) g_ubo_learned = 1;
             else red1("compile_failed", oc.summary);
             compiler_rejected(oc.summary, learned ? NULL : s);   // 学坐标的那一步马上重编，不打上下文；其余被拒打程序键与图像槽原因（只加日志）
@@ -5268,7 +5312,16 @@ static int cs_request_build(const struct rp_state *S, const struct s2a_direct_co
     for (int slot = 0; slot < 128; slot++) {
         uint64_t h = S->tex[5][128 + slot]; long id = h ? (long)(h & 0xFFFFF) : (long)S->tex_base;
         tex_t t; view_t tv; int has_tv = 0; struct s2a_nvn_texture_fact nf; char why[96];
-        if (!rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) continue;
+        if (!rp_tex_snap_by_id((int)id, &t, &tv, &has_tv)) {
+            // 同 fill_facts 分离表：编译器报缺学过的空槽按默认描述符补一条（见那边的说明），其余槽维持「没登记就不给」
+            if (sep_slot_learned(S, 5, (uint32_t)(90 + 2 * slot))) {
+                s2a_nvn_default_texture_fact(id, S->tex_base, (uint32_t)S->tex_pool_n, &nf);
+                memcpy(tfmt[ntex], nf.format, sizeof tfmt[ntex]); memcpy(tsmp[ntex], nf.sampler_type, sizeof tsmp[ntex]);
+                tex[ntex] = (struct s2a_compile_texture_src){"cs", (uint32_t)(90 + 2 * slot), 2, tsmp[ntex], tfmt[ntex], nf.is_buffer, nf.normalized, 1, nf.array_length};
+                ntex++;
+            }
+            continue;
+        }
         if (request_texture_fact((uint32_t)(has_tv && tv.set_format ? tv.format : t.d.format),
                 (uint32_t)(has_tv && tv.set_target ? tv.target : t.d.target), t.d.depth, &nf, why, sizeof why)) continue;
         memcpy(tfmt[ntex], nf.format, sizeof tfmt[ntex]); memcpy(tsmp[ntex], nf.sampler_type, sizeof tsmp[ntex]);
@@ -5398,7 +5451,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
                 atomic_fetch_add_explicit(&g_n_failed, 1, memory_order_relaxed);
                 // 编译器报缺的是计算阶段用户常量缓冲里的句柄事实、且学到了新坐标：这次拒绝是学习的一步，下面带上它当场重建请求
                 // （身份随事实变，不撞这份失败项），不记成「未接 compute_compile_failed」。学不到 / 重编到上限仍失败的，照常报红。
-                const int learned = ubo_need_learn(oc.summary, (const uint8_t (*)[8])rp_S.skey, 6, 1u << 5);
+                const int learned = ubo_need_learn(oc.summary, (const uint8_t (*)[8])rp_S.skey, 6, 1u << 5, NULL);
                 if (!learned) red1("compute_compile_failed", oc.summary);
                 compiler_rejected(oc.summary, NULL);
                 s2a_compile_outcome_free(&oc);

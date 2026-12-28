@@ -250,6 +250,8 @@ static int fake_ubo_missing;   // 1：请求里没有 (fs, 92, c3) 的事实就�
 #define SEP_HANDLE ((1u << 28) | (93u << 14) | 92u)
 #define SEP_CBUF (3 | ((4 + 1) << 16))
 static int fake_ubo_sep_missing;   // 1：请求里没有这份打包坐标的事实就报 MISSING_FACT
+static int fake_sep_word_missing;   // 1：请求里没有 (fs, 126, c2) 这条分离贴图事实就报 MISSING_FACT（空分离槽场景：分离槽 18 = 字 126 整局为空）
+static int fake_cs_sep_missing;    // 1：计算请求里没有 (cs, 126, c2) 这条分离贴图事实就报 MISSING_FACT
 static char fake_len_missing[16];   // "阶段:槽"（如 "cs:6"）：请求里没有这个槽的句柄数组长度就报 QueryTextureArrayLengthFromBuffer 缺事实（同编译器原文）
 static int fake_cs_ubo_missing;   // 1：计算请求里没有 (cs, 40, c6) 的事实就照真机那条报 MISSING_FACT（#1594 片 9）
 static int fake_cs_ubo_many;      // N > 0：计算请求要 (cs, 40 .. 40+N−1, c6) 全部 N 个事实，缺哪个先报哪个（真机编译器一次只报第一个缺的）
@@ -318,6 +320,20 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
     }
     if (fake_ubo_missing && !strstr(captured, "\"stage\":\"fs\",\"handle\":92,\"cbufSlot\":3,")) {
         static const char err[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=92,cbufSlot=3)\"}";
+        s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
+        (void)emit(sink, payload); return -1;
+    }
+    if (fake_sep_word_missing && !strstr(captured, "\"stage\":\"fs\",\"handle\":126,\"cbufSlot\":2,")) {
+        // 典型空分离槽报错原文：QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=2)；
+        //   fake_sep_word_missing = 2 时按立即句柄查询的原文报（cbufSlot=-1，NeedTexture 回落到同字 c2 事实）
+        static const char err_c2[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=2)\"}";
+        static const char err_imm[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=-1)\"}";
+        const char *err = fake_sep_word_missing == 2 ? err_imm : err_c2;
+        s2a_direct_bytes payload = {(const uint8_t *)err, strlen(err)};
+        (void)emit(sink, payload); return -1;
+    }
+    if (fake_cs_sep_missing && strstr(captured, "\"program\":{\"kind\":\"compute\"") && !strstr(captured, "\"stage\":\"cs\",\"handle\":126,\"cbufSlot\":2,")) {
+        static const char err[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=cs,handle=126,cbufSlot=2)\"}";
         s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
         (void)emit(sink, payload); return -1;
     }
@@ -823,6 +839,12 @@ static int fact_matches_at(const char *stage, int handle, int cb, const char *sa
 static int fact_matches(const char *stage, int handle, const char *sampler, int normalized) {
     return fact_matches_at(stage, handle, 2, sampler, normalized);
 }
+// 分离贴图事实对象里的格式（对象按 (阶段, 句柄, cbufSlot 2) 定位）：默认事实是 Unknown、登记事实带真实格式名
+static int sep_fact_format(const char *stage, int handle, const char *fmt) {
+    char key[96]; snprintf(key, sizeof key, "\"stage\":\"%s\",\"handle\":%d,\"cbufSlot\":2,", stage, handle);
+    const char *p = strstr(captured, key), *end = p ? strchr(p, '}') : NULL, *f = p ? strstr(p, fmt) : NULL;
+    return end && f && f < end;
+}
 static void run_case(int compute, int pool, int want_called, const char *expected_account) {
     const struct rp_prog *prog = NULL; struct rp_shader_req q = {0}; q.prim = 4;
     rp_shader_reset(); nvn_unimpl_reset(); captured[0] = last_red[0] = 0; compiler_calls = 0;
@@ -1110,6 +1132,31 @@ static void compute_ubo_handle_fact_test(void) {
           "a missing fact for another stage is not learned by a compute dispatch (calls=%d)", compiler_calls);
     fake_compile_error = NULL; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1; fake_cs_ubo_missing = 0;
     memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]); memset(rp_S.ssbo[5], 0, sizeof rp_S.ssbo[5]); memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
+    rp_shader_reset();
+}
+// 计算阶段分离贴图表的空槽（同一方案A，图形那条是上面的 sep_empty_slot_learn_test）：编译器按 (cs, 126, c2) 报缺
+//   事实 → 宿主学这个 c2 分离贴图字 → cs_request_build 的分离表循环只对这一槽按默认描述符补事实，当场重编。
+static void compute_sep_empty_slot_learn_test(void) {
+    const struct rp_prog *a = NULL, *b = NULL;
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset(); source();
+    fake_cs_success = 1; separate_fixture = 1; fake_reg_changes = 0; fake_cs_sep_missing = 1; fake_compile_error = NULL;
+    compiler_calls = cs_loads = 0; captured[0] = last_red[0] = 0; reject_lines[0] = 0;
+    bind_pools(100);
+    bind_separate(5, 18, 1, 0);   // 计算阶段分离槽 18（字 126）：句柄 0 → 池第 0 项没登记
+    CHECK(rp_shader_resolve_compute(&a) == 0 && a && a->is_compute && compiler_calls == 2 && cs_loads == 1,
+          "cs empty separate slot learns its word and compiles in the same dispatch: calls=%d loads=%d", compiler_calls, cs_loads);
+    CHECK(!reject_lines[0] && nvn_unimpl_count("shader", "compute_compile_failed") == 0,
+          "the learning rejection is not a compute_compile_failed red: %s", reject_lines);
+    CHECK(fact_matches_at("cs", 126, 2, "1d", 0) && sep_fact_format("cs", 126, "Unknown"),
+          "cs retry carries the in-pool default {1d, unnormalized, Unknown} at word 126");
+    const int calls = compiler_calls;
+    CHECK(rp_shader_resolve_compute(&b) == 0 && b == a && compiler_calls == calls, "same empty cs table reuses the program (calls=%d)", compiler_calls - calls);
+    bind_separate(5, 18, 1, 78);
+    CHECK(rp_shader_resolve_compute(&b) == 0 && b && b != a && compiler_calls == calls + 1 &&
+          fact_matches_at("cs", 126, 2, "2d", 1) && sep_fact_format("cs", 126, "R8G8B8A8Unorm"),
+          "registered slot at word 126 recompiles with the real fact (calls=%d)", compiler_calls - calls);
+    fake_cs_sep_missing = 0; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1;
+    memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
     rp_shader_reset();
 }
 // 一份着色器读的常量缓冲句柄多于 8 个（真机：01006FE013472000 的片元着色器在 c8 / c9 各读一串，旧表每份只学 8 个，学满后其余永远缺事实、
@@ -2315,7 +2362,37 @@ static void graphics_sep_reject_context_test(void) {
         rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); memset(rp_S.img, 0, sizeof rp_S.img);
         rp_S.tex[cases[i].st][128 + cases[i].slot] = cases[i].tex;
         separate_fixture = cases[i].fixture; fake_compile_error = sep_missing_error(cases[i].stage, cases[i].word, cases[i].cbuf); reject_log_reset();
+        // 空槽、未登记贴图先学坐标，编译器仍报缺才记一次拒绝。此时请求已带缺省事实。
+        const int learn = cases[i].want == 0 || cases[i].want == 1;
+        char dir[] = "/tmp/s2a-sep-reject-XXXXXX", path[128];
+        if (learn) {
+            CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 2, "%s: learn then reject (calls=%d)", L, compiler_calls);
+            CHECK(nvn_unimpl_count("shader", "sep_fact_given") == 1 &&
+                  count_substr(reject_lines, "sep_fact_reject") == 1 && strstr(reject_lines, "reason=given "),
+                  "%s: retry rejects the supplied default exactly once: %s", L, reject_lines);
+            // 再用真实 v2 缓存填满该阶段的 64 个坐标（槽 32..95，不含被测的 0/18/127）。
+            // 无法再学时第一次拒绝就要报告原始槽状态，保留对 unbound 和 no_texture 的独立断言。
+            if (!mkdtemp(dir)) { CHECK(0, "%s: temporary cache directory", L); continue; }
+            snprintf(path, sizeof path, "%s/ubo-handles-v2.bin", dir);
+            FILE *fp = fopen(path, "wb");
+            if (!fp) { CHECK(0, "%s: create cache", L); rmdir(dir); continue; }
+            CHECK(fwrite("S2AUBO2\n", 1, 8, fp) == 8, "%s: cache header", L);
+            for (unsigned slot = 32; slot < 96; slot++) {
+                unsigned word = 90 + 2 * slot;
+                uint8_t rec[20] = {[0] = (uint8_t)cases[i].st, [4] = (uint8_t)word, [5] = (uint8_t)(word >> 8), [8] = 2};
+                memcpy(rec + 12, keys[cases[i].st], 8);
+                CHECK(fwrite(rec, 1, sizeof rec, fp) == sizeof rec, "%s: cache record", L);
+            }
+            CHECK(fclose(fp) == 0, "%s: close cache", L);
+            rp_shader_reset();
+            setenv("S2A_DIRECT_CACHE_DIR", dir, 1);
+            reject_log_reset();
+        }
         CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 1, "%s: the compiler rejection reaches the host once (calls=%d)", L, compiler_calls);
+        if (learn) {
+            CHECK(nvn_unimpl_count("shader", "ubo_handle_need_coords_full") == 1, "%s: no coordinate left", L);
+            unsetenv("S2A_DIRECT_CACHE_DIR"); unlink(path); rmdir(dir);
+        }
         for (unsigned k = 0; k < sizeof sep_counters / sizeof sep_counters[0]; k++)
             CHECK(nvn_unimpl_count("shader", sep_counters[k]) == (k == (unsigned)cases[i].want ? 1u : 0u), "%s: counter %s = %llu", L, sep_counters[k],
                   (unsigned long long)nvn_unimpl_count("shader", sep_counters[k]));
@@ -2618,6 +2695,62 @@ static void graphics_ubo_sep_cache_test(void) {
     memset(&rp_S.ubo[1][0], 0, sizeof rp_S.ubo[1][0]); memset(&rp_S.ubo[1][1], 0, sizeof rp_S.ubo[1][1]);
     rp_shader_reset(); rp_state_reset();
 }
+// 分离贴图表的空槽（方案A；空分离槽采样场景：fs 分离槽 18 = 字 126 整局为空，着色器照样采样）：
+//   编译器按 (fs, 126, c2) 报缺事实 → 宿主学这个 c2 分离贴图字 → 分离表循环只对这一槽按默认描述符补事实，当场重编。
+//   main（先红）上既不学也不补：同一份着色器每次解析都 MISSING_FACT、整笔 program_unresolved 跳过。
+//   负对照：--withdraw 的 sep-learn-c2-word-ignored（学习判据撤掉）/ sep-learned-fact-dropped（分离表补事实撤掉）各必红。
+static void sep_empty_slot_learn_test(void) {
+    char dir[] = "/tmp/s2a-sep-cache-XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "sep cache: temp dir"); return; }
+    setenv("S2A_DIRECT_CACHE_DIR", dir, 1);
+    fixture_no_disk_cache = 1;   // 只关程序盘缓存（句柄坐标缓存不看这个开关）：第二局的 calls=1 必须来自种回的坐标，不是读盘取到程序
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
+    uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
+    memset(&gs_program, 0, sizeof gs_program); gs_program.magic = MAGIC('P','R','O','G');
+    gs_program.serial = 953; gs_program.nstage = 2;
+    memset(gs_stages, 0xff, sizeof gs_stages); memset(gs_keys, 0, sizeof gs_keys);
+    for (unsigned st = 0; st < 2; st++) { gs_stages[st] = (uint8_t)st; memcpy(gs_keys[st], keys[st], 8); }
+    gs_keys_ok = 3; p_bind_program_id bind = {&gs_program, gs_program.serial, 0x1f, 0};
+    CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "separate empty slot fixture binds");
+    bind_pools(100); separate_fixture = 1; fake_reg_changes = 0;
+    fake_gs_success = 1; fake_gs_result_mode = 1; fake_sep_word_missing = 1;
+    bind_separate(1, 18, 1, 0);   // 片元分离槽 18（字 126）：句柄 0 → 池第 0 项，池里没登记（容量 100，只登记 77 / 78 / 79）
+    struct rp_shader_req q = {0}; q.prim = 4; const struct rp_prog *p = NULL, *empty = NULL;
+    compiler_calls = 0; nvn_unimpl_reset(); reject_lines[0] = 0; captured[0] = 0;
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 2,
+          "empty separate slot learns its word and compiles in the same draw: calls=%d", compiler_calls);
+    CHECK(fact_matches("fs", 126, "1d", 0) && sep_fact_format("fs", 126, "Unknown"),
+          "retry carries the in-pool default {1d, unnormalized, Unknown} at word 126");
+    CHECK(nvn_unimpl_count("shader", "compile_failed") == 0 && !reject_lines[0],
+          "the learning rejection is not a red line and prints no program-key line: %s", reject_lines);
+    empty = p;
+    CHECK(!rp_shader_resolve(&q, &p) && p == empty && compiler_calls == 2, "same empty table takes the fast path");
+    char path[256]; snprintf(path, sizeof path, "%s/ubo-handles-v2.bin", dir);
+    struct stat sb = {0};
+    CHECK(!stat(path, &sb) && sb.st_size == 8 + 20, "learned separate word is persisted as one v2 record (size=%lld, want 28)", (long long)sb.st_size);
+    rp_shader_reset(); compiler_calls = 0; captured[0] = 0;   // 换局：内存表清空、落盘的坐标下一次种回来
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 1 && fact_matches("fs", 126, "1d", 0),
+          "session 2 carries the learned separate word from disk in its first request (calls=%d)", compiler_calls);
+    empty = p;   // 换局后这份默认事实程序（上一局的指针已随 reset 释放，重新落点再比较）
+    bind_separate(1, 18, 1, 78);   // 槽 18 登记了真贴图：登记事实顶掉默认事实，事实值变化 → 重编
+    CHECK(!rp_shader_resolve(&q, &p) && p && p != empty && compiler_calls == 2 &&
+          fact_matches("fs", 126, "2d", 1) && sep_fact_format("fs", 126, "R8G8B8A8Unorm"),
+          "registered texture 78 at word 126 compiles with its own fact (calls=%d)", compiler_calls);
+    bind_separate(1, 18, 1, 5000);   // 池外号（≥ 容量 100）：默认事实换 {2d, 归一化} 那一种 → 重编
+    CHECK(!rp_shader_resolve(&q, &p) && p && p != empty && compiler_calls == 3 &&
+          fact_matches("fs", 126, "2d", 1) && sep_fact_format("fs", 126, "Unknown"),
+          "out-of-pool id compiles with the other default {2d, normalized, Unknown} (calls=%d)", compiler_calls);
+    bind_separate(1, 18, 1, 0);   // 回到空槽：回到第一份默认事实程序
+    CHECK(!rp_shader_resolve(&q, &p) && p == empty && compiler_calls == 3,
+          "back to the empty slot reuses the default-fact program without recompiling (calls=%d)", compiler_calls);
+    // 立即句柄查询（cbufSlot=-1）报缺：同一坐标归一成 c2 字再学（换局重学，不靠落盘种子）
+    fake_sep_word_missing = 2; unlink(path); rp_shader_reset(); compiler_calls = 0; captured[0] = 0; reject_lines[0] = 0;
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 2 && fact_matches("fs", 126, "1d", 0),
+          "an immediate-handle (cbufSlot=-1) rejection is learned as the same word and compiles (calls=%d)", compiler_calls);
+    unsetenv("S2A_DIRECT_CACHE_DIR"); unlink(path); rmdir(dir); fixture_no_disk_cache = 0;
+    fake_sep_word_missing = 0; fake_gs_success = 0; fake_gs_result_mode = 0; separate_fixture = 0; fake_reg_changes = 1;
+    rp_shader_reset(); rp_state_reset();
+}
 static void graphics_ubo_handle_fact_test(void) {
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
     uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
@@ -2696,11 +2829,12 @@ static void graphics_ubo_handle_fact_test(void) {
         CHECK(!rp_shader_resolve(&q, &p) && p && ubo_default_lines == 1 && rp_shader_ubo_default_fact_count() >= 1, "next session prints its own first line (lines=%d)", ubo_default_lines);
         ubo_mem[92] = 78; rp_shader_reset(); rp_S.ubo[1][0].size = sizeof ubo_mem; compiler_calls = 0;
     }
-    // 反例：c2 / 组合槽坐标的缺事实不进这张表（不当成用户常量缓冲去读）
+    // 反例：c2 里不是分离贴图字的坐标（字 88 在贴图表 90..344 之外）不进这张表（不当成用户常量缓冲去读）；
+    //   分离贴图字（90..344 偶）的学习与补事实见 sep_empty_slot_learn_test（方案A，空分离槽场景）
     rp_shader_reset(); fake_ubo_missing = 0; fake_gs_success = 0; compiler_calls = 0;
-    fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=92,cbufSlot=2)\"}";
+    fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=88,cbufSlot=2)\"}";
     nvn_unimpl_reset(); reject_lines[0] = 0;
-    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 1, "c2 missing fact is not retried as a user UBO handle (calls=%d)", compiler_calls);
+    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 1, "a c2 word outside the separate texture table is not retried as a user UBO handle (calls=%d)", compiler_calls);
     { char rid[64] = "";
       CHECK(request_id_in_captured(rid, sizeof rid) && count_substr(reject_lines, "texture_pool_reject_program reason=MISSING_FACT.QuerySamplerType") == 1 && strstr(reject_lines, rid),
             "a rejection nothing can be learned from prints its program key (requestId %s): %s", rid, reject_lines); }
@@ -5043,6 +5177,7 @@ int main(int argc, char **argv) {
     graphics_alias_fact_bg_test(1);
     graphics_ubo_handle_fact_test();
     graphics_ubo_sep_cache_test();
+    sep_empty_slot_learn_test();
     graphics_ubo_len_learn_test();
     graphics_reject_context_test();
     graphics_sep_reject_context_test();
@@ -5243,6 +5378,7 @@ int main(int argc, char **argv) {
     compute_default_fact_test();
     compute_fact_reuse_test();
     compute_ubo_handle_fact_test();
+    compute_sep_empty_slot_learn_test();
     compute_ubo_len_learn_test();
     compute_ubo_many_coords_test();
     last_table_test();
