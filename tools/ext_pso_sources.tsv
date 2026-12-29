@@ -29,6 +29,7 @@
 来源	kid_with_sword	https://github.com/cheemu21/kid-with-sword-remake	MIT	nxnative
 来源	idams	https://github.com/iDams/nxnative	MIT	nxnative
 来源	mizukico	https://github.com/mizukico/nxnative	MIT	nxnative
+冻结	mizukico	de704d9e1c40	12-24 起上游回 404（删号 / 改名 / 转私有），按镜像里 11-17 的上游提交原样照收；上游恢复或换了地址，删这一行（换地址同时改上面的仓库）
 来源	yubismartlabs	https://github.com/yubismartlabs/nxnative	MIT	nxnative
 来源	borischubiryaev	https://github.com/BorisChubiryaev/nxnative	MIT	nxnative
 来源	forbesfields	https://github.com/forbesfields/nxnative	MIT	nxnative
