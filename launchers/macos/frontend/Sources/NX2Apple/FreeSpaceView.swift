@@ -153,7 +153,7 @@ struct FreeSpaceView: View {
                 }
                 Spacer(minLength: 8)
                 if overviewMode {
-                    Button(storage("refresh"), icon: "arrow.clockwise") { model.loadOverview() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.overviewLoading).controllerShortcut(.secondary)
+                    Button(storage("refresh"), icon: "arrow.clockwise") { model.loadOverview(force: true) }.controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.overviewLoading).controllerShortcut(.secondary)
                 }
                 Button { back() } label: {
                     if picked == nil { Label(loc.t("action.close"), systemImage: "xmark") } else { Label(loc.t("home.back"), systemImage: "chevron.left") }

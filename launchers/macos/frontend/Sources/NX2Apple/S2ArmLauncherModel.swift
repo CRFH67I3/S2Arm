@@ -559,6 +559,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     var appleLoginFailureCode: String?
     /// 为什么开的登录面板：expired = 装机报 Apple ID 登录过期（apple_session_expired），面板说一句「过期了，重新登录」并带上原来的邮箱
     @Published var appleLoginReason: String?
+    /// 已知当前 Apple ID 会话过期（装机 / 签署管理查到 apple_session_expired 时置 true，重新登录或线上查正常后清掉）
+    @Published var appleSessionExpired = false
     /// 苹果刚拒收过登录（5xx）：冷却到几点，之前按了也不会送出（作业层回剩余秒数）
     @Published var appleLoginCool: Date?
     /// 被苹果拒收的账号，建议等到几点再试（只是建议，照样能按）。关掉面板再开接着倒数，退出 App 就不记
@@ -1050,14 +1052,15 @@ public final class S2ArmLauncherModel: ObservableObject {
     private func sortOverview() { if let overview { overviewOrder = StorageOverviewSection.largestFirst(overview.games).map(\.id) } }
 
     /// 存储总览：各款先用游戏清单里记着的大小（和「更多」菜单同一份），公共文件和各位置合计先用上次的，再一款一款换成新量的；存放位置和公共文件等全部量完
-    func loadOverview() {
+    /// `force`：点「重新整理」时传 true 强制全扫；默认打开传 false（后端先比对目录指纹，没变直接秒开）
+    func loadOverview(force: Bool = false) {
         guard !overviewLoading else { return }
         overviewLoading = true; overviewError = nil; overviewStep = nil; freedWhileCounting = [:]
         overview = StorageOverview(locations: overview?.locations ?? [], shared: overview?.shared ?? [], games: games.map { .init(gameId: $0.id, name: $0.name, sizes: $0.sizes) })
         sortOverview()
         Task {
             do {
-                var done = try await follow({ [provider] in try await provider.space.overview(events: $0) }) { [weak self] event in
+                var done = try await follow({ [provider] in try await provider.space.overview(quick: !force, events: $0) }) { [weak self] event in
                     guard let self, let step = StorageStep(event) else { return }
                     overviewStep = (step.index, step.count)
                     if let last = step.last { overview?.locations = last.locations; overview?.shared = last.shared }

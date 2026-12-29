@@ -163,9 +163,9 @@ public final class SpaceService {
     }
 
     /// 存储总览（storageOverview）。没配游戏库直接抛错，不起作业。
-    public func overview(events: EventSink = .discard) async throws -> StorageOverview {
+    public func overview(quick: Bool = false, events: EventSink = .discard) async throws -> StorageOverview {
         guard !client.environment.library.isEmpty else { throw JobClientError(LibraryProvider.noLibraryMessage) }
-        return StorageOverview(json: try await client.perform("storageOverview", events: events).result)
+        return StorageOverview(json: try await client.perform("storageOverview", extra: quick ? ["quick": true] : [:], events: events).result)
     }
 
     /// 删这款勾选的部件。没勾 / 没配游戏库不起作业。作业层拒绝（另一个任务在用游戏库）抛 JobFailure，message 是作业层原话。
