@@ -192,10 +192,12 @@ private struct LauncherTooltipTracking: NSViewRepresentable {
 final class LauncherTooltipAnchor: NSView {
     var text = ""
     var placement = LauncherTooltipPlacement.automatic
+    /// 左缘和控件对齐，不置中：一格比字宽很多时，提示才贴着字
+    var leading = false
     var shown = false
     var note = false
     var content: LauncherTipContent?
-    /// false = 别人决定什么时候出（一面头像墙共用一个），自己不看鼠标
+    /// false = 别人决定什么时候出（一面名字墙共用一个），自己不看鼠标
     var tracks = true
     weak var presenter: LauncherTooltipPresenter?
     private var tracking: NSTrackingArea?
@@ -289,7 +291,7 @@ final class LauncherTooltipPresenter {
         let available = owner.frame.intersection(screen).insetBy(dx: 8, dy: 8)
         guard available.width > 32, available.height > 32 else { dismiss(); return }
         let bubble = LauncherTooltipBubble(text: anchor.text, maxWidth: min(anchor.content == nil ? 320 : 372, available.width), note: anchor.note, content: anchor.content)
-        let layout = LauncherTooltipLayout(anchor: anchorFrame, size: bubble.frame.size, available: available, preferred: anchor.placement)
+        let layout = LauncherTooltipLayout(anchor: anchorFrame, size: bubble.frame.size, available: available, preferred: anchor.placement, leading: anchor.leading)
         bubble.above = layout.above; bubble.arrowX = layout.arrowX
         let tip: NSPanel
         if let panel { tip = panel }
@@ -320,12 +322,12 @@ struct LauncherTooltipLayout {
     let frame: CGRect
     let above: Bool
     let arrowX: CGFloat
-    init(anchor: CGRect, size: CGSize, available: CGRect, preferred: LauncherTooltipPlacement) {
+    init(anchor: CGRect, size: CGSize, available: CGRect, preferred: LauncherTooltipPlacement, leading: Bool = false) {
         let prefersAbove = preferred == .above || (preferred == .automatic && anchor.midY < available.midY)
         let aboveY = anchor.maxY + 6, belowY = anchor.minY - size.height - 6
         let aboveFits = aboveY + size.height <= available.maxY, belowFits = belowY >= available.minY
         above = prefersAbove ? (aboveFits || !belowFits) : (!belowFits && aboveFits)
-        let x = max(available.minX, min(anchor.midX - size.width / 2, available.maxX - size.width))
+        let x = max(available.minX, min(leading ? anchor.minX : anchor.midX - size.width / 2, available.maxX - size.width))
         let y = max(available.minY, min(above ? aboveY : belowY, available.maxY - size.height))
         frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
         let arrowInset = min(size.width / 2, LauncherTheme.Radius.control + 10)

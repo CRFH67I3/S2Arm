@@ -73,7 +73,14 @@ import S2ArmAppleAdapter
             let crowded = name.hasPrefix("R11-08") || !DriftingGlow.hidden ? [] : Self.crowdedRings(targets + fixture.model.gamepad.controlTargets(in: window), try XCTUnwrap(TestPixels.render(host)), host, in: window)
             XCTAssertEqual(crowded, [], "\(name)/\(language.code)：选中框压到或贴着旁边的内容")   // R11-08 开着浮层，盖住了下面的控件；存图时画了背景光尘，量不准
             if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
-                let bitmap = try XCTUnwrap(TestPixels.render(name.contains("-focus") ? try XCTUnwrap(host.superview) : host))   // 焦点框盖在内容外面
+                let shot = name.contains("-focus") ? try XCTUnwrap(host.superview) : host, bitmap = try XCTUnwrap(TestPixels.render(shot))   // 焦点框盖在内容外面
+                // 提示是另一个窗口，照位置叠上去
+                if let tip = UIStage.shared.children(of: window).first(where: { $0.identifier?.rawValue == "launcher.tooltip" && UIStage.shared.isShown($0) }), let view = tip.contentView, let over = TestPixels.render(view)?.cgImage,
+                   let canvas = NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext {
+                    let whole = window.convertToScreen(shot.convert(shot.bounds, to: nil)), scale = CGFloat(bitmap.pixelsWide) / whole.width
+                    canvas.concatenate(canvas.ctm.inverted())
+                    canvas.draw(over, in: CGRect(x: (tip.frame.minX - whole.minX) * scale, y: (tip.frame.minY - whole.minY) * scale, width: tip.frame.width * scale, height: tip.frame.height * scale))
+                }
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("\(name)@\(language.code).png"))
             }
             fixture.navigation.detach()
@@ -617,39 +624,25 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         }
         try await show("R35-top-narrow", fixture, size: CGSize(width: 760, height: 560), home)
         let people = Self.people(30, 40), nav = fixture.navigation
-        func at(_ ids: String...) -> (NSWindow) async throws -> Void { { window in
-            for id in ids {
-                let id = CreditsSheet.personPrefix + id
-                try await waitForUI { nav.controlTargets(in: window).contains { $0.id == id } }
-                nav.focus(id); try await waitForUI { nav.focusedID == id }
-                try await Task.sleep(for: .milliseconds(150))
-            }
-        } }
         let sheet = { AnyView(CreditsSheet(people: people, moves: false)) }
         try await show("R40-card", fixture, sheet)
-        try await show("R40-card-focus", fixture, act: at("author.nevenhsu"), sheet)
+        // 名字不加入导航，手柄焦点只留在底栏（免责声明、关闭），方便随时关闭
         try await show("R40-card-disclaimer", fixture, act: { window in
             try await waitForUI { nav.controlTargets(in: window).contains { $0.id == "credits.disclaimer" } }
+            XCTAssertFalse(nav.controlTargets(in: window).contains { $0.id.hasPrefix(CreditsSheet.personPrefix) })
             nav.focus("credits.disclaimer")
         }, sheet)
-        // 往下一路走到最后一排：停住，不绕回开头，下一步落到底栏
-        try await show("R40-card-last", fixture, act: { window in
-            try await at("c6")(window)
-            var seen: [String] = []
-            for _ in 0 ..< 12 {
-                nav.handle(.down); try await Task.sleep(for: .milliseconds(80))
-                guard let id = nav.focusedID, id.hasPrefix(CreditsSheet.personPrefix) else { break }
-                seen.append(String(id.dropFirst(CreditsSheet.personPrefix.count)))
-            }
-            XCTAssertEqual(seen, ["c19", "c29", "r3", "r16", "r29", "r39"])
-            XCTAssertTrue(["credits.close", "credits.disclaimer"].contains(nav.focusedID ?? ""), nav.focusedID ?? "-")
-            try await at("author.LNPANDY")(window)
-            nav.handle(.up); XCTAssertEqual(nav.focusedID, CreditsSheet.personPrefix + "author.LNPANDY", "第一排再往上也停住")
-        }, sheet)
+        // 写不下的名字收成省略号，滑过才跳全名
+        let long = "Someone With A Very Long Name", mixed = { AnyView(CreditsSheet(people: [Contributor(login: "long", name: long, pr: true)] + people, moves: false)) }
+        try await show("R40-card-focus-hover", fixture, act: { window in
+            let wall = try XCTUnwrap(Self.all(try XCTUnwrap(window.contentView)).lazy.compactMap { $0 as? CreditsRowsView }.first)
+            try await waitForUI { (wall.accessibilityChildren()?.count ?? 0) > 5 }
+            let person = try XCTUnwrap(wall.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }.first { $0.accessibilityValue() as? String == long })
+            let area = window.convertFromScreen(person.accessibilityFrame())
+            wall.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: CGPoint(x: area.midX, y: area.midY), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
+            XCTAssertEqual(UIStage.shared.children(of: window).filter { $0.identifier?.rawValue == "launcher.tooltip" }.count, 1)
+        }, mixed)
         try await show("R40-card-real", fixture) { AnyView(CreditsSheet(moves: false)) }
-        for person in CreditsSheet.sections(Contributor.all)[0].people where ["shenxianmq", "realskyrin"].contains(person.login) {
-            try await show("R40-ask-" + person.login, fixture) { AnyView(CreditsLinkSheet(person: person)) }
-        }
         try await show("R40-about", fixture) { AnyView(AboutPage(name: "S2Arm") {}) }
         try await show("R40-disclaimer", fixture) { AnyView(DisclaimerSheet()) }
         try await show("R40-disclaimer-end", fixture, act: { window in
@@ -683,23 +676,21 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         (0 ..< code).map { Contributor(login: "c\($0)", name: "Coder \($0)", pr: true) } + (0 ..< reports).map { Contributor(login: "r\($0)", name: "Reporter \($0)", pr: false) }
     }
 
-    /// 随包的名单：每个人都有名字、首字母圆标有字；仓库和 App 里都不带任何人的头像图片（12-28）
+    /// 随包的名单：每个人都有名字；仓库和 App 里都不带任何人的头像图片（12-28）
     func testBundledCreditsAreComplete() {
         let all = Contributor.all
         XCTAssertGreaterThan(all.filter(\.pr).count, 50); XCTAssertGreaterThan(all.filter { !$0.pr }.count, 300)
         XCTAssertTrue(all.allSatisfy { !$0.name.isEmpty })
-        XCTAssertTrue(all.allSatisfy { !ContributorAvatar.initial($0.name, login: $0.login).isEmpty })
-        XCTAssertEqual(ContributorAvatar.initial("", login: "nevenhsu"), "N")
         let branding = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../Branding").standardizedFileURL
         XCTAssertFalse(FileManager.default.fileExists(atPath: branding.appendingPathComponent("avatars").path))
         XCTAssertNil(Bundle.main.url(forResource: "avatars", withExtension: nil))
     }
 
-    /// 自动滚动：等 2 秒才走；滚轮一动马上让开、停手就接着走；自己换到一个头像停 2 秒，开着弹窗不动；走完一轮接回开头；每一格都很快，不拖慢操作
+    /// 自动滚动：等 1 秒才走；滚轮一动马上让开、停手就接着走；停在名字上、开着弹窗不动；走完一轮接回开头；每一格都很快，不拖慢操作
     func testCreditsWheelNeverGetsInTheWay() throws {
         _ = NSApplication.shared
         let wheel = CreditsWheel(CreditsSheet.sections(Contributor.all))
-        let host = NSHostingView(rootView: CreditsWall(wheel: wheel) { _ in }.frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: CreditsWall(wheel: wheel).frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; defer { window.contentView = nil; window.close() }
         try Self.settle(wheel, in: host)
@@ -710,13 +701,13 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         var now = ProcessInfo.processInfo.systemUptime
         func run(_ seconds: Double) { for _ in 0 ..< Int(seconds * 60) { now += 1.0 / 60; wheel.tick(now) } }
         XCTAssertEqual(y(), 0, accuracy: 0.5); XCTAssertEqual(wheel.edge.fade, 0, "开头的标题不淡出")
-        run(1.5); XCTAssertEqual(y(), 0, accuracy: 0.5)
-        run(2.5); XCTAssertGreaterThan(y(), 20)
+        run(0.5); XCTAssertEqual(y(), 0, accuracy: 0.5, "刚打开先停 1 秒")
+        run(3.5); XCTAssertGreaterThan(y(), 20)
         // 只滚了 0.2 点也算有人在滚
         let slow = clip.bounds.minY + 0.2
         clip.scroll(to: CGPoint(x: 0, y: slow)); NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
         run(0.1); XCTAssertEqual(clip.bounds.minY, slow, accuracy: 0.01)
-        run(0.5); XCTAssertGreaterThan(clip.bounds.minY, slow + 1, "停手就接着走")
+        run(1); XCTAssertGreaterThan(clip.bounds.minY, slow + 1, "停手就接着走")
         // 手还放在触控板上：不走；放开就走
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         let gripped = clip.bounds.minY; run(5); XCTAssertEqual(clip.bounds.minY, gripped, accuracy: 0.01)
@@ -726,13 +717,12 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         clip.scroll(to: CGPoint(x: 0, y: start - 300)); XCTAssertEqual(y(), -300, accuracy: 1)
         run(0.5); XCTAssertEqual(y(), wheel.period - 300, accuracy: 20, "换回中间那一轮，内容一样")
         let someone = wheel.rows.lazy.compactMap { row -> String? in if case .people(let people) = row.content { return people[0].id } else { return nil } }.first
-        wheel.asking = true; let asked = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, asked, accuracy: 0.01)
-        wheel.asking = false; run(0.5); XCTAssertGreaterThan(clip.bounds.minY, asked)
-        for pick in [{ wheel.hovered = $0 }, { wheel.focused = $0 }] as [(String?) -> Void] {
-            pick(someone); let at = clip.bounds.minY; run(1.5); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01, "换到一个头像先停一下")
-            run(1.5); XCTAssertGreaterThan(clip.bounds.minY, at, "停一下就接着走，不用离开头像")
-            pick(nil); let left = clip.bounds.minY; run(0.5); XCTAssertGreaterThan(clip.bounds.minY, left)
-        }
+        wheel.covered = true; let asked = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, asked, accuracy: 0.01)
+        wheel.covered = false; run(0.5); XCTAssertGreaterThan(clip.bounds.minY, asked)
+        // 鼠标停在名字上：不走（名字和气泡不会从指针底下溜掉）；移开接着走
+        wheel.hovered = someone; let hoverAt = clip.bounds.minY; run(5); XCTAssertEqual(clip.bounds.minY, hoverAt, accuracy: 0.01, "停在名字上就暂停")
+        wheel.hovered = nil; run(0.35); let eased = clip.bounds.minY - hoverAt; run(2); let full = clip.bounds.minY; run(0.2)
+        XCTAssertGreaterThan(full, hoverAt, "移开接着走"); XCTAssertLessThan(eased, (clip.bounds.minY - full) / 2, "慢慢加速，不是一下子全速")
         // 走一整轮：一直待在中间那一轮，画面上一直有东西；量每一格连排版的耗时
         var cost: [Double] = [], lowest = CGFloat.infinity, highest = -CGFloat.infinity
         for frame in 0 ..< 3000 {
@@ -748,7 +738,7 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         cost.sort()
         print("credits wheel ms: median \(cost[cost.count / 2] * 1000) p99 \(cost[cost.count * 99 / 100] * 1000) max \(cost.last! * 1000)")
         XCTAssertLessThan(cost[cost.count / 2], 0.004, "大多数格子几乎不花时间")
-        // 滚轮：每次 24 点，两次换一排。换排那几格也要赶得上 120 Hz（12-28：中位数看不出来，慢的都在换排）
+        // 滚轮：每次 24 点，差不多每次换一排。换排那几格也要赶得上 120 Hz（12-28：中位数看不出来，慢的都在换排）
         var turning: [Double] = [], plain: [Double] = []
         for step in 0 ..< 400 {
             let before = wheel.span, from = Self.spent()
@@ -763,67 +753,31 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         // 系统开了减少动态效果：不自己走
         wheel.moves = false; let still = clip.bounds.minY; run(10); XCTAssertEqual(clip.bounds.minY, still, accuracy: 0.01)
     }
-    /// 导航停在头像上，名单带着焦点走完一轮多：滚出画面就换到旁边的头像，不停下来、不跳到底栏；焦点框每一格都贴着头像
-    func testCreditsCarryTheFocusAlong() async throws {
-        _ = NSApplication.shared
-        for people in [Self.people(30, 40), Contributor.all] {
-            let wheel = CreditsWheel(CreditsSheet.sections(people)), nav = LauncherPadNavigation()
-            let page = VStack(spacing: 0) { CreditsWall(wheel: wheel) { _ in }; Button("x") {}.controllerID("footer") }
-            let host = NSHostingView(rootView: page.frame(width: 680, height: 520).environmentObject(Localizer(.en)).environment(\.padControls, nav))
-            let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
-            defer { nav.detach(); window.contentView = nil; window.close() }
-            host.layoutSubtreeIfNeeded()
-            let clip = try XCTUnwrap(Self.all(host).lazy.compactMap { $0 as? NSClipView }.first), start = CGFloat(CreditsWheel.home) * wheel.period
-            try await waitForUI { abs(clip.bounds.minY - start) < 1 }
-            for case let probe as CreditsWheelDriver.Probe in Self.all(host) { probe.wheel = nil }   // 时间由测试给
-            nav.source.controllers = { [] }; nav.attach(window)
-            let first = CreditsSheet.personPrefix + "author.nevenhsu"
-            try await waitForUI { nav.controlTargets(in: window).contains { $0.id == first } }
-            nav.focus(first); try await waitForUI { wheel.focused == first }
-            var now = ProcessInfo.processInfo.systemUptime + 10, moved: CGFloat = 0, stuck = 0, seen: Set<String> = [], cost: [Double] = []
-            wheel.tick(now)
-            while moved < wheel.period * 1.2 {
-                now += 0.1; let before = clip.bounds.minY, from = Self.spent()
-                wheel.tick(now); let step = clip.bounds.minY - before
-                cost.append(Self.spent() - from); try await Task.sleep(for: .milliseconds(1))   // 焦点在下一轮主队列才换
-                moved += step < -wheel.period / 2 ? step + wheel.period : step; stuck = step == 0 ? stuck + 1 : 0
-                guard stuck < 5 else { XCTFail("停住了 \(nav.focusedID ?? "-")"); break }
-                let id = try XCTUnwrap(nav.focusedID); seen.insert(id)
-                guard id.hasPrefix(CreditsSheet.personPrefix) else { XCTFail("焦点跑到 \(id)"); break }
-                if let ring = nav.focusRingFrame(in: window), let target = nav.controlTargets(in: window).first(where: { $0.id == id }), nav.isFullyVisible(id) {
-                    XCTAssertEqual(ring.midY, target.ringFrame.midY, accuracy: 1.5)
-                }
-            }
-            XCTAssertGreaterThan(seen.count, 5)
-            cost.sort(); print("credits carry ms: period \(wheel.period) hops \(seen.count) median \(cost[cost.count / 2] * 1000) p99 \(cost[cost.count * 99 / 100] * 1000)")
-            // 按方向键换人：停下来
-            nav.handle(.down); try await waitForUI { wheel.focused == nav.focusedID }
-            now += 0.5; wheel.tick(now); let at = clip.bounds.minY
-            now += 1; wheel.tick(now); XCTAssertEqual(clip.bounds.minY, at, accuracy: 0.01)
-        }
-    }
-    /// 头像墙：点、滑过、旁白都按位置认得出是谁；空的地方不算
+    /// 名字墙：滑过、旁白都按位置认得出是谁，空的地方不算；四格一排；停在谁身上都出名字和账号；不加入键盘焦点、点了没有动作
     func testCreditsWallKnowsWhoIsWhere() throws {
         _ = NSApplication.shared
-        let wheel = CreditsWheel(CreditsSheet.sections(Self.people(30, 40))); wheel.moves = false
-        var opened: [String] = []
-        let host = NSHostingView(rootView: CreditsWall(wheel: wheel) { opened.append($0.login) }.frame(width: 680, height: 520).environmentObject(Localizer(.en)))
+        let wheel = CreditsWheel(CreditsSheet.sections([Contributor(login: "long", name: "Someone With A Very Long Name", pr: true)] + Self.people(29, 40))); wheel.moves = false
+        let host = NSHostingView(rootView: CreditsWall(wheel: wheel).frame(width: 680, height: 520).environmentObject(Localizer(.en)))
         let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 680, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host; defer { window.contentView = nil; window.close() }
+        window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window); defer { window.contentView = nil; window.close() }
         try Self.settle(wheel, in: host)
         let wall = try XCTUnwrap(Self.all(host).lazy.compactMap { $0 as? CreditsRowsView }.first)
         let spoken = try XCTUnwrap(wall.accessibilityChildren()).compactMap { $0 as? NSAccessibilityElement }
-        XCTAssertEqual(spoken.count, 74); XCTAssertEqual(spoken[4].accessibilityLabel(), "Coder 0")
+        XCTAssertEqual(spoken.count, 74); XCTAssertEqual(spoken[5].accessibilityValue() as? String, "Coder 0")
+        XCTAssertTrue(spoken.allSatisfy { $0.accessibilityRole() == .staticText })
+        for start in [0, 4, 34] { XCTAssertEqual(Set(spoken[start ..< start + 4].map { $0.accessibilityFrame().midY }).count, 1); XCTAssertEqual(Set(spoken[start ..< start + 4].map { $0.accessibilityFrame().minX }).count, 4) }
+        func tips() -> Int { UIStage.shared.children(of: window).filter { $0.identifier?.rawValue == "launcher.tooltip" && UIStage.shared.isShown($0) }.count }
         func mouse(_ type: NSEvent.EventType, _ at: CGPoint) throws -> NSEvent { try XCTUnwrap(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)) }
-        for (index, login) in [(4, "c0"), (17, "c13"), (34, "r0")] {
-            let area = window.convertFromScreen(spoken[index].accessibilityFrame()), middle = CGPoint(x: area.midX, y: area.midY), gap = CGPoint(x: area.maxX + 4, y: area.midY)
+        for (index, login) in [(4, "long"), (5, "c0"), (17, "c12"), (34, "r0")] {
+            let area = window.convertFromScreen(spoken[index].accessibilityFrame()), middle = CGPoint(x: area.midX, y: area.midY), gap = CGPoint(x: area.maxX + 2, y: area.midY)
             wall.mouseMoved(with: try mouse(.mouseMoved, middle)); XCTAssertEqual(wheel.hovered, CreditsSheet.personPrefix + login)
-            wall.mouseDown(with: try mouse(.leftMouseDown, middle)); wall.mouseUp(with: try mouse(.leftMouseUp, gap)); XCTAssertEqual(opened, [], "按住移开再放手不算")
-            wall.mouseDown(with: try mouse(.leftMouseDown, middle)); wall.mouseUp(with: try mouse(.leftMouseUp, middle)); XCTAssertEqual(opened, [login])
-            _ = spoken[index].accessibilityPerformPress(); XCTAssertEqual(opened, [login, login]); opened = []
-            wall.mouseMoved(with: try mouse(.mouseMoved, gap)); XCTAssertNil(wheel.hovered)
+            XCTAssertEqual(tips(), 1, login)   // 名字写得下也出：第二行是账号
+            wall.mouseDown(with: try mouse(.leftMouseDown, middle)); wall.mouseUp(with: try mouse(.leftMouseUp, middle))
+            XCTAssertNil(window.attachedSheet)
+            wall.mouseMoved(with: try mouse(.mouseMoved, gap)); XCTAssertNil(wheel.hovered); XCTAssertEqual(tips(), 0)
         }
+        // 不加入键盘导航
+        XCTAssertFalse(wall.acceptsFirstResponder)
     }
     /// 等名单排好、停到中间那一轮的开头。机器忙的时候第一次排版不止几十毫秒，不能只等固定的时间
     private static func settle(_ wheel: CreditsWheel, in host: NSView) throws {

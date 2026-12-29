@@ -206,8 +206,8 @@ extension Stage {
             try await s.until("停在游戏上") { nav.focus("card.fixture"); return nav.focusedID == "card.fixture" }; nav.handle(.confirm)
             try await s.until("开始游戏") { s.model.playSession != nil }; s.model.stop()
         },
-        Flow(id: "credits", title: "致谢名单：顶栏打开、点名字先问、取消、免责声明、关闭") { s in
-            try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.opened(2); try await s.press("credits.ask.cancel"); try await s.shut(1)
+        Flow(id: "credits", title: "致谢名单：顶栏打开、点名字没有动作、免责声明、关闭") { s in
+            try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.pause(300); try s.expect("点名字没有动作", s.sheets == 1)
             try await s.press("credits.disclaimer"); try await s.opened(2); try await s.press("disclaimer.close"); try await s.shut(1); try await s.press("credits.close"); try await s.shut()
         },
     ]

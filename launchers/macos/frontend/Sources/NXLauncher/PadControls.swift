@@ -9,7 +9,7 @@ import SwiftUI
     var presentation: PadPresentation { get }
     func register(_ control: PadControl)
     func removeControl(_ token: UUID)
-    /// 一个视图里的一整批控件（致谢名单的头像墙）：不逐个登记，要用时现问。用 `removeControl` 收回
+    /// 一个视图里的一整批控件（致谢名单的名字墙）：不逐个登记，要用时现问。用 `removeControl` 收回
     func registerGroup(_ token: UUID, _ controls: @escaping () -> [PadControl])
 }
 package struct PadControl {
@@ -31,6 +31,8 @@ package struct PadControl {
     /// How far outside the edge the ring sits (0 = on the edge). A cream-filled control uses an outset, concentric ring: cream on cream is invisible.
     package var ringOutset: CGFloat = 0
     package var ringTint: Color? = nil
+    /// false = 停在上面时控件自己变样，不画焦点框
+    package var drawsRing = true
     /// 整行能点的勾选项：框只圈左边那个勾选框（见 `PadRingBox`）；nil = 圈整个控件
     package var ringBox: PadRingBox? = nil
     /// 上下走到这一列时停在哪个控件（见 `controllerRowLead`）；nil = 停在自己
@@ -428,9 +430,9 @@ private struct PadControlFrame: NSViewRepresentable {
 }
 
 extension PadControl {
-    /// `registerGroup` 里的一颗
-    package init(id: String, view: NSView, area: CGRect, ringRadius: CGFloat, ringOutset: CGFloat, activate: @escaping () -> Void) {
-        self.init(token: UUID(), id: id, scope: PadControlScopeKey.defaultValue, view: view, area: area, enabled: true, activate: activate, adjust: nil, preferred: false, ringRadius: ringRadius, ringOutset: ringOutset)
+    /// `registerGroup` 里的一颗：只能停、按了没有动作，停住的样子由那面墙自己画
+    package init(id: String, view: NSView, area: CGRect) {
+        self.init(token: UUID(), id: id, scope: PadControlScopeKey.defaultValue, view: view, area: area, enabled: true, activate: {}, adjust: nil, preferred: false, drawsRing: false)
     }
 }
 

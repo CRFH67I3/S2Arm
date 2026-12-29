@@ -16,6 +16,7 @@ struct LauncherPadTarget {
     var ringRadius: CGFloat? = nil
     var ringOutset: CGFloat = 0
     var ringTint: Color? = nil
+    var drawsRing = true
     var ringBox: PadRingBox? = nil
     var rowLead: String? = nil
     /// 框圈着的那一块：整个控件，或勾选项左边的勾选框
@@ -136,7 +137,7 @@ enum LauncherPadSpatial {
         let visible = full.intersection(clip)
         let frame = includeOffscreen ? full : visible
         guard frame.width > 2, frame.height > 2 else { return nil }
-        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset, ringTint: control.ringTint, ringBox: control.ringBox, rowLead: control.rowLead)
+        return LauncherPadTarget(id: control.id, frame: frame, role: "AXButton", element: control.view, unclippedFrame: full, clippingFrame: clip, ringRadius: control.ringRadius, ringOutset: control.ringOutset, ringTint: control.ringTint, drawsRing: control.drawsRing, ringBox: control.ringBox, rowLead: control.rowLead)
     }
     func controlTargets(in window: NSWindow) -> [LauncherPadTarget] {
         registeredControls(in: window).compactMap { controlTarget($0) }.sorted(by: Self.order)
@@ -597,7 +598,7 @@ enum LauncherPadSpatial {
     private func draw(_ target: LauncherPadTarget?, in window: NSWindow) {
         for overlay in overlays.values { overlay.target = nil }
         setFocusedToken(visible ? target.flatMap { target in known.first { $0.view === target.element as AnyObject }?.owner } : nil)
-        guard visible, let target, !target.id.hasPrefix("card."), target.id != "home.search", target.id != "home.search.field", let container = window.contentView?.superview else { return }
+        guard visible, let target, target.drawsRing, !target.id.hasPrefix("card."), target.id != "home.search", target.id != "home.search.field", let container = window.contentView?.superview else { return }
         if isPrompt(window) { return }
         let overlay: LauncherPadRing
         if let existing = overlays[window.windowNumber], existing.superview === container { overlay = existing }
