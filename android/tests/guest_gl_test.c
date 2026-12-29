@@ -170,6 +170,41 @@ int main(int argc, char **argv) {
       add_module("sdk", NULL, 0, exp, 1, NULL, 0); }
     assert(detect(why, sizeof why) == 0); printf("ok sdl-nvn (%s)\n", why);
 
+    // 2b. rule1，main 同时导入 nvnBootstrapLoader（#3594）：glShaderSource 只是名字串（经 eglGetProcAddress 取），映像里带 GLSL，
+    //     GL 驱动模块自己也导入 NVN。出包 gfx_api.py ① 不看 NVN 导入、判 gl、不出直连库；运行时也必须认成 OpenGL 款，否则落进 NVN 直连、0 帧
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader", "eglCreateWindowSurface", "eglGetProcAddress"};
+      const char *drvimp[] = {"nvnBootstrapLoader"}; const char *drvexp[] = {"glShaderSource", "eglGetProcAddress"};
+      const char *mmimp[] = {"nvnBootstrapLoader"}; const char *mmexp[] = {"NvMMBufMgrInit"};
+      static const char body[] = "glShaderSource\0#version 430 core\n";
+      add_module("main", imp, 3, NULL, 0, body, sizeof body - 1);
+      add_module("subsdk0", drvimp, 1, drvexp, 2, NULL, 0);
+      add_module("subsdk1", mmimp, 1, mmexp, 1, NULL, 0);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 1 || !strstr(why, "GLSL")) {
+        fprintf(stderr, "FAIL nvn-import-gl: 期望 判 OpenGL 款（rule1，GLSL），读到 %d（%s）\n", detect(why, sizeof why), why);
+        return 1;
+    }
+    printf("ok nvn-import-gl (%s)\n", why);
+
+    // 2c / 2d. 去掉「导入 NVN 又不导入 glShaderSource 就判否」之后，graphics/nvn/tests/t_gfx_api.py 里判 nvn 的两个样本走回退判法仍判 0（期望手写）：
+    //   2c 为 SDL 导入 EGL 的 NVN 款：带 SDL GLES 渲染器（映像有 glShaderSource 名字串），着色器不写 #version → 缺 GLSL
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader", "eglCreateWindowSurface"};
+      static const char body[] = "glShaderSource\0attribute vec4 a_position;\n";
+      add_module("main", imp, 2, NULL, 0, body, sizeof body - 1);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 0) { fprintf(stderr, "FAIL sdl-gles-nvn: 期望 0（没有 #version），读到 1（%s）\n", why); return 1; }
+    printf("ok sdl-gles-nvn\n");
+    //   2d glslc 现编 GLSL 的 NVN 款：main 里 5 处 #version、导入 glShaderSource 名字串，但不建 EGL 窗口表面 → 缺 ①
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader"};
+      static const char body[] = "glShaderSource\0#version 450\n#version 450\n#version 450\n#version 450\n#version 450\n";
+      add_module("main", imp, 1, NULL, 0, body, sizeof body - 1);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 0) { fprintf(stderr, "FAIL glslc-nvn: 期望 0（不建 EGL 窗口表面），读到 1（%s）\n", why); return 1; }
+    printf("ok glslc-nvn\n");
+
     // 3. rule1：main 导入 eglCreateWindowSurface + glShaderSource，主程序映像里带 GLSL（无 GL 驱动模块也能认）
     reset();
     { const char *imp[] = {"eglCreateWindowSurface", "glShaderSource"};

@@ -289,9 +289,9 @@ static int run_common(const struct s2a_android_runtime_request *r,
         struct s2a_loader_source dir_probe = { .context = (void *)r->module_dir, .read_at = dir_probe_read_at, .size = dir_probe_size };
         const struct s2a_loader_source *gl_probe = r->module_source ? r->module_source : r->module_dir ? &dir_probe : NULL;
         // OpenGL 款以出包结论为准（#3594）：出包按 gfx_api.py 判成 gl 已写进包内能力清单 gl_guest（android/tools/make_pack.py），这里直接读；
-        //   运行时另判一遍是第二份实现，两份会漂：guest_gl.c 见 main 导入 nvnBootstrapLoader 而不导入 glShaderSource 就判否，
+        //   运行时另判一遍是第二份实现，两份会漂：guest_gl.c 原先见 main 导入 nvnBootstrapLoader 而不导入 glShaderSource 就判否，
         //   gfx_api ① 不看 NVN、glShaderSource 认名字串，一款 main 两样都带的 GL 款于是被冻结进 NVN 直连，自带 GL 驱动的提交没人接、0 帧。
-        //   清单没有这一行（这一行之前出的旧包）才现场判。
+        //   清单没有这一行（这一行之前出的旧包）才现场判，现场判法已与 gfx_api ① 对齐（guest_gl.c），只是兜底。
         const int gl_pack = !vk_guest && !vk_generic ? s2a_caps_value(data_dir, "gl_guest", gl_why, sizeof gl_why) : -1;
         int gl_guest = !vk_guest && !vk_generic && (gl_pack >= 0 ? gl_pack
             : gl_probe && s2a_loader_source_guest_gl
