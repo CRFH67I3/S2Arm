@@ -38,9 +38,11 @@ struct SigningMethods: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
+            VStack(alignment: .leading, spacing: 0) {
                 SigningOption(selected: mode == .appleId, title: "Apple ID", note: accountNote, id: id + ".appleId", strong: true) { pick(.appleId) }
-                if mode == .appleId { panel.padding(.leading, SigningOption<EmptyView>.indent).padding(.bottom, LauncherTheme.Space.xSmall) }
+                LauncherReveal(mode == .appleId) {
+                    panel.padding(.leading, SigningOption<EmptyView>.indent).padding(.top, LauncherTheme.Space.small).padding(.bottom, LauncherTheme.Space.xSmall)
+                }
             }
             SigningOption(selected: mode == .devCert, title: loc.t("s2arm.sign.cert"), note: cert.note, color: cert.color, id: id + ".devCert", strong: true) {
                 if cert.imported { pick(.devCert) } else { openCert() }

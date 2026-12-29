@@ -281,6 +281,7 @@ package struct LauncherRadioRow<Label: View>: View {
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
+                .allowsHitTesting(false)   // 鼠标由整行接；这颗按钮给手柄和键盘用
                 .launcherTooltip(tooltip, placement: .above, shown: tooltipShown && !tooltip.isEmpty, delay: 0.5)
                 label
                 Spacer(minLength: 0)
@@ -288,8 +289,7 @@ package struct LauncherRadioRow<Label: View>: View {
             .opacity(enabled ? 1 : 0.45)
             if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(noteColor).launcherWrap().padding(.leading, Self.indent) }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { if enabled { action() } }
+        .launcherClick(outset: LauncherTheme.Focus.radioOutset, action: action)   // 圆圈外面那圈底色也点得到
         .onHover { hovered = $0 }
         .launcherControlCursor(enabled)
         .accessibilityElement(children: .combine)

@@ -367,12 +367,28 @@ private struct LauncherSheenGlow: ViewModifier, Animatable {
     }
 }
 
+private struct LauncherClick: ViewModifier {
+    let outset: CGFloat
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var size = CGSize.zero
+    func body(content: Content) -> some View {
+        content.padding(outset).contentShape(Rectangle())
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .gesture(DragGesture(minimumDistance: 0).onEnded { if enabled, CGRect(origin: .zero, size: size).contains($0.location) { action() } })
+            .padding(-outset)
+    }
+}
+
 package extension View {
     /// 按钮四周也点得到，选中框照旧只圈按钮。不要用负的 `contentShape(inset)` 撑大：游标在按钮外面也变手指，按下去却不算。
     /// 后面垫的是一颗真的按钮（12-26 真窗口逐点按过：整格都算）；上面盖着的图形要 `allowsHitTesting(false)`，否则那一块按不到
     func launcherWideClick(_ side: CGFloat, vertical: CGFloat = 0, action: @escaping () -> Void) -> some View {
         background { Button(action: action) { Color.clear.contentShape(Rectangle()) }.buttonStyle(.launcherSteady).focusable(false).launcherHandCursor().padding(.horizontal, -side).padding(.vertical, -vertical).accessibilityHidden(true) }
     }
+    /// 整块都能点：按下和松开都在里面就算，手抖几点也算。`onTapGesture` 移动超过三点就当成拖动，按了没反应。
+    /// 里面的按钮照常自己接。`outset`：四周多点得到几点
+    func launcherClick(outset: CGFloat = 0, action: @escaping () -> Void) -> some View { modifier(LauncherClick(outset: outset, action: action)) }
     /// 能点的东西鼠标移上去换成手指。`controllerButtonStyle` / `controllerControl` 已经带上，只有不经过它们的（菜单、链接、整行点按）才另外写
     @ViewBuilder func launcherHandCursor(_ on: Bool = true) -> some View {
         if #available(macOS 15.0, *) { pointerStyle(on ? .link : nil) }

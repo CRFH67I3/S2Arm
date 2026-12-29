@@ -466,8 +466,7 @@ private struct PadCheckboxToggleBody<Style: ToggleStyle>: View {
                                              styleRadius: LauncherTheme.Focus.checkboxRadius, styleOutset: LauncherTheme.Focus.checkboxOutset))
             if labelsVisibility != .hidden {
                 configuration.label
-                    .contentShape(Rectangle())
-                    .onTapGesture { configuration.isOn.toggle() }.launcherControlCursor(enabled)
+                    .launcherClick { configuration.isOn.toggle() }.launcherControlCursor(enabled)
             }
         }
         .opacity(enabled ? 1 : 0.45)
