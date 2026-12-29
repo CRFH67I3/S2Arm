@@ -225,15 +225,20 @@ def stacks(t, dest):
 
 def linux_stacks(t, dest):
     """Linux 没有 sample：每个进程记内核栈（/proc/<pid>/stack，要 root；读不到退回 wchan 一行）+ 状态行，
-    看得出停在哪个等待点（nanosleep / IO / futex）。格式同 sample 那支：「== 进程 <号>（<名>，CPU <秒> 秒）」一段一个"""
+    看得出停在哪个等待点（nanosleep / IO / futex）。格式同 sample 那支：「== 进程 <号>（<名>，CPU <秒> 秒）」一段一个。
+    另记父进程号与命令行（12-29：test_cache_test 嵌套门禁卡死，栈里三个 bash 都停在 wait4，分不出哪个是门禁主进程、心跳、步，定不了因）"""
     out = []
     for pid, (cpu, name) in sorted(t.items()):
         body = []
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as h: cl = h.read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+            if cl: body.append('命令行: ' + (cl[:300] + '…' if len(cl) > 300 else cl))
+        except OSError: pass
         for f in ('status', 'stack', 'wchan'):
             try:
                 with open(f'/proc/{pid}/{f}') as h: v = h.read().strip()
             except OSError: continue
-            if f == 'status': body += [ln for ln in v.splitlines() if ln.startswith('State:')]
+            if f == 'status': body += [ln for ln in v.splitlines() if ln.startswith(('State:', 'PPid:'))]
             elif f == 'stack' and v: body.append(v); break
             elif f == 'wchan' and v not in ('', '0'): body.append(f'wchan: {v}')
         out.append(f'== 进程 {pid}（{name}，CPU {cpu:.1f} 秒）\n' + ('\n'.join(body) if body else '（没抓到：进程已退出或 /proc 读不到）') + '\n')
