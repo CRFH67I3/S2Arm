@@ -407,9 +407,15 @@ def phone_overview(c):
     names = {}
     kinds = {}
     online = _online(c, names, kinds) if c.r.get("probe") is True else None
+    # 导出页重试只探测这一台；device 仍是总控台当前选中项，不限制总览范围。
+    target = c.r.get("probeDevice") if online is not None else None
+    if target:
+        online = {k: v for k, v in online.items() if k == target}
     import signing
     rows, removed = [], set()
     for k, r in layout.devices(c, removed=True):
+        if target and k != target:
+            continue
         if not isinstance(r, dict):
             continue
         if r.get("removedAt"):   # 玩家从清单移除过：拔掉再接上才回来（signing.forget）

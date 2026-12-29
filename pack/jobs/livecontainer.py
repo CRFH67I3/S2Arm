@@ -36,8 +36,9 @@ class Files:
                                        timeout=timeout + 5, trailing_args=trailing_args)
         if rc:
             if "DeviceLocked" in error or "device is locked" in error.lower():
-                raise Failure("iPhone 已锁屏，宿主文件通道无法准备；请解锁手机后重试。", code="device_not_ready")
-            raise Failure("LiveContainer 文件访问失败：" + error[-600:], code="device_not_ready")
+                raise Failure("iPhone 已锁屏，宿主文件通道无法准备；请解锁手机后重试。", code="device_not_ready",
+                              internal=error, facts={"locked": True})
+            raise Failure("LiveContainer 文件访问失败：" + error[-600:], code="device_not_ready", internal=error)
         return data.get("result") or {}
 
     def apps(self):
@@ -184,7 +185,7 @@ def refresh_state(c, device, target, rec, live):
             cached.update(ledger=ledger, pending=sorted(pending), sent=sent, readAt=time.time())
             cached.pop("error", None)
         except Failure as error:
-            cached["error"] = str(error)
+            cached["error"] = c.redact(error.internal or error, people=True)[-600:]
     states[target["id"]] = cached
     rec[STATE] = states
     return cached
@@ -224,7 +225,10 @@ def overview(c, phones):
             try:
                 found = targets(c, device)
             except Failure as error:
-                row["liveContainerProbeError"] = str(error)
+                detail = c.redact(error.internal or error, people=True)[-600:]
+                row["liveContainerProbeError"] = detail
+                row["liveContainerProbeIssue"] = "locked" if (error.facts or {}).get("locked") else "unreadable"
+                print(f"[s2a] LiveContainer probe: {detail}", file=sys.stderr)
                 # A failed read is not evidence that the previously found guest was removed.
         if found:
             chosen = next((t for t in found if t["id"] == rec.get("chosenLCHostId")), None)

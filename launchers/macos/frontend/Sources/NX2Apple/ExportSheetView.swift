@@ -137,8 +137,8 @@ struct ExportSheetView: View {
         }
     }
 
-    /// 设备自己的提醒：读不出来的写作业层原句，别的写两级（什么事、怎么办）
-    @ViewBuilder private func noteView(_ n: ExportDeviceRow.Note, selectable: Bool) -> some View {
+    /// 设备自己的提醒：读不出来的单独给重试和复制入口
+    @ViewBuilder private func noteView(_ n: ExportDeviceRow.Note) -> some View {
         let key: String? = switch n {
         case .offline, .deviceAccess: nil
         case .needCert: "needCert"
@@ -148,7 +148,6 @@ struct ExportSheetView: View {
         case .standaloneSelfSign: "standaloneSelfSign"
         }
         if let key { LauncherWarning(loc.t("exportsheet.warn." + key + ".title"), loc.t("exportsheet.warn." + key)).padding(.top, LauncherTheme.Space.xSmall) }
-        else if case .deviceAccess(let error) = n { Text(loc.backend(error)) }
         else { Text(t("exportsheet.note.offline")) }
     }
 
@@ -163,12 +162,20 @@ struct ExportSheetView: View {
         model.openConsoleFromTopBar()
     }
 
-    private func deviceRow(_ row: ExportDeviceRow) -> some View {
+    @ViewBuilder private func deviceRow(_ row: ExportDeviceRow) -> some View {
+        if case .deviceAccess = row.note {
+            ExportReadFailure(model: model, row: row)
+        } else {
+            checkRow(row)
+        }
+    }
+
+    private func checkRow(_ row: ExportDeviceRow) -> some View {
         let on = row.selectable && picked.contains(row.device)
         return ExportCheckRow(title: Self.deviceLabel(kind: row.kind, name: row.name, language: loc.lang.sharedCode), on: on, enabled: row.selectable,
                               id: "exportsheet.device." + row.device, toggle: { if on { picked.remove(row.device) } else { picked.insert(row.device) } }) {
             Text(gameStateText(row.game))
-            if let note = row.note { noteView(note, selectable: row.selectable) }
+            if let note = row.note { noteView(note) }
         } trailing: {
             if row.hasLink {
                 Button(linkTitle(row.note), icon: "iphone") { openConsole(row.device) }
@@ -208,6 +215,74 @@ struct ExportSheetView: View {
                                alsoFolder: exportsFolder, folder: exportsFolder ? folder : nil)
         dismiss()
         if game.iphoneExportable { model.openTasks(kind: .install, gameID: game.id) }   // 要先出 iPhone 包的，export() 已经打开那件出包
+    }
+}
+
+/// 读不到时不能把上次的推送记录说成现况，也不能把原始诊断写在画面上。
+struct ExportReadFailure: View {
+    let model: S2ArmLauncherModel
+    let row: ExportDeviceRow
+    @EnvironmentObject var loc: Localizer
+    @State private var reading = false
+    @State private var copied = false
+
+    private func text(_ key: String) -> String {
+        loc.t("exportsheet.read." + key).replacingOccurrences(of: "{0}", with: BackendText.deviceKind(row.kind))
+    }
+
+    var body: some View {
+        let name = ExportSheetView.deviceLabel(kind: row.kind, name: row.name, language: loc.lang.sharedCode)
+        let locked = row.probeIssue == .locked
+        let title = text(locked ? "locked" : "failed"), hint = text(locked ? "unlock" : "reconnect")
+        HStack(spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
+                LauncherCheckmark(false).frame(height: 20).opacity(0.5).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltip(name)
+                    if reading {
+                        HStack(alignment: .top, spacing: 10) {
+                            LauncherSpinner()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(text("busy"))
+                                Text(text("keep")).launcherWrap()
+                            }
+                        }
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).padding(.vertical, 2)
+                    } else {
+                        LauncherWarning(title, hint)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: LauncherTheme.Space.small) {
+                Button(loc.t("fail.retry"), icon: "arrow.clockwise") { reading = true }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("exportsheet.retry." + row.device)
+                Button {
+                    let detail = row.probeDiagnostic ?? (title + "\n" + hint)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(detail, forType: .string)
+                    copied = true
+                } label: {
+                    ZStack {
+                        Label(text("copy"), systemImage: "doc.on.doc").opacity(copied ? 0 : 1).accessibilityHidden(copied)
+                        Label(loc.t("diag.copied"), systemImage: "checkmark").opacity(copied ? 1 : 0).accessibilityHidden(!copied)
+                    }
+                }
+                .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("exportsheet.copy." + row.device)
+            }
+            .fixedSize().disabled(reading)
+        }
+        .padding(.vertical, LauncherTheme.Space.medium)
+        .task(id: reading) {
+            guard reading else { return }
+            await model.retryExportPhone(row.device)
+            reading = false
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
     }
 }
 

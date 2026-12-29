@@ -119,6 +119,34 @@ import S2ArmAppleAdapter
         XCTAssertTrue(has(kept, "How to install"), "没推：列怎么装到手机：\(kept.text)")
     }
 
+    func testExportReadFailureOnlyRetriesOnePhone() async throws {
+        let failed = try XCTUnwrap(PhoneOverview(result: ["phones": [
+            ["device": "A", "online": "usb", "kind": "iPad", "liveContainerProbeIssue": "locked",
+             "liveContainerProbeError": "DeviceLocked [REDACTED]"],
+            ["device": "B", "online": "usb", "name": "Other", "installed": true]
+        ]]))
+        model.exportPhones = failed.phones
+        let sheet = ExportSheetView(model: model, request: .init(gameID: "fixture"), refreshOnAppear: false, sign: "appleId", picked: ["B"])
+        let row = try XCTUnwrap(sheet.rows.first)
+        XCTAssertEqual(row.probeDiagnostic, "DeviceLocked [REDACTED]")
+        XCTAssertEqual(row.probeIssue, .locked)
+        XCTAssertEqual(sheet.chosen.map(\.device), ["B"])
+        let shown = try await screen(AnyView(ExportReadFailure(model: model, row: row)), size: CGSize(width: 614, height: 110))
+        XCTAssertTrue(shown.ids.contains("exportsheet.retry.A") && shown.ids.contains("exportsheet.copy.A"), shown.text)
+        XCTAssertTrue(has(shown, "This iPad is locked"), shown.text)
+        XCTAssertFalse(has(shown, "DeviceLocked"), shown.text)
+        fixture.runner.overrides["phoneOverview"] = ["phones": [
+            ["device": "A", "online": "usb", "installed": true],
+            ["device": "B", "name": "Changed"], ["device": "C"]
+        ]]
+        await model.retryExportPhone("A")
+        XCTAssertEqual(fixture.runner.requests.last?["probeDevice"] as? String, "A")
+        XCTAssertEqual(model.exportPhones?.map(\.device), ["A", "B"])
+        XCTAssertEqual(model.exportPhones?.last, failed.phones.last)
+        XCTAssertTrue(sheet.rows[0].selectable)
+        XCTAssertEqual(sheet.chosen.map(\.device), ["B"])
+    }
+
     // a8024e2054：单独出好的 iPhone 版，结果里写下一步「点导出」；导出确认页要接着装的不写这句（接着做的那一单在任务里自己一件）
     func testIphoneBuildResultSaysWhatHappensNext() async throws {
         var built = exported(.ios) { $0.ipa = "/tmp/lib/S2Arm.ipa" }
