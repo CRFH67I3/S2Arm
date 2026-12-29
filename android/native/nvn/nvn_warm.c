@@ -1,4 +1,4 @@
-// 预热调度：见 nvn_warm.h 的合同。一个后台线程按「先程序、后管线」的顺序把清单喂完。
+// 预热调度：见 nvn_warm.h 的合同。一个后台线程按「先程序、后管线」的顺序把清单喂完；首帧门（nvk_warm_gate_wait）开着之前另有帮手线程一起建门里的管线。
 #include "../../../runtime/include/s2a_mono_wait.h"
 #include "nvn_warm_burst.h"
 #include "nvn_warm.h"
@@ -369,6 +369,8 @@ static int qretry_push(const struct nvk_pipe_rec *r) {
     return -1;
 }
 
+static void gate_pipe_resolved(const struct nvk_pipe_rec *r);   // 首帧门（见 nvk_warm_gate_wait 上方）：门内管线了结计数
+
 // 每轮从上次尝试的下一槽起，尚未发布不算进展，继续找其它到期任务。
 // 返回 1 = 一笔落定，0 = 已空，-1 = 尚有在途，交回主循环走可中断等待和定期保存。
 static int warm_retry(int program, unsigned *cursor) {
@@ -393,7 +395,7 @@ static int warm_retry(int program, unsigned *cursor) {
         }
         t->delay_ms = 0;
         if (program) atomic_fetch_add(rc ? &g_prog_failed : &g_prog_built, 1);
-        else atomic_fetch_add(rc ? &g_pipe_failed : &g_pipe_built, 1);
+        else { atomic_fetch_add(rc ? &g_pipe_failed : &g_pipe_built, 1); gate_pipe_resolved(&g_qretry[i].rec); }
         return 1;
     }
     return pending;
@@ -451,13 +453,198 @@ static int warm_gfx_stopping(void *unused) {
     return warm_stopping();
 }
 
+// ---- 首帧门（不是开关：宿主有能显示「先开始玩」的加载页就生效，gate_host_front）----
+// 来由（真机，一款移动 GPU：单条计算管线驱动建要 7–8 秒，驱动同一时间只编一条计算；游戏首帧后几秒内就要用，计算派发不能跳——结果游戏会读——
+//   绘制路径缺计算管线只能同步等驱动编，冻 7–8 秒）：首帧上屏之前，把本局预热集的程序、全部计算配方和其后前 nvk_warm_gate_n 条图形配方
+//   （清单顺序 = 热点在前）建完（建成 / 失败 / 重试到期都算了结）再放行。
+// 产品定：首次进游戏最多等 nvk_warm_gate_ms（60 秒），加载页上「先开始玩」随时放行；到点照常进、剩下的后台建。
+//   「只等一次」靠驱动自己：驱动缓存里已有时这些管线建起来是毫秒级，每次启动都过这一步；重装 / 更新清掉驱动缓存后自然又等一次。
+// 门关着时：预热线程 nice 0、不进小核组（首帧在等它）；门里的管线由预热线程 + nvk_warm_threads − 1 条帮手线程一起建——帮手只取门里的项
+//   （nvk_pipe_warm_take_upto），门一开就退；门开后预热线程降回 nice 5、进小核组，其余照原序单线程做（同开局即让出的老路）。
+//   非特权线程只能调高 nice、调不回来，所以先 0 后 5、不反过来；帮手在门开前就退，不需要降。
+// 界面：进度交共用加载页模型（runtime/src/loadprog.c，iOS 同一份）：s2a_front_warm_tick 回 1 = 玩家点了「先开始玩」或加载页自己的护栏，放行。
+// 弱引用 s2a_front_warm_tick、s2a_load_front_on（runtime/src/loadprog.c；宿主单测不链）、nvn_plat_safepoint（平台层；宿主单测不链）
+int s2a_front_warm_tick(long done, long total) __attribute__((weak));
+int s2a_load_front_on(void) __attribute__((weak));
+// 宿主能力：起局时调过 s2a_load_begin（有加载页前端）才等首帧；没有加载页的宿主（如今的安卓）玩家看不到进度也点不了「先开始玩」，不等
+static int gate_host_front(void) { return s2a_load_front_on && s2a_load_front_on(); }
+void nvn_plat_safepoint(void) __attribute__((weak));
+#define WARM_THREADS_MAX 16
+#define WARM_GATE_SLICE_MS 5      // 上屏一侧等门的一段：段间不持锁过一次安全点（停世界要等到这条线程确认）
+#define WARM_GATE_TICK_SLICES 20  // 约每 100 毫秒问一次加载页还等不等
+enum { GATE_UNSET = 0, GATE_ARMED = 1, GATE_OPEN = 2 };
+static pthread_mutex_t g_gate_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_gate_cv = PTHREAD_COND_INITIALIZER;
+static int g_gate;                          // GATE_*（受 g_gate_mu）：预热线程载入清单后定 ARMED / OPEN，停局一律 OPEN
+static _Atomic int g_gate_passed;           // 上屏一侧已放行：之后每次上屏只读这一个标志
+static _Atomic long g_gate_k;               // 门里的管线 = 计划前 g_gate_k 条（plan_slot ≤ g_gate_k）；武装前写定
+static _Atomic long g_gate_prog;            // 门里的程序条数（本局预热集的全部程序）
+static _Atomic long g_gate_n, g_gate_pipe_done;   // 门里总条数、已了结的门内管线
+static int g_helpers;                       // 活着的帮手线程（受 g_mu）
+
+static long gate_done(void) {
+    long p = (long)(atomic_load(&g_prog_built) + atomic_load(&g_prog_failed));
+    const long gp = atomic_load(&g_gate_prog);
+    if (p > gp) p = gp;
+    return p + atomic_load(&g_gate_pipe_done);
+}
+static int gate_armed(void) {
+    pthread_mutex_lock(&g_gate_mu);
+    const int a = g_gate == GATE_ARMED;
+    pthread_mutex_unlock(&g_gate_mu);
+    return a;
+}
+static void gate_open(const char *why) {
+    pthread_mutex_lock(&g_gate_mu);
+    const int was = g_gate;
+    g_gate = GATE_OPEN;
+    pthread_cond_broadcast(&g_gate_cv);
+    pthread_mutex_unlock(&g_gate_mu);
+    if (was == GATE_OPEN) return;
+    int front = WARM_FRONT;
+    (void)atomic_compare_exchange_strong(&g_wp_phase, &front, WARM_BG);   // 进度：首帧前那一段结束，其余在后台
+    if (was == GATE_ARMED && why) warm_log("首帧门放行（%s）：了结 %ld / %ld 条", why, gate_done(), atomic_load(&g_gate_n));
+}
+// 一条管线有了结论（建成 / 失败 / 重试到期 / 重试槽满丢弃）：门里的才计数
+static void gate_pipe_resolved(const struct nvk_pipe_rec *r) {
+    if (r->plan_slot && (long)r->plan_slot <= atomic_load(&g_gate_k)) atomic_fetch_add(&g_gate_pipe_done, 1);
+}
+static void gate_try(void) {
+    if (gate_armed() && gate_done() >= atomic_load(&g_gate_n)) gate_open("前排建完");
+}
+// 预热线程载入清单、冻结本局预热集之后调一次：开关开且有要等的就武装，否则放行。progs / pipes：本局预热集的程序 / 管线条数
+static void gate_arm(int first_warm, int progs, int pipes) {
+    long k = 0;
+    if (first_warm && pipes > 0) {
+        long n = nvn_plat_flag("nvk_warm_gate_n", NVK_WARM_GATE_N_DEFAULT), cs = nvk_pipe_warm_plan_compute();
+        if (n < 0) n = 0;
+        if (cs < 0) cs = 0;
+        k = cs + n < pipes ? cs + n : pipes;
+    }
+    const long total = (first_warm && progs > 0 ? progs : 0) + k;
+    if (!total) { gate_open(NULL); return; }
+    atomic_store(&g_gate_k, k);
+    atomic_store(&g_gate_prog, progs > 0 ? progs : 0);
+    atomic_store(&g_gate_n, total);
+    pthread_mutex_lock(&g_gate_mu);
+    const int armed = g_gate == GATE_UNSET;   // 载入期间已停局（OPEN）就不再武装
+    if (armed) g_gate = GATE_ARMED;
+    pthread_mutex_unlock(&g_gate_mu);
+    if (!armed) return;
+    atomic_store(&g_wp_phase, WARM_FRONT);
+    warm_log("首帧门：等程序 %d 条 + 管线前 %ld 条（其中计算配方 %d 条），上限 %d 毫秒", progs, k, nvk_pipe_warm_plan_compute(),
+             nvn_plat_flag("nvk_warm_gate_ms", NVK_WARM_GATE_MS_DEFAULT));
+}
+
+// 帮手线程：只取门里的管线（计划前 g_gate_k 条），门开 / 停局 / 门里取尽即退。程序没发布（rc 1）就自己按同一退避等，
+//   等满 WARM_PIPE_RETRY_MS 记失败（同 warm_retry 的口径），不碰预热线程独占的重试槽。线程：[帮手]
+static void *gate_helper_main(void *unused) {
+    (void)unused;
+    warm_thread_name("nvk-warm-gate");
+    struct nvk_pipe_rec r;
+    while (!warm_stopping() && gate_armed() && nvk_pipe_warm_take_upto(&r, (uint32_t)atomic_load(&g_gate_k))) {
+        const int64_t first = warm_now_ms();
+        unsigned delay = WARM_TICK_MS;
+        int rc;
+        while ((rc = nvk_pipe_warm_build(&r)) == 1 && warm_now_ms() - first < WARM_PIPE_RETRY_MS) {
+            if (warm_sleep_or_stop(delay)) break;
+            if (delay < WARM_BACKOFF_MAX_MS) delay *= 2;
+        }
+        atomic_fetch_add(rc == 0 ? &g_pipe_built : &g_pipe_failed, 1);
+        gate_pipe_resolved(&r);
+        gate_try();
+    }
+    pthread_mutex_lock(&g_mu);
+    g_helpers--;
+    pthread_cond_broadcast(&g_exit);
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+// 门武装、程序全部了结、开始取管线时起帮手（再早起只会拿到 rc 1 空等程序）。条数 nvk_warm_threads（含预热线程自己；0 = 核数 − 2）
+static void gate_helpers_start(void) {
+    long n = nvn_plat_flag("nvk_warm_threads", NVK_WARM_THREADS_DEFAULT);
+    if (n <= 0) { const long c = sysconf(_SC_NPROCESSORS_ONLN); n = c > 3 ? c - 2 : 1; }
+    if (n > WARM_THREADS_MAX) n = WARM_THREADS_MAX;
+    int started = 0;
+    for (long i = 1; i < n; i++) {
+        pthread_t th;
+        pthread_mutex_lock(&g_mu);
+        g_helpers++;
+        pthread_mutex_unlock(&g_mu);
+        if (nvk_driver_thread_create(&th, gate_helper_main, NULL, 1)) {   // 建管线：会进驱动编译器
+            pthread_mutex_lock(&g_mu);
+            g_helpers--;
+            pthread_mutex_unlock(&g_mu);
+            break;
+        }
+        started++;
+    }
+    warm_log("首帧门：起帮手线程 %d / %ld 条", started, n - 1);
+}
+// 停局：帮手手上那一项做完就退（最坏等单项最长）。预热线程在退出路径上等它们归零，计划与借用表才收。线程：[预热线程]
+static void gate_helpers_wait(void) {
+    pthread_mutex_lock(&g_mu);
+    while (g_helpers > 0) pthread_cond_wait(&g_exit, &g_mu);
+    pthread_mutex_unlock(&g_mu);
+}
+// 预热线程让出游戏线程：预热只是把关键路径上本来就要做的活提前，不跟游戏抢核（iOS 后台预热同样降 QoS）
+static void warm_settle(void) {
+    setpriority(PRIO_PROCESS, 0, 5);
+    warm_pin_little();
+}
+
+// [上屏线程] 每次上屏前调（rp_present 最前面，不持任何锁）：放行之前来上屏的线程都在这里等，放行之后只读一个标志就返回。
+//   放行条件只有四个：门里了结（预热线程 / 帮手置门）、到上限 nvk_warm_gate_ms、加载页说不再等、停局。宿主没有加载页或预热线程不在跑时立即返回。
+void nvk_warm_gate_wait(void) {
+    if (atomic_load_explicit(&g_gate_passed, memory_order_acquire)) return;
+    if (!gate_host_front() || !nvk_warm_active()) {
+        atomic_store_explicit(&g_gate_passed, 1, memory_order_release);
+        return;
+    }
+    const int64_t t0 = warm_now_ms(), cap = nvn_plat_flag("nvk_warm_gate_ms", NVK_WARM_GATE_MS_DEFAULT);
+    int timed_out = 0, skipped = 0, front = 0;
+    unsigned slices = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_gate_mu);
+        if (g_gate != GATE_OPEN) {
+            struct timespec dl;
+            clock_gettime(CLOCK_MONOTONIC, &dl);
+            dl.tv_nsec += WARM_GATE_SLICE_MS * 1000000L;
+            if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+            (void)s2a_cond_wait_mono(&g_gate_cv, &g_gate_mu, &dl);
+        }
+        const int open = g_gate == GATE_OPEN;
+        pthread_mutex_unlock(&g_gate_mu);
+        if (open) break;
+        if (warm_now_ms() - t0 >= cap) { timed_out = 1; gate_open("到上限"); break; }
+        if (nvn_plat_safepoint) nvn_plat_safepoint();
+        if (++slices % WARM_GATE_TICK_SLICES == 0 && atomic_load(&g_gate_n) && s2a_front_warm_tick) {
+            const int r = s2a_front_warm_tick(gate_done(), atomic_load(&g_gate_n));
+            if (r >= 0) front = 1;
+            if (r == 1) { skipped = 1; gate_open("加载页说不再等"); break; }
+        }
+    }
+    const long n = atomic_load(&g_gate_n), done = gate_done();
+    if (!timed_out && !skipped && n && s2a_front_warm_tick && s2a_front_warm_tick(n, n) >= 0) front = 1;   // 了结：告诉加载页编满了
+    atomic_store_explicit(&g_gate_passed, 1, memory_order_release);
+    const int64_t ms = warm_now_ms() - t0;
+    if (timed_out) nvn_plat_log(NVN_PLAT_LOG_RED, "warm", "【红】首帧门：等到上限（nvk_warm_gate_ms）门里还没了结，不再等（剩下的照常在后台建）");
+    if (ms >= 50 || timed_out) {
+        char b[200];
+        snprintf(b, sizeof b, "首帧门：首帧前等了 %lld 毫秒（了结 %ld / %ld 条）%s%s", (long long)ms, done, n,
+                 front ? "（加载页前端在）" : "", skipped ? "；加载页说不再等，提前放行" : "");
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", b);
+    }
+}
+
 static void *warm_main(void *unused) {
     (void)unused;
-    {   // 让出游戏线程：预热只是把关键路径上本来就要做的活提前，不跟游戏抢核（iOS 后台预热同样降 QoS）
-        setpriority(PRIO_PROCESS, 0, 5);
-        warm_thread_name("nvk-warm");
-        warm_pin_little();
-    }
+    warm_thread_name("nvk-warm");
+    // 宿主有加载页时首帧可能在等这条线程：门开之前保持 nice 0、不进小核组（gate_arm / 主循环里门一开就 warm_settle）。
+    //   s2a_load_begin 在起局时、预热线程起来之前调（宿主起局路径），这里读到的就是本局的宿主能力
+    const int first_warm = gate_host_front();
+    int settled = !first_warm, helpers = 0;
+    if (settled) warm_settle();
     g_t0 = warm_now_ms();
     atomic_store(&g_wp_t0, warm_now_ns());
     struct nvk_gfx_warm_plan *gfx = NULL;
@@ -497,9 +684,12 @@ static void *warm_main(void *unused) {
         atomic_store(&g_wp_why, WARM_WHY_CONFIG);
         atomic_store(&g_wp_phase, WARM_BG);
     }
+    gate_arm(first_warm && loaded >= 0, prog_budget, pipe_budget);
     int64_t last_log = warm_now_ms();
     for (;;) {
         if (warm_stopping()) goto stopped;
+        gate_try();
+        if (!settled && !gate_armed()) { settled = 1; warm_settle(); }
         int did = 0;
         // 清单做完了不是「线程退休」：本局还在不断记录新的身份/配方，定期落盘要靠这条线程
         // （bench / 玩家直接杀进程时不会有 Stop，只有这里的周期性 save 能把记录留下来）。
@@ -545,17 +735,19 @@ static void *warm_main(void *unused) {
                 nvk_gpl_warm_seal();
                 gpl_warm_sealed = 1;
             }
+            if (!helpers && pipe_budget > 0 && gate_armed()) { helpers = 1; gate_helpers_start(); }   // 门里的管线多线程一起建
             if (pipe_budget > 0 && nvk_pipe_warm_take(&qr)) {
                 pipe_budget--;
                 int rc = nvk_pipe_warm_build(&qr);
                 did = 1;
-                if (rc == 0) atomic_fetch_add(&g_pipe_built, 1);
+                if (rc == 0) { atomic_fetch_add(&g_pipe_built, 1); gate_pipe_resolved(&qr); }
                 else if (rc == 1) {
                     if (qretry_push(&qr)) {
                         atomic_fetch_add(&g_pipe_retry_drop, 1);
                         atomic_fetch_add(&g_pipe_failed, 1);
+                        gate_pipe_resolved(&qr);
                     }
-                } else atomic_fetch_add(&g_pipe_failed, 1);
+                } else { atomic_fetch_add(&g_pipe_failed, 1); gate_pipe_resolved(&qr); }
             } else pipe_budget = 0;   // 冻结计划已取尽，不再等本局新记录
         }
         int pipes_ready = 0;
@@ -626,6 +818,8 @@ idle:
         }
     }
 stopped:
+    gate_open("停局");
+    gate_helpers_wait();   // 帮手还拿着计划里的项 / 程序借用：收齐再释放
     if (gpl_warm_active) nvk_gpl_warm_stop();
     nvk_gfx_warm_end(gfx);
     nvk_gfx_hints_release();
@@ -667,6 +861,7 @@ void nvk_warm_start(void) {
 //   0 = 已静默且清单落盘完成（重复调用直接 0）；1 = 预算内没完成（后台继续收尾，旧文件保留）。
 // 到期还没退的线程一律 detach 交还：不留僵尸、不无界 join；迟到结果由各 owner 的停局判定丢弃。
 int nvk_warm_stop(void) {
+    gate_open("停局");   // 上屏线程可能正等在门上：停局不等预热线程手上那一项（单条计算可达数秒）
     const int64_t t0 = warm_now_ms();
     const int64_t deadline = t0 + WARM_STOP_BUDGET_MS;
     pthread_mutex_lock(&g_mu);
