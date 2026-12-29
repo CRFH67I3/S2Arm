@@ -8,6 +8,7 @@
 #define VK_USE_PLATFORM_ANDROID_KHR 1
 #define S2A_VK_PLATFORM_SURFACE "VK_KHR_android_surface"
 #endif
+#include "../../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "vk_device.h"
 #include "gs_path.h"
 #include "../capprobe/capprobe.h"
@@ -356,7 +357,7 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
     //   现在组合只决定 gs_occlusion_ok：不安全时后端在带几何阶段的绘制前结束遮挡查询、按可见处理（backend_vulkan.c）。
     //   s2a_vk_gs_path（native/direct/gs_path.c，含 debug.s2a.gs_path 双门强制开关）返回组合是否安全；弱引用为空 = 没有判定 = 不安全。
     VkBool32 hw_gs = features.geometryShader;
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     if (getenv("S2A_VK_TEST_HIDE_GS")) hw_gs = VK_FALSE;   // 宿主单测：模拟设备没有 geometryShader（lavapipe 本身有）
 #endif
     const char *gs_why = "no-provider";

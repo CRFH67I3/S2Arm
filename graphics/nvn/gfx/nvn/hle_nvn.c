@@ -57,7 +57,7 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #if defined(__ANDROID__) || defined(__OHOS__)
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓 GPU 频率调度（gpu_turbo.c）
 void s2a_gpu_turbo_gpu_time(uint64_t gpu_ns) __attribute__((weak));
 #endif
 #include "s2a_vp_alias.h"
@@ -4339,14 +4339,14 @@ static void nvn2_win_builder_defaults(NVNwindowBuilder *b);   // 「NVN2 入口�
 NVN(nvnWindowBuilderSetDefaults, void, NVNwindowBuilder *b) { NVNdevice *dev = WB(b)->dev; memset(b, 0, sizeof(win_builder_t)); WB(b)->dev = dev; WB(b)->interval = 1;
     if (nvn2_on()) nvn2_win_builder_defaults(b); }   // NVN2 字段在 0x40 之后：只有 Switch 2 的构建器有那么大
 NVN(nvnWindowBuilderSetDevice, void, NVNwindowBuilder *b, NVNdevice *d) { WB(b)->dev = d; }
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓原生窗口裁剪（guest_window_crop.c）
 // 安卓平台件 android/native/nvn/guest_window_crop.c 提供（原生窗口裁剪交直连上屏，#1335）。只有安卓有这个实现：
 //   苹果的 iOS / Mac 链接不放行弱未定义（iOS 全量编译链不过），所以整段只在安卓编
 extern void nvn_plat_guest_window_watch(void *) __attribute__((weak));
 #endif
 NVN(nvnWindowBuilderSetNativeWindow, void, NVNwindowBuilder *b, NVNnativeWindow w) {
     WB(b)->native = w;
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓原生窗口裁剪（guest_window_crop.c）
     if (nvn_plat_guest_window_watch) nvn_plat_guest_window_watch(w);
 #endif
 }
@@ -5551,7 +5551,7 @@ presented:
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
     if (f >= 8) { double g = nvn_be_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); nvn_gpu_busy_add(&g_gpu_busy, g); uint64_t a, b; if (nvn_be_gpu_span(f - 8, &a, &b) && b / 1e6 > g_gpu_clk_ms) g_gpu_clk_ms = b / 1e6;
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓 GPU 频率调度（gpu_turbo.c）
         if (s2a_gpu_turbo_gpu_time && g > 0 && g < 1e4) s2a_gpu_turbo_gpu_time((uint64_t)(g * 1e6 + 0.5));
 #endif
      }   // GPU time is taken 8 frames late (already completed)

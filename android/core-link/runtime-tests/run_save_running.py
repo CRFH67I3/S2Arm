@@ -62,10 +62,10 @@ MUTANTS = [
      '    return s2a_android_runtime_publish_running();\n', 'child-admission'),
     # 12-15 真机根因：安卓分支放回重建控制检查之后，ExecuteProgram 回 -2、不重拉
     ('relaunch-after-control', 'runtime/src/session.c',
-     '    int state = s2a_host_session_state();\n#if defined(__ANDROID__)\n',
+     '    int state = s2a_host_session_state();\n#if defined(__ANDROID__)   // 只给安卓：安卓壳结束 :game 进程重起（host_android.c）\n',
      '    int state = s2a_host_session_state();\n'
      '    if (!atomic_load(&g_control_ready) || exiting()) { pthread_mutex_unlock(&g_request_mu); return -2; }\n'
-     '#if defined(__ANDROID__)\n', 'relaunch'),
+     '#if defined(__ANDROID__)   // 只给安卓：安卓壳结束 :game 进程重起（host_android.c）\n', 'relaunch'),
 ]
 
 

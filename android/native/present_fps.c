@@ -7,7 +7,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：直接用 NDK 日志接口
 #include <android/log.h>
 #endif
 
@@ -23,7 +23,7 @@ static uint64_t now_ns(void) {
 }
 void s2a_log_text(const char *line) __attribute__((weak));   // runtime/src/logcap.c（宿主日志）
 static void fps_log(const char *text) {
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：直接用 NDK 日志接口
     __android_log_print(ANDROID_LOG_INFO, "S2Arm", "%s", text);
 #endif
     if (s2a_log_text) s2a_log_text(text);

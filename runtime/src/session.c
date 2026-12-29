@@ -693,7 +693,7 @@ void s2a_session_fresh_restart(void) {
 #else
 void s2a_session_fresh_restart(void) { s2a_logcon_flush(); _exit(6); }
 #endif
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓壳结束 :game 进程重起（host_android.c）
 // 安卓换程序 / 同程序重启（android/native/host_android.c）：不做进程内重建，发停局 RELAUNCH 交壳结束 :game、按登记的序号重新起局；
 //   受理回 0（会话随后按正常收局结束，不回调 callback），这一局已在收回 -3
 int s2a_host_relaunch(void);
@@ -701,7 +701,7 @@ int s2a_host_relaunch(void);
 int s2a_host_restart(s2a_restart_callback callback, void *context) {
     if (pthread_mutex_trylock(&g_request_mu)) return -3;
     int state = s2a_host_session_state();
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓壳结束 :game 进程重起（host_android.c）
     // 安卓不走进程内重建：下面的重建控制就绪（g_control_ready，只有苹果宿主登记）/ 退役检查不适用，先前放在它们后面，
     //   真机上 ExecuteProgram 一律回 -2（12-15 真机局）。只要这一局在跑就交 host_android 发停局 RELAUNCH；已在收局由它回 -3
     (void)callback; (void)context;

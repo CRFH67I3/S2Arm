@@ -6,7 +6,7 @@
 //     导不出（没有扩展 / 建信号量或导出失败）时，取完成 fd 那一步在主机上等合成段做完再回 -1：-1 一律表示「已读完、可直接复用」。
 // 布局：段与段之间按 GENERAL 静止（同全后端约定）。第一次取得时 Vulkan 里这张图还是 UNDEFINED（导入时的初始布局），
 //   按 UNDEFINED 取得（最坏第一帧内容被丢、看着是黑的一帧）；之后每帧都按上一帧交还时的 GENERAL 取得，内容保留。
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
 #include <android/hardware_buffer.h>
 #include <vulkan/vulkan_android.h>
 #elif defined(__OHOS__)
@@ -19,7 +19,7 @@
 #if defined(__ANDROID__) || defined(__OHOS__)
 // 查原生缓冲的宽高（导入建图要知道尺寸；Vulkan 的属性查询不给尺寸）
 static int ni_extent(void *native, uint32_t *w, uint32_t *h) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
     AHardwareBuffer_Desc d; memset(&d, 0, sizeof d);
     AHardwareBuffer_describe((const AHardwareBuffer *)native, &d);
     *w = d.width; *h = d.height;
@@ -43,7 +43,7 @@ nvn_gpu_rc nvn_gpu_tex_import_native(void *native, nvn_gpu_tex *out, nvn_gpu_err
         return fail(err, NVN_GPU_E_UNSUPPORTED, "导入原生缓冲：设备没有原生缓冲导入扩展或 VK_EXT_queue_family_foreign");
     uint32_t w = 0, h = 0;
     if (!ni_extent(native, &w, &h)) return fail(err, NVN_GPU_E_ARG, "导入原生缓冲：取不到宽高");
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
     static PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props;
     if (!get_props) get_props = (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)vkGetDeviceProcAddr(g.d, "vkGetAndroidHardwareBufferPropertiesANDROID");
     VkAndroidHardwareBufferFormatPropertiesANDROID fmtp = {.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID};
@@ -79,7 +79,7 @@ nvn_gpu_rc nvn_gpu_tex_import_native(void *native, nvn_gpu_tex *out, nvn_gpu_err
     uint32_t type = s2a_vk_memory_type(g.dev, props.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, NULL);
     if (type == UINT32_MAX) type = s2a_vk_memory_type(g.dev, props.memoryTypeBits, 0, NULL);
     VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = t->image};
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
     VkImportAndroidHardwareBufferInfoANDROID imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, .pNext = &ded,
                                                      .buffer = (struct AHardwareBuffer *)native};
 #else

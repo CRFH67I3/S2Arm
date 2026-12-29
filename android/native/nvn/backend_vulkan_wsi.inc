@@ -89,7 +89,7 @@ static int wsi_quarter_turn(VkSurfaceTransformFlagBitsKHR transform) {
 }
 
 static int wsi_prerot_on(void) {
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：预旋转按安卓交换链实测默认开
     const int dflt = 1;
 #else
     const int dflt = 0;

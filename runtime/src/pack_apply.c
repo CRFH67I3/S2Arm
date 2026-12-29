@@ -1388,7 +1388,7 @@ int s2a_s2arm_import(const char *proc_docs, const char *src, char *gid_out, size
     pthread_mutex_unlock(&g_apply_mu);
     return rc;
 }
-#if defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+#if defined(__ANDROID__) || defined(S2A_UNIT_TEST)   // 只给安卓：只有安卓壳导入 .s2arm 包（bridge.cpp）
 static unsigned long long g_s2arm_need, g_s2arm_free0;   // 估这次要多少 / 开始时暂存卷可用（见 g_s2arm_short）
 // 改写约定号「<前缀>-v<N>」：同前缀 → 比 N（包旧 = pack_too_old 回电脑端重出；包新 = app_too_old 更新 App）；前缀不同或认不出 → format_unsupported
 static const char *s2arm_rewriter_code(const char *pack, const char *app) {
