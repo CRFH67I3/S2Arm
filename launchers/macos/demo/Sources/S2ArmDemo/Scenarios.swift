@@ -303,6 +303,11 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
     private static let mineApp = "sign.app.delete.io.s2arm.games.teamfixa"
     static let signing = ScenarioGroup(id: "签署管理", items: [
         Scenario(id: "sign", title: "签署管理：两个团队、两个 S2Arm", figma: "20:19987", data: { $0.cert = "dev" }) { try await openSigning($0) },
+        Scenario(id: "sign-self", title: "自签：在手机上导入证书", figma: "34:49610", data: { $0.signing["D1"] = ["mode": "external"] }) { try await openSigning($0) },
+        Scenario(id: "sign-lc", title: "LiveContainer 里的 S2Arm", figma: "34:50433", data: {
+            $0.apps = [["bundleId": "io.s2arm.games.teamfixa", "version": "0.8.6", "team": "TEAMFIXA", "mine": true, "using": false, "games": 3],
+                       ["bundleId": "lc:com.kdt.livecontainer:S2Arm", "version": "0.8.6", "team": "", "mine": false, "using": true, "games": 1, "name": "LiveContainer · S2Arm"]]
+        }) { try await openSigning($0) },
         Scenario(id: "sign-one", title: "只有一个团队", figma: "21:23169", data: { $0.cert = "dev"; $0.teams.removeFirst() }) { try await openSigning($0) },
         Scenario(id: "sign-expired", title: "登录已过期", figma: "21:23269", data: { $0.cert = "dev"; $0.signProblem = "apple_session_expired" }) { try await openSigning($0) },
         Scenario(id: "sign-team", title: "换团队", figma: "20:21678", data: { $0.cert = "dev" }) { try await openSigning($0, "D1", "sign.team.change") },

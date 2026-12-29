@@ -518,7 +518,9 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
             return ["mode": "appleId", "team": s["team"] ?? "TEAMPAID", "teamName": s["teamName"] ?? "Example Studio", "teams": scene.teams, "needsPaid": scene.needsPaid, "installed": true]
         }
         let brief = signingBrief(device), on = scene.phones.first { same($0["device"], device) }?["installed"] as? Bool != false
-        return brief.merging(["account": r["account"] ?? brief["account"] ?? "", "teams": r["online"] as? Bool == true && scene.signProblem.isEmpty ? scene.teams : [], "problem": r["online"] as? Bool == true ? scene.signProblem : "",
+        let account = r["account"] as? String ?? brief["account"] as? String ?? ""
+        let identity = scene.signProblem == "apple_session_expired" ? "" : (brief["mode"] as? String == "devCert" && scene.cert != nil ? "示例开发者" : account.isEmpty ? "" : (brief["teamName"] as? String ?? ""))
+        return brief.merging(["account": account, "identity": identity, "teams": r["online"] as? Bool == true && scene.signProblem.isEmpty ? scene.teams : [], "problem": r["online"] as? Bool == true ? scene.signProblem : "",
                               "apps": on ? scene.apps : [], "cert": scene.cert == nil ? "" : "a", "certs": scene.cert == nil ? [] : [certStatus()["cert"]!]]) { $1 }
     }
 
