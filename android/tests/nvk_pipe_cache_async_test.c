@@ -30,11 +30,14 @@ static int slow = 1, fail_get;
 
 // 写者停在检查点，等主线程放行。调用方若在等写者，主线程永远放不了行：停满 10 秒记一笔再走，
 // 把「调用方被写者卡住」变成断言而不是挂死（正常路径主线程在毫秒内放行，碰不到这个上限）。
+// 10 秒按墙钟截止，不按睡眠次数数：plc_pause 是 1 ms 的 nanosleep，机器忙时每次都会睡过头，
+// 数满 10000 次会拖过外层 20 秒的进程时限，负对照被杀、断言来不及命中（负载 20+ / 8 核时出现过）。
 static void pause_at(int point) {
     if (atomic_load(&hold) != point) return;
     atomic_store(&entered, point);
-    for (int ms = 0; atomic_load(&hold); ms++) {
-        if (ms >= 10000) {
+    const uint64_t until = now_ns() + 10000000000ull;
+    while (atomic_load(&hold)) {
+        if (now_ns() >= until) {
             atomic_store(&park_expired, 1);
             atomic_store(&hold, 0);
             break;
