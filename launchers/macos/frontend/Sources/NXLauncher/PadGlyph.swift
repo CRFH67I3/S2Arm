@@ -27,13 +27,13 @@ private struct PadKeyShape: Shape {
 }
 
 /// 由系统符号名认出是哪个键：`a.circle`、`circle.circle`、`l2.rectangle.roundedtop`。y 一律往下
-/// 单只 Joy-Con 横握没有对得上的字母，用位置：`position.right` 等（系统没有这几个符号）
+/// 左手那只 Joy-Con 横握、认不出的通用手柄没有对得上的字母，用位置：`position.right` 等（系统没有这几个符号）
 package struct PadKeyArt: Sendable {
     static let plateOpacity = 0.18, dotOpacity = 0.5
-    private enum Mark { case cross, circle, square, triangle, text(String), position(CGFloat, CGFloat) }
+    private enum Mark { case cross, circle, square, triangle, minus, plus, text(String), position(CGFloat, CGFloat) }
     private let mark: Mark, trigger: Bool
 
-    init?(symbol: String) {
+    package init?(symbol: String) {
         if symbol.hasSuffix(".rectangle.roundedtop") {
             trigger = true; mark = .text(symbol.prefix { $0 != "." }.uppercased()); return
         }
@@ -44,6 +44,8 @@ package struct PadKeyArt: Sendable {
         case "square.circle": mark = .square
         case "triangle.circle": mark = .triangle
         case "a.circle", "b.circle", "x.circle", "y.circle": mark = .text(symbol.prefix(1).uppercased())
+        case "minus.circle": mark = .minus
+        case "plus.circle": mark = .plus
         case "position.right": mark = .position(1, 0)
         case "position.down": mark = .position(0, 1)
         case "position.up": mark = .position(0, -1)
@@ -52,7 +54,10 @@ package struct PadKeyArt: Sendable {
         }
     }
     /// 占位、取大小用的系统符号
-    static func system(_ symbol: String) -> String { symbol.hasPrefix("position.") ? "a.circle" : symbol }
+    static func system(_ symbol: String) -> String {
+        if symbol.hasPrefix("position.") { return "a.circle" }
+        return ["sl.", "sr.", "l.", "r."].contains { symbol.hasPrefix($0) } ? "zl.rectangle.roundedtop" : symbol   // 系统没有这几个
+    }
     private func box(in rect: CGRect) -> CGRect {
         let d = min(rect.width, rect.height) * 0.96, size = trigger ? CGSize(width: rect.width * 0.96, height: rect.height * 0.92) : CGSize(width: d, height: d)
         return CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
@@ -89,6 +94,8 @@ package struct PadKeyArt: Sendable {
         case .text(let text): return Self.letters(text, height: d * (trigger ? 0.44 : 0.5), center: CGPoint(x: b.midX, y: b.midY))
         case .cross:
             path.move(to: p(-0.2, -0.2)); path.addLine(to: p(0.2, 0.2)); path.move(to: p(0.2, -0.2)); path.addLine(to: p(-0.2, 0.2))
+        case .minus: path.move(to: p(-0.24, 0)); path.addLine(to: p(0.24, 0))
+        case .plus: path.move(to: p(-0.24, 0)); path.addLine(to: p(0.24, 0)); path.move(to: p(0, -0.24)); path.addLine(to: p(0, 0.24))
         case .circle: path.addEllipse(in: CGRect(origin: p(-0.235, -0.235), size: CGSize(width: 0.47 * d, height: 0.47 * d)))
         case .square: path.addRect(CGRect(origin: p(-0.205, -0.205), size: CGSize(width: 0.41 * d, height: 0.41 * d)))
         case .triangle:   // 重心放在圆心上，看起来才居中

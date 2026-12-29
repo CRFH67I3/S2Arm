@@ -62,8 +62,15 @@ extension S2ArmLauncherModel {
         return await cloudSync(gameID)
     }
 
-    /// 一次同步：没开云存档回 nil；失败回原因（本地存档没动）
-    func cloudSync(_ gameID: String) async -> String? {
+    /// 一次同步的结局，写在这一局的页面上：原因取记录里的短句
+    func cloudResult(_ why: String?, _ gameID: String) -> JobSession.CloudSync {
+        let record = cloudRecord(gameID)
+        if why != nil || record.result == .unkept { return .failed(record.why.isEmpty ? why ?? "" : record.why) }
+        return record.result == .conflict ? .conflict : .done
+    }
+
+    /// 一次同步：没开云存档回 nil；失败回原因（本地存档没动）。`asks` 回 false：两边不同时不弹窗，按「稍后」算
+    func cloudSync(_ gameID: String, asks: @escaping @MainActor () -> Bool = { true }) async -> String? {
         guard let folder = cloudFolder else { return nil }
         let key = "S2ASaveSync.base.\(folder.lastPathComponent).\(gameID)"
         cloudGame = gameID
@@ -97,7 +104,7 @@ extension S2ArmLauncherModel {
                                     deviceName: Host.current().localizedName ?? "Mac", platform: "mac", work: work, ports: ports,
                                     loadBase: { UserDefaults.standard.string(forKey: key) }, storeBase: { UserDefaults.standard.set($0, forKey: key) })
         do {
-            let outcome = try await engine.sync { choices in await self.askCloudConflict(gameID, choices) }
+            let outcome = try await engine.sync { choices in await asks() ? await self.askCloudConflict(gameID, choices) : nil }
             NSLog("S2Arm 云存档：%@ %@", gameID, String(describing: outcome))
             record.result = outcome == .conflictSkipped ? .conflict : .fine
             if record.result == .fine { record.at = Date() }

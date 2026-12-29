@@ -55,11 +55,12 @@ struct ControllerFaceMapping: Equatable {
     static func xboxPosition(for family: ControllerFaceFamily) -> Self {
         family == .nintendo ? Self(code: 0xb1)! : .identity
     }
-    /// sideways：单只 Joy-Con 横握。左手那只没有字母，右手那只印的字母跟作用对不上，一律用位置：A 右、B 下、X 上、Y 左
-    func symbols(for family: ControllerFaceFamily, sideways: Bool = false) -> [PadShortcut: String] {
-        var symbols = Dictionary(uniqueKeysWithValues: zip([PadShortcut.primary, .back, .secondary, .tertiary], 0..<4).map {
-            ($0.0, sideways ? ["position.right", "position.down", "position.up", "position.left"][source(for: $0.1)] : family.symbol(source: source(for: $0.1)))
-        })
+    /// sideways：单只 Joy-Con 横握的是哪一侧（0 左 / 1 右）。左手那只没有字母，用位置：A 右、B 下、X 上、Y 左；右手那只标那个位置上印的字：X、A、Y、B
+    /// unknown：系统认不出、按位置读的通用手柄，不知道键上印什么：四颗也用位置，扳机标最常见的 L2 / R2
+    func symbols(for family: ControllerFaceFamily, sideways: Int? = nil, unknown: Bool = false) -> [PadShortcut: String] {
+        let faces = sideways == 1 ? ["x.circle", "a.circle", "y.circle", "b.circle"]
+            : sideways == 0 || unknown ? ["position.right", "position.down", "position.up", "position.left"] : (0..<4).map(family.symbol)
+        var symbols = Dictionary(uniqueKeysWithValues: zip([PadShortcut.primary, .back, .secondary, .tertiary], 0..<4).map { ($0.0, faces[source(for: $0.1)]) })
         switch family {
         case .playstation:
             symbols[.leftTrigger] = "l2.rectangle.roundedtop"
@@ -71,7 +72,29 @@ struct ControllerFaceMapping: Equatable {
             symbols[.leftTrigger] = "lt.rectangle.roundedtop"
             symbols[.rightTrigger] = "rt.rectangle.roundedtop"
         }
+        // 单只横握够不到扳机：侧边的 SL / SR 顶替（屏幕键盘认这两颗）
+        if sideways != nil { symbols[.leftTrigger] = "sl.rectangle.roundedtop"; symbols[.rightTrigger] = "sr.rectangle.roundedtop" }
+        if unknown { symbols[.leftTrigger] = "l2.rectangle.roundedtop"; symbols[.rightTrigger] = "r2.rectangle.roundedtop" }
         return symbols
+    }
+    /// 系统认得、但不是这几家的手柄：问系统这颗键叫什么；答不出或画不出来的照缺省标 A / B / X / Y、LT / RT
+    func symbols(asking pad: GCExtendedGamepad) -> [PadShortcut: String] {
+        let faces = [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY].map(\.sfSymbolsName)
+        return symbols(for: .other).merging(Self.named(faces: (0..<4).map { faces[source(for: $0)] }, triggers: [pad.leftTrigger.sfSymbolsName, pad.rightTrigger.sfSymbolsName])) { $1 }
+    }
+    /// 系统给的符号名 → 我们画得出来的键（纯函数，单测）。各版系统的扳机符号后缀不同，只取开头的字
+    static func named(faces: [String?], triggers: [String?]) -> [PadShortcut: String] {
+        var out: [PadShortcut: String] = [:]
+        for (shortcut, name) in zip([PadShortcut.primary, .back, .secondary, .tertiary], faces) {
+            if let name = name?.replacingOccurrences(of: ".fill", with: ""), PadKeyArt(symbol: name) != nil { out[shortcut] = name }
+        }
+        // 四颗要么全用系统的，要么全用缺省：混着标会出现两颗一样的
+        if Set(out.values).count != 4 { out = [:] }
+        let known = [["lt", "l2", "zl"], ["rt", "r2", "zr"]]
+        for (i, shortcut) in [PadShortcut.leftTrigger, .rightTrigger].enumerated() {
+            if let key = triggers[i]?.prefix(while: { $0 != "." }), known[i].contains(String(key)) { out[shortcut] = key + ".rectangle.roundedtop" }
+        }
+        return out
     }
 }
 
@@ -158,9 +181,9 @@ extension PlayerAssignment {
         let matches = pads.filter { $0.name == name }
         return matches.indices.contains(index) ? matches[index] : nil
     }
-    /// 玩家 1 是不是单只 Joy-Con 横握
-    var primaryIsSideways: Bool {
-        switch slots.first ?? nil { case .single, .gen1: return true; default: return false }
+    /// 玩家 1 是单只 Joy-Con 横握时是哪一侧（0 左 / 1 右）
+    var primarySideways: Int? {
+        switch slots.first ?? nil { case .single(_, let kind): return kind == 2 ? 0 : 1; case .gen1(_, let side): return side; default: return nil }
     }
     var primaryIsNintendo: Bool { isNintendo(player: 0) }
     func isNintendo(player: Int) -> Bool {

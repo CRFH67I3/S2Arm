@@ -367,12 +367,28 @@ private struct LauncherSheenGlow: ViewModifier, Animatable {
     }
 }
 
+private struct LauncherClick: ViewModifier {
+    let outset: CGFloat
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var size = CGSize.zero
+    func body(content: Content) -> some View {
+        content.padding(outset).contentShape(Rectangle())
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .gesture(DragGesture(minimumDistance: 0).onEnded { if enabled, CGRect(origin: .zero, size: size).contains($0.location) { action() } })
+            .padding(-outset)
+    }
+}
+
 package extension View {
     /// 按钮四周也点得到，选中框照旧只圈按钮。不要用负的 `contentShape(inset)` 撑大：游标在按钮外面也变手指，按下去却不算。
     /// 后面垫的是一颗真的按钮（12-26 真窗口逐点按过：整格都算）；上面盖着的图形要 `allowsHitTesting(false)`，否则那一块按不到
     func launcherWideClick(_ side: CGFloat, vertical: CGFloat = 0, action: @escaping () -> Void) -> some View {
         background { Button(action: action) { Color.clear.contentShape(Rectangle()) }.buttonStyle(.launcherSteady).focusable(false).launcherHandCursor().padding(.horizontal, -side).padding(.vertical, -vertical).accessibilityHidden(true) }
     }
+    /// 整块都能点：按下和松开都在里面就算，手抖几点也算。`onTapGesture` 移动超过三点就当成拖动，按了没反应。
+    /// 里面的按钮照常自己接。`outset`：四周多点得到几点
+    func launcherClick(outset: CGFloat = 0, action: @escaping () -> Void) -> some View { modifier(LauncherClick(outset: outset, action: action)) }
     /// 能点的东西鼠标移上去换成手指。`controllerButtonStyle` / `controllerControl` 已经带上，只有不经过它们的（菜单、链接、整行点按）才另外写
     @ViewBuilder func launcherHandCursor(_ on: Bool = true) -> some View {
         if #available(macOS 15.0, *) { pointerStyle(on ? .link : nil) }
@@ -450,6 +466,7 @@ private struct LauncherHighlight: ViewModifier {
     let interactive: Bool
     let radius: CGFloat
     var rest: Color = .clear
+    var edge: Bool = true
     @Environment(\.isEnabled) private var enabled
     @Environment(\.launcherPressed) private var pressed
     @State private var hovered = false
@@ -458,7 +475,7 @@ private struct LauncherHighlight: ViewModifier {
         let hot = hovered && interactive && enabled
         content
             .background(selected || pressed && interactive ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : rest, in: shape)
-            .launcherHoverEdge(shape, on: hot)
+            .launcherHoverEdge(shape, on: edge && hot)
             .contentShape(shape)
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.12), value: hovered)
@@ -466,13 +483,13 @@ private struct LauncherHighlight: ViewModifier {
 }
 
 package extension View {
-    /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的亮框往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
+    /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的底色往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
     ///   选中由行里的勾选框 / 圆点表示，不垫底色：底色比分隔线宽，看起来就是没对齐
     ///   `interactive`：整行就是一个按钮（展开、勾选）时才给；右边有按钮、下拉、开关的行不给，亮框在那个控件上
     func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Space.medium) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, vertical)
-            .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius))
+            .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius, edge: false))
     }
 
     /// 不在 `launcherList()` 里的展开收合标题：上下留白是真的占位，框不会压到前后内容。展开的内容再隔 `Space.medium`。
@@ -562,33 +579,37 @@ package struct LauncherTabs: View {
     let dots: [String: Color]
     let counts: [String: Int]
     let alerts: Set<String>
+    let compact: Bool
     let choose: (String) -> Void
     @State private var hovered: String?
-    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）
+    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
-        self.counts = counts; self.alerts = alerts; self.choose = choose
+        self.counts = counts; self.alerts = alerts; self.compact = compact; self.choose = choose
     }
     package var body: some View {
-        HStack(spacing: LauncherTheme.Space.section) {
+        HStack(spacing: compact ? LauncherTheme.Space.xLarge : LauncherTheme.Space.section) {
             ForEach(options, id: \.value) { o in
                 let on = o.value == selection
                 Button { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } } label: {
                     HStack(spacing: 6) {
                         if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).accessibilityHidden(true) }
-                        ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
-                            Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
-                            Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
-                        }
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                        if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
-                        if let count = counts[o.value] {
-                            LauncherCount(count).overlay(alignment: .topTrailing) {
-                                if alerts.contains(o.value) { LauncherAlertDot().offset(x: 2, y: -2) }
+                        if !compact {
+                            ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
+                                Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
+                                Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
+                            }
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
+                            if let count = counts[o.value] {
+                                LauncherCount(count).overlay(alignment: .topTrailing) {
+                                    if alerts.contains(o.value) { LauncherAlertDot().offset(x: 2, y: -2) }
+                                }
                             }
                         }
                     }
+                    .frame(minWidth: compact ? 24 : nil)
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
                     .frame(height: 20)
@@ -605,6 +626,7 @@ package struct LauncherTabs: View {
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
+                .accessibilityLabel(o.label).launcherTooltip(compact ? o.label : "")
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }
             }
@@ -681,7 +703,7 @@ package struct LauncherPickField: View {
             .opacity(enabled ? 1 : 0.55)
         }
         .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID(id)
-        .help(full.isEmpty ? value : full)
+        .launcherTooltip(full.isEmpty ? value : full)
         .accessibilityLabel([title, value, action].joined(separator: ", ")).accessibilityIdentifier(id)
     }
 }
@@ -698,7 +720,7 @@ package struct LauncherStateTag: View {
         .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
         .padding(.horizontal, LauncherTheme.Space.medium).frame(height: 26)
         .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
-        .help(text).accessibilityElement(children: .combine)
+        .launcherTooltip(text).accessibilityElement(children: .combine)
     }
 }
 

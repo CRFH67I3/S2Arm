@@ -38,6 +38,11 @@ struct ExportDeviceRow: Equatable, Identifiable {
     let game: GameState
     let selectable: Bool
     let note: Note?
+    var probeIssue: PhoneOverview.Phone.ProbeIssue?
+    var probeDiagnostic: String? {
+        guard probeIssue != nil, case .deviceAccess(let detail) = note else { return nil }
+        return detail
+    }
     var id: String { device }
     /// 说明旁边给不给入口（打开首位 S2Arm 卡、切到这台装 / 更新 S2Arm）。没导入证书不给：那一步在手机上做，说明句里写全了
     var hasLink: Bool { selectable && [.noShell, .shellOld].contains(note) }
@@ -90,8 +95,18 @@ extension S2ArmLauncherModel {
         Task {
             // 读不到不弹框：列表空着照样能导出到文件夹；原因记日志
             do { exportPhones = try await provider.phoneOverview(probe: true)?.phones ?? [] }
-            catch { exportPhones = []; NSLog("S2Arm export phones: %@", String(describing: error)) }
+            catch { exportPhones = []; NSLog("S2Arm export phones: %@", String(describing: type(of: error))) }
         }
+    }
+
+    /// 保留其他行和勾选；重试时掉线也保留原行，方便接回后再试。
+    func retryExportPhone(_ device: String) async {
+        do {
+            let result = try await provider.phoneOverview(probe: true, probeDevice: device)
+            guard !Task.isCancelled, let phone = result?.phones.first(where: { $0.device == device }),
+                  (phone.online ?? nil) != nil, let index = exportPhones?.firstIndex(where: { $0.device == device }) else { return }
+            exportPhones?[index] = phone
+        } catch { NSLog("S2Arm export retry: %@", String(describing: type(of: error))) }
     }
 
     /// ① 签名的缺省：设置里当前的签名方式（installMode signChoice：appleId / devCert / external → none）；选了证书却没导入过 → Apple ID
@@ -118,7 +133,7 @@ extension S2ArmLauncherModel {
         default: game = .none
         }
         func row(_ ok: Bool, _ note: ExportDeviceRow.Note?) -> ExportDeviceRow {
-            ExportDeviceRow(device: p.device, kind: p.kind, name: p.name, game: game, selectable: ok, note: note)
+            ExportDeviceRow(device: p.device, kind: p.kind, name: p.name, game: game, selectable: ok, note: note, probeIssue: p.probeIssue)
         }
         guard (p.online ?? nil) != nil else { return row(false, .offline) }   // 没连着（或没现查到）：置灰，不替玩家换成别的那台
         if layout != "standalone", let error = p.liveContainerProbeError, !p.installed || p.bundleId.hasPrefix("lc:") {

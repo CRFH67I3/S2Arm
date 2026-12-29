@@ -466,7 +466,7 @@ extension S2ArmLauncherModel {
         case .installUpdate: return lastUpdateArgs == nil ? nil : { [weak self] in self?.retryPhoneUpdate() }
         case .installRestore: return { [weak self] in self?.restorePhone(device: t.device?.id) }
         case .installRemove: return game.map { g in { [weak self] in self?.removeFromPhone(g, device: t.device?.id) } }
-        case .phoneIdentity: return { [weak self] in self?.phoneIdentity(device: t.device?.id, force: true) }
+        case .phoneIdentity: return { [weak self] in self?.phoneIdentity(device: t.device?.id, bundleId: t.session?.app, account: t.session?.account, force: true) }
         case .installTV, .exportTV:
             guard let game else { return nil }
             guard let run = appleTVRun, run.gameID == game.id else {   // 批量装的几款里，不是最后那一款

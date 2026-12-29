@@ -93,6 +93,14 @@ def adopt(c, key):
     if install.host_platform() != "mac":
         return
     rec = layout.load_device(c, key)
+    account = c.r.get("account") if c.r.get("account") and c.operation == "phoneIdentity" else None
+    if account:   # 传送证书点名了用哪个 Apple ID：就是它，不看这台的设置、不换成导入的证书，团队也不改用手机上原来那个（install.keep_installed_team）
+        mine = next((a for a in accounts(c) if a["account"] == account), None)
+        if not mine:
+            raise Failure(install.APPLE_SIGN_IN, code="apple_not_signed_in")
+        c.device_sign, c.device_team = "appleId", mine["team"].upper() or None
+        use_account(c, account)
+        return
     want = wanted(c, rec, key)
     c.device_sign = want["mode"] if want.get("mode") in ("appleId", "devCert") else None
     if c.device_sign == "devCert":
@@ -311,7 +319,25 @@ def info(c):
     return dict(device=key, mode=want.get("mode") or install.chosen_sign_mode(c), account=account, team=team, teamName=name, free=free.get(team),
                 saved=saved(rec) is not None, pending=pending(c, rec, key), accounts=rows, teams=teams, problem=trouble,
                 certs=devcert.listing(c, key), cert=devcert._shown(c, devcert.store(c)) if fresh else devcert.resolve(c, key),
-                apps=[] if fresh else apps(c, key, rec, online))
+                identity=None if fresh else identity_name(c, rec, key, rows), apps=[] if fresh else apps(c, key, rec, online))
+
+
+def identity_name(c, rec, key, rows):
+    """现在按「传送证书」会交出去的是哪个团队的那张（同 install._identity_source 的取法，不看窗口里还没套用的选择）→ 团队名；没有能交的 → None"""
+    op, c.operation = c.operation, "phoneIdentity"   # 套用过、还没换签的设置这时不算（SHELL_OPS）
+    try:
+        want = wanted(c, rec, key)
+    finally:
+        c.operation = op
+    if want.get("mode") == "devCert" or want.get("mode") != "appleId" and devcert.active(c):
+        e = devcert.store(c)["entries"].get(devcert.resolve(c, key)) or {}
+        return e.get("teamName") or e.get("teamId") or None
+    mine = next((a for a in rows if (a["account"] == want["account"] if want.get("account") else a["selected"])), None)
+    if not mine:
+        return None
+    W = install.win_install_mod(c)
+    team = next((t for t in (want.get("team"), mine["team"]) if t and W.key_fingerprint(t)), None)
+    return team and (mine["teamName"] if team == mine["team"] else want.get("teamName")) or team
 
 
 def _team_free(c, rec):
@@ -324,14 +350,19 @@ def _team_free(c, rec):
 
 
 def apps(c, key, rec, online=False):
-    """设备上的各个通用 S2Arm → [{bundleId, team, version, mine（这台电脑装的）, using, games（几款；不知道 = None）}]"""
+    """设备上的各个通用 S2Arm → [{bundleId, team, version, mine（这台电脑装的）, using, games（几款；不知道 = None）}]；LiveContainer 里的也列（多一个 name）"""
+    import livecontainer
+    inside = livecontainer.app_rows(rec)
     others = {k: v for k, v in (rec.get("otherApps") or {}).items() if isinstance(v, dict)}
     own = rec.get("bundleId") if rec.get("shellId") else None
     found = install.installed_s2arm_on(c, key, rec) if online else None
     if found is None:
         ids = dict.fromkeys([x for x in [own, *others, rec.get("externalBundleId")] if x])
         found = [dict(bundleId=b, team=None, version=rec.get("appVersion") if b == own else rec.get("externalAppVersion") if b == rec.get("externalBundleId") else None) for b in ids]
-    using = current_app(rec) if len(found) > 1 else found[0]["bundleId"] if found else None
+    if inside:   # 和总览同一个判断（livecontainer.overview）：用着里面的就不是外面的；都没选过 → 哪个都不算
+        using = None if any(a["using"] for a in inside) else rec.get("chosenBundleId")
+    else:
+        using = current_app(rec) if len(found) > 1 else found[0]["bundleId"] if found else None
     out = []
     for a in found:
         bid = a["bundleId"]
@@ -339,7 +370,7 @@ def apps(c, key, rec, online=False):
         mine = same(bid, own) or any(same(k, bid) and not v.get("external") for k, v in others.items())
         out.append(dict(bundleId=bid, team=a.get("team") or install.installed_team(dict(bundleId=bid)), version=a.get("version"), mine=mine, using=same(bid, using),
                         games=len(held) if held is not None else None))
-    return out
+    return out + inside
 
 
 def same(a, b):

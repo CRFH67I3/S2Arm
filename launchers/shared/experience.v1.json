@@ -1500,7 +1500,7 @@
       {"id": "update.settings.btn.now", "zh-Hans": "现在更新", "en": "Update now"},
       {"id": "update.settings.btn.downloading", "zh-Hans": "下载中…", "en": "Downloading…"},
       {"id": "update.settings.btn.checking", "zh-Hans": "检查中…", "en": "Checking…"},
-      {"id": "update.settings.btn.view", "zh-Hans": "查看新版", "en": "View update"},
+      {"id": "update.settings.btn.view", "zh-Hans": "查看更新", "en": "View update"},
       {"id": "update.settings.btn.check", "zh-Hans": "检查更新", "en": "Check now"},
       {"id": "update.popup.skip", "zh-Hans": "跳过这个版本", "en": "Skip this version"},
       {"id": "update.hint.badge", "zh-Hans": "建议更新", "en": "Update suggested"},

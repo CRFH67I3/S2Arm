@@ -28,7 +28,7 @@ extension LauncherView {
                 if consoleEnabled && model.consoleSelected {
                     consolePanel(size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, size.height < 740 ? 24 : 40)
                 } else if let game = homeSelected {
-                    homePreview(game, size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, LauncherTheme.Space.wide * 2)   // 底下留出一条浮动提示的高度，提示出现时不压住按钮
+                    homePreview(game, size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, size.height < 740 ? 24 : 40)
                 }
             }
             homeFooter
@@ -108,7 +108,7 @@ extension LauncherView {
             Text(game.name).font(compact ? LauncherTheme.TypeStyle.hero : LauncherTheme.TypeStyle.display)
                 .lineLimit(1).minimumScaleFactor(0.62)
                 .launcherArtShadow()
-                .help(game.id).padding(.bottom, LauncherTheme.Space.xSmall)
+                .launcherTooltip(game.id).padding(.bottom, LauncherTheme.Space.xSmall)
             LauncherFlowRow {
                 status(game).lineLimit(2)
                 HeroUpdateHint(model: model, game: game)
@@ -145,7 +145,7 @@ extension LauncherView {
                 Button { moreFor = game.id } label: { Image(systemName: "ellipsis") }
                     .controllerButtonStyle(ConsoleIconButtonStyle(size: LauncherTheme.Metrics.heroControlHeight)).controllerID("hero.more")
                     .launcherTooltip(loc.t("home.details"), placement: .above).accessibilityLabel(loc.t("home.details"))
-                    .popover(isPresented: Binding(get: { moreFor == game.id }, set: { if !$0 { moreFor = nil } }), arrowEdge: .bottom) { moreMenu(game) }
+                    .launcherPopover(isPresented: Binding(get: { moreFor == game.id }, set: { if !$0 { moreFor = nil } })) { moreMenu(game) }
                 let favorited = home.favorites.contains(game.id)
                 Button { home.toggleFavorite(game.id) } label: {
                     Image(systemName: favorited ? "heart.fill" : "heart")
@@ -201,7 +201,7 @@ extension LauncherView {
             Button { showHomeMore.toggle() } label: { Image(systemName: "ellipsis") }
                 .controllerButtonStyle(ConsoleIconButtonStyle()).controllerID("home.more")
                 .launcherTooltip(loc.t("home.details"), placement: .below).accessibilityLabel(loc.t("home.details"))
-                .popover(isPresented: $showHomeMore, arrowEdge: .bottom) { homeMoreMenu }
+                .launcherPopover(isPresented: $showHomeMore) { homeMoreMenu }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showHomeSearch)
     }
@@ -263,29 +263,12 @@ extension LauncherView {
     }
 
     private func homeGroups(compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 24) {
-            ForEach(HomeGroup.allCases, id: \.self) { group in
-                Button { home.group = group } label: {
-                    Group {
-                        if compact {
-                            Image(systemName: group.symbol)
-                                .frame(height: 40)
-                        } else {
-                            Label(loc.t("home.group." + group.rawValue), systemImage: group.symbol)
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                        .font(home.group == group ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
-                        .foregroundStyle(home.group == group ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                        .padding(.vertical, compact ? 0 : 10)
-                        .overlay(alignment: .bottom) { LauncherTabUnderline(home.group == group) }
-                        .padding(.horizontal, compact ? LauncherTheme.Space.small : 0)   // 只有图标时点得到的范围比图标宽
-                        .contentShape(Rectangle())
-                }.controllerButtonStyle(.launcherSteady).controllerID("home.group." + group.rawValue)
-                    .help(loc.t("home.group." + group.rawValue)).accessibilityLabel(loc.t("home.group." + group.rawValue))
-                    .accessibilityAddTraits(home.group == group ? .isSelected : [])
-            }
-        }.padding(.leading, compact ? -LauncherTheme.Space.small : 0)   // 第一个图标和下面的封面、标题同一条左缘
+        LauncherTabs(options: HomeGroup.allCases.map { ($0.rawValue, loc.t("home.group." + $0.rawValue)) },
+                     selection: home.group.rawValue, idPrefix: "home.group.",
+                     symbols: Dictionary(uniqueKeysWithValues: HomeGroup.allCases.map { ($0.rawValue, $0.symbol) }),
+                     compact: compact) { raw in
+            if let group = HomeGroup(rawValue: raw) { home.group = group }
+        }
     }
 
     /// 数据校验不过的说明（作业层原句，六种语言在对照表；同 Windows LibraryPage IntegritySkippedNote）
@@ -323,7 +306,7 @@ extension LauncherView {
                                     updateBadge { Text(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.coverBadge).lineLimit(1).fixedSize() }
                                     updateBadge { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
                                 }
-                                    .help(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
+                                    .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .accessibilityLabel(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .contentShape(Capsule(style: .circular))
                                     .highPriorityGesture(TapGesture().onEnded { focusUpdate(game) })
@@ -346,7 +329,7 @@ extension LauncherView {
                         if game.androidReady {
                             AndroidGlyph().scaleEffect(14.0 / 19).frame(width: 24, height: 24).foregroundStyle(LauncherPalette.ready)
                                 .launcherCoverBadge(LauncherPalette.ready, in: Circle())
-                                .help(loc.t("home.android.done")).accessibilityElement().accessibilityLabel(loc.t("home.android.done"))
+                                .launcherTooltip(loc.t("home.android.done")).accessibilityElement().accessibilityLabel(loc.t("home.android.done"))
                                 .padding(LauncherTheme.Space.small).accessibilityIdentifier("card.android." + game.id)
                         }
                     }
@@ -358,7 +341,7 @@ extension LauncherView {
                     }
             }
         }.controllerButtonStyle(.launcherSteady)
-            .help(game.name + " · " + statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
+            .launcherTooltip(game.name + " · " + statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
             .accessibilityLabel(game.name).accessibilityValue(statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
             .accessibilityAddTraits(selected ? .isSelected : []).controllerID("card." + game.id)
             .contextMenu { cardMenu(game) }
@@ -402,12 +385,12 @@ extension LauncherView {
         guard let game = homeSelected, !navigation.visible || navigation.focusedID == "card." + game.id else { return loc.t("home.hint.confirm") }
         let queued = model.exportQueued(game.id)
         if !queued, homePrimaryBlocked(game) { return nil }
-        return loc.t(Self.homeConfirmHintKey(game, queued: queued, busy: homeReturnSlot(game) != nil))
+        return loc.t(Self.homeConfirmHintKey(game, queued: queued, back: homeReturnKey(game, short: true)))
     }
     /// 顺序同 homePrimaryButton、homePrimaryTitle，字更短
-    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, busy: Bool) -> String {
+    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, back: String?) -> String {
         if queued { return "home.queue.cancel" }
-        if busy { return "console.game.open" }
+        if let back { return back }
         if game.playable { return "library.play" }
         if game.iphoneReady { return renews(game) ? "console.do.renew" : "exportsheet.go" }
         return "home.prepare"
@@ -418,18 +401,34 @@ extension LauncherView {
     // 主按钮在这款开不了局 / 主槽有作业时变成「回到当前任务」：在玩（游戏槽）回那一局，否则回主槽的作业（出包 / 导入…）；
     //   出包在跑时别的款照样「开始游戏」（游戏槽并行），玩着时没出过 Mac 版的款照样「准备」（出包页）。手机作业在顶栏胶囊里看，不占主按钮
     private func homeReturnSlot(_ game: GameSummary) -> S2ArmLauncherModel.Slot? {
-        if game.playable, model.canPlay(game.id) { return nil }
+        if game.playable, !model.playBusy, model.jobsAllowPlay(game.id) { return nil }   // 在同步 iCloud 存档也算：按钮不换字，见 homeCloudBlocked
         if model.playBusy, game.playable || model.playHolds(game.id) { return .game }
         // 主槽在出 / 删 / 搬别的款：还没有 Mac 版的这款照样能准备 / 导出（出包页会排队），不把主按钮换成「查看任务」；这款自己、批次里还没轮到的款照旧回任务页
         if model.mainBusy, game.playable || !model.mainQueueable || model.mainHolds(game.id) || model.batchHolds(game.id) { return .main }
         return nil
+    }
+    /// 主按钮是「回去」时写什么：正在玩的这款「回到游戏」，别的款「查看游戏」，出包 / 导入这类作业「查看任务」；`short` = 手柄底栏，作业只写「查看」
+    func homeReturnKey(_ game: GameSummary, short: Bool = false) -> String? {
+        homeReturnSlot(game).map { $0 == .game ? (model.playHolds(game.id) ? "home.returnToGame" : "home.viewGame") : short ? "console.game.open" : "home.currentTask" }
     }
     /// 按款作业（删除 / 搬家）占着、此刻真的开不了：主按钮写它本来的动作并置灰，进度在页顶那一行。原先变成「查看任务」、点了没有反应
     private func homeSideBlocked(_ game: GameSummary) -> Bool {
         homeReturnSlot(game) == nil && model.sideBusy && (model.sideHolds(game.id) || (game.playable && !model.canPlay(game.id)))
     }
     private func homePrimaryBlocked(_ game: GameSummary) -> Bool {
-        model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+        homeCloudBlocked(game) || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+    }
+    /// 正在同步 iCloud 存档，暂时开不了局：按钮的字和宽度不变，只走流光、按不了；不用开局的（导出、出包、回到任务）照常能点
+    private func homeCloudBlocked(_ game: GameSummary) -> Bool {
+        model.cloudSyncing && game.playable && homeReturnSlot(game) == nil
+    }
+    /// 主按钮停用时的悬停说明（同步 iCloud / 升级 S 级优化 / 删除或搬移）：nil = 可点，不盖透明层
+    private func homePrimaryBlockHint(_ game: GameSummary) -> String? {
+        if homeCloudBlocked(game) { return loc.t("s2arm.cloud.syncing") }
+        if model.sgradeQueued(game.id) { return loc.t("s2arm.sgrade.queuedHint") }
+        if model.sgradeUpgrading(game.id) { return loc.t("s2arm.sgrade.upgradingHint") }
+        if homeSideBlocked(game) { return model.busyHint(loc) }
+        return nil
     }
     /// 主按钮：排着队的款是次要样式的「取消排队」，其余是奶油色主动作
     @ViewBuilder private func homePrimaryButton(_ game: GameSummary) -> some View {
@@ -438,30 +437,31 @@ extension LauncherView {
                 .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(2)
                 .controllerID("hero.unqueue").controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         } else {
+            let syncing = homeCloudBlocked(game)
             let working = model.sgradeUpgrading(game.id) && !model.sgradeQueued(game.id)
             Button { homePrimary(game) } label: {
                 if working { HeroPercentLabel(title: homePrimaryTitle(game), widest: Self.sgradeUpgradingTitle(0.88, txt), symbol: homePrimarySymbol(game)) }
                 else { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
             }
-                .controllerButtonStyle(ConsolePlayButtonStyle(working: working)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
+                .controllerButtonStyle(ConsolePlayButtonStyle(working: working || syncing)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
                 .disabled(homePrimaryBlocked(game))
-                .busyHint(model, disabled: homeSideBlocked(game))
+                .blockHint(homePrimaryBlockHint(game))
                 .keyboardShortcut(.return, modifiers: [])
                 .accessibilityLabel(homePrimaryTitle(game))
                 .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         }
     }
     private func homePrimarySymbol(_ game: GameSummary) -> String {
-        if homeReturnSlot(game) != nil { return "arrow.up.forward.app" }
-        if game.playable { return model.cloudSyncing ? "arrow.triangle.2.circlepath" : "play.fill" }
+        if let slot = homeReturnSlot(game) { return slot == .game ? "gamecontroller.fill" : "arrow.up.forward.app" }
+        if game.playable { return "play.fill" }
         if game.iphoneReady { return "square.and.arrow.up" }
         return "shippingbox"
     }
     func homePrimaryTitle(_ game: GameSummary) -> String {
         if model.sgradeQueued(game.id) { return txt("sgrade.upgrade.queued") }   // 排在队里还没轮到：写「排队中」，不冒充在升
         if model.sgradeUpgrading(game.id) { return Self.sgradeUpgradingTitle(model.sgradeProgress(game.id), txt) }   // 这款在升 S 级优化：按钮上直接写进度，不另弹框
-        if homeReturnSlot(game) != nil { return loc.t("home.currentTask") }
-        if game.playable { return loc.t(model.cloudSyncing ? "s2arm.cloud.syncing" : "library.play") }
+        if let back = homeReturnKey(game) { return loc.t(back) }
+        if game.playable { return loc.t("library.play") }
         if game.iphoneReady { return txt(Self.renews(game) ? "library.hero.renew" : "exportsheet.open") }
         return loc.t("home.prepare")
     }
@@ -632,7 +632,7 @@ struct HomeCardSurface<Art: View, Badges: View>: View {
             RoundedRectangle(cornerRadius: LauncherTheme.Radius.card)
                 .strokeBorder(rimColor.opacity(rimOpacity), lineWidth: 1)
                 .opacity(focused ? 0 : 1)
-            if focused { LauncherFocusRing(radius: LauncherTheme.Radius.card).transition(.asymmetric(insertion: .opacity, removal: .identity)) }   // 离开时直接收掉：淡出中的视图停在原来的大小，会和缩小的卡片脱开
+            if focused { LauncherFocusRing(radius: LauncherTheme.Radius.card, lineWidth: LauncherTheme.Focus.cardWidth).transition(.asymmetric(insertion: .opacity, removal: .identity)) }   // 离开时直接收掉：淡出中的视图停在原来的大小，会和缩小的卡片脱开
         }))
             .animation(reduceMotion ? nil : HomeCardGrowth.spring, value: selected)
             .scaleEffect(!reduceMotion && hovered && !active ? 1.03 : 1)

@@ -390,9 +390,12 @@ public final class InstallService {
 
     /// 把这台电脑的签名身份交给手机上的 S2Arm（phoneIdentity 作业，install.phone_identity）：别的工具（AltStore / SideStore / 证书 App）装的 S2Arm 团队对得上也交。
     ///   device：交给哪台（不给 = 只连着一台）；force：交过了也重交。交过了且没 force → delivered = false
-    public func phoneIdentity(device: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
+    ///   bundleId：交给哪个 S2Arm（不给 = 选用的那个）；account：一定用这个 Apple ID 的证书（不给 = 照这台的签署设置）
+    public func phoneIdentity(device: String? = nil, bundleId: String? = nil, account: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
         var extra: [String: Any] = force ? ["force": true] : [:]
         if let device, !device.isEmpty { extra["device"] = device }
+        if let bundleId, !bundleId.isEmpty { extra["bundleId"] = bundleId }
+        if let account, !account.isEmpty { extra["account"] = account }
         return PhoneIdentityResult(result: try await client.perform("phoneIdentity", extra: extra, events: events).result)
     }
 

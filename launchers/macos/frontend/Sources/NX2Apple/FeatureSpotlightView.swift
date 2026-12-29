@@ -99,7 +99,7 @@ struct FeatureSpotlightView: View {
                     LauncherHeadingLine {
                         Text(text(page["title"])).font(LauncherTheme.TypeStyle.page)
                     } subtitle: {
-                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).help(Text(kicker)) }
+                        if !kicker.characters.isEmpty { Text(kicker).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherTheme.Colors.secondary).launcherTooltip(String(kicker.characters)) }
                     }
                     HStack(alignment: .top, spacing: LauncherTheme.Space.section) {
                         cell("feature.about", page["what"], page, "what"); cell("feature.usage", page["how"], page, "how"); cell("feature.location", page["where"], page, "where")
@@ -140,7 +140,7 @@ struct FeatureSpotlightView: View {
             Button { model.closeUpdatePopup() } label: {
                 Label(t("feature.close"), systemImage: "xmark")
             }
-            .controllerButtonStyle(ConsoleIconButtonStyle(size: 32)).help(t("feature.close")).controllerID("feature.close")
+            .controllerButtonStyle(ConsoleIconButtonStyle(size: 32)).launcherTooltip(t("feature.close")).controllerID("feature.close")
         }
         .padding(.horizontal, 32).padding(.top, 16)
     }

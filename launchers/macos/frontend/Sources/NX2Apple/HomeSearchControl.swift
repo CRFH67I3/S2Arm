@@ -16,6 +16,7 @@ struct HomeSearchControl: View {
     let edit: (@escaping () -> Void) -> Void
     @EnvironmentObject private var loc: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.padControls) private var padControls
     @FocusState private var focused: Bool
     @State private var hovered = false
     @State private var editingWithController = false
@@ -37,8 +38,8 @@ struct HomeSearchControl: View {
             // Keep the field mounted so focus changes target an existing native text control,
             // including while the capsule animates or the screen keyboard owns the key window.
             HStack(spacing: LauncherTheme.Space.xSmall) {
-                TextField("", text: $text, prompt: Text(loc.t(fixed || width <= LauncherControl.width ? "home.search.compact" : "home.search"))
-                    .foregroundColor(LauncherTheme.Colors.placeholder))
+                TextField("", text: $text)
+                    .launcherPrompt(loc.t(fixed || width <= LauncherControl.width ? "home.search.compact" : "home.search"), shown: text.isEmpty, inset: 0)
                     .textFieldStyle(.plain).font(LauncherTheme.TypeStyle.body)
                     .focused($focused)
                     .onExitCommand { focused = false; isExpanded = false }
@@ -52,7 +53,7 @@ struct HomeSearchControl: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                             .frame(width: 28, height: 28).contentShape(Circle())
                     }
-                    .controllerButtonStyle(.plain).controllerRingRadius(.infinity).controllerID("home.search.clear")
+                    .controllerButtonStyle(.launcherGlyph).controllerID("home.search.clear")
                     .launcherTooltip(loc.t("home.clearSearch"), placement: .below).accessibilityLabel(loc.t("home.clearSearch"))
                 }
             }
@@ -67,6 +68,12 @@ struct HomeSearchControl: View {
         .overlay(Capsule(style: .circular).strokeBorder(isExpanded ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border))
         .launcherHoverEdge(Capsule(style: .circular), on: hovered || focused)
         .clipShape(Capsule(style: .circular))
+        // 焦点框画在胶囊自身上（跟展开/收合 0.24s 动画同步缩放，不会像窗口外层浮框那样收合时卡在展开左端再瞬移）
+        .overlay {
+            if let navigation = padControls as? LauncherPadNavigation {
+                SearchCapsuleFocusRing(navigation: navigation)
+            }
+        }
         .contentShape(Capsule(style: .circular))
         .onHover { hovered = $0 }   // 展开前后都是整个胶囊一起亮，不只亮放大镜那一格
         .background(ClickAwayDismissal(active: isExpanded && !editingWithController) {
@@ -93,6 +100,22 @@ struct HomeSearchControl: View {
         edit {
             editingWithController = false
             focused = true
+        }
+    }
+}
+
+/// 搜索胶囊自绘手柄焦点框：跟随胶囊宽度动画同步展开与收合；清除钮（`home.search.clear`）仍由窗口层绘制独立圆框
+private struct SearchCapsuleFocusRing: View {
+    @ObservedObject var navigation: LauncherPadNavigation
+    @ObservedObject var presentation: PadPresentation
+    init(navigation: LauncherPadNavigation) {
+        self.navigation = navigation
+        self.presentation = navigation.presentation
+    }
+    var body: some View {
+        if navigation.visible, presentation.focusedToken != nil,
+           navigation.focusedID == "home.search" || navigation.focusedID == "home.search.field" {
+            LauncherFocusRing(radius: LauncherTheme.Radius.large)
         }
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
-// 致谢卡：顶栏「致谢名单」打开。三段头像：界面作者四位、开过 PR 的、只提过 Issue 的（段内按首次贡献时间），自己慢慢往上滚（CreditsWheel）。
-//   名单和头像都随包带（tools/thanks_list.py 发版前更新），不连 GitHub
+// 致谢卡：顶栏「致谢名单」打开。三段名字：界面作者四位、开过 PR 的、只提过 Issue 的（段内按首次贡献时间），自己慢慢往上滚（CreditsWheel）；只展示，不能点。
+//   名单随包带（tools/thanks_list.py 发版前更新），不连 GitHub
 import SwiftUI
 import NXCore
 import NXModel
@@ -31,16 +31,12 @@ struct CreditsSheet: View {
     @Environment(\.padControls) private var padControls
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var wheel: CreditsWheel
-    @State private var asking: CreditsPerson?
     @State private var showDisclaimer = false
-    @State private var disclaimerFocused = false
     private let moves: Bool
 
     static let personPrefix = "credits.person."
-    /// 界面作者：名字（nil = 用名单上的显示名）、头像用哪个账号的、点了去哪
-    private static let authors: [(name: String?, login: String, link: String)] = [
-        ("NX2Apple", "LNPANDY", "https://github.com/LNPANDY/NX2Apple"), ("SkyRiN", "realskyrin", "https://x.com/skyrin1008"),
-        (nil, "shenxianmq", "https://github.com/shenxianmq"), (nil, "nevenhsu", "https://github.com/nevenhsu")]
+    /// 界面作者：名字（nil = 用名单上的显示名）、账号
+    private static let authors: [(name: String?, login: String)] = [("NX2Apple", "LNPANDY"), ("SkyRiN", "realskyrin"), (nil, "shenxianmq"), (nil, "nevenhsu")]
 
     /// `moves`：自动滚动；离屏截图测试关掉
     init(people: [Contributor] = Contributor.all, moves: Bool = true) {
@@ -48,9 +44,9 @@ struct CreditsSheet: View {
         _wheel = StateObject(wrappedValue: CreditsWheel(Self.sections(people)))
     }
     static func sections(_ people: [Contributor]) -> [(key: String, people: [CreditsPerson])] {
-        func row(_ person: Contributor) -> CreditsPerson { CreditsPerson(id: personPrefix + person.login, name: person.name, login: person.login, link: "https://github.com/" + person.login) }
+        func row(_ person: Contributor) -> CreditsPerson { CreditsPerson(id: personPrefix + person.login, name: person.name, login: person.login) }
         let authors = authors.map { author in
-            CreditsPerson(id: personPrefix + "author." + author.login, name: author.name ?? people.first { $0.login == author.login }?.name ?? author.login, login: author.login, link: author.link)
+            CreditsPerson(id: personPrefix + "author." + author.login, name: author.name ?? people.first { $0.login == author.login }?.name ?? author.login, login: author.login)
         }
         return [("credits.interface", authors), ("credits.code", people.filter(\.pr).map(row)), ("credits.reports", people.filter { !$0.pr }.map(row))]
     }
@@ -59,23 +55,21 @@ struct CreditsSheet: View {
         VStack(spacing: 0) {
             header
             LauncherSheetRule()
-            CreditsWall(wheel: wheel) { asking = $0 }
+            CreditsWall(wheel: wheel)
             LauncherSheetFooter {
                 Button(loc.t("disclaimer.title")) { showDisclaimer = true }
-                    .controllerButtonStyle(TopBarTextButtonStyle(focused: disclaimerFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("credits.disclaimer")
-                    .background { if let navigation = padControls as? LauncherPadNavigation { LauncherFocusWatch(navigation: navigation, id: "credits.disclaimer", focused: $disclaimerFocused) } }
+                    .controllerButtonStyle(.launcherPillText).controllerID("credits.disclaimer")
                     .padding(.leading, -LauncherTheme.Space.small)   // 平时没有底色，字和上面的内容左缘对齐
                 LauncherVersionLabel()
                 Spacer(minLength: 0)
                 Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction).controllerID("credits.close").controllerShortcut(.rightTrigger, .back)
-                    .controllerPreferredFocus(true)   // 打开时焦点先在这里
             }
+            .overlay(alignment: .center) { CreditsProgress(edge: wheel.edge, total: wheel.total).allowsHitTesting(false) }
         }
         .onExitCommand { dismiss() }
         .onAppear { wheel.moves = moves && !reduceMotion }.onChange(of: reduceMotion) { wheel.moves = moves && !$0 }
-        .onChange(of: asking != nil || showDisclaimer) { wheel.asking = $0 }
-        .sheet(item: $asking) { CreditsLinkSheet(person: $0).environmentObject(loc) }
+        .onChange(of: showDisclaimer) { wheel.covered = $0 }
         .sheet(isPresented: $showDisclaimer) { DisclaimerSheet().environmentObject(loc) }
         .launcherSheet(.form)
         .accessibilityIdentifier("credits.sheet")
@@ -91,47 +85,16 @@ struct CreditsSheet: View {
     }
 }
 
-/// 点头像：看是谁、复制主页链接
-struct CreditsLinkSheet: View {
-    @EnvironmentObject var loc: Localizer
-    @Environment(\.dismiss) private var dismiss
-    let person: CreditsPerson
-    @State private var copied = false
+private struct CreditsProgress: View {
+    @ObservedObject var edge: CreditsEdge
+    let total: Int
     var body: some View {
-        VStack(spacing: 0) {
-            LauncherSheetHeading(loc.t(person.link.hasPrefix("https://x.com/") ? "credits.ask.x" : "credits.ask.github")).launcherSheetHeader()
-            HStack(spacing: LauncherTheme.Space.medium) {
-                ContributorAvatar(login: person.login, name: person.name)
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    Text(verbatim: person.name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail)
-                    Text(verbatim: person.link.replacingOccurrences(of: "https://", with: "")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            .launcherSheetBody()
-            LauncherSheetFooter {
-                Spacer(minLength: 0)
-                Button(loc.t("action.close"), icon: "xmark") { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle())
-                    .keyboardShortcut(.cancelAction).controllerID("credits.ask.close").controllerShortcut(.back)
-                Button(loc.t(copied ? "diag.copied" : "credits.ask.copy"), icon: copied ? "checkmark" : "doc.on.doc") { copied = SystemClipboard().write(person.link) }
-                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerID("credits.ask.copy").controllerShortcut(.rightTrigger)
-            }
+        if total > 0, edge.progress > 0 {
+            Text("\(edge.progress) / \(total)")
+                .font(LauncherTheme.TypeStyle.caption)
+                .monospacedDigit()
+                .foregroundStyle(LauncherTheme.Colors.tertiary)
+                .accessibilityIdentifier("credits.progress")
         }
-        .onExitCommand { dismiss() }
-        .launcherSheet(.compact, height: nil)
-        .accessibilityIdentifier("credits.ask")
-    }
-}
-
-/// 顶栏和详细记录标题的文字按钮：平时纯文字，滑过或导航停在上面才有底色
-struct TopBarTextButtonStyle: ButtonStyle {
-    static let height: CGFloat = 26
-    var focused = false
-    @State private var hovering = false
-    func makeBody(configuration: Configuration) -> some View {
-        let lit = hovering || focused
-        configuration.label.font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-            .lineLimit(1).fixedSize().padding(.horizontal, LauncherTheme.Space.small).frame(height: Self.height)
-            .background(Capsule(style: .circular).fill(configuration.isPressed ? LauncherTheme.Colors.active : lit ? LauncherTheme.Colors.hover : .clear))
-            .contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }

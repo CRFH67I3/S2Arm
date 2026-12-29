@@ -46,6 +46,7 @@ struct ConsolePlayButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let hot = enabled && hovered
+        let ghost = !enabled && !working
         let spec = LauncherTheme.buttonSpec(.hero, primary: true)
         configuration.label
             .labelStyle(LauncherLabelStyle(iconSize: spec.iconSize, spacing: spec.iconSpacing))
@@ -53,8 +54,16 @@ struct ConsolePlayButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, spec.horizontalPadding)
             .frame(minWidth: spec.minWidth, minHeight: spec.height, maxHeight: spec.height)
-            .foregroundStyle(LauncherTheme.Colors.onAccent)
-            .background { Color.clear.launcherCreamGlass(in: Capsule(style: .circular), hovered: hot, pressed: configuration.isPressed).opacity(enabled || working ? 1 : 0.4).overlay { if working { ConsoleWorkingLight() } } }
+            .foregroundStyle(ghost ? LauncherPalette.cream.opacity(0.48) : LauncherTheme.Colors.onAccent)
+            .background {
+                if ghost {
+                    Capsule(style: .circular).fill(LauncherPalette.cream.opacity(0.10))
+                        .overlay(Capsule(style: .circular).strokeBorder(LauncherPalette.cream.opacity(0.22), lineWidth: 1))
+                } else {
+                    Color.clear.launcherCreamGlass(in: Capsule(style: .circular), hovered: hot, pressed: configuration.isPressed)
+                        .overlay { if working { ConsoleWorkingLight() } }
+                }
+            }
             .launcherArtShadow()
             .launcherHoverEdge(Capsule(style: .circular), on: hot, outset: LauncherTheme.Focus.creamOutset)
             .scaleEffect(enabled && configuration.isPressed ? 0.985 : (hot ? 1.03 : 1))

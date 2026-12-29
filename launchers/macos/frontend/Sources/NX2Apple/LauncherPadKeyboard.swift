@@ -33,11 +33,13 @@ import LauncherPadBridge
         previousFocus = navigation.focusedID
         self.value = value; self.label = label; self.hint = hint
         secure = protected || label.localizedCaseInsensitiveContains("password") || label.contains("密码")
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: LauncherTheme.Metrics.settingsWidth, height: Self.height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: LauncherTheme.Metrics.settingsWidth, height: Self.height), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         panel.isReleasedWhenClosed = false
         panel.title = navigation.text("home.keyboard.title")
         panel.appearance = NSAppearance(named: .darkAqua)
+        // 单独一个窗口，弹窗的底在这里不生效：窗口透明，毛玻璃由内容铺到标题栏下面（同关于窗口）
+        panel.titlebarAppearsTransparent = true; panel.isOpaque = false; panel.backgroundColor = .clear
         panel.contentView = NSHostingView(rootView: LauncherPadKeyboardView(keyboard: self).environment(\.padControls, navigation))
         panel.delegate = self
     }
@@ -65,10 +67,17 @@ import LauncherPadBridge
     func handle(_ action: LauncherPadAction) -> Bool {
         switch action {
         case .back: close(apply: false); return true
-        case .submit: close(apply: true); return true
+        case .submit, .menu, .search: close(apply: true); return true   // 合成的一对一代拆开用时没有 ZR 也没有 SR，用 + / −
         case .pageUp: value = ""; return true
         case .filter: if !value.isEmpty { value.removeLast() }; return true
         case .details: value.append(" "); return true
+        case .previousGroup, .nextGroup:   // 单只 Joy-Con 没有 ZL / ZR：SL 清空、SR 完成（合成的那对是 L / R 清空）；别的手柄按肩键不动
+            switch (action, navigation?.presentation.symbols[.leftTrigger]) {
+            case (.nextGroup, "sl.rectangle.roundedtop"): close(apply: true)
+            case (_, "sl.rectangle.roundedtop"), (_, "l.rectangle.roundedtop"), (_, "r.rectangle.roundedtop"): value = ""
+            default: return false
+            }
+            return true
         default: return false
         }
     }
@@ -119,9 +128,9 @@ private struct LauncherPadKeyboardView: View {
                 Button(keyboard.t("home.keyboard.cancel")) { keyboard.close(apply: false) }
                     .controllerShortcut(.back)
                 Button(keyboard.t("home.keyboard.done")) { keyboard.close(apply: true) }
-                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
+                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerShowsTrigger()   // A 在这里是打字，标 A 会以为按 A 就完成
             }.controllerButtonStyle(LauncherSecondaryButtonStyle()).fixedSize(horizontal: true, vertical: false)
-        }.padding(LauncherTheme.Space.section).launcherSheet(.settings, height: LauncherPadKeyboard.height)
+        }.padding(LauncherTheme.Space.section).launcherSheet(.settings, height: LauncherPadKeyboard.height).background(LauncherSheetGlass())
     }
 }
 

@@ -42,6 +42,21 @@ import S2ArmAppleAdapter
         XCTAssertTrue(sent(f, "phoneChooseApp").isEmpty, "没换 S2Arm 就不发")
     }
 
+    /// 没有改动、也没有问题：「应用」照样能按，按了就关，什么都不发；登录过期又没改过才停用
+    func testApplyStaysAvailableWithoutChanges() async throws {
+        let f = try fixture()
+        f.model.signingFor = SigningTarget(device: TaskDevice(id: "P1", name: "示例", kind: "iPhone"), host: "main")
+        let s = try await state(f)
+        XCTAssertFalse(s.changed); XCTAssertTrue(s.canApply)
+        s.apply()
+        try await waitForUI { f.model.signingFor == nil }
+        XCTAssertTrue(sent(f, "signingSet").isEmpty); XCTAssertTrue(sent(f, "phoneChooseApp").isEmpty)
+        f.runner.overrides["signingInfo"] = Self.phone.merging(["problem": "apple_session_expired"]) { $1 }
+        let expired = try await state(f)
+        XCTAssertFalse(expired.canApply)
+        expired.draft?.mode = .external; XCTAssertTrue(expired.canApply, "换成用得了的签法就能按")
+    }
+
     func testAnotherTeamAsksFirst() async throws {
         let f = try fixture(), s = try await state(f)
         s.draft?.team = "FGHIJ67890"; s.draft?.teamName = "Example Studio"
@@ -69,6 +84,43 @@ import S2ArmAppleAdapter
         s.load()
         try await waitForUI { !s.loading }
         XCTAssertEqual(s.draft?.mode, .devCert); XCTAssertTrue(s.changed)
+    }
+
+    // ---- 传送证书 ----
+
+    /// 交给画面上选中的那个、用点名的账号；重试照旧
+    func testDeliveryCarriesTheChosenAppAndAccount() async throws {
+        let f = try fixture(), m = f.model
+        f.runner.overrides["phoneIdentity"] = ["failCode": "job_failed", "message": "x"]
+        m.phoneIdentity(device: "P1", bundleId: "com.altstore.s2arm", account: "player@example.com")
+        try await waitForUI { !self.sent(f, "phoneIdentity").isEmpty && !m.phoneBusy }
+        let first = try XCTUnwrap(sent(f, "phoneIdentity").last)
+        XCTAssertEqual(first["bundleId"] as? String, "com.altstore.s2arm"); XCTAssertEqual(first["account"] as? String, "player@example.com")
+        let task = try XCTUnwrap(m.tasks.first { $0.kind == .phoneIdentity })
+        try XCTUnwrap(m.taskRetry(task))()
+        try await waitForUI { self.sent(f, "phoneIdentity").count == 2 && !m.phoneBusy }
+        let again = try XCTUnwrap(sent(f, "phoneIdentity").last)
+        XCTAssertEqual(again["bundleId"] as? String, "com.altstore.s2arm"); XCTAssertEqual(again["account"] as? String, "player@example.com", "重试不能换成别的证书")
+        m.phoneIdentity(device: "P1")
+        try await waitForUI { self.sent(f, "phoneIdentity").count == 3 && !m.phoneBusy }
+        XCTAssertNil(sent(f, "phoneIdentity").last?["account"]); XCTAssertNil(sent(f, "phoneIdentity").last?["bundleId"])
+    }
+
+    func testDeliveryFailureSaysWhatToDo() {
+        for (code, want) in [("job_failed", IdentityFailure.retry), ("device_locked", .retry), (nil, .retry), ("identity_team_mismatch", .team), ("identity_unavailable", .missing), ("devcert_missing", .missing),
+                             ("apple_not_signed_in", .missing), ("apple_session_expired", .expired), ("phone_app_gone", .other)] as [(String?, IdentityFailure)] { XCTAssertEqual(IdentityFailure(code), want, code ?? "nil") }
+    }
+
+    /// 签署管理开着时插拔传输线也重读；都没开着不读
+    func testCableRereadsWhileSigningIsOpen() async throws {
+        let f = try fixture(), m = f.model
+        m.phoneCable(.iphone, attached: true, waits: [0.01])
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(sent(f, "phoneOverview").isEmpty)
+        m.signingFor = SigningTarget(device: TaskDevice(id: "P1", name: "示例", kind: "iPhone"), host: "main")
+        m.phoneCable(.iphone, attached: false, waits: [0.01])
+        try await waitForUI { !self.sent(f, "phoneOverview").isEmpty }
+        XCTAssertEqual(sent(f, "phoneOverview").last?["probe"] as? Bool, true)
     }
 
     func testLoggingInWithSeveralTeamsOffersThem() async throws {

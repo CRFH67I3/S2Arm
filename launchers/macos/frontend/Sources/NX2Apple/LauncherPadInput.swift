@@ -46,6 +46,17 @@ struct LauncherPadInput: Equatable {
         return input
     }
 
+    /// 系统合成的一对一代 Joy-Con 里只属于某一侧的键和摇杆（0 左 / 1 右）：两只都拆成单只时，用它认是哪一只在按。只看有没有动，不转横握
+    static func half(_ pad: GCExtendedGamepad, side: Int) -> Self {
+        let stick = side == 0 ? pad.leftThumbstick : pad.rightThumbstick
+        let own: [GCControllerButtonInput?] = side == 0
+            ? [pad.dpad.left, pad.dpad.right, pad.dpad.up, pad.dpad.down, pad.leftShoulder, pad.leftTrigger, pad.buttonOptions]
+            : [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY, pad.rightShoulder, pad.rightTrigger, pad.buttonMenu]
+        var input = Self(x: stick.xAxis.value, y: stick.yAxis.value)
+        for (bit, button) in own.enumerated() where button?.isPressed == true { input.buttons |= 1 << UInt64(bit) }
+        return input
+    }
+
     /// 只有通用物理描述的单只一代 Joy-Con（没有 extendedGamepad：系统只连着一只时就这样给）。系统已照横握报：A / B / X / Y 在下 / 左 / 右 / 上
     ///   （同 SystemControllers.switchLabel），唯一的摇杆是「Direction Pad」；upright = 和另一只登记成一对（竖握），转回竖着拿
     static func isSingleGen1(_ controller: GCController) -> Bool {
@@ -82,12 +93,27 @@ struct LauncherPadInput: Equatable {
 /// Buttons are edge triggered; only directions/scroll repeat. A held button must
 /// be released after activation/reconnection, so returning from a game cannot launch it again.
 struct LauncherPadRepeater {
+    /// 摇杆快弹放手后的反向回弹（snapback）防抖窗口；只限类比摇杆，十字键不受影响
+    private static let snapbackWindow: TimeInterval = 0.12
     private var previous: UInt64 = 0
     private var direction: LauncherPadAction?
+    private var directionFromStick = false
+    private var snapbackBlocked: LauncherPadAction?
+    private var snapbackUntil: TimeInterval = 0
     private var scroll: LauncherPadAction?
     private var repeatAt: TimeInterval = 0
     private var scrollAt: TimeInterval = 0
     private var waitingForNeutral = true
+
+    private static func opposite(_ action: LauncherPadAction) -> LauncherPadAction? {
+        switch action {
+        case .left: return .right
+        case .right: return .left
+        case .up: return .down
+        case .down: return .up
+        default: return nil
+        }
+    }
 
     mutating func reset() { self = Self() }
     mutating func actions(_ input: LauncherPadInput, time: TimeInterval) -> [LauncherPadAction] {
@@ -102,17 +128,43 @@ struct LauncherPadRepeater {
             (8, .pageUp), (9, .submit), (10, .menu), (11, .search)]
         var result = mappings.compactMap { pressed & (1 << $0.0) != 0 ? $0.1 : nil }
         let b = input.buttons
-        let threshold: Float = direction == nil ? 0.55 : 0.30
+        var dpad: LauncherPadAction?
+        if b & (1 << 12) != 0 { dpad = .left }
+        else if b & (1 << 14) != 0 { dpad = .right }
+        else if b & (1 << 13) != 0 { dpad = .up }
+        else if b & (1 << 15) != 0 { dpad = .down }
+
         var next: LauncherPadAction?
-        if b & (1 << 12) != 0 { next = .left }
-        else if b & (1 << 14) != 0 { next = .right }
-        else if b & (1 << 13) != 0 { next = .up }
-        else if b & (1 << 15) != 0 { next = .down }
-        else if max(abs(input.x), abs(input.y)) > threshold {
-            next = abs(input.x) > abs(input.y) ? (input.x > 0 ? .right : .left) : (input.y > 0 ? .up : .down)
+        var fromStick = false
+        if let dpad {
+            next = dpad
+            snapbackBlocked = nil
+        } else {
+            let mag = max(abs(input.x), abs(input.y))
+            let candidate: LauncherPadAction? = mag > 0.30
+                ? (abs(input.x) > abs(input.y) ? (input.x > 0 ? .right : .left) : (input.y > 0 ? .up : .down))
+                : nil
+            // 按住同一方向才沿用 0.30 迟滞；换方向或刚起推一律要过 0.55，防止回弹跨中线误触发
+            let continuing = directionFromStick && candidate != nil && candidate == direction
+            if let candidate, continuing || mag > 0.55 {
+                if directionFromStick, let prev = direction, candidate == Self.opposite(prev) {
+                    // 单帧直接跨过中心点弹到反方向：记进回弹窗口并忽略
+                    snapbackBlocked = candidate
+                    snapbackUntil = time + Self.snapbackWindow
+                } else if candidate == snapbackBlocked && time < snapbackUntil {
+                    // 刚松手后的短窗口内，忽略弹簧反冲
+                } else {
+                    next = candidate
+                    fromStick = true
+                    snapbackBlocked = nil
+                }
+            } else if directionFromStick, let prev = direction {
+                snapbackBlocked = Self.opposite(prev)
+                snapbackUntil = time + Self.snapbackWindow
+            }
         }
         if next != direction {
-            direction = next; repeatAt = time + 0.36
+            direction = next; directionFromStick = fromStick; repeatAt = time + 0.36
             if let next { result.append(next) }
         } else if let next, time >= repeatAt {
             result.append(next); repeatAt = time + 0.095
@@ -215,7 +267,8 @@ struct LauncherPadRepeater {
         refresh()
     }
     /// 哪只手柄：提示跟着最后按过键、或明显推过摇杆的那只
-    private enum Device: Hashable { case system(ObjectIdentifier), hid(String), relay }
+    ///   system 的 side：系统合成的一对两只都拆开时，是哪一侧在按（0 左 / 1 右）；direct：分配玩家时面板直接读到的那只，side = 横握的哪一侧
+    private enum Device: Hashable { case system(ObjectIdentifier, side: Int?), hid(String), relay, direct(side: Int?) }
     private var active: Device?
     private var seen: [Device: (buttons: UInt64, pushed: Bool)] = [:]
     /// 新按下的键、摇杆刚推过 0.55 才算用过；按着不放和轻微飘移都不算
@@ -224,6 +277,8 @@ struct LauncherPadRepeater {
         if let before = seen[device], state.buttons & ~before.buttons != 0 || (pushed && !before.pushed) { active = device }
         seen[device] = (state.buttons, pushed)
     }
+    /// 分配玩家中，二代 Joy-Con 和系统没接手的一代不经这里读：面板读到按键时告诉这里是哪一种，提示才跟得上
+    func pressedDirectly(side: Int?) { active = .direct(side: side); refreshPresentation() }
     private static func keyed(_ pads: [GCController]) -> [(pad: GCController, key: PlayerAssignment.SystemKey)] {
         var sameName: [String: Int] = [:]
         return pads.map { controller in
@@ -236,14 +291,23 @@ struct LauncherPadRepeater {
         LauncherPadInput.fallback(hidPads(), system: SystemControllers.snapshot(pads).map(\.name))
     }
     private func publishPresentation(_ pads: [GCController], hid: [s2a_launcher_hid_pad]) {
-        let present = Set(pads.map { Device.system(ObjectIdentifier($0)) } + hid.map { .hid(LauncherPadInput.hidName($0)) } + (relay.ready != 0 ? [.relay] : []))
-        seen = seen.filter { present.contains($0.key) }
-        if let active, !present.contains(active) { self.active = nil }
+        let ids = Set(pads.map(ObjectIdentifier.init)), names = Set(hid.map(LauncherPadInput.hidName))
+        func present(_ device: Device) -> Bool {
+            switch device {
+            case .system(let id, _): return ids.contains(id)
+            case .hid(let name): return names.contains(name)
+            case .relay: return relay.ready != 0
+            case .direct: return !relayAllowed()   // 面板关了就回到平常的读法
+            }
+        }
+        seen = seen.filter { present($0.key) }
+        if let active, !present(active) { self.active = nil }
         let players = assignment()
         var system: GCController?
-        var relayed = false
+        var relayed = false, half: Int?, held = players.primarySideways   // half：合成的一对里正在用的那侧；held：连接程序那边横握的是哪一侧
         switch active {
-        case .system(let id): system = pads.first { ObjectIdentifier($0) == id }
+        case .system(let id, let side): system = pads.first { ObjectIdentifier($0) == id }; half = side
+        case .direct(let side): relayed = true; held = side
         case .relay: relayed = true
         case .hid: break
         case nil:
@@ -256,10 +320,19 @@ struct LauncherPadRepeater {
         var symbols: [PadShortcut: String] = [:]
         if let system, let key = Self.keyed(pads).first(where: { $0.pad === system })?.key {
             let family = ControllerFaceFamily.of(system)
-            let sideways = system.extendedGamepad != nil ? !gen1Sideways(key).isEmpty : LauncherPadInput.isSingleGen1(system) && gen1Paired(key).isEmpty
-            symbols = faceMapping(family).symbols(for: family, sideways: sideways)
+            let split = system.extendedGamepad != nil ? gen1Sideways(key) : []
+            // 两只都拆开：标正在按的那只；还没按过键时照玩家 1 那只
+            let sideways = system.extendedGamepad != nil ? (split.count == 2 ? half ?? players.primarySideways ?? 0 : split.first) : LauncherPadInput.isSingleGen1(system) && gen1Paired(key).isEmpty ? PlayerAssignment.gen1Sides(key.name)[0] : nil
+            if family == .other, let pad = system.extendedGamepad { symbols = faceMapping(family).symbols(asking: pad) }
+            else { symbols = faceMapping(family).symbols(for: family, sideways: sideways) }
+            // 两只一代都连着、系统合成一个：不报 SL / SR，清空用这只自己的肩键，确认用左只的 − / 右只的 +
+            if system.extendedGamepad != nil, let sideways {
+                symbols[.leftTrigger] = sideways == 0 ? "l.rectangle.roundedtop" : "r.rectangle.roundedtop"
+                symbols[.rightTrigger] = sideways == 0 ? "minus.circle" : "plus.circle"
+            }
         } else if relayed || !hid.isEmpty {
-            symbols = faceMapping(.nintendo).symbols(for: .nintendo, sideways: relayed && (relay.ready != 0 ? relay.sideways != 0 : players.primaryIsSideways))
+            symbols = faceMapping(.nintendo).symbols(for: .nintendo, sideways: !relayed ? nil : relay.ready == 0 ? held : relay.sideways == 0 ? nil : Int(relay.sideways) - 1,
+                                                          unknown: !relayed && (hid.first { active == .hid(LauncherPadInput.hidName($0)) } ?? hid.first)?.pro == 0)
         }
         updatePresentation(!pads.isEmpty || !hid.isEmpty || relayConnected() || relay.ready != 0, symbols)
     }
@@ -296,17 +369,20 @@ struct LauncherPadRepeater {
         var controllerTokens: [String] = []
         for (controller, key) in Self.keyed(pads) {
             let mapping = faceMapping(ControllerFaceFamily.of(controller))
-            let state: LauncherPadInput
+            let state: LauncherPadInput, id = ObjectIdentifier(controller)
+            var split = false
             if let pad = controller.extendedGamepad {
                 let sideways = gen1Sideways(key)
                 controllerTokens.append("\(ObjectIdentifier(controller)):\(mapping.code):\(sideways.sorted())")
                 state = .system(pad, mapping: mapping, sideways: sideways)
+                split = sideways.count == 2
+                if split { for side in [0, 1] { note(.system(id, side: side), .half(pad, side: side)) } }
             } else if LauncherPadInput.isSingleGen1(controller) {
                 let upright = !gen1Paired(key).isEmpty
                 controllerTokens.append("\(ObjectIdentifier(controller)):\(mapping.code):\(upright)")
                 state = .single(controller.physicalInputProfile, side: PlayerAssignment.gen1Sides(key.name)[0], mapping: mapping, upright: upright)
             } else { continue }
-            note(.system(ObjectIdentifier(controller)), state)
+            if !split { note(.system(id, side: nil), state) }
             input.buttons |= state.buttons
             if abs(state.x) > abs(input.x) { input.x = state.x }
             if abs(state.y) > abs(input.y) { input.y = state.y }

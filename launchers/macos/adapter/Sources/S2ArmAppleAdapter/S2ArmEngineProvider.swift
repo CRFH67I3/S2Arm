@@ -354,10 +354,11 @@ public final class S2ArmEngineProvider: EngineProvider {
     }
     /// 0.6.0 iPhone 总控台：所有见过的手机与每款在那台上的状态（作业 phoneOverview）；开关关着 → nil。probe：顺带问 USB 上连着谁（要几秒）
     ///   device：总控台当前这台（随现查请求带上）
-    public func phoneOverview(probe: Bool = false, device: String? = nil) async throws -> PhoneOverview? {
+    public func phoneOverview(probe: Bool = false, device: String? = nil, probeDevice: String? = nil) async throws -> PhoneOverview? {
         var extra: [String: Any] = probe ? ["probe": true] : [:]
         extra["liveContainer"] = true
         if probe, let device, !device.isEmpty { extra["device"] = device }
+        if probe, let probeDevice { extra["probeDevice"] = probeDevice }
         return PhoneOverview(result: try await client.perform("phoneOverview", extra: extra).result)
     }
     public func updateHints() async throws -> [String: [String]]? {
@@ -398,8 +399,8 @@ public final class S2ArmEngineProvider: EngineProvider {
     }
 
     /// 「把签名身份交给手机」（总控台 ① 手机与 App，作业 phoneIdentity）
-    public func phoneIdentity(device: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
-        try await installer.phoneIdentity(device: device, force: force, events: events)
+    public func phoneIdentity(device: String? = nil, bundleId: String? = nil, account: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
+        try await installer.phoneIdentity(device: device, bundleId: bundleId, account: account, force: force, events: events)
     }
 
     public func restorePhone(device: String? = nil, events: EventSink = .discard) async throws {

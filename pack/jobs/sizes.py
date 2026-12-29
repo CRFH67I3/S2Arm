@@ -226,11 +226,36 @@ def _location_rows(c, used):
     return rows
 
 
+def _mtime_ns(p):
+    try:
+        return os.lstat(p).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _fingerprint(c, games):
+    """快速判断是否需要全盘重扫：各款已记 sizes + 各款目录与公共目录的 mtime（仅 stat，不遍历文件）"""
+    locs = [[lid, str(root), ok] for lid, root, ok in layout.locations(c)]   # 列表不用元组：要和从 JSON 读回来的那份比
+    g_fp = []
+    for g in games:
+        gid = g["id"].upper()
+        where, place = layout.state(c, gid)
+        sz = layout.read_sizes(c, gid) if where == "ok" else None
+        g_fp.append([gid, where, str(place) if place else "", _mtime_ns(place) if place else None,
+                     _mtime_ns(place / "game.json") if place else None,
+                     isinstance(sz, dict) and isinstance(sz.get("categories"), dict), sz.get("categories") if isinstance(sz, dict) else None])
+    paths = _shared_paths(c)
+    paths.update(_shared_paths_060(c, games, paths))
+    s_fp = [[k, [[str(p), _mtime_ns(p)] for p in v]] for k, v in sorted(paths.items())]
+    src_fp = [[str(root / "sources"), _mtime_ns(root / "sources")] for _, root, ok in layout.locations(c) if ok]
+    return dict(locations=locs, games=g_fp, shared=s_fp, sources=src_fp)
+
+
 def overview(c):
     """各存放位置的卷总量 / 剩余与 S2Arm 在那里占的（各款四项 + temp/ + sources/），公共件各占多少，每款 sizes。
     各款大小和游戏清单同一份（game.json 的 sizes，for_catalog）、同一种量法（measure：每款各自去重，同 refresh），两边数字才对得上；
     跨款共用的块只在位置合计（used）里去重一次。先发一条上次记下的公共件与合计（storage 事件的 last），再一款一款现量，量完一款发一条
-    （storage 事件的 game），公共件与合计最后随结果给"""
+    （storage 事件的 game），公共件与合计最后随结果给；quick=True 且目录指纹与上次一致、所有在库款都已量过时直接返回快取（卷剩余仍现问系统）"""
     from library import game_custom
     c.require_library()
     c.begin("统计游戏库占用的空间")
@@ -244,6 +269,13 @@ def overview(c):
                     location=str(root) if root else "", sizes=for_catalog(c, gid, games))
 
     last = _last(c)
+    fp = _fingerprint(c, games)
+    if c.r.get("quick") is True and last.get("fingerprint") == fp and all(g[1] != "ok" or g[5] for g in fp["games"]):
+        rows = [row(g) for g in games]
+        locs = _location_rows(c, last.get("used", {}))
+        shared = last.get("shared", [])
+        c.emit("storage", index=len(games), count=len(games), transient=True, last=dict(locations=locs, shared=shared))
+        return dict(locations=locs, shared=shared, games=rows)
     c.emit("storage", index=0, count=len(games), transient=True, last=dict(locations=_location_rows(c, last.get("used", {})), shared=last.get("shared", [])))
     state, real = {}, {}   # 各款与公共件同一份去重状态：位置合计 + 公共件加起来就是盘上真占的（体系文档 K）；real = {游戏号: (合计里占的, 这款自己的四类和)}
     for i, g in enumerate(games, 1):
@@ -277,5 +309,5 @@ def overview(c):
     for _, root, ok in layout.locations(c):
         if ok:   # usedBytes = S2Arm 在这个位置里占的：各款四项 + 原件副本 sources/ + 放在这里的公共件（默认位置的 hosts/、S2Arm.ipa、temp/…）
             used[str(root)] = used.get(str(root), 0) + _bytes([root / "sources"], state=state) + under.get(str(root), 0)
-    atomic(_last_path(c), dict(library=str(c.library), shared=shared, used=used))
+    atomic(_last_path(c), dict(library=str(c.library), shared=shared, used=used, fingerprint=_fingerprint(c, games)))
     return dict(locations=_location_rows(c, used), shared=shared, games=rows)

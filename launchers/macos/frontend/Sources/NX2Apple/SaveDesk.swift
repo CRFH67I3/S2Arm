@@ -136,6 +136,21 @@ enum SaveSource: Hashable {
     @Published private(set) var file: SavePreviewInfo?
     @Published private(set) var checkingFile = false
     @Published private(set) var fileProblem: String?
+    /// 装着不止一个 S2Arm、还没选用哪个：先选好，再接着备份或恢复
+    struct Choice: Identifiable {
+        let id = UUID()
+        let device: String, name: String
+        let candidates: [PhoneOverview.Candidate]
+        let restoring: Bool
+        fileprivate let next: () -> Void
+    }
+    @Published var choice: Choice?
+    /// 正在记下选的那个
+    @Published private(set) var choosing = false
+    @Published private(set) var choiceProblem: String?
+    /// 各个 S2Arm 里有几款游戏；还没读到就没有
+    @Published private(set) var choiceGames: [String: Int] = [:]
+    private var afterChoice: (() -> Void)?
     private var chosen = false   // 玩家自己选过来源：清单更新时不替玩家换
     private var restoring: Task<Void, Never>?
 
@@ -179,7 +194,7 @@ enum SaveSource: Hashable {
     /// 选着的那份不在了，或玩家还没选过：换成这台 Mac 最新的一份
     private func settle() {
         if let source, chosen, exists(source) {} else { chosen = false; source = shelf?.backups.first(where: \.readable).map { .mac($0.id) } }
-        if target != Self.mac, device(target).map({ $0.online == false || !$0.hasGame }) ?? true { target = Self.mac }
+        if target != Self.mac, device(target).map({ !reachable($0) }) ?? true { target = Self.mac }
     }
 
     private func exists(_ s: SaveSource) -> Bool {
@@ -187,7 +202,7 @@ enum SaveSource: Hashable {
         case .macNow: return shelf?.current != nil
         case .mac(let id): return shelf?.backups.contains { $0.id == id } == true
         case .phone(let id): return phones.backups.contains { $0.id == id }
-        case .deviceNow(let id): return device(id).map { $0.online != false && $0.hasGame } == true
+        case .deviceNow(let id): return device(id).map(reachable) == true
         case .file: return file != nil
         }
     }
@@ -202,8 +217,28 @@ enum SaveSource: Hashable {
     /// 这份能不能放到这一台：没带索引的旧备份，换一台游戏认不出
     func fits(_ s: SaveSource, _ target: String) -> Bool {
         guard case .phone(let id) = s, let b = phones.backups.first(where: { $0.id == id }), !b.indexed else { return true }
-        return target != Self.mac && (b.device.isEmpty || b.device == target)
+        return target != Self.mac && (b.device.isEmpty || b.device == target && !fromOther(b))
     }
+    /// 这份是从同一台上的另一个 S2Arm 来的。旧备份没记、独立 App 的、还没选用哪个：不算
+    func fromOther(_ b: PhoneSaveInfo) -> Bool {
+        guard !b.bundleId.isEmpty, !b.standalone, let phone = phone(b.device), phone.candidates.count > 1, !phone.needsChoice, !phone.bundleId.isEmpty else { return false }
+        return b.bundleId.lowercased() != phone.bundleId.lowercased()
+    }
+    func phone(_ device: String) -> PhoneOverview.Phone? { model.phoneOverview?.phones.first { $0.device == device } }
+    /// 这台装着几个 S2Arm、还没选：几个；不用选为 nil
+    func unchosen(_ device: String) -> Int? {
+        guard let phone = phone(device), phone.needsChoice, phone.candidates.count > 1, !standalone(phone), !inLiveContainer(device) else { return nil }
+        return phone.candidates.count
+    }
+    /// 这台用的 S2Arm 在 LiveContainer 里（还没选、但装着的全在里面也算）：读写不到它的存档
+    func inLiveContainer(_ device: String) -> Bool {
+        guard let phone = phone(device), !standalone(phone) else { return false }
+        return phone.needsChoice ? !phone.candidates.isEmpty && phone.candidates.allSatisfy { $0.source == .liveContainer } : PhoneOverview.Source(bundleId: phone.bundleId, mine: false) == .liveContainer
+    }
+    /// 这款在这台上是自己的独立 App：和选用哪个 S2Arm 无关
+    private func standalone(_ phone: PhoneOverview.Phone) -> Bool { phone.apps.contains { $0.gameId.uppercased() == gameID.uppercased() } }
+    /// 能把存档读出来、放回去
+    func reachable(_ d: SaveDevice) -> Bool { d.online != false && d.hasGame && !inLiveContainer(d.id) }
     /// 目前的存档放回同一台没有意义
     func pointless(_ s: SaveSource, _ target: String) -> Bool {
         switch s {
@@ -213,7 +248,17 @@ enum SaveSource: Hashable {
         }
     }
     /// 能选来当目标的设备
-    var targets: [SaveDevice] { devices.filter { $0.online != false && $0.hasGame } }
+    var targets: [SaveDevice] { devices.filter(reachable) }
+
+    /// 备份列和恢复选单共用同一条可选规则。
+    func canPickBackup(_ s: SaveSource) -> Bool {
+        guard restore?.live != true else { return false }
+        switch s {
+        case .mac(let id): return shelf?.backups.contains { $0.id == id && $0.readable } == true
+        case .phone: return exists(s) && (fits(s, Self.mac) || targets.contains { fits(s, $0.id) })
+        default: return false
+        }
+    }
 
     func pick(_ s: SaveSource) {
         source = s; chosen = true; fileProblem = nil
@@ -253,9 +298,46 @@ enum SaveSource: Hashable {
         return (version != nil && game != nil && version != game, at.flatMap { a in now.map { a < $0 } } ?? false)
     }
 
+    // ---- 先选用哪个 S2Arm ----
+
+    private func ask(_ device: String, _ candidates: [PhoneOverview.Candidate], restoring: Bool, next: @escaping () -> Void) {
+        choiceProblem = nil; choiceGames = [:]
+        let asked = Choice(device: device, name: self.device(device)?.name ?? phone(device)?.name ?? "", candidates: candidates, restoring: restoring, next: next)
+        choice = asked
+        Task {
+            guard let info = try? await model.provider.signingInfo(device: device, tv: false, online: false), choice?.id == asked.id else { return }
+            for app in info.apps { choiceGames[app.bundleId.lowercased()] = app.games }
+        }
+    }
+    /// 选好：记下来，窗口收起后接着做（afterChoosing）；没记成就留在窗口里写原因
+    func choose(_ bundleId: String) {
+        guard let choice, !choosing else { return }
+        choosing = true; choiceProblem = nil
+        Task {
+            do {
+                try await model.provider.phoneChooseApp(device: choice.device, bundleId: bundleId)
+                await model.loadPhoneOverview(probe: true)
+                afterChoice = choice.next; self.choice = nil
+            } catch { choiceProblem = LauncherCopy.note(Self.reason(error, loc)) }
+            choosing = false
+        }
+    }
+    /// 取消：什么都不做，也不记
+    func cancelChoice() { if !choosing { choice = nil } }
+    func afterChoosing() { let next = afterChoice; afterChoice = nil; next?() }
+    /// 作业说还没选（总览是旧的）：用它给的候选来问
+    private func required(_ error: Error) -> (device: String, candidates: [PhoneOverview.Candidate])? {
+        (error as? JobFailure).flatMap { PhoneOverview.choiceFacts($0.outcome.diagnostics) }
+    }
+
     // ---- 备份 ----
 
     func backUp(_ place: String) {
+        guard backing[place]?.live != true else { return }
+        if unchosen(place) != nil, let phone = phone(place) { ask(place, phone.candidates, restoring: false) { [weak self] in self?.pull(place) }; return }
+        pull(place)
+    }
+    private func pull(_ place: String) {
         guard backing[place]?.live != true else { return }
         backing[place] = .running(nil)
         let sink = EventSink { [weak self] e in
@@ -270,6 +352,10 @@ enum SaveSource: Hashable {
                     end = .done(added: r["added"] as? Bool ?? true)
                 } else if let kept = try await model.phoneSaveBackup(gameID, device: place, events: sink) { end = .done(added: kept.added) } else { end = .none }
             } catch {
+                if place != Self.mac, let need = required(error) {
+                    await load(); backing[place] = nil
+                    ask(place, need.candidates, restoring: false) { [weak self] in self?.pull(place) }; return
+                }
                 let code = (error as? JobFailure)?.code ?? ""
                 if place != Self.mac, Self.lost.contains(code) { end = .lost }
                 else if place != Self.mac, ["save_backup_failed", "device_locked"].contains(code) { end = .failed(loc.t("save.back.failed.unlock")) }
@@ -282,12 +368,12 @@ enum SaveSource: Hashable {
 
     // ---- 删除 ----
 
-    func delete(mac: Set<String>, phone: Set<String>) {
+    func delete(_ id: String, mac: Bool) {
         guard !deleting else { return }
         deleting = true; deleteProblem = nil
         Task {
             do {
-                let r = try await model.saveJob("saveDelete", gameID: gameID, extra: ["backups": mac.sorted(), "phoneBackups": phone.sorted()])
+                let r = try await model.saveJob("saveDelete", gameID: gameID, extra: ["backups": mac ? [id] : [], "phoneBackups": mac ? [] : [id]])
                 if let left = r["failed"] as? [String], !left.isEmpty { deleteProblem = loc.t("save.delete.left").replacingOccurrences(of: "{0}", with: "\(left.count)") }
             } catch { deleteProblem = LauncherCopy.note(Self.reason(error, loc)) }
             await load()
@@ -310,7 +396,14 @@ enum SaveSource: Hashable {
 
     func start(from: String, to: String) {
         guard let source, restore?.live != true, fits(source, target), !pointless(source, target) else { return }
-        run(Restore(source: source, target: target, from: from, to: to))
+        begin(Restore(source: source, target: target, from: from, to: to), chosen: [])
+    }
+    /// 要读的、要写的那台还没选用哪个 S2Arm：先选（两台都要就一台一台来）
+    private func begin(_ r: Restore, chosen: Set<String>) {
+        var devices = [r.target]
+        if case .deviceNow(let id) = r.source { devices.insert(id, at: 0) }
+        guard let id = devices.first(where: { !chosen.contains($0) && unchosen($0) != nil }), let phone = phone(id) else { run(r); return }
+        ask(id, phone.candidates, restoring: true) { [weak self] in self?.begin(r, chosen: chosen.union([id])) }
     }
     func retry() { if let r = restore, !r.live { run(r) } }
     /// 还没动目标才停得了
@@ -346,6 +439,10 @@ enum SaveSource: Hashable {
                 end(.done(note: note))
             } catch {
                 await load()
+                if let need = required(error) {
+                    restoring = nil; restore = nil
+                    ask(need.device, need.candidates, restoring: true) { [weak self] in self?.begin(r, chosen: [need.device]) }; return
+                }
                 failed(error)
             }
         }

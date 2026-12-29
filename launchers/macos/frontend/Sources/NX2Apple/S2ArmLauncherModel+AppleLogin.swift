@@ -132,7 +132,7 @@ extension S2ArmLauncherModel {
                     self.appleLoginCool = Date().addingTimeInterval(TimeInterval(got.wait)); self.appleLoginPrompt = nil; self.appleLoginPhase = .idle
                     return
                 }
-                if self.appleLoginFor == nil { self.appleAccount = got }
+                if self.appleLoginFor == nil { self.appleAccount = got; self.appleSessionExpired = false }
                 self.appleLoginReason = nil; self.appleLoginRefused = nil; self.appleLoginCool = nil; self.appleLoginPrompt = nil
                 self.appleLoginPhase = .done(got)
                 self.afterAppleLogin()
@@ -155,7 +155,7 @@ extension S2ArmLauncherModel {
     }
 
     func appleLoginFailed(account: String, code: String?, message: String, suggestion: String) {
-        if code == "apple_session_expired" { appleLoginReason = "expired" }
+        if code == "apple_session_expired" { appleLoginReason = "expired"; appleSessionExpired = true }
         if code == "apple_login_refused" { appleLoginRefused = (account.lowercased(), Date().addingTimeInterval(Self.appleRefusedSeconds)) }
         if code != "two_factor_wrong" { appleLoginPrompt = nil }   // 验证码不对：留在验证码页，按重新发送拿新的
         appleLoginResendAt = nil

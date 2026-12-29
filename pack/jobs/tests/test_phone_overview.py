@@ -65,6 +65,14 @@ class PhoneOverview(unittest.TestCase):
                 patch.object(host_update, "_online", fake_online if probe else no_probe):
             return host_update.phone_overview(self.c)
 
+    def test_retry_probes_only_requested_phone(self):
+        self.fixture()
+        self.c.r["probeDevice"] = "PHONE-2"
+        online = {"PHONE-1": "usb", "PHONE-2": "usb", "NEW": "network"}
+        phones = self.overview(probe=True, online=online)["phones"]
+        self.assertEqual([p["device"] for p in phones], ["PHONE-2"])
+        self.assertEqual(phones[0]["online"], "usb")
+
     def test_states_per_phone_and_game(self):
         self.fixture()
         r = self.overview()

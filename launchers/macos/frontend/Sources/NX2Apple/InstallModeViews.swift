@@ -17,9 +17,10 @@ struct InstallModeCard: View {
     @EnvironmentObject var loc: Localizer
 
     @ViewBuilder var body: some View {
+        let state = defaultState
         CardGroup(loc.t("sign.default")) {
-            CardRow(loc.t(way == .devCert ? "s2arm.sign.cert" : way == .external ? "exportsheet.sign.none.title" : "sign.mode.appleId"), detail: summary) {
-                Button(loc.t("sign.manage"), icon: "signature") { model.openDefaultSigning() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
+            CardRow(state.title, detail: state.detail, status: state.status) {
+                Button(loc.t(state.buttonKey), icon: "pencil") { model.openDefaultSigning() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("settings.sign.default")
             }
             CardDivider()
             // 免费签名到期提醒（11-20，缺省开）：游戏库顶部横幅点「×」即关，在这里重新打开
@@ -37,14 +38,29 @@ struct InstallModeCard: View {
         if !phones.isEmpty || !model.appleTVs.isEmpty { devices.background(Color.clear.signingSheet(model, host: "settings")) }
     }
 
-    private var way: PhoneOverview.SignMode { switch model.defaultExportSign() { case "devCert": return .devCert; case "none": return .external; default: return .appleId } }
-    private var summary: String {
+    private var way: PhoneOverview.SignMode { switch model.installMode.signChoice { case "devCert": return .devCert; case "external": return .external; default: return .appleId } }
+    private var defaultState: (title: String, detail: String, status: CardRowStatus?, buttonKey: String) {
+        func warn(_ key: String) -> CardRowStatus { CardRowStatus(loc.t(key), ok: false, id: "settings.sign.status") }
+        let change = "s2arm.env.library.change"
         switch way {
-        case .appleId: return model.appleAccount.flatMap { a in a.signedIn ? [a.account, a.teamName.isEmpty ? a.team : a.teamName].filter { !$0.isEmpty }.joined(separator: " · ") : nil } ?? loc.t("s2arm.sign.noAccount")
+        case .appleId:
+            if let a = model.appleAccount, a.signedIn {
+                if model.appleSessionExpired { return (loc.t("sign.mode.appleId"), a.account, warn("login.expired"), change) }
+                let detail = [a.account, a.teamName.isEmpty ? a.team : a.teamName].filter { !$0.isEmpty }.joined(separator: " · ")
+                return (loc.t("sign.mode.appleId"), detail, nil, change)
+            }
+            if model.devCert?.imported != true {
+                return (loc.t("sign.default.unset"), loc.t("sign.default.choices"), warn("sign.default.unchosen"), "sign.default.setup")
+            }
+            return (loc.t("sign.mode.appleId"), "", warn("s2arm.sign.noAccount"), change)
         case .devCert:
-            guard let c = model.devCert?.cert else { return loc.t("sign.cert.none") }
-            return [c.teamName.isEmpty ? c.teamId : c.teamName, c.profileExpires.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: c.profileExpires)].filter { !$0.isEmpty }.joined(separator: " · ")
-        case .external: return loc.t("s2arm.sign.externalNote")
+            guard let c = model.devCert?.cert else { return (loc.t("s2arm.sign.cert"), "", warn("sign.cert.none"), change) }
+            let team = c.teamName.isEmpty ? c.teamId : c.teamName
+            if !c.blocking.isEmpty { return (loc.t("s2arm.sign.cert"), team, warn("sign.cert.expired"), change) }
+            let detail = [team, c.profileExpires.isEmpty ? "" : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: c.profileExpires)].filter { !$0.isEmpty }.joined(separator: " · ")
+            return (loc.t("s2arm.sign.cert"), detail, nil, change)
+        case .external:
+            return (loc.t("exportsheet.sign.none.title"), loc.t("s2arm.sign.externalNote"), nil, change)
         }
     }
 
@@ -202,7 +218,7 @@ struct InstallLayoutRow: View {
             .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .launcherTile(selected: on)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Radius.card)
+        .controllerButtonStyle(.launcherTile)
         .controllerID((gameId == nil ? "install.layout." : "install.layout.game.") + value)
         .accessibilityIdentifier("install.layout.card." + value)
         .overlay(alignment: .topTrailing) {
@@ -244,7 +260,7 @@ struct AppleTVXcodeTeam: View {
                 }
                 .launcherExpandRow()
             }
-            .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.teamManual").launcherList()
+            .controllerButtonStyle(.launcherRow).controllerID("env.teamManual").launcherList()
             if showTeam {
                 Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
                 VStack(alignment: .leading, spacing: 0) {
@@ -275,8 +291,7 @@ struct AppleTVXcodeTeam: View {
                 Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
                 CardRow("Team ID", detail: loc.t("s2arm.team.id.detail"), accessory: AnyView(LauncherInfoTip(text: loc.t("s2arm.team.id.info"), id: "env.teamId.info"))) {
                     LauncherPasteField(loc.t("action.paste"), text: $enteredTeamCode, id: "env.teamId.paste") {
-                        TextField(loc.t("s2arm.team.id.field"), text: $enteredTeamCode,
-                                  prompt: Text(loc.t("s2arm.team.id.field")).foregroundColor(LauncherTheme.Colors.placeholder))
+                        TextField("", text: $enteredTeamCode).launcherPrompt(loc.t("s2arm.team.id.field"), shown: enteredTeamCode.isEmpty)
                             .accessibilityLabel("Team ID").controllerID("env.teamId")
                     }
                     .frame(width: 200)

@@ -164,7 +164,7 @@ private struct AndroidExportSheet: View {
     private var packageRow: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(game?.name ?? "").font(LauncherTheme.TypeStyle.card).lineLimit(1).truncationMode(.middle).help(game?.name ?? "").accessibilityAddTraits(.isHeader)
+                Text(game?.name ?? "").font(LauncherTheme.TypeStyle.card).lineLimit(1).truncationMode(.middle).launcherTooltip(game?.name ?? "").accessibilityAddTraits(.isHeader)
                 Group {
                     if !choosesPackage { Text(loc.t(scheme ? "androidsheet.scheme" : "androidsheet.never")).foregroundStyle(.secondary).launcherWrap() }
                     else if let stale { ExportStatusLine(text: stale, symbol: "exclamationmark.triangle", color: LauncherPalette.warning) }

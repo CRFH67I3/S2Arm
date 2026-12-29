@@ -168,6 +168,26 @@ private struct LauncherRowControlFrame: ViewModifier {
     }
 }
 
+/// 清单行右边的小按钮：停止是有圆框的方块，取消和清掉是没有框的 ×，指到才有底
+package struct LauncherRowEndStyle: ButtonStyle, PadRingShaped {
+    /// 停止和别的红色按钮同一套：平常淡红框，滑过加红底和流光，焦点只有红框。叉是白的，因为取消会先问、清除不删文件
+    let stops: Bool
+    let lit: Bool
+    let dim: Bool
+    package init(stops: Bool, lit: Bool, dim: Bool) { self.stops = stops; self.lit = lit; self.dim = dim }
+    package var padRingRadius: CGFloat { .infinity }
+    package var padRingTint: Color? { stops ? LauncherPalette.danger : nil }
+    package func makeBody(configuration: Configuration) -> some View {
+        let danger = LauncherPalette.danger, colors = LauncherTheme.Colors.self, pressed = configuration.isPressed
+        configuration.label.font(.system(size: stops ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
+            .foregroundStyle(stops ? danger : colors.text.opacity(dim ? 0.45 : 1)).frame(width: 28, height: 28)
+            .background(stops ? pressed ? colors.tintActive(danger) : lit ? colors.tintHover(danger) : colors.control : lit ? colors.hover : .clear, in: Circle())
+            .overlay { if stops { Circle().strokeBorder(colors.tintBorder(danger)) } }
+            .launcherHoverEdge(Circle(), on: stops && lit, tint: danger)
+            .opacity(pressed && !stops ? 0.6 : 1).contentShape(Circle())
+    }
+}
+
 package struct LauncherSecondaryButtonStyle: ButtonStyle {
     package init(accent: Color? = nil, fill: Bool = false, prominent: Bool = false, capsule: Bool = false,
                  size: LauncherTheme.ButtonSize? = nil, shape: LauncherTheme.ButtonShape? = nil) {
@@ -259,13 +279,14 @@ package struct LauncherRadioRow<Label: View>: View {
     package let action: () -> Void
     package let label: Label
     let note: String, noteColor: Color
+    let tooltip: String, tooltipShown: Bool
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
     /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
     package static var indent: CGFloat { side + LauncherTheme.Space.small }
     private static var side: CGFloat { 16 }
-    package init(selected: Bool, note: String = "", noteColor: Color? = nil, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary
+    package init(selected: Bool, note: String = "", noteColor: Color? = nil, tooltip: String = "", tooltipShown: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
+        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary; self.tooltip = tooltip; self.tooltipShown = tooltipShown
     }
     package var body: some View {
         let lit = hovered && enabled && !selected
@@ -280,14 +301,15 @@ package struct LauncherRadioRow<Label: View>: View {
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
+                .allowsHitTesting(false)   // 鼠标由整行接；这颗按钮给手柄和键盘用
+                .launcherTooltip(tooltip, placement: .above, shown: tooltipShown && !tooltip.isEmpty, delay: 0.5)
                 label
                 Spacer(minLength: 0)
             }
             .opacity(enabled ? 1 : 0.45)
             if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(noteColor).launcherWrap().padding(.leading, Self.indent) }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { if enabled { action() } }
+        .launcherClick(outset: LauncherTheme.Focus.radioOutset, action: action)   // 圆圈外面那圈底色也点得到
         .onHover { hovered = $0 }
         .launcherControlCursor(enabled)
         .accessibilityElement(children: .combine)
@@ -469,6 +491,7 @@ package struct LauncherSlider: View {
     package let change: (Double) -> Void
     @Environment(\.isEnabled) private var enabled
     @FocusState private var focused: Bool
+    @State private var pointerFocused = false
     package var body: some View {
         GeometryReader { g in
             let span = range.upperBound - range.lowerBound
@@ -485,6 +508,7 @@ package struct LauncherSlider: View {
             .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 guard enabled else { return }
+                pointerFocused = true
                 let raw = range.lowerBound + Double(min(max(drag.location.x - knob / 2, 0), track) / max(track, 1)) * span
                 let snapped = step > 0 ? (raw / step).rounded() * step : raw
                 change(min(max(snapped, range.lowerBound), range.upperBound))
@@ -492,16 +516,18 @@ package struct LauncherSlider: View {
         }
         .frame(height: 20)   // 选中框只圈滑杆，不碰这一行上下的线
         .focusable(enabled).focused($focused)
+        .onChange(of: focused) { if !$0 { pointerFocused = false } }
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
-            .strokeBorder(focused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
+            .strokeBorder(focused && !pointerFocused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
         .onMoveCommand { direction in
+            pointerFocused = false
             if direction == .left { adjust(-1) } else if direction == .right { adjust(1) }
         }
         .accessibilityRepresentation {
             if step > 0 { Slider(value: Binding(get: { value }, set: change), in: range, step: step).labelsHidden() }
             else { Slider(value: Binding(get: { value }, set: change), in: range).labelsHidden() }
         }
-        .controllerControl(activate: { focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
+        .controllerControl(activate: { pointerFocused = false; focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
         .controllerRingRadius(LauncherTheme.Metrics.controlRadius, outset: LauncherTheme.Space.xSmall)
         .frame(height: LauncherControl.height)
     }
@@ -518,9 +544,19 @@ extension LauncherSecondaryButtonStyle: PadRingShaped {
     package var padRingTint: Color? { accent }
 }
 
-extension Button where Label == SwiftUI.Label<Text, Image> {
+package struct LauncherButtonIcon: View {
+    let systemName: String
+    package init(_ systemName: String) { self.systemName = systemName }
+    package var body: some View {
+        // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
+        Image(systemName: systemName)
+            .scaleEffect(systemName == "checkmark" ? 0.8 : 1)
+    }
+}
+
+extension Button where Label == SwiftUI.Label<Text, LauncherButtonIcon> {
     /// 弹窗和页面里的按钮都带图标（使用者 12-28）；系统自带的同款要 macOS 14
     package init(_ title: String, icon: String, action: @escaping () -> Void) {
-        self.init(action: action) { SwiftUI.Label(title, systemImage: icon) }
+        self.init(action: action) { SwiftUI.Label { Text(title) } icon: { LauncherButtonIcon(icon) } }
     }
 }

@@ -5,15 +5,22 @@ import Foundation
 /// 用到的所有路径都在自己的文件夹里（run.sh 把位置写进 Info.plist），不碰正式版的游戏库和数据
 enum DemoPaths {
     static let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey: "S2ADemoRoot") as! String)
-    static let run = root.appendingPathComponent("run"), files = root.appendingPathComponent("示例文件")
+    static let run = root.appendingPathComponent("run"), resources = root.appendingPathComponent("resources"), files = root.appendingPathComponent("示例文件")
 
-    /// 每个场景都从干净的文件夹开始
+    /// 每个场景都从干净的文件夹开始；resources 里的假入口不删，避免切场景时旧场景在途任务（如 loadLocations）撞上删目录而弹出「请选择包含 pack/jobs 的源码目录」
     static func reset() throws {
         let fm = FileManager.default
         precondition(root.lastPathComponent == "data.noindex")
-        try? fm.removeItem(at: run)
-        for d in ["Engine/pack/jobs", "library"] { try fm.createDirectory(at: run.appendingPathComponent(d), withIntermediateDirectories: true) }
-        try Data().write(to: run.appendingPathComponent("Engine/pack/jobs/main.py"))
+        let entry = resources.appendingPathComponent("Engine/pack/jobs/main.py")
+        if !fm.fileExists(atPath: entry.path) {
+            try fm.createDirectory(at: entry.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: entry)
+        }
+        try fm.createDirectory(at: run, withIntermediateDirectories: true)
+        for item in (try? fm.contentsOfDirectory(at: run, includingPropertiesForKeys: nil)) ?? [] where item.lastPathComponent != "requests" {
+            try? fm.removeItem(at: item)
+        }
+        try fm.createDirectory(at: run.appendingPathComponent("library"), withIntermediateDirectories: true)
         try DemoFiles.make()
     }
     /// 假的 IPA：只有文件名和一行说明

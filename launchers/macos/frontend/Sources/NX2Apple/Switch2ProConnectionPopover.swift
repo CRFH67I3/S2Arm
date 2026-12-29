@@ -136,7 +136,7 @@ struct Switch2ProConnectionPopover: View {
                                                             right: controller.allDevices.first { $0.kind == 3 }.flatMap { ns2Tint($0.id) }))
                         .frame(width: 48, height: 36)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).help(title)   // 太长一行截断（同蓝牙那块），悬停看全名
+                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltip(title)   // 太长一行截断（同蓝牙那块），悬停看全名
                         StatusLine(color: NS2LauncherController.dotColor(status), text: NS2LauncherController.statusText(status, lang: lang, bluetoothDenied: controller.bluetoothDenied), busy: status == .searching)
                     }
                 }
@@ -156,7 +156,7 @@ struct Switch2ProConnectionPopover: View {
                         .controllerExcluded("controller.main-action")
                     Button { setSettings(!showSettings) } label: { Image(systemName: "gearshape").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)) }
                         .controllerButtonStyle(LauncherIconButtonStyle(lit: showSettings))   // 方钮，高度同左边主按钮
-                        .help(t("settings"))
+                        .launcherTooltip(t("settings"))
                         .accessibilityLabel(t("settings"))
                         .controllerID("controller.settings")
                         .anchorPreference(key: GearAnchorKey.self, value: .bounds) { $0 }
@@ -187,7 +187,7 @@ struct Switch2ProConnectionPopover: View {
                         ControllerIcon(glyph: glyph, colors: colors).frame(width: 48, height: 36)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail)   // 蓝牙手柄名字太长照截断（缩字太小），悬停看全名
-                                .help(names.isEmpty ? title : names.joined(separator: "\n"))
+                                .launcherTooltip(names.isEmpty ? title : names.joined(separator: "\n"))
                             StatusLine(color: NS2LauncherController.dotColor(state), text: NS2LauncherController.statusText(state, lang: lang))
                         }
                     }
@@ -290,7 +290,7 @@ struct Switch2ProConnectionPopover: View {
                                                 .frame(width: 28, height: 28).contentShape(Rectangle())
                                         }
                                         .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small)   // 平时只有图标，指到时才有亮框
-                                        .help(faceMapTitle)
+                                        .launcherTooltip(faceMapTitle)
                                         .accessibilityLabel("P\(index + 1) \(faceMapTitle)")
                                         .controllerID("controller.player.\(index).faceMap")
                                         .anchorPreference(key: FaceMapAnchorKey.self, value: .bounds) { index == currentPlayer ? $0 : nil }
@@ -409,12 +409,15 @@ extension Switch2ProConnectionPopover {
         controller.setPressWatch(true)
         // 分配中所有手柄都能操作界面：Switch 2 / 一代 Joy-Con 的按键转成导航动作（系统手柄本来就走 GameController 导航）
         let navigation = padControls as? LauncherPadNavigation
-        controller.onAssignNavigate = { navigation?.handle($0) }
+        controller.onAssignNavigate = { navigation?.source.pressedDirectly(side: $1); navigation?.handle($0) }
         systems.watchPress { name, index, key in controller.flashPlayer(key: key) { $0 == .system(name: name, index: index) } }
         systems.watchGen1Press { id, key, sidewaysKey in
             if controller.assigning, let key, let navigation,
                let action = Self.gen1AssignAction(id: id, key: key, units: controller.assignment.units, gen1: systems.gen1,
                    systemPads: GCController.controllers().map { (name: $0.vendorName ?? $0.productCategory, extended: $0.extendedGamepad != nil || LauncherPadInput.isSingleGen1($0)) }) {
+                let units = controller.assignment.units
+                let paired = units.contains { if case let .gen1Pair(l, r) = $0 { return l == id || r == id }; return false }
+                navigation.source.pressedDirectly(side: paired ? nil : systems.gen1.first { $0.id == id }?.side)
                 navigation.handle(action)
             }
             // 单只当一位 = 横握（图示也横着画），键名照横握写；一对照竖着拿的写
@@ -652,7 +655,7 @@ private struct PlayerRow: View {
             }
             ControllerIcon(glyph: glyph, colors: colors).frame(width: 32, height: 24)
             HStack(spacing: 0) {
-            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).help(name)   // 列表里的名称太长照截断（悬停看全名）
+            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltip(name)   // 列表里的名称太长照截断（悬停看全名）
                 .foregroundStyle(flashing ? Self.ledOn : Color.primary)
                 .animation(.easeOut(duration: flashing ? 0.05 : 0.35), value: flashing)
             Spacer(minLength: 0)
@@ -681,8 +684,8 @@ private struct PlayerRow: View {
                     Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.tiny, weight: .bold)).foregroundStyle(.secondary)
                         .frame(width: 20, height: 20).contentShape(Rectangle())
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(.infinity)
-                .help(clearLabel)
+                .controllerButtonStyle(.launcherGlyph)
+                .launcherTooltip(clearLabel)
                 .accessibilityLabel(clearLabel)
             }
             if reserve > 0 { Color.clear.frame(width: reserve - 4, height: 1).accessibilityHidden(true) }

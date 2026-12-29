@@ -41,7 +41,7 @@ struct ExportGameHeader: View {
                 if editable {
                     Button { chooseCover(game) } label: { artwork.overlay(alignment: .bottomTrailing) { editBadge.padding(8) } }
                         .controllerButtonStyle(.plain).disabled(model.busy || model.customizing)
-                        .help(loc.t("s2arm.custom.cover.help"))
+                        .launcherTooltip(loc.t("s2arm.custom.cover.help"))
                         .accessibilityLabel(loc.t("s2arm.custom.cover.help"))
                         .controllerID("export.cover")
                 } else { artwork }
@@ -54,7 +54,7 @@ struct ExportGameHeader: View {
                                 .id(game.id).disabled(model.busy || model.customizing)
                         } else {
                             Text(game.name).font(LauncherTheme.TypeStyle.hero)
-                                .lineLimit(1).help(game.name)
+                                .lineLimit(1).launcherTooltip(game.name)
                         }
                     } subtitle: {
                         Text(subtitle).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)

@@ -72,7 +72,7 @@ import LauncherPadBridge
                              ("ios_platform", "iOS 平台组件", "downloadIosPlatform", ["ipa"], data.environmentReady), ("apple_team", "签名账号", "appleLogin", [], signed)]
             .map { ["id": $0.0, "name": $0.1, "action": $0.2, "requiredFor": $0.3, "ok": $0.4] }
         let lib = DemoPaths.run.appendingPathComponent("library").path
-        let m = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(privateRoot: DemoPaths.run, resources: DemoPaths.run, library: lib, libraryId: "demo"), runner: r))
+        let m = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(privateRoot: DemoPaths.run, resources: DemoPaths.resources, library: lib, libraryId: "demo"), runner: r))
         model = m
         m.updateDriver = DemoUpdateDriver(m)
         if let cloud = data.cloud { try await setCloud(cloud, m, r) }
@@ -145,7 +145,7 @@ import LauncherPadBridge
     func platforms(_ want: Set<ExportPlatform>) { for p in ExportPlatform.allCases where model.exportTargets.contains(p) != want.contains(p) { model.toggleExport(p) } }
     func finished(_ s: @autoclosure () -> JobSession?) -> Bool { if case .finished = s()?.phase { return true }; return false }
     /// 假装接上这种手柄：只换画面上的键，没有真的手柄
-    func pad(_ family: ControllerFaceFamily, sideways: Bool = false) {
+    func pad(_ family: ControllerFaceFamily, sideways: Int? = nil) {
         let nav = model.gamepad; nav.source.updatePresentation = { _, _ in }
         nav.presentation.symbols = ControllerFaceMapping.identity.symbols(for: family, sideways: sideways); nav.presentation.connected = true
     }

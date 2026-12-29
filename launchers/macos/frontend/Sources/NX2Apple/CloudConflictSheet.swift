@@ -96,7 +96,7 @@ struct CloudConflictSheet: View {
             }
             .launcherRow(interactive: true)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
+        .controllerButtonStyle(.launcherRow)
         .controllerID("cloud.conflict.\(i)").accessibilityAddTraits(on ? .isSelected : [])
     }
 }

@@ -455,7 +455,9 @@ private struct BatchBox<Title: View>: View {
     var why: LauncherTipContent?
     let action: () -> Void
     @ViewBuilder let title: Title
+    @Environment(\.padControls) private var padControls
     @State private var hovered = false
+    @State private var focused = false
 
     var body: some View {
         Button(action: action) {
@@ -471,7 +473,8 @@ private struct BatchBox<Title: View>: View {
         .controllerButtonStyle(LauncherSteadyButtonStyle(disabledOpacity: 1)).controllerRingOnCheckmark()
         .disabled(disabled).opacity(!disabled || steady || (why != nil && look == .installed) ? 1 : why != nil ? 0.35 : 0.225)   // 已安装的绿勾是现状，不变淡
         .onHover { hovered = $0 }
-        .launcherTooltip(tip, content: why)
+        .launcherTooltip(tip, placement: .above, shown: focused && (!tip.isEmpty || why != nil), content: why, delay: 0.5)
+        .background { if !tip.isEmpty || why != nil, let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }
         .controllerID(id).accessibilityIdentifier(id)
         .accessibilityLabel(spoken).accessibilityValue(tip).accessibilityAddTraits(look == .on ? .isSelected : [])
     }

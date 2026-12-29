@@ -439,7 +439,7 @@ package struct LauncherDropdown: View {
         .launcherGlass(open ? LauncherTheme.Colors.active : LauncherTheme.Colors.control, in: shape)
         .overlay(shape.strokeBorder(open ? LauncherPalette.cream.opacity(0.4) : LauncherTheme.Colors.border))
         .foregroundStyle(LauncherTheme.Colors.text)
-        .help(title == nil ? current : "")   // 固定写字的按钮由外面给悬停提示
+        .modifier(DropdownFocusTooltip(text: title == nil ? current : "", open: open))   // 固定写字的按钮由外面给悬停提示
         .launcherControlHover()
         .launcherMeasured(label: choiceLabel, room: LauncherControl.choiceWidth - LauncherControl.width + (width ?? LauncherControl.width))
     }
@@ -484,7 +484,7 @@ package struct LauncherDropdown: View {
                     .controllerButtonStyle(.plain)
                     .dropdownRing(bare: dropdown.bare != nil)
                     .opacity(enabled ? 1 : 0.55)
-                    .popover(isPresented: $open, arrowEdge: .bottom) {
+                    .launcherPopover(isPresented: $open) {
                         LauncherDropdownList(options: dropdown.options, selection: dropdown.selection, label: dropdown.label, artwork: dropdown.artwork, disabledOptions: dropdown.disabledOptions, details: dropdown.details, marks: dropdown.marks, compact: dropdown.compact,
                                              choose: { dropdown.choose($0); open = false }, close: { open = false })
                             .frame(width: LauncherDropdownLayout.width(labels: dropdown.options.map { LauncherDropdownLayout.label($0, dropdown.marks[$0.value]) } + dropdown.details.values, button: 0),
@@ -514,6 +514,32 @@ private struct PopoverEscape: ViewModifier {
     }
 }
 package extension View {
-    /// 放在 .popover 的内容上
+    /// 放在 launcherPopover 的内容上
     func launcherPopoverEscape(_ close: @escaping () -> Void) -> some View { modifier(PopoverEscape(close: close)) }
+}
+
+/// 下拉按钮的提示：鼠标悬停或手柄/键盘导航停焦 0.5 秒后显示当前选中项（展开列表时收起）
+private struct DropdownFocusTooltip: ViewModifier {
+    let text: String
+    let open: Bool
+    @Environment(\.padControls) private var registry
+    func body(content: Content) -> some View {
+        if let presentation = registry?.presentation {
+            DropdownPadTooltip(content: content, text: text, open: open, presentation: presentation)
+        } else {
+            content.launcherTooltip(text, placement: .above, delay: 0.5)
+        }
+    }
+}
+
+private struct DropdownPadTooltip<Content: View>: View {
+    let content: Content
+    let text: String
+    let open: Bool
+    @ObservedObject var presentation: PadPresentation
+    @Environment(\.padToken) private var token
+    var body: some View {
+        let focused = !open && !text.isEmpty && token != nil && presentation.focusedToken == token
+        content.launcherTooltip(text, placement: .above, shown: focused, delay: 0.5)
+    }
 }

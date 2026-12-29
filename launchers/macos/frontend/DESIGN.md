@@ -41,7 +41,23 @@
 | 图标 `IconSize` | 一律用线条图标，实心只留给有含义的地方：已收藏的心、手柄按键照实物、输入框的清除钮；结果标记是线条圆圈（`StatusSeal` / `SuccessSeal`），不垫底色；13 以下的小字旁边不用带圆框的图标（`checkmark.circle` 等），用 `checkmark` / `xmark` / `exclamationmark.triangle` / `minus`；`tiny` 10、`small` 12、`button` 14、`row` 18、`status` 22、`large` 32（空状态，全站最大） |
 | 阴影 | `launcherFloatingShadow()` 给浮层，`launcherArtShadow()` 给封面和压在背景图上的内容；页面里的内容不加阴影 |
 
-游戏封面、手柄示意图、品牌徽标和首页的主操作保留各自的内容比例，不套用普通设置控件的尺寸。 封面边框：没选中 1 pt 14% 白（指到 45%），选中 1 pt 淡奶油色，手柄或键盘焦点停在上面时 1.5 pt 的 `LauncherFocusRing`。
+游戏封面、手柄示意图、品牌徽标和首页的主操作保留各自的内容比例，不套用普通设置控件的尺寸。 封面边框：没选中 1 pt 14% 白（指到 45%），选中 1 pt 淡奶油色，手柄或键盘焦点停在上面时 3 pt 的 `LauncherFocusRing`（`Focus.cardWidth`）。
+
+### 导航流光与焦点框原型（唯一入口）
+
+业务页不手工拼装 `PadRingBox`、`LauncherFocusRing`、`launcherHoverEdge` 或 `.controllerButtonStyle(.launcherSteady).controllerRingRadius(...)`，全部按交互原型选用 `Sources/NXLauncher/LauncherFocusPrimitives.swift` 里的共用入口（`LauncherStyleTests.testFocusRingsUseSharedPrimitives` 扫描源码把关）：
+
+| 原型 | 共用入口 | 圆角 / 外扩 / 颜色 | 说明 |
+|---|---|---|---|
+| 标准 / 奶油 / 危险按钮 | `LauncherPrimaryButtonStyle` / `Secondary` / `Tint` | 控件圆角或胶囊；奶油底外扩 `creamOutset` (3)；带色按钮跟自身 `tint` | 悬停亮边旋转，手柄焦点带月牙光晕 |
+| 整列可点 / 展开列 | `.controllerButtonStyle(.launcherRow)` | `Focus.rowRadius` (8) / outset 0 | 稳定按压不闪暗，配合 `launcherRow(interactive: true)` 或 `launcherExpandRow()` |
+| 并排选项卡（Tile） | `.controllerButtonStyle(.launcherTile)` | `Radius.card` (14) / outset 0 | 配合 `launcherTile(selected:)` |
+| 整列可点 + 右侧动作区 | `LauncherActionRow` | `Focus.rowRadius` (8) + 自动 `launcherRowRingBox` | 自动量右侧按钮宽，悬停底和焦点框都包住整列（含右侧按钮） |
+| 清单列 + 行尾 24×24 图标钮 | `LauncherRowBox` + `LauncherRowIconStyle` | 列 `rowRadius` (8)；图标钮 `Radius.small` (6)、outset 2、支持 `tint` | 图标钮内置手柄焦点监听，不再手写 `LauncherFocusWatch`；危险钮传 `LauncherPalette.danger` |
+| 顶栏 / 标题胶囊文字钮 | `.controllerButtonStyle(.launcherPillText)` | 胶囊（高 26 / 2） / outset 0 | 平时纯文字，悬停或手柄焦点自动亮出胶囊底 |
+| 分页标签（含首页分组） | `LauncherTabs`（窄窗传 `compact: true`） | `Focus.plainRadius` (8)，框只圈字、收在下划线上面 | 全站禁止手写 `LauncherTabUnderline`，悬停底和焦点框共用同一块圆角底 |
+| 圆形小图标钮（ⓘ / ? / 清除） | `.controllerButtonStyle(.launcherInfoGlyph)` / `.launcherGlyph` | 正圆 `.infinity`；信息钮 outset `-2`，一般圆钮 `0` | 框收紧在图标外圈，不贴旁字 |
+| 会缩放／展开收合的容器（封面卡、可展开搜索胶囊） | 在动画容器自身的 `.clipShape` 之外自绘 `LauncherFocusRing`（`LauncherPadNavigation.draw` 跳过外层浮框） | 与容器同圆角 | 焦点框随容器动画同步变形，避免外层浮框卡在旧位置、动画结束后再瞬移 |
 
 ## 布局与交互
 

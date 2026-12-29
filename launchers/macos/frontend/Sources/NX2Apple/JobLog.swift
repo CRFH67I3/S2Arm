@@ -28,7 +28,6 @@ struct JobLog: View {
     static let shown = 80
     /// 平时收合；点开以后每件任务都开着，重开 App 也记得
     @AppStorage("jobLogOpen") private var open = false
-    @State private var focused = false
 
     private var failed: Bool {
         guard case .finished(let state) = session.phase else { return false }
@@ -46,8 +45,7 @@ struct JobLog: View {
                         LauncherDisclosureArrow(open: open)
                     }
                 }
-                .controllerButtonStyle(TopBarTextButtonStyle(focused: focused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("job.log")
-                .background { LauncherFocusWatch(navigation: navigation, id: "job.log", focused: $focused) }
+                .controllerButtonStyle(.launcherPillText).controllerID("job.log")
                 .padding(.leading, -LauncherTheme.Space.small)   // 底色往外多出来的一截，字仍对齐上下
                 .accessibilityAddTraits(.isHeader).accessibilityValue(loc.t(open ? "onboarding.expanded" : "onboarding.collapsed"))
                 if open {

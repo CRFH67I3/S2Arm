@@ -95,6 +95,9 @@ public struct PhoneOverview: Equatable {
 
         /// 宿主探测失败的实际原因；不能将暂时无法读取当成未安装。
         public var liveContainerProbeError: String? = nil
+        /// 只有带分类的新版作业才返回经过遮蔽的诊断，可供复制。
+        public enum ProbeIssue: String { case locked, unreadable }
+        public var probeIssue: ProbeIssue?
         /// 这台的 S2Arm 有没有导入签名证书：作业直给的 > 候选里同包名那一个 > 不知道（nil）
         public var signCertImported: Bool? {
             certImported ?? candidates.first(where: { $0.bundleId == bundleId && !bundleId.isEmpty })?.certImported
@@ -143,6 +146,7 @@ public struct PhoneOverview: Equatable {
             phone.previousVersion = p["previousVersion"] as? String
             phone.signing = SigningBrief(result: p["signing"])
             phone.liveContainerProbeError = p["liveContainerProbeError"] as? String
+            phone.probeIssue = (p["liveContainerProbeIssue"] as? String).flatMap(Phone.ProbeIssue.init)
             return phone
         }
     }

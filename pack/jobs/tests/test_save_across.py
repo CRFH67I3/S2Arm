@@ -95,11 +95,11 @@ class Across(unittest.TestCase):
         return saves.backup(self.context(operation="saveBackup"))["backup"]
 
     def pull(self, ph=None):
-        with patch.object(install, "phone_for", lambda c: ph or self.phone):
+        with patch.object(install, "push_phone", lambda c: ph or self.phone):
             return install.backup_phone_save(self.context(operation="phoneSaveBackup"))
 
     def send(self, ph=None, **source):
-        with patch.object(install, "phone_for", lambda c: ph or self.phone):
+        with patch.object(install, "push_phone", lambda c: ph or self.phone):
             return install.restore_phone_save(self.context(operation="phoneSaveRestore", **source))
 
     def bring(self, ident):
@@ -163,6 +163,88 @@ class Across(unittest.TestCase):
             self.send(other, backup=ident)
         self.assertEqual((e.exception.code, other.fs), ("save_no_index", was))
         self.send(backup=ident)
+
+    # ---- 一台设备上装着两个 S2Arm：备份、恢复都对着选用的那个 ----
+    A, B = "io.s2arm.games.team1", "io.s2arm.games.team1.TEAMALT"
+
+    def two(self, chosen=None):
+        """同一台设备上的两个 S2Arm，各有各的文件；installed_s2arm_on 照实列两个，归属判断走真的"""
+        c = self.context()
+        layout.save_device(c, "PHONE-1", dict(shellId="S1", bundleId=self.A, games={GID: {}}, **(dict(chosenBundleId=chosen) if chosen else {})))
+        one, two = Phone(c), Phone(c, user="d" * 32, sid=9)
+        one.bid, two.bid, two.n = self.A, self.B, 50   # 替身按次序起目录名，两个错开
+        two.fs[f"{SAVE}/{9:016x}/0/progress.bin"] = b"phone-two"
+        rows = [dict(bundleId=b, team="T", version="1") for b in (self.A, self.B)]
+        def external(c, bid, dev, udid):
+            self.assertEqual(bid, self.B); return two
+        for p in (patch.object(install, "host_platform", lambda: "mac"), patch.object(install, "phone", lambda c: dict(id="DEV")), patch.object(install, "row_kind", lambda d: "iPhone"),
+                  patch.object(install, "udid_of", lambda c, i: "PHONE-1"), patch.object(install, "installed_s2arm_on", lambda c, u, rec=None: rows),
+                  patch.object(install, "phone_identity_meta", lambda *a: None), patch.object(install, "mac_phone", lambda c, **k: one), patch.object(install, "ExternalPhone", external)):
+            p.start(); self.addCleanup(p.stop)
+        return one, two
+
+    def choose(self, bid):
+        c = self.context(); layout.save_device(c, "PHONE-1", dict(layout.load_device(c, "PHONE-1"), chosenBundleId=bid))
+
+    def job(self, fn, **r):
+        return fn(self.context(operation="x", device="PHONE-1", **r))
+
+    def test_backup_and_restore_follow_the_app_in_use(self):
+        one, two = self.two(self.B); was = dict(one.fs)
+        ident = self.job(install.backup_phone_save)["backup"]
+        self.assertEqual((self.rows()[0]["id"], self.rows()[0]["bundleId"]), (ident, self.B))
+        self.job(install.restore_phone_save, macBackup=self.mac_backup())
+        self.assertEqual(two.fs[f"{SAVE}/{1:016x}/0/progress.bin"], b"checkpoint-one")
+        self.assertEqual(one.fs, was, "没选用的那个一个字节都不动")
+        self.job(install.restore_phone_save, backup=ident)
+        self.assertEqual(two.fs[f"{SAVE}/{9:016x}/0/progress.bin"], b"phone-two")
+
+    def test_nothing_happens_until_one_is_chosen(self):
+        one, two = self.two(); was = dict(one.fs), dict(two.fs)
+        for fn, r in ((install.backup_phone_save, {}), (install.restore_phone_save, dict(current=True))):
+            with self.assertRaises(Failure) as e:
+                self.job(fn, **r)
+            self.assertEqual(e.exception.code, "phone_app_choice_required")
+            self.assertEqual([x["bundleId"] for x in e.exception.facts["candidates"]], [self.A, self.B])
+        self.assertEqual((one.fs, two.fs), was); self.assertEqual(self.rows(), [])
+
+    def test_backup_from_the_other_app_replaces_the_whole_set(self):
+        one, two = self.two(self.A)
+        ident = self.job(install.backup_phone_save)["backup"]
+        self.choose(self.B)
+        r = self.job(install.restore_phone_save, backup=ident)
+        self.assertTrue(r["indexed"]); self.assertEqual(two.fs[INDEX], one.fs[INDEX]); self.assertEqual(two.fs[PROFILE], one.fs[PROFILE])
+        self.assertNotIn(f"{SAVE}/{9:016x}/0/progress.bin", two.fs)
+        self.assertEqual({x["id"]: x["bundleId"] for x in self.rows()}[r["safetyBackup"]], self.B, "恢复前留的是目标那个 S2Arm 的")
+
+    def test_backup_without_index_stays_with_its_own_app(self):
+        one, two = self.two(self.A); del one.fs[PROFILE]
+        ident = self.job(install.backup_phone_save)["backup"]
+        self.choose(self.B); was = dict(two.fs)
+        with self.assertRaises(Failure) as e:
+            self.job(install.restore_phone_save, backup=ident)
+        self.assertEqual((e.exception.code, two.fs), ("save_no_index", was))
+        self.choose(self.A); self.job(install.restore_phone_save, backup=ident)
+
+    def test_retry_after_switching_apps_keeps_a_new_safety_backup(self):
+        one, two = self.two(self.A)
+        first = self.job(install.restore_phone_save, current=True)["safetyBackup"]
+        self.choose(self.B)
+        again = self.job(install.restore_phone_save, current=True, kept=first)["safetyBackup"]
+        self.assertNotEqual(again, first); self.assertEqual({x["id"]: x["bundleId"] for x in self.rows()}[again], self.B)
+
+    def test_remembered_choice_when_apps_cannot_be_listed(self):
+        one, two = self.two(self.B)
+        two.bid = None
+        with patch.object(install, "installed_s2arm_on", lambda *a: None):
+            self.assertEqual(install.save_phone(self.context(device="PHONE-1"), GID).bid, self.B)
+
+    def test_livecontainer_is_refused_not_redirected(self):
+        import livecontainer
+        self.two(self.A)
+        with patch.object(livecontainer, "selected", lambda c: dict(id="lc:1")), patch.object(install, "push_phone", side_effect=AssertionError("不该换成另一个")), self.assertRaises(Failure) as e:
+            self.job(install.backup_phone_save)
+        self.assertIn("LiveContainer", str(e.exception))
 
     def test_nothing_is_replaced_when_it_could_not_be_put_back(self):
         del self.phone.fs[PROFILE]; was = dict(self.phone.fs)

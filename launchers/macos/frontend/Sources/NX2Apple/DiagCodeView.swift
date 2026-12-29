@@ -23,7 +23,7 @@ struct DiagCodeView: View {
             }
             HStack(spacing: LauncherTheme.Space.medium) {
                 LauncherPasteField(loc.t("action.paste"), text: $code, id: "settings.diagCode.paste") {
-                    TextField(s("settings.diagCode"), text: $code, prompt: Text(s("settings.diagCode.hint")).foregroundColor(LauncherTheme.Colors.placeholder))
+                    TextField("", text: $code).launcherPrompt(s("settings.diagCode.hint"), shown: code.isEmpty)
                         .accessibilityLabel(s("settings.diagCode")).controllerID("settings.diagCode.input")
                 }
                 Button(s("settings.diagCode.use"), icon: "checkmark") { use() }

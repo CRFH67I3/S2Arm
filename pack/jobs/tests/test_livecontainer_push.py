@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import livecontainer
-from core import Failure
+from core import Context, Failure
 if os.environ.get("S2A_LC_TEST_MODULE"):
     spec = importlib.util.spec_from_file_location("livecontainer", os.environ["S2A_LC_TEST_MODULE"])
     livecontainer = importlib.util.module_from_spec(spec)
@@ -50,7 +50,11 @@ class Discovery(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.c = types.SimpleNamespace(private=Path(self.temp.name), r={"probe": True, "liveContainer": True})
+        self.c = Context.__new__(Context)
+        self.c.private = Path(self.temp.name)
+        self.c.engine = self.c.private / "engine"
+        self.c.library = self.c.private / "library"
+        self.c.r = {"probe": True, "liveContainer": True}
 
     def test_private_target_maps_guest_home(self):
         with patch.object(livecontainer, "Files", Files):
@@ -129,6 +133,29 @@ class Discovery(unittest.TestCase):
             result = livecontainer.overview(self.c, [row])
         self.assertNotIn("liveContainerProbeError", result[0])
         self.assertTrue(result[0]["installed"])
+
+    def test_redact_before_shortening_probe_error(self):
+        message = "token=secret-value " + "x" * 586
+        with patch.object(livecontainer.diag, "devicectl", return_value=(1, {}, message)), \
+             patch.object(livecontainer.layout, "load_device", return_value={}):
+            row, = livecontainer.overview(self.c, [{"device": "PHONE", "online": "usb"}])
+        self.assertNotIn("secret-value", row["liveContainerProbeError"])
+        with patch.object(livecontainer, "read_ledger", side_effect=livecontainer.Failure(message, code="device_not_ready")):
+            cached = livecontainer.refresh_state(self.c, "PHONE", {"id": "guest", "hostBundleId": "host"}, {}, True)
+        self.assertNotIn("secret-value", cached["error"])
+
+    def test_locked_probe_redacts_diagnostic_and_log(self):
+        import io
+        log = io.StringIO()
+        message = f"DeviceLocked {self.c.private}/data token=secret-value player@example.org"
+        with patch.object(livecontainer.diag, "devicectl", return_value=(1, {}, message)), \
+             patch.object(livecontainer.layout, "load_device", return_value={}), patch("sys.stderr", log):
+            row, = livecontainer.overview(self.c, [{"device": "PHONE", "online": "usb"}])
+        self.assertEqual(row["liveContainerProbeIssue"], "locked")
+        for text in (row["liveContainerProbeError"], log.getvalue()):
+            self.assertIn("DeviceLocked", text)
+            for value in ("secret-value", "player@example.org", str(self.c.private)):
+                self.assertNotIn(value, text)
 
     def test_failed_probe_keeps_last_known_target(self):
         with patch.object(livecontainer, "Files", Files):

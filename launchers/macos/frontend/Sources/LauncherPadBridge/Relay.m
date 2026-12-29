@@ -37,7 +37,7 @@ int s2a_launcher_pad_decode(const void *bytes, size_t length, s2a_launcher_pad_s
     if (!p.ready) return 1;
     ns2_joycon_raw_to_sideways((ns2_kind)p.kind, &p.state);
     out->ready = 1;
-    out->sideways = p.kind == NS2_KIND_JOYCON_L || p.kind == NS2_KIND_JOYCON_R;
+    out->sideways = p.kind == NS2_KIND_JOYCON_L ? 1 : p.kind == NS2_KIND_JOYCON_R ? 2 : 0;
     out->buttons = p.state.buttons;
     out->x = p.state.lx / 32768.0f;
     out->y = p.state.ly / 32768.0f;

@@ -84,7 +84,7 @@ struct ImportSheet: View {
             // 窗口放不下时先缩清单，还不够就整段滚：标题和底栏的按钮一直完整
             ScrollViewReader { proxy in
                 ViewThatFits(in: .vertical) {
-                    checklistBody(.full)
+                    ForEach((5...10).reversed(), id: \.self) { checklistBody(.rows($0)) }
                     checklistBody(.short)
                     LauncherScroll { checklistBody(.flat) }
                 }
@@ -150,7 +150,7 @@ struct ImportSheet: View {
         HStack(spacing: LauncherTheme.Space.medium) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(loc.t(nothingChecked ? "s2arm.import.unchecked" : "s2arm.import.checked")).font(LauncherTheme.TypeStyle.section)
-                Text(resultSummary).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle).help(resultSummary)
+                Text(resultSummary).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(resultSummary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !problems.isEmpty { CopyErrorsButton(checks: problems, id: "import.copyErrors") }
@@ -223,7 +223,7 @@ struct ImportSheet: View {
             }
             Spacer(minLength: 0)
             if let notice, notice.failed {
-                CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).fixedSize().help(loc.reportHint)
+                CopyReportButton(model: model, gameID: nil, operations: ["import", "keys", "setup"], fallback: notice.text).fixedSize().launcherTooltip(loc.reportHint)
             }
             if !checking, page == .results {   // 读得了的已经收进游戏库，没有东西可以取消；缺密钥的留着，之后放好密钥接着检查
                 Button(loc.t("free.done"), icon: "checkmark") { model.finishImport() }

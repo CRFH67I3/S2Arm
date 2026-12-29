@@ -9,7 +9,7 @@ import SwiftUI
     var presentation: PadPresentation { get }
     func register(_ control: PadControl)
     func removeControl(_ token: UUID)
-    /// 一个视图里的一整批控件（致谢名单的头像墙）：不逐个登记，要用时现问。用 `removeControl` 收回
+    /// 一个视图里的一整批控件（致谢名单的名字墙）：不逐个登记，要用时现问。用 `removeControl` 收回
     func registerGroup(_ token: UUID, _ controls: @escaping () -> [PadControl])
 }
 package struct PadControl {
@@ -31,6 +31,8 @@ package struct PadControl {
     /// How far outside the edge the ring sits (0 = on the edge). A cream-filled control uses an outset, concentric ring: cream on cream is invisible.
     package var ringOutset: CGFloat = 0
     package var ringTint: Color? = nil
+    /// false = 停在上面时控件自己变样，不画焦点框
+    package var drawsRing = true
     /// 整行能点的勾选项：框只圈左边那个勾选框（见 `PadRingBox`）；nil = 圈整个控件
     package var ringBox: PadRingBox? = nil
     /// 上下走到这一列时停在哪个控件（见 `controllerRowLead`）；nil = 停在自己
@@ -77,7 +79,7 @@ private struct PadRowLeadKey: EnvironmentKey { static let defaultValue: String? 
 /// Hints follow the controller that was used last: its family, hold and face-button mapping.
 package enum PadShortcut: String, CaseIterable {
     case primary, back, secondary, tertiary, leftTrigger, rightTrigger
-    /// 界面上显示的键：确认键（rightTrigger）一律显示 A——单只 Joy-Con 没有 ZR（11-16）。ZR / R2 / RT 照样能按，只是不画出来
+    /// 界面上显示的键：确认键（rightTrigger）一律显示 A——单只 Joy-Con 没有 ZR（11-16）。ZR / R2 / RT 照样能按，只是不画出来（例外见 `controllerShowsTrigger`）
     package var displayed: PadShortcut { self == .rightTrigger ? .primary : self }
     package var symbol: String {
         switch self {
@@ -100,6 +102,7 @@ package enum PadShortcut: String, CaseIterable {
 private struct PadShortcutsKey: EnvironmentKey { static let defaultValue: [PadShortcut] = [] }
 private struct PadShortcutsRequireFocusKey: EnvironmentKey { static let defaultValue = false }
 private struct PadShortcutHintHiddenKey: EnvironmentKey { static let defaultValue = false }
+private struct PadShowsTriggerKey: EnvironmentKey { static let defaultValue = false }
 private struct PadRegistryKey: EnvironmentKey { static let defaultValue: (any PadControlRegistry)? = nil }
 private struct PadTokenKey: EnvironmentKey { static let defaultValue: UUID? = nil }
 private struct PadControlIDKey: EnvironmentKey { static let defaultValue: String? = nil }
@@ -117,6 +120,7 @@ extension EnvironmentValues {
     package var padPreferred: Bool { get { self[PadPreferredKey.self] } set { self[PadPreferredKey.self] = newValue } }
     package var padShortcuts: [PadShortcut] { get { self[PadShortcutsKey.self] } set { self[PadShortcutsKey.self] = newValue } }
     package var padShortcutHintHidden: Bool { get { self[PadShortcutHintHiddenKey.self] } set { self[PadShortcutHintHiddenKey.self] = newValue } }
+    package var padShowsTrigger: Bool { get { self[PadShowsTriggerKey.self] } set { self[PadShowsTriggerKey.self] = newValue } }
     package var padShortcutsRequireFocus: Bool { get { self[PadShortcutsRequireFocusKey.self] } set { self[PadShortcutsRequireFocusKey.self] = newValue } }
 }
 extension View {
@@ -152,6 +156,8 @@ extension View {
     }
     /// 快捷键照样能按，按钮上不画键：首页的 A 是按焦点所在的那一颗，画在主按钮上会误导
     package func controllerShortcutHintHidden() -> some View { environment(\.padShortcutHintHidden, true) }
+    /// 这一页的 A 另有用处（屏幕键盘按 A 是打字）：确认键照实画 R2 / ZR / RT，不画成 A
+    package func controllerShowsTrigger() -> some View { environment(\.padShowsTrigger, true) }
     package func controllerConnectedOnly() -> some View { modifier(PadConnectedOnlyModifier()) }
     package func controllerButtonStyle<S: ButtonStyle>(_ style: S) -> some View { buttonStyle(PadVisualButtonStyle(style: style)) }
     package func controllerButtonStyle<S: PrimitiveButtonStyle>(_ style: S) -> some View { buttonStyle(PadPrimitiveButtonStyle(style: style)) }
@@ -226,22 +232,23 @@ private struct PadButtonLabel<Label: View>: View {
     @Environment(\.padShortcuts) private var shortcuts
     @Environment(\.padShortcutsRequireFocus) private var requireFocus
     @Environment(\.padShortcutHintHidden) private var hidden
+    @Environment(\.padShowsTrigger) private var showsTrigger
     @Environment(\.padControls) private var registry
     /// 要有焦点才响应确认键的按钮，焦点框已经说明了，不再画 A：一排里只有主按钮带 A，不会两颗按钮都写 A
     private var hint: PadShortcut? { hidden ? nil : requireFocus ? shortcuts.first { $0.displayed != .primary } : shortcuts.first }
     @ViewBuilder var body: some View {
         if let shortcut = hint, let presentation = registry?.presentation {
-            PadConnectedButtonLabel(label: label, shortcut: shortcut, presentation: presentation)
+            PadConnectedButtonLabel(label: label, shown: showsTrigger ? shortcut : shortcut.displayed, presentation: presentation)
         } else { label }
     }
 }
 private struct PadConnectedButtonLabel<Label: View>: View {
     let label: Label
-    let shortcut: PadShortcut
+    let shown: PadShortcut
     @ObservedObject var presentation: PadPresentation
     /// 按钮有没有自己的图标：有就由键的图示顶掉，没有就在文字前面加
     @State private var hasIcon = false
-    private var glyph: PadKeyHint { PadKeyHint(symbol: presentation.symbols[shortcut.displayed] ?? shortcut.displayed.symbol) }
+    private var glyph: PadKeyHint { PadKeyHint(symbol: presentation.symbols[shown] ?? shown.symbol) }
     @ViewBuilder var body: some View {
         if presentation.connected {
             HStack(spacing: 6) {
@@ -423,9 +430,9 @@ private struct PadControlFrame: NSViewRepresentable {
 }
 
 extension PadControl {
-    /// `registerGroup` 里的一颗
-    package init(id: String, view: NSView, area: CGRect, ringRadius: CGFloat, ringOutset: CGFloat, activate: @escaping () -> Void) {
-        self.init(token: UUID(), id: id, scope: PadControlScopeKey.defaultValue, view: view, area: area, enabled: true, activate: activate, adjust: nil, preferred: false, ringRadius: ringRadius, ringOutset: ringOutset)
+    /// `registerGroup` 里的一颗：只能停、按了没有动作，停住的样子由那面墙自己画
+    package init(id: String, view: NSView, area: CGRect) {
+        self.init(token: UUID(), id: id, scope: PadControlScopeKey.defaultValue, view: view, area: area, enabled: true, activate: {}, adjust: nil, preferred: false, drawsRing: false)
     }
 }
 
@@ -439,7 +446,7 @@ package struct PadToggleStyle<Style: ToggleStyle>: ToggleStyle {
             PadCheckboxToggleBody(style: style, configuration: configuration)
         } else {
             Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(style)
-                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() }, adjust: { configuration.isOn = $0 > 0 },
+                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() },
                                              styleRadius: (style as? any PadRingShaped)?.padRingRadius))
         }
     }
@@ -455,12 +462,11 @@ private struct PadCheckboxToggleBody<Style: ToggleStyle>: View {
         HStack(spacing: labelsVisibility == .hidden ? 0 : 6) {
             Button { configuration.isOn.toggle() } label: { LauncherCheckmark(configuration.isOn, mixed: configuration.isMixed).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() }, adjust: { configuration.isOn = $0 > 0 },
+                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() },
                                              styleRadius: LauncherTheme.Focus.checkboxRadius, styleOutset: LauncherTheme.Focus.checkboxOutset))
             if labelsVisibility != .hidden {
                 configuration.label
-                    .contentShape(Rectangle())
-                    .onTapGesture { configuration.isOn.toggle() }.launcherControlCursor(enabled)
+                    .launcherClick { configuration.isOn.toggle() }.launcherControlCursor(enabled)
             }
         }
         .opacity(enabled ? 1 : 0.45)

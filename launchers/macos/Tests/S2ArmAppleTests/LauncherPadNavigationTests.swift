@@ -69,7 +69,8 @@ final class LauncherPadInputTests: XCTestCase {
         bytes[103] = 1
         XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.player, 1); XCTAssertEqual(sample.buttons, 1)
         XCTAssertEqual(sample.sideways, 0, "Pro 不是单只横握")
-        bytes[100] = 3; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 1, "单只 Joy-Con 2 横握，提示用位置")
+        bytes[100] = 2; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 1, "单只左 Joy-Con 2 横握，提示用位置")
+        bytes[100] = 3; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 2, "单只右 Joy-Con 2 横握，提示用键上印的字")
         bytes[100] = 4; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 0, "左右拼成一对")
         bytes[100] = 1
         bytes[103] = 2

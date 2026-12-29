@@ -229,7 +229,7 @@ struct UpdatePopupView: View {
             Button(loc.t("update.gate.notNow"), icon: "clock") { model.updateGate = nil }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back)
+                .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back).controllerPreferredFocus(true)
         }
     }
 
@@ -308,7 +308,7 @@ struct UpdatePopupView: View {
 struct MessagesPanel: View {
     @ObservedObject var model: S2ArmLauncherModel
     let language: String
-    @Environment(\.dismiss) private var dismiss
+    var close: () -> Void = {}
 
     private func t(_ id: String) -> String { BackendText.launcherText(id, language: language) }
 
@@ -332,7 +332,7 @@ struct MessagesPanel: View {
         .padding(.horizontal, LauncherTheme.Space.small).padding(.top, LauncherTheme.Space.xLarge).padding(.bottom, LauncherTheme.Space.small).frame(width: 440)
         .launcherText().background(LauncherSheetGlass())
         .environment(\.colorScheme, .dark)
-        .controllerBackAction("messages.close") { dismiss() }
+        .controllerBackAction("messages.close") { close() }
         .accessibilityIdentifier("messages.panel")
     }
 
@@ -365,7 +365,7 @@ struct MessagesPanel: View {
                 Text(kind).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                 Spacer(minLength: LauncherTheme.Space.small)
                 if m["kind"] as? String == "feature" {
-                    Button { dismiss(); model.reopenFeature(m) } label: { Text(t("feature.reopen")).font(LauncherTheme.TypeStyle.captionStrong).underline() }
+                    Button { close(); model.reopenFeature(m) } label: { Text(t("feature.reopen")).font(LauncherTheme.TypeStyle.captionStrong).underline() }
                         .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: LauncherTheme.Space.xSmall).foregroundStyle(LauncherTheme.Colors.text).accessibilityIdentifier("messages.feature.reopen")
                 }
             }
