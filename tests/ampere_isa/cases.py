@@ -977,15 +977,17 @@ def compare_cx_offline(baseline, jobs):
         if not isinstance(pair, list) or len(pair) != 2 or not all(pair) or pair[0] == 'fail':
             raise SystemExit(f'✗ {name} 离线 MSL / SPIR-V 翻译失败')
     if not baseline:
-        # ad02cf1b78 随仓 Shader.dll (f18cc0b2f862c288) + 同一 dsh_cmp/libdsx。
+        # ad02cf1b78 随仓 Shader.dll (f18cc0b2f862c288) + 同一 dsh_cmp/libdsx；MSL 于 D-R6AZ 屏蔽写开关（gal_spvx.c 文件头 ④）后重取：
+        #   27 例都是写设备内存的片元，逐例与改前对比，差别只有 S2A_NOWR 函数常量声明、设备原子包进 if (!S2A_NOWR)（开关为真时改为读当前值）
+        #   与临时变量重新编号；SPIR-V 逐例不变。
         # 按用例顺序拼每份原始文件的 SHA-256 再取摘要，文件分界也在对照内。
-        expected = [('MSL', '02091618399cba32d010f879f6440feb280624c230621a5a2ba26024480f8931'),
+        expected = [('MSL', 'eaf5d7accd6c082a264d93fbdccbe655c880f3155aec5e9c76de31f17b45084f'),
                     ('SPIR-V', 'b54b1f37e410aeea7e36a2723612b4626489bf1f0f4cbbb38a26fe6037458609')]
         for index, (kind, want) in enumerate(expected):
             hashes = [hashlib.sha256(base64.b64decode(r['ok'][index], validate=True)).digest() for r in current]
             got = hashlib.sha256(b''.join(hashes)).hexdigest()
             if got != want: raise SystemExit(f'✗ cx 离线 {kind} 字节摘要不同，期望 {want}，实测 {got}')
-        print(f'✓ cx 离线对照 {len(inputs)} 组，MSL 和 SPIR-V 字节摘要分别与 ad02cf1b78 一致')
+        print(f'✓ cx 离线对照 {len(inputs)} 组，MSL 和 SPIR-V 字节摘要分别与期望一致')
         return
     driver = Path(dshfn.dll())
     shader = 'Ryujinx.Graphics.Shader.dll'
