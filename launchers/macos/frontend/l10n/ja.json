@@ -833,6 +833,7 @@
   "save.phone.done.unindexed": "戻しましたが、ゲームが認識しないことがあります：デバイスで一度起動してから、もう一度復元してください",
   "install.remove.failed": "削除できませんでした",
   "input.sheet.title": "操作設定",
+  "input.player.inheritShort": "プレイヤー 1 を継承（保存で個別化）",
   "input.save.count": "{0} 件を保存",
   "input.save.count.one": "{0} 件を保存",
   "input.key.title": "{0} ボタン",

@@ -60,7 +60,7 @@ struct DeviceSigningSheet: View {
                 } else if target.fresh { LauncherSheetNote(loc.t("sign.default.note")) }
                 else if inUse { LauncherSheetNote(loc.t("sign.inUse")) }
                 Spacer(minLength: 0)
-                Button(loc.t("sign.cancel"), icon: "xmark") { model.closeSigning() }
+                Button(state.changed ? loc.t("sign.cancel") : loc.t("action.close"), icon: "xmark") { model.closeSigning() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("sign.cancel")
                 Button(loc.t("sign.apply"), icon: "checkmark") { state.apply() }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)

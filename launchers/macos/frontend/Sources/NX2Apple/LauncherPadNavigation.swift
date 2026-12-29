@@ -60,8 +60,20 @@ enum LauncherPadSpatial {
             row = candidates.filter { $0.0.frame.minY < nearest.0.frame.maxY && $0.0.frame.maxY > nearest.0.frame.minY }
         } else { row = candidates }
         let aligned = row.filter { $0.2 }
-        let pool = horizontal || !aligned.isEmpty ? aligned : row
-        return pool.min { $0.1 < $1.1 }?.0
+        if !aligned.isEmpty { return aligned.min { $0.1 < $1.1 }?.0 }
+        if horizontal {
+            // 同行没有控件时（例如批量出包页从右栏往左切到左侧面板）：找水平不重叠、垂直距离最近的邻栏控件
+            let cross = candidates.filter {
+                let f = $0.0.frame
+                let separate = action == .left ? f.maxX <= current.minX + 4 : f.minX >= current.maxX - 4
+                return separate && abs(f.midY - current.midY) <= 160
+            }
+            return cross.min {
+                abs($0.0.frame.midY - current.midY) * 4 + abs($0.0.frame.midX - current.midX)
+                    < abs($1.0.frame.midY - current.midY) * 4 + abs($1.0.frame.midX - current.midX)
+            }?.0
+        }
+        return row.min { $0.1 < $1.1 }?.0
     }
 }
 
@@ -359,22 +371,25 @@ enum LauncherPadSpatial {
         let dropdown = all.first { S2ALauncherAX.identifier($0) == "launcher.dropdown" }
         let elements = dropdown.map(Self.elements) ?? all
         let roles: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXLink", "AXRow"]
-        let taken = known.filter { !$0.shortcutOnly && $0.view.window === window }.map { Self.screenFrame($0).insetBy(dx: -2, dy: -2) }
+        let owned = known.filter { !$0.shortcutOnly && $0.view.window === window }
+        let taken = owned.map { Self.screenFrame($0).insetBy(dx: -2, dy: -2) }
+        let takenIDs = Set(owned.map(\.id))
         let native: [LauncherPadTarget] = elements.enumerated().compactMap { index, element in
             let role = S2ALauncherAX.role(element) ?? ""
             guard roles.contains(role), S2ALauncherAX.enabled(element) else { return nil }
             let frame = S2ALauncherAX.frame(element)
             guard frame.width > 2, frame.height > 2, window.frame.intersects(frame) else { return nil }
             if role == "AXButton", frame.width <= 18, frame.height <= 18 { return nil }
+            let explicit = S2ALauncherAX.identifier(element) ?? ""
+            if !explicit.isEmpty, takenIDs.contains(explicit) { return nil }
             // Also exclude clipped/disabled registered controls from the native
             // fallback; otherwise AX would reintroduce their unbounded frames.
-            if taken.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) { return nil }
+            if taken.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) || (role == "AXCheckBox" && frame.contains(CGPoint(x: $0.midX, y: $0.midY))) }) { return nil }
             let view = (element as? NSView) ?? (element as? NSCell)?.controlView
             if let view, view.isHiddenOrHasHiddenAncestor { return nil }
             let clip = view.map(Self.clippingFrame) ?? window.frame
             let visibleFrame = frame.intersection(clip)
             guard visibleFrame.width > 2, visibleFrame.height > 2 else { return nil }
-            let explicit = S2ALauncherAX.identifier(element) ?? ""
             if ["AXCloseButton", "AXMinimizeButton", "AXZoomButton"].contains(explicit) || PadExclusion.ids.contains(explicit) { return nil }
             let id = explicit.isEmpty ? "ax.\(role).\(S2ALauncherAX.label(element) ?? "").\(index)" : explicit
             return LauncherPadTarget(id: id, frame: visibleFrame, role: role, element: element, unclippedFrame: frame, clippingFrame: clip)

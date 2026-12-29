@@ -471,6 +471,7 @@ package struct LauncherSlider: View {
     package let change: (Double) -> Void
     @Environment(\.isEnabled) private var enabled
     @FocusState private var focused: Bool
+    @State private var pointerFocused = false
     package var body: some View {
         GeometryReader { g in
             let span = range.upperBound - range.lowerBound
@@ -487,6 +488,7 @@ package struct LauncherSlider: View {
             .contentShape(Rectangle().inset(by: -LauncherTheme.Space.small))
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 guard enabled else { return }
+                pointerFocused = true
                 let raw = range.lowerBound + Double(min(max(drag.location.x - knob / 2, 0), track) / max(track, 1)) * span
                 let snapped = step > 0 ? (raw / step).rounded() * step : raw
                 change(min(max(snapped, range.lowerBound), range.upperBound))
@@ -494,16 +496,18 @@ package struct LauncherSlider: View {
         }
         .frame(height: 20)   // 选中框只圈滑杆，不碰这一行上下的线
         .focusable(enabled).focused($focused)
+        .onChange(of: focused) { if !$0 { pointerFocused = false } }
         .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous)
-            .strokeBorder(focused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
+            .strokeBorder(focused && !pointerFocused ? LauncherTheme.Colors.focus : .clear, lineWidth: LauncherTheme.Focus.lineWidth).padding(-LauncherTheme.Space.xSmall).allowsHitTesting(false))
         .onMoveCommand { direction in
+            pointerFocused = false
             if direction == .left { adjust(-1) } else if direction == .right { adjust(1) }
         }
         .accessibilityRepresentation {
             if step > 0 { Slider(value: Binding(get: { value }, set: change), in: range, step: step).labelsHidden() }
             else { Slider(value: Binding(get: { value }, set: change), in: range).labelsHidden() }
         }
-        .controllerControl(activate: { focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
+        .controllerControl(activate: { pointerFocused = false; focused = true }, adjust: adjust, keyboardRing: false).launcherHandCursor()   // 焦点框上面自己画了
         .controllerRingRadius(LauncherTheme.Metrics.controlRadius, outset: LauncherTheme.Space.xSmall)
         .frame(height: LauncherControl.height)
     }

@@ -28,7 +28,7 @@ import NXLauncher
         try await waitForUI { state.enabled }
         try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
         XCTAssertTrue(state.enabled)
-        navigation.handle(.left)
+        navigation.handle(.confirm)
         XCTAssertFalse(state.enabled)
         navigation.focus("default"); navigation.handle(.confirm)
         XCTAssertEqual(state.invocations, 1, "默认样式按钮也必须接收手柄确认")

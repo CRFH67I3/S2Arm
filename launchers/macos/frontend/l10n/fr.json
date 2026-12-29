@@ -833,6 +833,7 @@
   "save.phone.done.unindexed": "Restaurée, mais le jeu ne la reconnaîtra peut-être pas : ouvrez-le une fois sur l’appareil, puis recommencez",
   "install.remove.failed": "Échec de la suppression",
   "input.sheet.title": "Commandes",
+  "input.player.inheritShort": "Reprend Joueur 1 jusqu’à l’enregistrement",
   "input.save.count": "Enregistrer {0} modifications",
   "input.save.count.one": "Enregistrer {0} modification",
   "input.key.title": "Bouton {0}",

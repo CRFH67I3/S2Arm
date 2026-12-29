@@ -833,6 +833,7 @@
   "save.phone.done.unindexed": "Restored, but the game may not recognize it: open the game once on the device, then restore again",
   "install.remove.failed": "Couldn’t remove",
   "input.sheet.title": "Controls",
+  "input.player.inheritShort": "Using Player 1 until saved",
   "input.save.count": "Save {0} changes",
   "input.save.count.one": "Save {0} change",
   "input.key.title": "{0} button",

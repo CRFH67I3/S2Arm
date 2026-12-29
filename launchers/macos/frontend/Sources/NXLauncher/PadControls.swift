@@ -446,7 +446,7 @@ package struct PadToggleStyle<Style: ToggleStyle>: ToggleStyle {
             PadCheckboxToggleBody(style: style, configuration: configuration)
         } else {
             Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(style)
-                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() }, adjust: { configuration.isOn = $0 > 0 },
+                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() },
                                              styleRadius: (style as? any PadRingShaped)?.padRingRadius))
         }
     }
@@ -462,7 +462,7 @@ private struct PadCheckboxToggleBody<Style: ToggleStyle>: View {
         HStack(spacing: labelsVisibility == .hidden ? 0 : 6) {
             Button { configuration.isOn.toggle() } label: { LauncherCheckmark(configuration.isOn, mixed: configuration.isMixed).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() }, adjust: { configuration.isOn = $0 > 0 },
+                .modifier(PadControlModifier(activate: { configuration.isOn.toggle() },
                                              styleRadius: LauncherTheme.Focus.checkboxRadius, styleOutset: LauncherTheme.Focus.checkboxOutset))
             if labelsVisibility != .hidden {
                 configuration.label

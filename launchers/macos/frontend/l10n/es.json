@@ -833,6 +833,7 @@
   "save.phone.done.unindexed": "Restaurada, pero puede que el juego no la reconozca: ábrelo una vez en el dispositivo y restaura de nuevo",
   "install.remove.failed": "No se pudo eliminar",
   "input.sheet.title": "Controles",
+  "input.player.inheritShort": "Usa Jugador 1 hasta guardar",
   "input.save.count": "Guardar {0} cambios",
   "input.save.count.one": "Guardar {0} cambio",
   "input.key.title": "Botón {0}",

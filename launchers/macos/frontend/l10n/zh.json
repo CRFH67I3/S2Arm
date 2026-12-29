@@ -834,6 +834,7 @@
   "save.phone.done.unindexed": "已放回设备，但游戏可能认不出：先在设备上打开这款一次，再恢复一次",
   "install.remove.failed": "删除失败",
   "input.sheet.title": "手柄与操作",
+  "input.player.inheritShort": "沿用玩家 1，保存后单独生效",
   "input.save.count": "保存 {0} 项",
   "input.save.count.one": "保存 {0} 项",
   "input.key.title": "{0} 键",

@@ -177,21 +177,27 @@ struct InputSettingsSheet: View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             LauncherSheetHeading(loc.t("input.sheet.title"), game: game?.name ?? gameID)
             // 玩家选择（本地最多 4 位玩家）：每位玩家一份键位、各自保存；切玩家不丢没保存的改动
+            // 右侧放状态（沿用玩家 1 / 玩家 1 的来源标签），切页签时页头高度不变，不把下面内容往下挤
+            HStack(alignment: .center, spacing: LauncherTheme.Space.large) {
                 LauncherTabs(options: (1...4).map { (value: String($0), label: t("player\($0)")) },
                                   selection: String(player), idPrefix: "input.player.", choose: { value in
                     guard let p = Int(value), p != player, !saving else { return }
                     configs[player] = config   // 保险：切之前把这位的改动先记下（平时 onChange(of: config) 已记）
                     player = p
                 })
+                    .fixedSize()
                     .disabled(saving)
-            // 这位还没单独保存过：显示的就是玩家 1 的键位（与起局一致），保存后单独生效
-            if inherited {
-                Text(t("player.inherit")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
-            }
-            // #1987：页内标玩家 1 这款用的是哪一套（同 iPad 页顶）：单独存过的 = 自定义，跟着所有游戏的默认 = 默认；初始状态（标准键位）不标
-            if player == 1, let tag = sourceTag {
-                Text(tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("input.source")
+                Spacer(minLength: 0)
+                if player > 1, inherited {
+                    let note = loc.t("input.player.inheritShort")
+                    Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
+                        .launcherTooltip(t("player.inherit"))
+                } else if player == 1, let tag = sourceTag {
+                    Text(tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityIdentifier("input.source")
+                }
             }
         }
         .launcherSheetHeader(.tabs)
