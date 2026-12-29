@@ -375,6 +375,9 @@ namespace S2A.Services
         }
 
         public static Switch Device { get; private set; }
+        // 平台组装声明本局有没有托管 GPU 在跑（取 GPFIFO 执行、给 vi 帧出图），Boot 时交给 S2ADirect 定直连判定。
+        //   安卓每局在选渲染器的同一处设：NVN 直连 / vk 直连 = false，通用 = true（#3594）；null = 没声明（安卓以外照旧问原生 s2a_gfx_mode）
+        public static bool? ManagedGpu { get; set; }
         private static bool _loggerInstalled;
 
         internal static void ShutdownSessionServices(Action checkFailure = null, Action stopHorizon = null)
@@ -712,7 +715,7 @@ namespace S2A.Services
                 throw new InvalidOperationException("S2A 服务层已启动");
             }
             Ryujinx.Common.S2AShutdown.Reset();
-            Ryujinx.HLE.S2ADirect.BeginSession();
+            Ryujinx.HLE.S2ADirect.BeginSession(ManagedGpu);
             Red.Reset();
             Logger.S2AResetStubHits();
             Ryujinx.Common.S2AThreadAlloc.ResetSession();
