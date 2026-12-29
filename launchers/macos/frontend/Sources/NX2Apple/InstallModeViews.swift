@@ -202,7 +202,7 @@ struct InstallLayoutRow: View {
             .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .launcherTile(selected: on)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Radius.card)
+        .controllerButtonStyle(.launcherTile)
         .controllerID((gameId == nil ? "install.layout." : "install.layout.game.") + value)
         .accessibilityIdentifier("install.layout.card." + value)
         .overlay(alignment: .topTrailing) {
@@ -244,7 +244,7 @@ struct AppleTVXcodeTeam: View {
                 }
                 .launcherExpandRow()
             }
-            .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.teamManual").launcherList()
+            .controllerButtonStyle(.launcherRow).controllerID("env.teamManual").launcherList()
             if showTeam {
                 Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
                 VStack(alignment: .leading, spacing: 0) {

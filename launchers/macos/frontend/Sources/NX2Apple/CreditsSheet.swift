@@ -33,7 +33,6 @@ struct CreditsSheet: View {
     @StateObject private var wheel: CreditsWheel
     @State private var asking: CreditsPerson?
     @State private var showDisclaimer = false
-    @State private var disclaimerFocused = false
     private let moves: Bool
 
     static let personPrefix = "credits.person."
@@ -62,8 +61,7 @@ struct CreditsSheet: View {
             CreditsWall(wheel: wheel) { asking = $0 }
             LauncherSheetFooter {
                 Button(loc.t("disclaimer.title")) { showDisclaimer = true }
-                    .controllerButtonStyle(TopBarTextButtonStyle(focused: disclaimerFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("credits.disclaimer")
-                    .background { if let navigation = padControls as? LauncherPadNavigation { LauncherFocusWatch(navigation: navigation, id: "credits.disclaimer", focused: $disclaimerFocused) } }
+                    .controllerButtonStyle(.launcherPillText).controllerID("credits.disclaimer")
                     .padding(.leading, -LauncherTheme.Space.small)   // 平时没有底色，字和上面的内容左缘对齐
                 LauncherVersionLabel()
                 Spacer(minLength: 0)
@@ -119,19 +117,5 @@ struct CreditsLinkSheet: View {
         .onExitCommand { dismiss() }
         .launcherSheet(.compact, height: nil)
         .accessibilityIdentifier("credits.ask")
-    }
-}
-
-/// 顶栏和详细记录标题的文字按钮：平时纯文字，滑过或导航停在上面才有底色
-struct TopBarTextButtonStyle: ButtonStyle {
-    static let height: CGFloat = 26
-    var focused = false
-    @State private var hovering = false
-    func makeBody(configuration: Configuration) -> some View {
-        let lit = hovering || focused
-        configuration.label.font(LauncherTheme.TypeStyle.captionStrong).foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-            .lineLimit(1).fixedSize().padding(.horizontal, LauncherTheme.Space.small).frame(height: Self.height)
-            .background(Capsule(style: .circular).fill(configuration.isPressed ? LauncherTheme.Colors.active : lit ? LauncherTheme.Colors.hover : .clear))
-            .contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }

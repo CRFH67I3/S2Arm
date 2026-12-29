@@ -331,7 +331,7 @@ struct InputSettingsSheet: View {
             Button { config.keyboard[selected] = nil; recording = nil } label: {
                 Image(systemName: "xmark.circle").frame(width: 24, height: 24).contentShape(Rectangle())
             }
-            .controllerButtonStyle(.plain).controllerRingRadius(.infinity).foregroundStyle(.secondary).accessibilityLabel(t("key.clear"))
+            .controllerButtonStyle(.launcherGlyph).foregroundStyle(.secondary).accessibilityLabel(t("key.clear"))
             .controllerID("input.keyboard.clear")
             .launcherWideClick(6, vertical: 6) { config.keyboard[selected] = nil; recording = nil }.padding(.trailing, 6)
         }

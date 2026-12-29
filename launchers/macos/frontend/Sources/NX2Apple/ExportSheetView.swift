@@ -240,7 +240,7 @@ struct ExportReadFailure: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).frame(minHeight: 20).launcherTooltip(name)
                     if reading {
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .top, spacing: LauncherTheme.Space.small) {
                             LauncherSpinner()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(text("busy"))

@@ -62,8 +62,6 @@ struct LauncherView: View {
     @State private var returnToEnvFromSpace = false
     /// 从存档分页去设置的那款：关掉设置就回来
     @State private var returnToSaves: String?
-    /// 导航停在顶栏的致谢名单上
-    @State private var creditsFocused = false
     let brand: String
 
     init(model: S2ArmLauncherModel, brand: String) {
@@ -403,8 +401,8 @@ struct LauncherView: View {
     }
     private var credits: some View {
         Button(loc.t("credits.open")) { model.showCredits = true }
-            .controllerButtonStyle(TopBarTextButtonStyle(focused: creditsFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("top.credits")
-            .background { LauncherFocusWatch(navigation: navigation, id: "top.credits", focused: $creditsFocused) }.accessibilityIdentifier("top.credits")
+            .controllerButtonStyle(.launcherPillText).controllerID("top.credits")
+            .accessibilityIdentifier("top.credits")
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)

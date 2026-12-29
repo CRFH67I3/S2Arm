@@ -147,6 +147,8 @@ package enum LauncherTheme {
     /// 手柄焦点框的统一主题令牌：全站线宽、外扩、圆角与留白均从此处取用
     package enum Focus {
         package static let lineWidth: CGFloat = 1.5
+        /// 首页的大封面：面积大，用一般的线宽看起来太细
+        package static let cardWidth: CGFloat = 3
         /// 鼠标指到时的亮框，比手柄焦点框细一点
         package static let hoverWidth: CGFloat = 1.25
         package static let creamOutset: CGFloat = 3

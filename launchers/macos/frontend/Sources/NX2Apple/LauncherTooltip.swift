@@ -137,7 +137,7 @@ struct LauncherInfoTip: View {
                 .foregroundStyle(hovered || focused ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .controllerButtonStyle(.plain).controllerRingRadius(.infinity, outset: -2)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
+        .controllerButtonStyle(.launcherInfoGlyph)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
         .onHover { hovered = $0; if !$0 { clicked = false } }
         .launcherTooltip(text, placement: placement, shown: focused || clicked, note: !titled, content: content)
         .background { if let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }

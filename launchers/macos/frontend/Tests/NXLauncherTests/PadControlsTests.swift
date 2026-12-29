@@ -34,6 +34,23 @@ import NXLauncher
         XCTAssertEqual(state.invocations, 1, "默认样式按钮也必须接收手柄确认")
     }
 
+    /// 摇杆快弹放手后的反向回弹不闪回原位，十字键反按仍立刻响应
+    func testStickSnapbackIsIgnoredWhileDPadRemainsImmediate() {
+        var repeater = LauncherPadRepeater()
+        XCTAssertEqual(repeater.actions(LauncherPadInput(), time: 0.0), [])
+        // 快弹向右后经过中线反弹到 -0.70（60ms 内）：忽略回弹
+        XCTAssertEqual(repeater.actions(LauncherPadInput(x: 0.9), time: 0.10), [.right])
+        XCTAssertEqual(repeater.actions(LauncherPadInput(x: 0.0), time: 0.12), [])
+        XCTAssertEqual(repeater.actions(LauncherPadInput(x: -0.7), time: 0.16), [])
+        // 超过 120ms 防抖窗口后，刻意往左推正常响应
+        XCTAssertEqual(repeater.actions(LauncherPadInput(x: -0.7), time: 0.26), [.left])
+        // 单帧直接跨过中线反冲到 +0.65：同样忽略
+        XCTAssertEqual(repeater.actions(LauncherPadInput(x: 0.65), time: 0.28), [])
+        // 十字键右→左不受回弹防抖影响
+        XCTAssertEqual(repeater.actions(LauncherPadInput(buttons: 1 << 14), time: 0.30), [.right])
+        XCTAssertEqual(repeater.actions(LauncherPadInput(buttons: 1 << 12), time: 0.32), [.left])
+    }
+
     /// 窗口不在前面时：鼠标指着的边框照样绕，没指着的（手柄焦点框）停住省电
     func testHoverEdgeKeepsMovingWhenWindowIsNotInFront() async throws {
         LauncherMotion.still = false

@@ -20,7 +20,7 @@ struct ModHelpButton: View {
                 .foregroundStyle(hovered || shown ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .controllerButtonStyle(.plain).controllerRingRadius(.infinity, outset: -2)
+        .controllerButtonStyle(.launcherInfoGlyph)
         .onHover { hovered = $0; if $0 { shown = true } }
         // 从图标移到说明要经过一点空隙，等一下再收
         .task(id: hovered || inside) {

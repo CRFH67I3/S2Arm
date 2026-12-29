@@ -840,12 +840,12 @@ import S2ArmAppleAdapter
                     try await waitUntil {
                         guard fixture.model.home.group == expected, navigation.focusedID == id,
                               let tab = navigation.controlTargets(in: window).first(where: { $0.id == id }) else { return false }
-                        return navigation.focusRingFrame(in: window) == tab.frame
+                        return navigation.focusRingFrame(in: window) == tab.ringFrame
                     }
                     XCTAssertEqual(fixture.model.home.group, expected)
                     XCTAssertEqual(navigation.focusedID, id, "肩键切页后焦点应与新 tab 同步，包括空分组")
                     let tab = try XCTUnwrap(navigation.controlTargets(in: window).first { $0.id == id })
-                    XCTAssertEqual(navigation.focusRingFrame(in: window), tab.frame)
+                    XCTAssertEqual(navigation.focusRingFrame(in: window), tab.ringFrame)
                 }
                 navigation.focus("card.fixture")
                 pad.leftShoulder.setValue(1); navigation.source.tick(now: time)

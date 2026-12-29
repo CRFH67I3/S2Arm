@@ -285,7 +285,7 @@ struct EnvironmentView: View {
                     }
                     .foregroundStyle(LauncherTheme.Colors.secondary).launcherGroupLine().launcherRow(interactive: true)
                 }
-                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.passed")
+                .controllerButtonStyle(.launcherRow).controllerID("env.passed")
                 if passedOpen {
                     VStack(spacing: LauncherTheme.Space.small) { ForEach(listed) { passedRow($0) } }
                         .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, LauncherTheme.Space.medium)   // 离标题那一行的亮框远一点

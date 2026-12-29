@@ -263,29 +263,12 @@ extension LauncherView {
     }
 
     private func homeGroups(compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 24) {
-            ForEach(HomeGroup.allCases, id: \.self) { group in
-                Button { home.group = group } label: {
-                    Group {
-                        if compact {
-                            Image(systemName: group.symbol)
-                                .frame(height: 40)
-                        } else {
-                            Label(loc.t("home.group." + group.rawValue), systemImage: group.symbol)
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                        .font(home.group == group ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
-                        .foregroundStyle(home.group == group ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
-                        .padding(.vertical, compact ? 0 : 10)
-                        .overlay(alignment: .bottom) { LauncherTabUnderline(home.group == group) }
-                        .padding(.horizontal, compact ? LauncherTheme.Space.small : 0)   // 只有图标时点得到的范围比图标宽
-                        .contentShape(Rectangle())
-                }.controllerButtonStyle(.launcherSteady).controllerID("home.group." + group.rawValue)
-                    .help(loc.t("home.group." + group.rawValue)).accessibilityLabel(loc.t("home.group." + group.rawValue))
-                    .accessibilityAddTraits(home.group == group ? .isSelected : [])
-            }
-        }.padding(.leading, compact ? -LauncherTheme.Space.small : 0)   // 第一个图标和下面的封面、标题同一条左缘
+        LauncherTabs(options: HomeGroup.allCases.map { ($0.rawValue, loc.t("home.group." + $0.rawValue)) },
+                     selection: home.group.rawValue, idPrefix: "home.group.",
+                     symbols: Dictionary(uniqueKeysWithValues: HomeGroup.allCases.map { ($0.rawValue, $0.symbol) }),
+                     compact: compact) { raw in
+            if let group = HomeGroup(rawValue: raw) { home.group = group }
+        }
     }
 
     /// 数据校验不过的说明（作业层原句，六种语言在对照表；同 Windows LibraryPage IntegritySkippedNote）
@@ -632,7 +615,7 @@ struct HomeCardSurface<Art: View, Badges: View>: View {
             RoundedRectangle(cornerRadius: LauncherTheme.Radius.card)
                 .strokeBorder(rimColor.opacity(rimOpacity), lineWidth: 1)
                 .opacity(focused ? 0 : 1)
-            if focused { LauncherFocusRing(radius: LauncherTheme.Radius.card).transition(.asymmetric(insertion: .opacity, removal: .identity)) }   // 离开时直接收掉：淡出中的视图停在原来的大小，会和缩小的卡片脱开
+            if focused { LauncherFocusRing(radius: LauncherTheme.Radius.card, lineWidth: LauncherTheme.Focus.cardWidth).transition(.asymmetric(insertion: .opacity, removal: .identity)) }   // 离开时直接收掉：淡出中的视图停在原来的大小，会和缩小的卡片脱开
         }))
             .animation(reduceMotion ? nil : HomeCardGrowth.spring, value: selected)
             .scaleEffect(!reduceMotion && hovered && !active ? 1.03 : 1)

@@ -684,7 +684,7 @@ private struct PlayerRow: View {
                     Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.tiny, weight: .bold)).foregroundStyle(.secondary)
                         .frame(width: 20, height: 20).contentShape(Rectangle())
                 }
-                .controllerButtonStyle(.plain).controllerRingRadius(.infinity)
+                .controllerButtonStyle(.launcherGlyph)
                 .help(clearLabel)
                 .accessibilityLabel(clearLabel)
             }

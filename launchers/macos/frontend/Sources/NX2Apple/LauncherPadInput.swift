@@ -93,12 +93,27 @@ struct LauncherPadInput: Equatable {
 /// Buttons are edge triggered; only directions/scroll repeat. A held button must
 /// be released after activation/reconnection, so returning from a game cannot launch it again.
 struct LauncherPadRepeater {
+    /// 摇杆快弹放手后的反向回弹（snapback）防抖窗口；只限类比摇杆，十字键不受影响
+    private static let snapbackWindow: TimeInterval = 0.12
     private var previous: UInt64 = 0
     private var direction: LauncherPadAction?
+    private var directionFromStick = false
+    private var snapbackBlocked: LauncherPadAction?
+    private var snapbackUntil: TimeInterval = 0
     private var scroll: LauncherPadAction?
     private var repeatAt: TimeInterval = 0
     private var scrollAt: TimeInterval = 0
     private var waitingForNeutral = true
+
+    private static func opposite(_ action: LauncherPadAction) -> LauncherPadAction? {
+        switch action {
+        case .left: return .right
+        case .right: return .left
+        case .up: return .down
+        case .down: return .up
+        default: return nil
+        }
+    }
 
     mutating func reset() { self = Self() }
     mutating func actions(_ input: LauncherPadInput, time: TimeInterval) -> [LauncherPadAction] {
@@ -113,17 +128,43 @@ struct LauncherPadRepeater {
             (8, .pageUp), (9, .submit), (10, .menu), (11, .search)]
         var result = mappings.compactMap { pressed & (1 << $0.0) != 0 ? $0.1 : nil }
         let b = input.buttons
-        let threshold: Float = direction == nil ? 0.55 : 0.30
+        var dpad: LauncherPadAction?
+        if b & (1 << 12) != 0 { dpad = .left }
+        else if b & (1 << 14) != 0 { dpad = .right }
+        else if b & (1 << 13) != 0 { dpad = .up }
+        else if b & (1 << 15) != 0 { dpad = .down }
+
         var next: LauncherPadAction?
-        if b & (1 << 12) != 0 { next = .left }
-        else if b & (1 << 14) != 0 { next = .right }
-        else if b & (1 << 13) != 0 { next = .up }
-        else if b & (1 << 15) != 0 { next = .down }
-        else if max(abs(input.x), abs(input.y)) > threshold {
-            next = abs(input.x) > abs(input.y) ? (input.x > 0 ? .right : .left) : (input.y > 0 ? .up : .down)
+        var fromStick = false
+        if let dpad {
+            next = dpad
+            snapbackBlocked = nil
+        } else {
+            let mag = max(abs(input.x), abs(input.y))
+            let candidate: LauncherPadAction? = mag > 0.30
+                ? (abs(input.x) > abs(input.y) ? (input.x > 0 ? .right : .left) : (input.y > 0 ? .up : .down))
+                : nil
+            // 按住同一方向才沿用 0.30 迟滞；换方向或刚起推一律要过 0.55，防止回弹跨中线误触发
+            let continuing = directionFromStick && candidate != nil && candidate == direction
+            if let candidate, continuing || mag > 0.55 {
+                if directionFromStick, let prev = direction, candidate == Self.opposite(prev) {
+                    // 单帧直接跨过中心点弹到反方向：记进回弹窗口并忽略
+                    snapbackBlocked = candidate
+                    snapbackUntil = time + Self.snapbackWindow
+                } else if candidate == snapbackBlocked && time < snapbackUntil {
+                    // 刚松手后的短窗口内，忽略弹簧反冲
+                } else {
+                    next = candidate
+                    fromStick = true
+                    snapbackBlocked = nil
+                }
+            } else if directionFromStick, let prev = direction {
+                snapbackBlocked = Self.opposite(prev)
+                snapbackUntil = time + Self.snapbackWindow
+            }
         }
         if next != direction {
-            direction = next; repeatAt = time + 0.36
+            direction = next; directionFromStick = fromStick; repeatAt = time + 0.36
             if let next { result.append(next) }
         } else if let next, time >= repeatAt {
             result.append(next); repeatAt = time + 0.095

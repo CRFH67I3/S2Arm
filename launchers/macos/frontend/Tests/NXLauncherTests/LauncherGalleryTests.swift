@@ -62,6 +62,14 @@ import S2ArmAppleAdapter
                     }
                 }, "\(name)/\(language.code)：手柄走不到 \(tip.id)")
             }
+            // 整列带行尾按钮的控件：行尾子按钮的焦点框必须落在整列焦点框里面（防止框漏包右侧按钮）
+            let byID = Dictionary(targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for child in targets {
+                if let leadID = child.rowLead, let lead = byID[leadID], lead.ringBox != nil {
+                    XCTAssertTrue(lead.ringFrame.insetBy(dx: -1, dy: -1).contains(child.ringFrame),
+                                  "\(name)/\(language.code)：\(child.id) 超出整列焦点框 \(leadID)（child=\(child.ringFrame) vs lead=\(lead.ringFrame)）")
+                }
+            }
             let crowded = name.hasPrefix("R11-08") || !DriftingGlow.hidden ? [] : Self.crowdedRings(targets + fixture.model.gamepad.controlTargets(in: window), try XCTUnwrap(TestPixels.render(host)), host, in: window)
             XCTAssertEqual(crowded, [], "\(name)/\(language.code)：选中框压到或贴着旁边的内容")   // R11-08 开着浮层，盖住了下面的控件；存图时画了背景光尘，量不准
             if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
@@ -584,6 +592,11 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         }
         try await library(fixture, [Self.game()])
         try await show("R37-play", fixture, size: size, act: on("card.fixture"), page)
+        try await show("R37-joycon-right", fixture, size: size, act: { window in   // 右手那只横握：提示画键上印的字
+            pad.presentation.symbols = ControllerFaceMapping.identity.symbols(for: .nintendo, sideways: 1)
+            try await on("card.fixture")(window)
+            XCTAssertEqual(pad.presentation.symbols[.primary], "x.circle"); XCTAssertEqual(pad.presentation.symbols[.back], "a.circle")
+        }, page)
         try await show("R37-button", fixture, size: size, act: on("hero.play"), page)
         try await library(fixture, [Self.game("fixture", "示例冒险", ["ready": false, "iphoneReady": false, "androidReady": false])])
         try await show("R37-build", fixture, size: size, act: on("card.fixture"), page)

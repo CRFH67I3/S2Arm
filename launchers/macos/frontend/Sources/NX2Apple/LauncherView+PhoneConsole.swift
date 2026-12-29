@@ -425,7 +425,7 @@ extension LauncherView {
             .multilineTextAlignment(.leading).padding(LauncherTheme.Space.large).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .launcherTile(selected: choosing)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Radius.card).controllerID("console.chooseApp." + c.bundleId)
+        .controllerButtonStyle(.launcherTile).controllerID("console.chooseApp." + c.bundleId)
         .disabled(consoleOffline || model.consoleChoosing != nil || model.phoneBusy)
         .help(c.bundleId)
         .accessibilityIdentifier("console.chooseApp." + c.bundleId)

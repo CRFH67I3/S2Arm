@@ -213,7 +213,7 @@ import TestPixels
         }
         let stick = try XCTUnwrap(profile.dpads[GCInputDirectionPad])
         for (x, y, action) in [(1, 0, LauncherPadAction.right), (-1, 0, .left), (0, 1, .up), (0, -1, .down)] as [(Float, Float, LauncherPadAction)] {
-            actions.removeAll()
+            actions.removeAll(); now += 0.2   // 隔开放手回弹的防抖窗口（0.12 秒）
             stick.setValueForXAxis(x, yAxis: y); now += 0.01; source.tick(now: now)
             stick.setValueForXAxis(0, yAxis: 0); now += 0.01; source.tick(now: now)
             XCTAssertEqual(actions, [action])

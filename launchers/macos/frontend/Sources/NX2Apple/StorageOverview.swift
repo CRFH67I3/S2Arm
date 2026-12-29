@@ -69,7 +69,7 @@ struct GameUsageRow: View {
             }
             .contentShape(Rectangle())
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
+        .controllerButtonStyle(.launcherRow)
     }
 }
 

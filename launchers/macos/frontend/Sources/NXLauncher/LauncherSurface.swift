@@ -562,33 +562,37 @@ package struct LauncherTabs: View {
     let dots: [String: Color]
     let counts: [String: Int]
     let alerts: Set<String>
+    let compact: Bool
     let choose: (String) -> Void
     @State private var hovered: String?
-    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）
+    /// `idPrefix` + 值 = 手柄和辅助功能用的编号；`dots`：字后面的状态点；`counts`：字后面的数量胶囊；`alerts`：数量右上加红点（这一页有失败的）；`compact`：窄窗口只留图标
     package init(options: [(value: String, label: String)], selection: String, idPrefix: String, symbols: [String: String] = [:],
-                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], choose: @escaping (String) -> Void) {
+                 dots: [String: Color] = [:], counts: [String: Int] = [:], alerts: Set<String> = [], compact: Bool = false, choose: @escaping (String) -> Void) {
         self.options = options; self.selection = selection; self.idPrefix = idPrefix; self.symbols = symbols; self.dots = dots
-        self.counts = counts; self.alerts = alerts; self.choose = choose
+        self.counts = counts; self.alerts = alerts; self.compact = compact; self.choose = choose
     }
     package var body: some View {
-        HStack(spacing: LauncherTheme.Space.section) {
+        HStack(spacing: compact ? LauncherTheme.Space.xLarge : LauncherTheme.Space.section) {
             ForEach(options, id: \.value) { o in
                 let on = o.value == selection
                 Button { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } } label: {
                     HStack(spacing: 6) {
                         if let symbol = symbols[o.value] { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).accessibilityHidden(true) }
-                        ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
-                            Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
-                            Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
-                        }
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                        if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
-                        if let count = counts[o.value] {
-                            LauncherCount(count).overlay(alignment: .topTrailing) {
-                                if alerts.contains(o.value) { LauncherAlertDot().offset(x: 2, y: -2) }
+                        if !compact {
+                            ZStack {   // 加重的字一直占着宽度，换页时旁边的不挪
+                                Text(o.label).font(LauncherTheme.TypeStyle.section).hidden()
+                                Text(o.label).font(on ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body)
+                            }
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            if let dot = dots[o.value] { Circle().fill(dot).frame(width: 6, height: 6) }
+                            if let count = counts[o.value] {
+                                LauncherCount(count).overlay(alignment: .topTrailing) {
+                                    if alerts.contains(o.value) { LauncherAlertDot().offset(x: 2, y: -2) }
+                                }
                             }
                         }
                     }
+                    .frame(minWidth: compact ? 24 : nil)
                     .foregroundStyle(on || hovered == o.value ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                     .transaction { $0.animation = nil }   // 换页的动画里字重会变：跟着动画走，粗细两份字会叠着淡入淡出，看起来在闪
                     .frame(height: 20)
@@ -605,6 +609,7 @@ package struct LauncherTabs: View {
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
+                .accessibilityLabel(o.label).help(compact ? o.label : "")
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }
             }

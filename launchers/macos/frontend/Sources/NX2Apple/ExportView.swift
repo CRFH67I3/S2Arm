@@ -216,7 +216,7 @@ struct ExportView: View {
             .padding(16).frame(maxWidth: .infinity, minHeight: 126, maxHeight: .infinity, alignment: .topLeading)
             .launcherTile(selected: on, interactive: open)
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.cardRadius)
+        .controllerButtonStyle(.launcherTile)
         .controllerID("export.platform." + platform.rawValue)
         .disabled(!open || model.exportBlocker(game, platforms: [platform]) == .busy)   // 出别的款时照样能勾：这一单排队，用的是点下去那一刻的勾选
         .busyHint(model, disabled: open && model.exportBlocker(game, platforms: [platform]) == .busy)
