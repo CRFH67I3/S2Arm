@@ -133,6 +133,19 @@ static void cloud_od_bump(const char *vk, const char *fk);   // 同一时刻：�
 static void cloud_od_stage(const char *k);   // 只有顶点或只有片元的程序（分阶段登记）：这一阶段记账，两阶段齐了的行交后台建（warm_od_stage）
 
 static id<MTLDevice> g_dev;
+// 特化出的函数记下它的（库, 入口名, 常量值）：颜色目标超像素存储上限拆开的第二遍要在同一组常量上再加屏蔽写开关重新特化（nvn_px_split.inc px_nowr_fn）。
+//   本文件所有 newFunctionWithName:constantValues: 都经 fn_spec；从二进制归档取的特化（MTLFunctionDescriptor）另由 fn_spec_note 记
+@interface NvFnSpec : NSObject { @public id<MTLLibrary> lib; NSString *name; MTLFunctionConstantValues *cv; } @end
+@implementation NvFnSpec @end
+static char k_fn_spec;
+static void fn_spec_note(id<MTLFunction> f, id<MTLLibrary> lib, NSString *name, MTLFunctionConstantValues *cv) {
+    if (!f || !lib || !name) return;
+    NvFnSpec *r = [NvFnSpec new]; r->lib = lib; r->name = name; r->cv = cv ? [cv copy] : [MTLFunctionConstantValues new];
+    objc_setAssociatedObject(f, &k_fn_spec, r, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static id<MTLFunction> fn_spec(id<MTLLibrary> lib, NSString *name, MTLFunctionConstantValues *cv, NSError **e) {
+    id<MTLFunction> f = [lib newFunctionWithName:name constantValues:cv error:e]; fn_spec_note(f, lib, name, cv); return f;
+}
 static const char *g_lib_xfp;   // 本款直连库印章里的翻译器指纹（inputs.tsv 的 xfp 行）；旧印章没有 = NULL
 static const char *fb_xfp(void);
 // 零拷贝缓冲一律从这里建（#1827）：Metal 的 currentAllocatedSize 把每个零拷贝缓冲按全长记一遍，同一段内存包几次记几次（11-20 本机：包 64 MB +64 MB、
@@ -10744,6 +10757,7 @@ static void shmap_load_once(void) {
     NSMutableDictionary<NSNumber *, id> *fn_t;   // S2Arm: per-output typed entry points main0_t built when a pipeline's attachments need them (pso_fout_variant), by need mask; NSNull = could not build
     id vp_main; uint32_t vp_mask; uint8_t vp_st, vp_pk;   // S2Arm: the padded variant <key>_vp<mask> (vp_kick) and the user(locn) it adds; vp_st SE_* as se_st, all under g_vp_mu
     uint8_t native_lb, lb_bias_only;   // S2A_LBN 可特化为真；lb_bias_only 表示这支着色器不读表后半段的定点深度标志
+    uint8_t nowr_fc;   // 入口声明了屏蔽写开关 S2A_NOWR（function_constant 107，gal_spvx.c 文件头 ④）：颜色目标拆开的第二遍能把写内存关掉（nvn_px_split.inc）
     id<MTLLibrary> se_lib; NSString *se_name; uint8_t se_fc;   // 12-10：main0 声明了采样模拟开关 S2A_SE（编号 105，S2A.Dsh FsSe）—— 变体 = 它的库里按 se_name 特化 S2A_SE = true（se_packed），不再另有 _se 库
     id se_main; uint8_t se_st, se_fold;   // se_fold: the variant can read folded linear textures (its library has s2a_se_fold; se_lib_fold). S2Arm #800: the reduction variant <key>_se's main0 (se_fn) and where it stands (SE_NONE / SE_BUSY / SE_READY / SE_FAIL, atomic: se_want, se_done)
     uint8_t nts, size_abi, size_exact, rs_never, wd_fragc_imgw;   // rs_never: legacy_1x only because it reads kinds the host never scales (never_scaled_*): internal resolution may scale its 2D reads (rs_bind_check); wd_fragc_imgw: scale_exact == 0 only because of image_write (+ non-2D/never_scaled), so gl_FragCoord can still be scaled to guest coords
@@ -11396,7 +11410,7 @@ static id<MTLLibrary> lib_from_pack(const char *name, NSError **err) {
 // translation (sampler emulation _se, typed outputs _ft, vertex padding) carries the same declarations (Dsh.cs FsAlphaMs S2A_AT / S2A_MSOFF, 11-01: botw abort at frame 653)
 static id<MTLFunction> lib_entry(id<MTLLibrary> lib, NSString *name) {
     id<MTLFunction> f = lib && name ? [lib newFunctionWithName:name] : nil;
-    if (f.functionConstantsDictionary.count) { NSError *e = nil; f = [lib newFunctionWithName:name constantValues:[MTLFunctionConstantValues new] error:&e]; }
+    if (f.functionConstantsDictionary.count) { NSError *e = nil; f = fn_spec(lib, name, [MTLFunctionConstantValues new], &e); }
     return f;
 }
 static NSData *json_from_pack(const char *name) {
@@ -11465,6 +11479,7 @@ static int sh_fn_constants(NvShader *o, id<MTLLibrary> lib, NSString *main, NSSt
     if (fc_has_index(fc, SE_FC)) { o->se_fc = 1; o->se_lib = lib; o->se_name = main; }   // 片元 / 计算：采样模拟在 main0 里由常量开关（se_packed）
     if (stage == 1 && fc[@"S2A_AT"]) { o->has_atms = 1; o->at_lib = lib; o->at_main = main; o->at_u = o->fn_u ? main_u : nil; o->fout_fc = fc[@"S2A_FU"] != nil; o->nd_fc = fc_has_index(fc, 104); }   // gap families 34 / 37 (fs_atms_fn)
     o->native_lb = !g_lb_emu && fc_has_index(fc, LBN_FC);
+    o->nowr_fc = fc_has_index(fc, 107);   // = nvn_px_split.inc PX_NOWR_FC（那份 .inc 在本文件后面才包含）
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; set_native_lod(o, cv);
     // For a packaged compute specialization the function and the pipeline both
     // need the archive. A missing variant must still use these exact values.
@@ -11475,13 +11490,13 @@ static int sh_fn_constants(NvShader *o, id<MTLLibrary> lib, NSString *main, NSSt
             MTLFunctionDescriptor *fd = [MTLFunctionDescriptor new];
             fd.name = main; fd.constantValues = cv; fd.binaryArchives = @[ar];
             fd.options = MTLFunctionOptionFailOnBinaryArchiveMiss;
-            f = [lib newFunctionWithDescriptor:fd error:nil];
+            f = [lib newFunctionWithDescriptor:fd error:nil]; fn_spec_note(f, lib, main, cv);
         }
     }
     NSError *fe = nil;
-    if (!f) f = [lib newFunctionWithName:main constantValues:cv error:&fe];
+    if (!f) f = fn_spec(lib, main, cv, &fe);
     if (f) o->fn = f; else { MLOG("【红】 shader %s: specializing its function constants failed: %s", pc.UTF8String, fe.localizedDescription.UTF8String); return 0; }
-    if (o->fn_u) { f = [lib newFunctionWithName:main_u constantValues:[MTLFunctionConstantValues new] error:&fe]; o->fn_u = f; }
+    if (o->fn_u) { f = fn_spec(lib, main_u, [MTLFunctionConstantValues new], &fe); o->fn_u = f; }
     return 1;
 }
 // S2Arm: a fallback-directory json (DM_MSL_FALLBACK, the on-device translation) is current only when its chain and its translator fingerprint "xfp" (S2A.Dsh s2a_dsh_xfp) are this build's:
@@ -11714,7 +11729,7 @@ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero
     if (![entry isKindOfClass:[NSString class]] || !entry.length) { MLOG("【红】 shader %s has no entry for stage %d layer %d depth %d", pc.UTF8String, stage, layer, depth_zero); return nil; }
     if (j[@"entry_geometry_capture"]) {
         NSError *ge = nil;
-        o->geo_fn = [lib newFunctionWithName:fnn(o, j[@"entry_geometry_capture"]) constantValues:[MTLFunctionConstantValues new] error:&ge];
+        o->geo_fn = fn_spec(lib, fnn(o, j[@"entry_geometry_capture"]), [MTLFunctionConstantValues new], &ge);
         if (!o->geo_fn) MLOG("【红】 vertex shader %s: geometry capture entry failed: %s", pc.UTF8String, ge.localizedDescription.UTF8String);
     }
     NSDictionary *geo = j[@"geometry"];
@@ -14025,7 +14040,7 @@ static void swrite_note(NvProg *pr) {
     if (!pr || g_pass_swrite) return;
     for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
         if (!sh->fb_tex) shader_bind_index(sh);
-        if (sh->any_write) { g_pass_writes = 1; if (g_px_open) { static int n; if (n++ < 4) MLOG("【红】 colour-target split: program %s shader %s writes memory in a split pass: it runs once per pass, so its writes happen twice (D-R6AZ: the masked second pass waits for the next translator fingerprint change)", s2a_nvn_game_id(), sh->key); } }
+        if (sh->any_write) { g_pass_writes = 1; if (g_px_open && !(sh->stage == 1 && sh->nowr_fc)) { static int n; if (n++ < 4) MLOG("【红】 colour-target split: program %s shader %s writes memory in a split pass and its library predates the write switch S2A_NOWR: it runs once per pass, so its writes happen twice (rebuilt by Update this game)", s2a_nvn_game_id(), sh->key); } }
         if (sh->storage_write) { g_pass_swrite = 1; return; }
     }
 }
@@ -14337,7 +14352,7 @@ static id<MTLFunction> vin_fn(NvShader *vs) {   // the shadow-input entry point,
     // 读包、特化在锁外（同 fs_atms_fn）：锁是全局的，持着它等编译服务会把要别的着色器的提交线程一起卡住（D-MRKW 12-28，bf_fn 同类）；同时首遇同一支各建一份，先放回的算数
     size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bv", (int)(kl > 2 ? kl - 2 : kl), vs->key];
     NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e); f = lib && vs->ventry ? [lib newFunctionWithName:fnn(vs, vs->ventry)] : nil;   // a batched _bv library carries the _b batch's prefix (dmsh_build.py vin_flush)
-    if (f && f.functionConstantsDictionary.count) f = [lib newFunctionWithName:fnn(vs, vs->ventry) constantValues:[MTLFunctionConstantValues new] error:&e];   // as shader_load
+    if (f && f.functionConstantsDictionary.count) f = fn_spec(lib, fnn(vs, vs->ventry), [MTLFunctionConstantValues new], &e);   // as shader_load
     const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
     if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }   // asks Metal only under S2A_ARGCHECK (shader_args_init)
     hl_unfair_lock(&g_vin_lock);
@@ -14692,7 +14707,7 @@ static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msof
     if (has_at && msoff) { bool b = true; [cv setConstantValue:&b type:MTLDataTypeBool withName:@"S2A_MSOFF"]; }
     if (need && has_fu) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
     if (nd && (mode ? fc_has_index(afc, 104) : fs->nd_fc)) [cv setConstantValue:&nd type:MTLDataTypeUInt atIndex:104];   // S2A_ND（Dsh.cs ND_DECL），按编号设
-    NSError *e = nil; f = [lib newFunctionWithName:name constantValues:cv error:&e];
+    NSError *e = nil; f = fn_spec(lib, name, cv, &e);
     if (!f) { MLOG("【红】 fragment shader %s: specializing programmable blending for targets %#x failed (%s): its pipelines keep Metal's blender", fs->key, pb, e.localizedDescription.UTF8String); fs->pb_bad = 1; }
     NvPbSpec *ne = [NvPbSpec new]; ne->k = key; ne->fn = f; ne->failed = !f;
     hl_unfair_lock(&g_atfn_lock); if (!fs_pb_find(fs, &key)) { if (!fs->pb_specs) fs->pb_specs = [NSMutableArray array]; [fs->pb_specs addObject:ne]; } os_unfair_lock_unlock(&g_atfn_lock);
@@ -14760,7 +14775,7 @@ static id<MTLFunction> fs_typed_fn(NvShader *fs, uint32_t need) {
         NSError *e = nil; NSString *src = [NSString stringWithContentsOfFile:@(p) encoding:NSUTF8StringEncoding error:nil];
         if (src) {
             id<MTLLibrary> slib = s2a_src_lib(g_dev, src, dm_msl_opts(), &e);
-            f = slib ? [slib newFunctionWithName:@"main0_t" constantValues:[MTLFunctionConstantValues new] error:&e] : nil;
+            f = slib ? fn_spec(slib, @"main0_t", [MTLFunctionConstantValues new], &e) : nil;
             if (!f) { MLOG("【红】 fragment shader %s: typed-output variant %#x failed to build: %s", fs->key, need, e.localizedDescription.UTF8String); f = NSNull.null; }
         }
     }
@@ -14832,7 +14847,7 @@ static id<MTLFunction> se_spec(NvShader *sh) {
     id<MTLLibrary> lib = sh->se_lib; NSString *nm = sh->se_name; if (!lib || !nm) return nil;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true; [cv setConstantValue:&on type:MTLDataTypeBool atIndex:SE_FC];
     set_native_lod(sh, cv);
-    NSError *e = nil; id<MTLFunction> f = [lib newFunctionWithName:nm constantValues:cv error:&e];
+    NSError *e = nil; id<MTLFunction> f = fn_spec(lib, nm, cv, &e);
     NSUInteger al = fn_arg_len(f, sh);
     if (!f || al != sh->arg_len) { MLOG("【红】 shader %s: specializing main0's sampler emulation (S2A_SE) %s", sh->key, f ? "gave another argument buffer than main0" : e.localizedDescription.UTF8String); return nil; }
     sh->se_fold = se_lib_fold(lib);
@@ -15056,7 +15071,7 @@ static id<MTLFunction> fs_atms_fn(NvShader *fs, int u, int at, int msoff, uint32
     if (need) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
     if (nd) [cv setConstantValue:&nd type:MTLDataTypeUInt atIndex:104];   // S2A_ND（Dsh.cs ND_DECL）：没有深度 / 模板附件，不写深度 / 模板（pso_nd_bits）；按编号设
     if (!u) set_native_lod(fs, cv);
-    NSError *e = nil; f = [fs->at_lib newFunctionWithName:u ? fs->at_u : fs->at_main constantValues:cv error:&e];
+    NSError *e = nil; f = fn_spec(fs->at_lib, u ? fs->at_u : fs->at_main, cv, &e);
     if (!f) { MLOG("【红】 fragment shader %s: specializing alpha test %d / multisampling off %d / output types %#x failed: %s", fs->key, at, msoff, need, e.localizedDescription.UTF8String); return nil; }
     hl_unfair_lock(&g_atfn_lock); if (!fs->at_fns) fs->at_fns = [NSMutableDictionary dictionary]; fs->at_fns[key] = f; os_unfair_lock_unlock(&g_atfn_lock);
     return f;
@@ -21466,7 +21481,7 @@ static int bf_uses_gradients(NvShader *fs, const int *fx) {
     return 0;
 }
 #ifndef BF_SPECIALIZE   // 单测换成可控快慢的桩
-#define BF_SPECIALIZE(lib, cv, e) [(lib) newFunctionWithName:@"main0" constantValues:(cv) error:(e)]
+#define BF_SPECIALIZE(lib, cv, e) fn_spec((lib), @"main0", (cv), (e))
 #endif
 static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const uint8_t *lmap) {   // The readable tile version is specialized by constants (cached)
     // 预热种子可能来自另一种 GPU。仅变更输出映射时没有瓦片输入，也不需要重心坐标。
@@ -23725,7 +23740,7 @@ static id<MTLComputePipelineState> tess_hull_pso(NvShader *hs, uint32_t dom, NSD
             else e = [NSError errorWithDomain:NSPOSIXErrorDomain code:ENOENT userInfo:@{NSLocalizedDescriptionKey: @"DM_MSL_FALLBACK is not set"}];
         }
         fn = [l newFunctionWithName:entry];
-        if (fn.functionConstantsDictionary.count) fn = [l newFunctionWithName:entry constantValues:[MTLFunctionConstantValues new] error:&e];   // 同 shader_load：声明了函数常量的要先特化
+        if (fn.functionConstantsDictionary.count) fn = fn_spec(l, entry, [MTLFunctionConstantValues new], &e);   // 同 shader_load：声明了函数常量的要先特化
         if (!fn) { MLOG("【红】 hull shader %s: its %s-domain kernel library %s did not load (%s); tessellation draws of this pair skipped", hs->key, dn.UTF8String, lib.UTF8String,
                         l ? [NSString stringWithFormat:@"no function %@", entry].UTF8String : e.localizedDescription.UTF8String); return nil; }
     }

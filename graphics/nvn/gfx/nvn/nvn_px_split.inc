@@ -9,7 +9,8 @@
 //     每条调用转给 A 组编码器，同时原样记下；收到 endEncoding 时 A 结束，开 B 组编码器（B 组颜色槽 + 深度拷贝、存储丢弃），把记录原序重放一遍，
 //     其中 setRenderPipelineState 换成登记的 B 组管线、可见性查询关掉（计数只来自 A），颜色存储动作只发给本组挂着的槽。
 //   - 先后：Metal 3 全走一个 g_fence3。A 结束时更新它，B 重放的 waitForFence 在 A 之后编码，等的就是 A；之后的遍等 B，即等到两遍都完。
-//   - 不两遍执行就不对的：着色器写内存（NvShader any_write，B 遍会再写一次）——记【红】一次点名；多重采样 / 分层遍 / 深度与模板不同贴图——不拆、记【红】点名。
+//   - 不两遍执行就不对的：着色器写内存（NvShader any_write）。片元入口声明了屏蔽写开关 S2A_NOWR（gal_spvx.c 文件头 ④）的，B 组管线的片元函数在 A 组同一组常量上
+//     再把它特化成真（px_nowr_fn）：写与原子只在 A 遍发生、B 遍原子返回当前值；没有开关的旧库照两遍执行，记【红】一次点名（swrite_note）；多重采样 / 分层遍 / 深度与模板不同贴图——不拆、记【红】点名。
 // 期望与判据见 graphics/nvn/tests/t_nvn_px_split.m（6 个颜色目标、深度跨遍载入、discard、混合、部分写掩码、裁剪，逐 texel 比；每编码器 ≤ 4 个目标由单测自己量）
 #include <objc/runtime.h>
 enum { PX_STORE_TARGET_MAX = 16, PX_STORE_LIMIT_MIN = 64 };   // 每个颜色目标按最大 16 字节估；上限按见到过的最小值 64 字节（格式表没核到之前，估大不估小）
@@ -37,9 +38,21 @@ static int px_split_masks(const MTLPixelFormat f[8], uint8_t *ma, uint8_t *mb) {
 }
 
 // ---------- 管线：A 组建出来，B 组登记、后台建 ----------
-@interface PxB : NSObject { @public MTLRenderPipelineDescriptor *d; id<MTLRenderPipelineState> ps; dispatch_group_t g; } @end
+@interface PxB : NSObject { @public MTLRenderPipelineDescriptor *d; id<MTLRenderPipelineState> ps; dispatch_group_t g; int nowr; } @end
 @implementation PxB @end
 static char k_px_b;
+enum { PX_NOWR_FC = 107 };   // 屏蔽写开关 S2A_NOWR 的函数常量号（gal_spvx.c NOWR_SPEC_ID；nvn_mtl.m nowr_fc 同号）
+static int fc_has_index(NSDictionary<NSString *, MTLFunctionConstant *> *fc, NSUInteger idx);   // nvn_mtl.m（在本文件之后）
+static _Atomic uint64_t g_px_nowr_fns;   // B 组管线用上屏蔽写开关的片元函数个数
+// A 组的片元函数 f 在同一组常量上加 S2A_NOWR = 真重新特化（fn_spec 记下的库 / 入口名 / 常量值）。f 不是经 fn_spec 特化的、或入口没声明这个开关（旧库）→ nil
+static id<MTLFunction> px_nowr_fn(id<MTLFunction> f) {
+    NvFnSpec *r = f ? objc_getAssociatedObject(f, &k_fn_spec) : nil; if (!r) return nil;
+    if (!fc_has_index([r->lib newFunctionWithName:r->name].functionConstantsDictionary, PX_NOWR_FC)) return nil;
+    MTLFunctionConstantValues *cv = [r->cv copy]; bool on = true; [cv setConstantValue:&on type:MTLDataTypeBool atIndex:PX_NOWR_FC];
+    NSError *e = nil; id<MTLFunction> g = [r->lib newFunctionWithName:r->name constantValues:cv error:&e];
+    if (!g) MLOG("【红】 colour-target split: fragment %s with the write switch S2A_NOWR on does not specialize (%s): the second pass runs its writes again", r->name.UTF8String, e.localizedDescription.UTF8String);
+    return g;
+}
 // d 超上限要拆：回 A 组描述符（副本），*b = B 组登记；不拆：回 d、*b = nil
 static MTLRenderPipelineDescriptor *px_pso_a(MTLRenderPipelineDescriptor *d, PxB **b) {
     *b = nil;
@@ -58,6 +71,8 @@ static void px_pso_tag(id<MTLRenderPipelineState> ps, PxB *b) {
     if (!ps || !b) return;
     objc_setAssociatedObject(ps, &k_px_b, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_group_async(b->g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        id<MTLFunction> nf = px_nowr_fn(b->d.fragmentFunction);   // 写内存只在 A 遍（文件头）
+        if (nf) { b->d.fragmentFunction = nf; b->nowr = 1; atomic_fetch_add(&g_px_nowr_fns, 1); }
         NSError *e = nil; id<MTLRenderPipelineState> p = [g_dev newRenderPipelineStateWithDescriptor:b->d error:&e];
         if (!p) MLOG("【红】 colour-target split: cannot build the second group's pipeline (vertex %s fragment %s): %s; its draws are left out of the second pass",
                      b->d.vertexFunction.name.UTF8String ?: "-", b->d.fragmentFunction.name.UTF8String ?: "-", e.localizedDescription.UTF8String);
