@@ -975,6 +975,19 @@ package struct LauncherTextFieldStyle: TextFieldStyle {
     }
 }
 
+package extension View {
+    /// 输入框的提示字，直接接在输入框后面。系统的 prompt 会和毛玻璃底混色，弹出面板里会变成看不清的深色，所以自己画。
+    /// `inset`：文字离框左边多远；没有外框的输入框传 0
+    func launcherPrompt(_ text: String, shown: Bool, inset: CGFloat = LauncherTheme.Space.medium) -> some View {
+        overlay(alignment: .leading) {
+            if shown {
+                Text(text).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).padding(.horizontal, inset)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
+
 private struct LauncherFocusableField: ViewModifier {
     @FocusState private var focused: Bool
     func body(content: Content) -> some View {
@@ -1011,9 +1024,7 @@ package struct LauncherSearchField: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .frame(width: LauncherTheme.Metrics.icon).accessibilityHidden(true)
             TextField("", text: $text)
-                .overlay(alignment: .leading) {   // 自己画提示字：输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
-                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
-                }
+                .launcherPrompt(title, shown: text.isEmpty, inset: 0)
                 .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Metrics.controlRadius)
                 // 焦点框圈整个外框：左边放大镜，右边留白，有清除钮再加它的位置
                 .environment(\.padRingBox, PadRingBox(height: LauncherTheme.Metrics.controlHeight, leading: LauncherTheme.Space.medium + LauncherTheme.Metrics.icon + LauncherTheme.Space.small,

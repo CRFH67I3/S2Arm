@@ -143,12 +143,12 @@ struct AppleLoginSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 Text(loc.t("login.email")).launcherLabel()
-                TextField("", text: $email, prompt: Text(verbatim: "name@example.com").foregroundColor(LauncherTheme.Colors.placeholder)).textFieldStyle(LauncherTextFieldStyle()).textContentType(.username).focused($field, equals: .email).onSubmit { field = .password }
+                TextField("", text: $email).launcherPrompt("name@example.com", shown: email.isEmpty).textFieldStyle(LauncherTextFieldStyle()).textContentType(.username).focused($field, equals: .email).onSubmit { field = .password }
                     .disabled(working).accessibilityLabel(loc.t("login.email")).controllerID("appleLogin.email")
             }
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 Text(lx(loc, "password")).launcherLabel()
-                SecureField("", text: $password, prompt: Text(loc.t("login.password.prompt")).foregroundColor(LauncherTheme.Colors.placeholder)).textFieldStyle(LauncherTextFieldStyle()).textContentType(.password).focused($field, equals: .password)
+                SecureField("", text: $password).launcherPrompt(loc.t("login.password.prompt"), shown: password.isEmpty).textFieldStyle(LauncherTextFieldStyle()).textContentType(.password).focused($field, equals: .password)
                     .disabled(working).onSubmit { signIn() }
                     .overlay { if failure?.credentials == true { RoundedRectangle(cornerRadius: LauncherTheme.Metrics.controlRadius, style: .continuous).strokeBorder(LauncherPalette.danger).allowsHitTesting(false) } }
                     .accessibilityLabel(lx(loc, "password")).controllerID("appleLogin.password")

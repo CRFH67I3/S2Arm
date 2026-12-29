@@ -406,9 +406,10 @@ struct LaunchSettingsSheet: View {
             let option = options[item.id]
             CardRow(title, detail: detail(item)) {
                 LauncherRowActions {
-                    TextField(title, text: Binding(get: { option?.value as? String ?? "" }, set: { value in
+                    TextField("", text: Binding(get: { option?.value as? String ?? "" }, set: { value in
                         options[item.id] = LaunchOption(["available": true, "value": value])
-                    }), prompt: Text(verbatim: "192.168.1.20").foregroundColor(LauncherTheme.Colors.placeholder))
+                    }))
+                    .launcherPrompt("192.168.1.20", shown: (option?.value as? String ?? "").isEmpty)
                     .textFieldStyle(LauncherTextFieldStyle()).frame(width: LauncherTheme.Metrics.choiceMinWidth).accessibilityLabel(title)
                     .controllerID("launch." + item.id)
                     .onSubmit { submit { await load([item.id: options[item.id]?.value as? String ?? ""]) } }

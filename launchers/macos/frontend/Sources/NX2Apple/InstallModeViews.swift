@@ -291,8 +291,7 @@ struct AppleTVXcodeTeam: View {
                 Rectangle().fill(LauncherTheme.Colors.divider).frame(height: 1)
                 CardRow("Team ID", detail: loc.t("s2arm.team.id.detail"), accessory: AnyView(LauncherInfoTip(text: loc.t("s2arm.team.id.info"), id: "env.teamId.info"))) {
                     LauncherPasteField(loc.t("action.paste"), text: $enteredTeamCode, id: "env.teamId.paste") {
-                        TextField(loc.t("s2arm.team.id.field"), text: $enteredTeamCode,
-                                  prompt: Text(loc.t("s2arm.team.id.field")).foregroundColor(LauncherTheme.Colors.placeholder))
+                        TextField("", text: $enteredTeamCode).launcherPrompt(loc.t("s2arm.team.id.field"), shown: enteredTeamCode.isEmpty)
                             .accessibilityLabel("Team ID").controllerID("env.teamId")
                     }
                     .frame(width: 200)

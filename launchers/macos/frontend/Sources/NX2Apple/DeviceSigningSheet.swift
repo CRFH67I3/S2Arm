@@ -396,7 +396,7 @@ struct SigningTeamIDSheet: View {
             LauncherSheetHeading("Team ID", game: state.target.device.name).launcherSheetHeader()
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
                 LauncherPasteField(loc.t("action.paste"), text: $code, id: "sign.teamID.paste") {
-                    TextField(loc.t("s2arm.team.id.field"), text: $code, prompt: Text(loc.t("s2arm.team.id.field")).foregroundColor(LauncherTheme.Colors.placeholder))
+                    TextField("", text: $code).launcherPrompt(loc.t("s2arm.team.id.field"), shown: code.isEmpty)
                         .accessibilityLabel("Team ID").controllerID("sign.teamID").onSubmit { use() }
                 }
                 Text(loc.t("s2arm.team.id.info")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
