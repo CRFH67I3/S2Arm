@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 import AppKit
 import GameController
+import LauncherPadBridge
 import SwiftUI
 import XCTest
 @testable import NXLauncher
@@ -95,6 +96,8 @@ import TestPixels
         source.gen1Sideways = { assignment.gen1Sideways($0, system: [key], gen1: halves) }
         var actions: [LauncherPadAction] = [], now = 0.0
         source.receive = { actions.append($0) }
+        var hints: [PadShortcut: String] = [:]
+        source.updatePresentation = { hints = $1 }
         source.tick(now: now)
         func press(_ button: GCControllerButtonInput) -> [LauncherPadAction] {
             actions.removeAll()
@@ -102,8 +105,16 @@ import TestPixels
             button.setValue(0); now += 0.01; source.tick(now: now)
             return actions
         }
+        let faces: () -> [String?] = { [PadShortcut.primary, .back, .secondary, .tertiary].map { hints[$0] } }
+        let printed = ["x.circle", "a.circle", "y.circle", "b.circle"], places = ["position.right", "position.down", "position.up", "position.left"]
+        XCTAssertEqual(faces(), places, "还没按过键：照玩家 1 的左只")
         // 右只：印着 X 的在右（A 确认）、印着 A 的在下（B 返回）、印着 B 的在左（Y）、印着 Y 的在上（X）
         XCTAssertEqual(press(pad.buttonX), [.confirm])
+        XCTAssertEqual(hints[.leftTrigger], "r.rectangle.roundedtop", "合成的一对不报 SL，清空用肩键")
+        XCTAssertEqual(hints[.rightTrigger], "plus.circle", "也不报 SR，确认用 +")
+        XCTAssertEqual(faces(), printed, "右只在按：标它键上印的字")
+        let right = ControllerFaceMapping.identity.symbols(for: .nintendo, sideways: 1)
+        XCTAssertEqual([PadShortcut.primary, .back, .secondary, .tertiary].map { right[$0] }, ["x.circle", "a.circle", "y.circle", "b.circle"])
         XCTAssertEqual(press(pad.buttonA), [.back])
         XCTAssertEqual(press(pad.buttonB), [.details], "最左边那颗是 Y，不能返回 / 关面板")
         XCTAssertEqual(press(pad.buttonY), [.filter])
@@ -113,13 +124,53 @@ import TestPixels
             pad.dpad.setValueForXAxis(x, yAxis: y); now += 0.01; source.tick(now: now)
             pad.dpad.setValueForXAxis(0, yAxis: 0); now += 0.01; source.tick(now: now)
             XCTAssertEqual(actions, [action])
+            XCTAssertEqual(faces(), places, "换左只按：没有字母，标位置")
+            XCTAssertEqual(hints[.leftTrigger], "l.rectangle.roundedtop"); XCTAssertEqual(hints[.rightTrigger], "minus.circle")
         }
+        pad.rightThumbstick.setValueForXAxis(0, yAxis: 1); now += 0.01; source.tick(now: now)
+        XCTAssertEqual(faces(), printed, "只推右只的摇杆也算")
+        pad.rightThumbstick.setValueForXAxis(0, yAxis: 0); now += 0.01; source.tick(now: now)
         // 摇杆：竖着的上，左只横握是左、右只横握是右
         pad.leftThumbstick.setValueForXAxis(0, yAxis: 1)
         XCTAssertEqual(LauncherPadInput.system(pad, sideways: [0, 1]).x, -1)
         pad.leftThumbstick.setValueForXAxis(0, yAxis: 0); pad.rightThumbstick.setValueForXAxis(0, yAxis: 1)
         XCTAssertEqual(LauncherPadInput.system(pad, sideways: [0, 1]).x, 1)
         XCTAssertEqual(LauncherPadInput.system(pad, sideways: [0, 1]).rightY, 0)
+    }
+
+    /// 分配玩家时面板直接读按键：提示跟着按的那只，不是一直照玩家 1；面板关了就回去
+    func testHintsFollowTheJoyConPressedInTheAssignPanel() {
+        let source = LauncherPadSource()
+        var assigning = true, hints: [PadShortcut: String] = [:]
+        source.controllers = { [] }; source.hidPads = { [] }; source.relayConnected = { true }; source.relayAllowed = { !assigning }
+        source.updatePresentation = { hints = $1 }
+        source.pressedDirectly(side: 1)
+        XCTAssertEqual(hints[.primary], "x.circle"); XCTAssertEqual(hints[.back], "a.circle")
+        source.pressedDirectly(side: 0)
+        XCTAssertEqual(hints[.primary], "position.right")
+        source.pressedDirectly(side: nil)
+        XCTAssertEqual(hints[.primary], "a.circle", "竖着拿的一对、Pro")
+        source.pressedDirectly(side: 1); assigning = false; source.refreshPresentation()
+        XCTAssertEqual(hints[.primary], "a.circle")
+    }
+
+    /// 第三方手柄：系统认得的照系统说的名字标，认不出的通用手柄标位置 + L2 / R2
+    func testThirdPartyPadsShowTheirOwnKeysOrPositions() throws {
+        let keys: [PadShortcut] = [.primary, .back, .secondary, .tertiary, .leftTrigger, .rightTrigger]
+        func named(_ faces: [String?], _ triggers: [String?]) -> [String?] { let out = ControllerFaceMapping.named(faces: faces, triggers: triggers); return keys.map { out[$0] } }
+        XCTAssertEqual(named(["xmark.circle", "circle.circle", "square.circle", "triangle.circle"], ["l2.button.roundedtop.horizontal", "r2.rectangle.roundedtop.fill"]),
+                       ["xmark.circle", "circle.circle", "square.circle", "triangle.circle", "l2.rectangle.roundedtop", "r2.rectangle.roundedtop"])
+        XCTAssertEqual(named([nil, "b.circle", "x.circle", "y.circle"], ["paddle", nil]), [nil, nil, nil, nil, nil, nil], "答不全就照缺省，不混着标")
+        let pad = try XCTUnwrap(GCController.withExtendedGamepad().extendedGamepad)
+        XCTAssertEqual(Set(ControllerFaceMapping.identity.symbols(asking: pad).keys), Set(keys), "每颗都有得标")
+
+        let source = LauncherPadSource()
+        var hints: [PadShortcut: String] = [:], generic = s2a_launcher_hid_pad()
+        source.controllers = { [] }; source.isActive = { true }; source.updatePresentation = { hints = $1 }; source.hidPads = { [generic] }
+        source.refreshPresentation()
+        XCTAssertEqual(keys.map { hints[$0] }, ["position.right", "position.down", "position.up", "position.left", "l2.rectangle.roundedtop", "r2.rectangle.roundedtop"])
+        generic.pro = 1; source.refreshPresentation()
+        XCTAssertEqual(keys.map { hints[$0] }, ["a.circle", "b.circle", "x.circle", "y.circle", "zl.rectangle.roundedtop", "zr.rectangle.roundedtop"], "名字带 Pro Controller 的照任天堂标")
     }
 
     func testSidewaysJoyConHintsUsePositions() {
@@ -129,6 +180,7 @@ import TestPixels
         source.gen1Paired = { _ in paired }; source.faceMapping = { _ in mapping }
         source.refreshPresentation()
         XCTAssertEqual([PadShortcut.primary, .back, .secondary, .tertiary].map { hints[$0] }, ["position.right", "position.down", "position.up", "position.left"])
+        XCTAssertEqual(hints[.rightTrigger], "sr.rectangle.roundedtop", "单只没有 ZR，用 SR"); XCTAssertEqual(hints[.leftTrigger], "sl.rectangle.roundedtop", "也没有 ZL，用 SL")
         mapping = .xboxPosition(for: .nintendo); source.refreshPresentation()
         XCTAssertEqual(hints[.primary], "position.down", "改过按键对应，位置跟着换")
         mapping = .identity; paired = [0]; source.refreshPresentation()
@@ -137,7 +189,8 @@ import TestPixels
         source.controllers = { [] }; source.relayConnected = { true }
         var assignment = PlayerAssignment(); assignment.reconcile(devices: [.init(id: "J", kind: 3)], mergedPair: false, system: [])
         source.assignment = { assignment }; source.refreshPresentation()
-        XCTAssertEqual(hints[.primary], assignment.primaryIsSideways ? "position.right" : "a.circle")
+        XCTAssertEqual(hints[.primary], assignment.primarySideways != nil ? "x.circle" : "a.circle", "右只标印的字：横握在右边的是 X")
+        XCTAssertEqual(hints[.rightTrigger], assignment.primarySideways == nil ? "zr.rectangle.roundedtop" : "sr.rectangle.roundedtop")
     }
 
     /// 只连一只一代 Joy-Con：系统不给 extendedGamepad，照通用物理描述读，横握就能操作界面

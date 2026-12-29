@@ -409,12 +409,15 @@ extension Switch2ProConnectionPopover {
         controller.setPressWatch(true)
         // 分配中所有手柄都能操作界面：Switch 2 / 一代 Joy-Con 的按键转成导航动作（系统手柄本来就走 GameController 导航）
         let navigation = padControls as? LauncherPadNavigation
-        controller.onAssignNavigate = { navigation?.handle($0) }
+        controller.onAssignNavigate = { navigation?.source.pressedDirectly(side: $1); navigation?.handle($0) }
         systems.watchPress { name, index, key in controller.flashPlayer(key: key) { $0 == .system(name: name, index: index) } }
         systems.watchGen1Press { id, key, sidewaysKey in
             if controller.assigning, let key, let navigation,
                let action = Self.gen1AssignAction(id: id, key: key, units: controller.assignment.units, gen1: systems.gen1,
                    systemPads: GCController.controllers().map { (name: $0.vendorName ?? $0.productCategory, extended: $0.extendedGamepad != nil || LauncherPadInput.isSingleGen1($0)) }) {
+                let units = controller.assignment.units
+                let paired = units.contains { if case let .gen1Pair(l, r) = $0 { return l == id || r == id }; return false }
+                navigation.source.pressedDirectly(side: paired ? nil : systems.gen1.first { $0.id == id }?.side)
                 navigation.handle(action)
             }
             // 单只当一位 = 横握（图示也横着画），键名照横握写；一对照竖着拿的写

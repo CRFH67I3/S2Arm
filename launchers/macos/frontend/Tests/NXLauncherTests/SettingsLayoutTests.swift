@@ -1696,7 +1696,7 @@ import S2ArmAppleAdapter
             XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "home.search.field" }, "键盘不能使搜索框失焦收起")
             XCTAssertTrue(navigation.activeWindow === keyboard.panel)
             keyboard.value = "Original"
-            navigation.focus("pad.key.q"); navigation.handle(.confirm)
+            navigation.handle(.confirm)
             XCTAssertEqual(keyboard.value, "Originalq")
             try snapshot(try XCTUnwrap(keyboard.panel.contentView), "search-keyboard-" + language.code)
             navigation.handle(.submit)
@@ -1744,7 +1744,8 @@ import S2ArmAppleAdapter
         for language in [Lang.zh, .en] {
             let loc = Localizer(language)
             navigation.text = { loc.t($0) }
-            navigation.editText(value: "Original", label: "Name") { _ in }
+            var saved: String?
+            navigation.editText(value: "Original", label: "Name") { saved = $0 }
             let keyboard = try XCTUnwrap(navigation.keyboard)
             let controller = GCController.withExtendedGamepad()
             let pad = try XCTUnwrap(controller.extendedGamepad)
@@ -1757,9 +1758,10 @@ import S2ArmAppleAdapter
             navigation.source.tick(now: 0.8)
             XCTAssertEqual(keyboard.value, "Original", "长按左扳机不能重复清空")
             pad.leftTrigger.setValue(0); navigation.source.tick(now: 0.9)
-            for connected in [false, true] {
+            for (hint, family, sideways) in [("false", .playstation, nil), ("true", .playstation, nil), ("xbox", .xbox, nil), ("pro", .nintendo, nil), ("generic", .nintendo, nil), ("joycon-left", .nintendo, 0), ("joycon-right", .nintendo, 1)] as [(String, ControllerFaceFamily, Int?)] {
+                let connected = hint != "false"
                 navigation.presentation.connected = connected
-                navigation.presentation.symbols = ControllerFaceMapping.identity.symbols(for: .playstation)
+                navigation.presentation.symbols = ControllerFaceMapping.identity.symbols(for: family, sideways: sideways, unknown: hint == "generic")
                 try await settled(window, fixture.navigation, fixture.model.gamepad)
                 let targets = navigation.controlTargets(in: keyboard.panel)
                 let shortcuts = navigation.shortcutTargets(in: keyboard.panel)
@@ -1777,9 +1779,20 @@ import S2ArmAppleAdapter
                 for target in targets {
                     XCTAssertTrue(bounds.insetBy(dx: -0.5, dy: -0.5).contains(target.unclippedFrame ?? target.frame), "键盘不能裁切按钮")
                 }
-                try snapshot(try XCTUnwrap(keyboard.panel.contentView), "keyboard-labels-\(language.code)-\(connected)")
+                try snapshot(try XCTUnwrap(keyboard.panel.contentView), "keyboard-labels-\(language.code)-\(hint)")
+                keyboard.value = "Original"
+                if sideways == nil {
+                    navigation.handle(.nextGroup)
+                    XCTAssertEqual(keyboard.value, "Original"); XCTAssertNotNil(navigation.keyboard, "别的手柄按右肩键不动")
+                }
+                navigation.handle(.previousGroup)
+                XCTAssertEqual(keyboard.value, sideways == nil ? "Original" : "", "只有单只的 SL 清空")
+                keyboard.value = "Original"
             }
-            keyboard.close(apply: false)
+            navigation.focus("pad.key.q"); navigation.handle(.confirm)
+            XCTAssertNotNil(navigation.keyboard, "A 是打字，不是完成")
+            navigation.handle(language == .zh ? .menu : .nextGroup)   // 最后一轮是单只右：+ 和 SR 都是完成
+            XCTAssertNil(navigation.keyboard); XCTAssertEqual(saved, keyboard.value)
         }
     }
 
