@@ -57,7 +57,7 @@ done
 #    只核在不在，不核新旧：新旧由 sim_tiers.sh 在 CI 逐档比实测 / 表估、超 50% 打【黄】。负对照：表删掉一行 → 点名那一个
 missing() { awk -F '\t' 'NR==FNR { if ($0 !~ /^#/) t[$1] = 1; next } !($1 in t)' "$1" - < <(for f in "$here"/standalone/*.sh; do b=${f##*/}; echo "${b%.sh}"; done) | tr '\n' ' ' | sed 's/ $//'; }
 mis=$(missing "$here/fixture_times.tsv")
-ck "⑦ 独立夹具都在用时表里${mis:+（缺：${mis}；跑 gh run view <run> --log | python3 android/tests/vk/fixture_times.py > android/tests/vk/fixture_times.tsv 重生成）}" '[ -z "$mis" ]'
+ck "⑦ 独立夹具都在用时表里${mis:+（缺：${mis}。新加的夹具还没在 CI 跑过：在 android/tests/vk/fixture_times.tsv 加一行「名<Tab>模拟档秒<Tab>基线秒」，秒数用本机 bash android/tests/vk/run.sh --<名> 计时估，合入后从 CI 日志重生成时换成实测；整张表过时才跑 gh run view <run> --log | python3 android/tests/vk/fixture_times.py > android/tests/vk/fixture_times.tsv）}" '[ -z "$mis" ]'
 first=$(for f in "$here"/standalone/*.sh; do b=${f##*/}; echo "${b%.sh}"; break; done)
 awk -F '\t' -v f="$first" '$1 != f' "$here/fixture_times.tsv" > "$T/ft_neg.tsv"
 ck "⑦ 负对照：表删掉 ${first} 一行 → 点名它" 'case " $(missing "$T/ft_neg.tsv") " in *" $first "*) true ;; *) false ;; esac'
