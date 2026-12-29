@@ -244,13 +244,13 @@ with tempfile.TemporaryDirectory() as d:
     ok = got_api == 'unknown' and got_why.endswith(want_tail) and '只剩外壳' not in got_why; fails += not ok; CASES.append(None)
     print(f'  {"过" if ok else "败"} main 导入 0 个、本体 20 MB：依据尾部期望 {want_tail!r}、不带「只剩外壳」，得 {got_why[-80:]!r}')
 # 包内能力清单 gl_guest 行（#3594，安卓运行时直接认它）：按那款的真实判定输入走 features()——main 导入 nvnBootstrapLoader、eglCreateWindowSurface、
-#   eglGetProcAddress，不导入 glShaderSource、映像里只有 glShaderSource 名字串，37 段 #version（12-29 在 0.8.5 出的包上读 main 动态符号表与映像所得）。
+#   eglGetProcAddress，不导入 glShaderSource、映像里只有 glShaderSource 名字串，37 段「#version 320 es」GLSL ES 源码（12-29 在 0.8.5 出的包上读 main 动态符号表与映像所得）。
 #   期望手写：gl 款 → gl_guest 1；NVN / Vulkan 款 → 0；判不出 → 不写（运行时回退现场判）。行要在宿主读行缓冲内，不带换行 / 制表进原因
 with tempfile.TemporaryDirectory() as d:
     ex = os.path.join(d, 'exefs'); os.mkdir(ex)
     open(os.path.join(ex, 'main.npdm'), 'wb').write(b'META' + bytes(8) + struct.pack('<I', 1) + bytes(0x70))
     open(os.path.join(ex, 'main'), 'wb').write(b'NSO0' + bytes(60))
-    img = b'glShaderSource\0' + b''.join(b'#version 430 core\n\0' for _ in range(37))
+    img = b'glShaderSource\0' + b''.join(b'#version 320 es\nprecision highp float;\n\0' for _ in range(37))
     imps = [('nvnBootstrapLoader', 0, 1), ('eglCreateWindowSurface', 0, 1), ('eglGetProcAddress', 0, 1), ('_ZN2nn2os10SleepThreadE', 0, 1)]
     keep = sys.modules.get('nso_syms')
     sys.modules['nso_syms'] = types.SimpleNamespace(load=lambda p: img, dynsyms=lambda i: imps)

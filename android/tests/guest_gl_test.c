@@ -176,7 +176,7 @@ int main(int argc, char **argv) {
     { const char *imp[] = {"nvnBootstrapLoader", "eglCreateWindowSurface", "eglGetProcAddress"};
       const char *drvimp[] = {"nvnBootstrapLoader"}; const char *drvexp[] = {"glShaderSource", "eglGetProcAddress"};
       const char *mmimp[] = {"nvnBootstrapLoader"}; const char *mmexp[] = {"NvMMBufMgrInit"};
-      static const char body[] = "glShaderSource\0#version 430 core\n";
+      static const char body[] = "glShaderSource\0#version 320 es\nprecision highp float;\n";   // 那款 main 里 37 段都是这样开头
       add_module("main", imp, 3, NULL, 0, body, sizeof body - 1);
       add_module("subsdk0", drvimp, 1, drvexp, 2, NULL, 0);
       add_module("subsdk1", mmimp, 1, mmexp, 1, NULL, 0);
