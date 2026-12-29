@@ -3602,6 +3602,7 @@ static void sub_watch_start(void) { static pthread_once_t once = PTHREAD_ONCE_IN
 #else
 static void sub_watch_start(void) {}
 #endif
+static _Atomic uint64_t g_sub_wait_ns[S2A_HLW_N];   // 提交里按类真等了多久（s2a_hlock.h 慢路径计时，本线程提交前后取差；长帧行「waits」）
 static _Atomic uint64_t g_sub_wall_ns, g_sub_cpu_ns, g_sub_instr;   // Wall clock / this thread's CPU time / this thread's retired instruction count for submit (excluding present) (taken away per frame)
 static _Atomic uint64_t g_cum_sub_instr, g_cum_sub_cpu_ns;   // Cumulative versions of the above (the "translation" summary row every 300 frames takes the difference; on a real device read through the log port: instructions per draw / submit CPU per frame)
 extern int thread_selfcounts(int type, void *buf, size_t nbytes);   // This thread's cumulative {instructions, cycles} (libSystem private interface, present on both Mac and iOS)
@@ -4160,6 +4161,9 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     thsc_lv lv0[2]; thr_counts_lv(lv0);
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
     sub_watch_start(); atomic_store(&g_sub_open_ns, t0);
+#if defined(__APPLE__)   // 等待拆账只有苹果（s2a_hlock.h 慢路径计时）；其余平台的提交拆分在回放层（rp_lf_split_take）
+    unsigned long long hw0[S2A_HLW_N]; s2a_hl_wait_read(hw0);
+#endif
     ((queue_t *)q)->submits++; g_err_queue = q;
     // 帧录和异步队列都必须拿到此次提交的宿主列表，不让随后覆盖的控制描述改变已提交的工作。
     NVNcommandHandle local[16], *handles = NULL;
@@ -4188,6 +4192,9 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     pthread_mutex_unlock(&g_sub_mu);
     uint64_t dw = now_ns() - t0; atomic_store(&g_sub_open_ns, 0);
     atomic_fetch_add(&g_nvn_ns, dw); atomic_fetch_add(&g_sub_wall_ns, dw);
+#if defined(__APPLE__)
+    { unsigned long long hw1[S2A_HLW_N]; s2a_hl_wait_read(hw1); for (int k = 0; k < S2A_HLW_N; k++) atomic_fetch_add(&g_sub_wait_ns[k], hw1[k] - hw0[k]); }
+#endif
     uint64_t i1, y1; thr_counts(&i1, &y1); uint64_t dc = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0, di = i1 - i0;
     atomic_fetch_add(&g_cum_sub_cyc, y1 - y0); atomic_fetch_add(&g_cum_sub_sys_ns, thr_sys_ns() - s0); atomic_fetch_add(&g_cum_sub_wall_ns, dw);
     atomic_fetch_add(&g_sub_cpu_ns, dc); atomic_fetch_add(&g_cum_sub_cpu_ns, dc);
@@ -4647,7 +4654,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
                 uint64_t w0 = now_ns(); DM_BLOCK_BEGIN();
                 hl_mutex_lock(&g_flip_mu);
                 while (__atomic_load_n(&o->shown, __ATOMIC_RELAXED) == sh && !dm_gfx_session_stopping())
-                    if (mono_cond_wait_until(&g_flip_cv, &g_flip_mu, dl) == ETIMEDOUT) break;
+                    if (mono_cond_wait_until_k(&g_flip_cv, &g_flip_mu, dl, S2A_HLW_SWAP) == ETIMEDOUT) break;
                 int flip = __atomic_load_n(&o->shown, __ATOMIC_RELAXED) != sh;
                 pthread_mutex_unlock(&g_flip_mu);
                 DM_BLOCK_END();
@@ -4771,7 +4778,7 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // Strong defini
 __attribute__((weak)) int dm_low_power_now(void) { return 0; }   // Low Power Mode (iOS front_ios.m); off on the Mac
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
-typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms, sw_ms, sc_ms, src_ms, sp_ms[4]; unsigned pso, lib, up, rup, src; char stl[1024]; } lf_rec;   // sw / sc: submit wall / submit-thread CPU; src: shader libraries compiled from source on the render path (nvn_helper.h, normal run 0); stl: upload stall breakdown (nvn_be_stall_take)
+typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms, sw_ms, sc_ms, src_ms, sp_ms[4], wt_ms[S2A_HLW_N], pw_ms[3]; unsigned pso, lib, up, rup, src; char stl[1024]; } lf_rec;   // sw / sc: submit wall / submit-thread CPU; src: shader libraries compiled from source on the render path (nvn_helper.h, normal run 0); stl: upload stall breakdown (nvn_be_stall_take)
 __attribute__((weak)) void nvn_be_stall_take(char *out, size_t n) { if (n) out[0] = 0; }   // Upload stall breakdown for the long-frame line; strong definition in the Metal backend (nvn_mtl.m), none on Android: empty
 static lf_rec g_lf[LFN];
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[longframe] %s", what); }   // Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
@@ -5531,9 +5538,11 @@ presented:
         }
         plib = lib_; ppso = pso_;
         trow(f, "@t_s", (now_ns() - g_t0_ns) / 1e9);
-        trow(f, "@drawable_ms", nvn_be_drawable_ns_take() / 1e6);
+        const double drw_ms = nvn_be_drawable_ns_take() / 1e6; trow(f, "@drawable_ms", drw_ms);
         uint64_t sw = atomic_exchange(&g_sub_wall_ns, 0); g_cpath[f % 16].f = f; g_cpath[f % 16].t = t0 - sw;
         uint64_t sc = atomic_exchange(&g_sub_cpu_ns, 0); g_lf[f % LFN].sw_ms = sw / 1e6; g_lf[f % LFN].sc_ms = sc / 1e6;
+        for (int k = 0; k < S2A_HLW_N; k++) g_lf[f % LFN].wt_ms[k] = atomic_exchange(&g_sub_wait_ns[k], 0) / 1e6;
+        g_lf[f % LFN].pw_ms[0] = drw_ms; g_lf[f % LFN].pw_ms[1] = g_acq_wait_ns / 1e6; g_lf[f % LFN].pw_ms[2] = g_pq_wait_ns / 1e6;   // 上屏一侧的等（不在提交墙钟里）
 #if defined(__ANDROID__) || defined(__OHOS__)
         { extern void rp_lf_split_take(uint64_t out[4]) __attribute__((weak));   // 回放层（graphics/nvn/replay/rp_draw.c）：提交线程逐项墙钟，长帧行的「submit split」
           uint64_t sp[4] = {0}; if (rp_lf_split_take) rp_lf_split_take(sp); for (int k = 0; k < 4; k++) g_lf[f % LFN].sp_ms[k] = sp[k] / 1e6; }
@@ -5557,12 +5566,22 @@ presented:
 #endif
           static double ef = 16.7, eg = 8; int lf = !idle_paced && r->fr > 20.0 && r->fr > 1.4 * ef, lg = !idle_paced && g > 16.7 && g > 1.3 * eg;
           if (!idle_paced && r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
-          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[2048], spl[200] = "";
+          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[3072], spl[200] = "";
               const double sps = r->sp_ms[0] + r->sp_ms[1] + r->sp_ms[2] + r->sp_ms[3];
               if (sps > 0) snprintf(spl, sizeof spl, "; submit split: programs %.1f ms, gfx pipelines %.1f ms, compute pipelines %.1f ms, waiting %.1f ms, other %.1f ms",
                                     r->sp_ms[0], r->sp_ms[1], r->sp_ms[2], r->sp_ms[3], r->sw_ms - sps);
-              snprintf(b, sizeof b, "frame %llu (%.2f s) whole frame %.1f ms, submit+present %.1f ms, GPU %.1f ms; new pipelines %u + shader libraries %u, %.1f ms in all; compiled from source on the render path %u (%.1f ms, normal 0); texture uploads %u first + %u re-uploads, %.1f MB / %.1f ms; submit wall %.1f ms cpu %.1f ms; stages %s%s",
-                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g, r->pso, r->lib, r->make_ms, r->src, r->src_ms, r->up, r->rup, r->up_mb, r->up_ms, r->sw_ms, r->sc_ms, r->stl[0] ? r->stl : "-", spl);
+              // 等待拆账（s2a_hlock.h 慢路径按类计时）：提交墙钟 = 本线程 CPU + 各类真等待 + 没拆开的（被挤下 CPU / 没走 hl_* 的等）。
+              //   等待计时含被等期间：等锁时持锁者在编译，记在「锁」；等 GPU 记在「GPU」。上屏一侧（取图、取可画面、呈现队列）不在提交墙钟里，另列
+              char wts[400] = "";
+#if defined(__APPLE__)
+              { const double *w = r->wt_ms; double ws = 0; for (int k = 0; k < S2A_HLW_N; k++) ws += w[k];
+                const double rest = r->sw_ms - r->sc_ms - ws;
+                snprintf(wts, sizeof wts, "; waits in submit: GPU %.1f ms, compile %.1f ms, locks %.1f ms, other threads %.1f ms (condition %.1f, queue %.1f, join %.1f), sleep %.1f ms, other %.1f ms, not split %.1f ms; present side: drawable %.1f ms, acquire %.1f ms, present queue %.1f ms",
+                         w[S2A_HLW_GPU], w[S2A_HLW_BUILD], w[S2A_HLW_LOCK], w[S2A_HLW_COND] + w[S2A_HLW_QUEUE] + w[S2A_HLW_JOIN], w[S2A_HLW_COND], w[S2A_HLW_QUEUE], w[S2A_HLW_JOIN],
+                         w[S2A_HLW_SLEEP], w[S2A_HLW_OTHER] + w[S2A_HLW_SWAP], rest > 0 ? rest : 0, r->pw_ms[0], r->pw_ms[1], r->pw_ms[2]); }
+#endif
+              snprintf(b, sizeof b, "frame %llu (%.2f s) whole frame %.1f ms, submit+present %.1f ms, GPU %.1f ms; new pipelines %u + shader libraries %u, %.1f ms in all; compiled from source on the render path %u (%.1f ms, normal 0); texture uploads %u first + %u re-uploads, %.1f MB / %.1f ms; submit wall %.1f ms cpu %.1f ms; stages %s%s%s",
+                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g, r->pso, r->lib, r->make_ms, r->src, r->src_ms, r->up, r->rup, r->up_mb, r->up_ms, r->sw_ms, r->sc_ms, r->stl[0] ? r->stl : "-", spl, wts);
               // Visibility: during the time a long frame "comes out late", what stays on screen is the previous frame; if the previous frame was a loading screen (or this frame itself is one), all the player sees is the loading screen staying a bit longer, with no motion interrupted
               dm_longframe_note(b); } }
         uint64_t g0, g1; if (frame_rec() && nvn_be_gpu_span(f - 8, &g0, &g1)) { trow(f - 8, "@gpu_beg_ms", (g0 - g_t0_ns) / 1e6); trow(f - 8, "@gpu_end_ms", (g1 - g_t0_ns) / 1e6); } }

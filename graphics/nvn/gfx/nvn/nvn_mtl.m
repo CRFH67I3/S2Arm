@@ -3834,7 +3834,7 @@ static int nvn_be_wait_ex(uint64_t fence, uint64_t timeout_ns, int strict) {
     const uint64_t dl = mono_now_ns() + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     hl_mutex_lock(&g_mu);
     int r = 0, blk = !fence_reached_locked(fence, strict); if (blk) { pthread_mutex_unlock(&g_mu); DM_BLOCK_BEGIN(); hl_mutex_lock(&g_mu); atomic_fetch_add(&g_be_wait_blocked, 1); atomic_store(&g_be_wait_last_fence, fence); }
-    while (!fence_reached_locked(fence, strict) && !dm_gfx_session_stopping()) if ((r = mono_cond_wait_until(&g_cv, &g_mu, dl))) break;
+    while (!fence_reached_locked(fence, strict) && !dm_gfx_session_stopping()) if ((r = mono_cond_wait_until_k(&g_cv, &g_mu, dl, S2A_HLW_GPU))) break;
     int ok = fence_reached_locked(fence, strict);
     if (blk) atomic_fetch_sub(&g_be_wait_blocked, 1);
     pthread_mutex_unlock(&g_mu);
@@ -5390,7 +5390,7 @@ static void up_wake(void) { hl_mutex_lock(&g_up_wmu); pthread_cond_broadcast(&g_
 static void up_wait_zero(_Atomic int *v) {
     if (!atomic_load(v)) return;
     DM_BLOCK_BEGIN(); hl_mutex_lock(&g_up_wmu);
-    while (atomic_load(v)) mono_cond_wait_until(&g_up_wcv, &g_up_wmu, mono_now_ns() + 10000000ull);
+    while (atomic_load(v)) mono_cond_wait_until_k(&g_up_wcv, &g_up_wmu, mono_now_ns() + 10000000ull, S2A_HLW_GPU);
     pthread_mutex_unlock(&g_up_wmu); DM_BLOCK_END();
 }
 static unsigned g_up_seq;
@@ -13783,7 +13783,7 @@ static NvArena *arena_new(size_t minimum) {   // caller holds g_mu
         for (NvArena *it in g_arenas) { if (it->fence > g_done && it->fence < wf) wf = it->fence; if (it->sfence > g_seg_done && it->sfence < ws) ws = it->sfence; }
         if (wf == UINT64_MAX && ws == UINT64_MAX) break;   // all blocks are this segment's own: nothing to wait for
         const uint64_t dl = mono_now_ns() + (uint64_t)ARENA_WAIT_S * 1000000000ull; int late = 0;
-        while (!(wf != UINT64_MAX && g_done >= wf) && !(ws != UINT64_MAX && g_seg_done >= ws)) if (mono_cond_wait_until(&g_cv, &g_mu, dl)) { late = 1; break; }
+        while (!(wf != UINT64_MAX && g_done >= wf) && !(ws != UINT64_MAX && g_seg_done >= ws)) if (mono_cond_wait_until_k(&g_cv, &g_mu, dl, S2A_HLW_GPU)) { late = 1; break; }
         g_arena_waits++; if (late && !g_arena_wait_late++) MLOG("【红】 frame scratch: waited %d s for the GPU to give a block back, made a new one (%llu MB of blocks; first case)", ARENA_WAIT_S, (unsigned long long)(g_arena_bytes >> 20));
     }
     NvArena *a = [NvArena new]; a->buf = [g_dev newBufferWithLength:need options:MTLResourceStorageModeShared];
@@ -15410,7 +15410,7 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k, int *timed_out
     if (at >= 0 && g_pp[at].stuck && !g_pp[at].done) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 1; return nil; }
     if (at >= 0) { blk = !g_pp[at].done; if (blk) { DM_BLOCK_BEGIN(); g_pp_wait_n++; } uint64_t w0 = bp_now();
         const uint64_t dl = mono_now_ns() + (uint64_t)ms * 1000000ull;
-        while (!g_pp[at].done) if (ms ? mono_cond_wait_until(&g_pp_cv, &g_pp_mu, dl) == ETIMEDOUT : hl_cond_wait(&g_pp_cv, &g_pp_mu)) break;
+        while (!g_pp[at].done) if (ms ? mono_cond_wait_until_k(&g_pp_cv, &g_pp_mu, dl, S2A_HLW_BUILD) == ETIMEDOUT : hl_cond_wait_k(&g_pp_cv, &g_pp_mu, S2A_HLW_BUILD)) break;
         if (blk && bp_now() - w0 > (uint64_t)PSO_WAIT_LONG_MS * 1000000ull) { static unsigned n; if (n++ < 8) MLOG("【红】 a first use waited %.0f ms for its pipeline to compile%s", (bp_now() - w0) / 1e6, g_pp[at].done ? "" : ": past the stuck-compiler cap DM_NVN_PSO_UNSAFE_WAIT_MS, skipped after all (the picture may be wrong until the pipeline arrives)"); }
         if (g_pp[at].done) { ps = g_pp[at].ps; g_pp[at].ps = nil; g_pp[at].used = 0; }
         else { *timed_out = 1; g_pp[at].stuck = 1; g_pp_timeouts++; } }
@@ -15694,7 +15694,7 @@ static int advb_gate(const prog_t *p, NvShader *vs, NvShader *fs) {
     int ms = pso_unsafe_wait_ms(), busy; uint64_t w0 = bp_now();
     const uint64_t dl = mono_now_ns() + (uint64_t)ms * 1000000ull;
     hl_mutex_lock(&g_advb_mu);
-    while ((busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY)) if (ms ? mono_cond_wait_until(&g_advb_cv, &g_advb_mu, dl) == ETIMEDOUT : hl_cond_wait(&g_advb_cv, &g_advb_mu)) { busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY; break; }
+    while ((busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY)) if (ms ? mono_cond_wait_until_k(&g_advb_cv, &g_advb_mu, dl, S2A_HLW_BUILD) == ETIMEDOUT : hl_cond_wait_k(&g_advb_cv, &g_advb_mu, S2A_HLW_BUILD)) { busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY; break; }
     pthread_mutex_unlock(&g_advb_mu);
     fuw_note(FUW_ADVB, bp_now() - fw0);
     if (!busy) return 0;
