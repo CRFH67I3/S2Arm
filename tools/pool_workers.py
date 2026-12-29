@@ -16,9 +16,12 @@ def _windows():   # 单测在 Mac 上模拟 Windows 时只换这一处，不碰�
 
 
 def process_pool_size(n):
-    """要开 n 路的进程池 → 实际给几路：至少 1；Windows 上至多 61。凡起进程池都先经这里，所以起池前的套接字目录也在这里核（_socket_dir_ready）"""
-    _socket_dir_ready()
+    """要开 n 路的进程池 → 实际给几路：至少 1；Windows 上至多 61。凡起进程池都先经这里，所以起池前的套接字目录也在这里核（_socket_dir_ready）。
+    只要 1 路的调用方走本进程顺序路、不起池，不核：手机上出包就是这样（起不了进程，J=1），iOS 沙盒里 /tmp 也建不了目录，
+    核了反倒在退回 /tmp 那步报 PermissionError（12-28 手机出包宽屏候选扫描失败）"""
     n = max(1, int(n or 1))
+    if n > 1:
+        _socket_dir_ready()
     return min(n, WINDOWS_MAX) if _windows() else n
 
 

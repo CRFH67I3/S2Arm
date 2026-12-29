@@ -557,34 +557,17 @@ def extract_inspect(c, source, icon_dir):
 
 def nup_inspect(c, source, icon_dir):
     """NUP 容器 → 与读取器 --inspect 同形的包元数据（本体 / 最新更新 / 每个 DLC 各一条，同一原件；出包时 build.ensure_extract 整个容器一起展开）。
-    程序号、更新版本、DLC 由 ns2_nup.scan 认（同一键出包）；标题与显示版本取容器里的控制分区（NACP，后面的版本覆盖前面的），没带就用文件名去掉「 [程序号][版本]」
-    （同 pack/oneclick/oneclick.sh：ns2_dump 没有控制分区时拿它当标题）。程序位数不在这里判：出包解包后由 nx_unpack --npdm-isa 判（全仓唯一判法）"""
-    nup, dump = engine_tool(c, "ns2_nup"), engine_tool(c, "ns2_dump")
+    怎么认、记什么只在 pack/ns2_nup.py inspect_packages（手机出包认游戏段同用）；这里只把读错误归成 content_invalid、把图标存进图标目录"""
+    nup = engine_tool(c, "ns2_nup")
     try:
-        with nup.Nup(str(source)) as n:
-            app, base, vers, dlc = nup.scan(n)
-            ver = max(vers, default=0)
-            meta = {}
-            for k in sorted((k for k in n.packages if k.kind in (nup.BASE, nup.UPDATE)), key=lambda k: (k.kind, k.version)):
-                meta.update(k.meta())
-            own = {id(k): n.tree_bytes(k.root) for k in [base, vers.get(ver), *dlc.values()] if k is not None}   # 每项各自的内容字节（界面 / 错误摘要逐项显示）
+        out, icon = nup.inspect_packages(str(source))
     except (nup.Error, OSError, ValueError) as e:
         # 默认路径：读错误一律 content_invalid（与原来一致）。只有逐来源模式下的磁盘空间不足要照原样往上抛，中止整批。
         if isinstance(e, OSError) and c.r.get("partialResults") is True and explain(e).code == "disk_full":
             raise
         raise Failure(f"读不出这个 NUP 容器（{Path(source).name}）：{e}", code="content_invalid") from None
-    nacp = meta.get(nup.T_NACP) if len(meta.get(nup.T_NACP) or b"") == 0x4000 else None
-    name = ((dump.nacp_title(nacp, 0) or dump.nacp_title(nacp, 14) or dump.nacp_title(nacp, 13)) if nacp else None) \
-        or re.sub(r" \[.*$", "", Path(source).stem)
-    display = nacp[0x3060:0x3070].split(b"\0")[0].decode("ascii", "replace") if nacp else ""
-    icon = meta.get(nup.T_ICON) or nup.localized_icon(meta.get(nup.T_LICONS, b""))
     if icon:
-        (Path(icon_dir) / f"{app:016X}.jpg").write_bytes(icon)
-    common = dict(baseId=f"{app:016X}", display=display, guestIsa="unknown", builds={}, format="nup")
-    out = [dict(common, titleId=f"{app:016X}", type="base", version=0, name=name, contentBytes=own.get(id(base), 0))]
-    if ver:
-        out.append(dict(common, titleId=f"{app | 0x800:016X}", type="update", version=ver, name=name, contentBytes=own[id(vers[ver])]))
-    out += [dict(common, titleId=f"{tid:016X}", type="dlc", version=k.version, name="", contentBytes=own[id(k)]) for tid, k in sorted(dlc.items())]
+        (Path(icon_dir) / f"{out[0]['baseId']}.jpg").write_bytes(icon)
     return out
 
 
