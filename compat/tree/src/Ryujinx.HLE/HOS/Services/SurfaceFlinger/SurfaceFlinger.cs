@@ -441,6 +441,7 @@ namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
             {
                 AndroidFence s2aNoFence = AndroidFence.NoFence;
                 layer.Consumer.ReleaseBuffer(item, ref s2aNoFence);
+                S2ADirect.NoteFrame();
 
                 return;
             }

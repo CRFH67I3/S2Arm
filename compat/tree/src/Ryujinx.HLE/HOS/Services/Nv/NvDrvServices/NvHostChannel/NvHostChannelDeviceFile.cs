@@ -483,6 +483,7 @@ namespace Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvHostChannel
                 }
 
                 header.Flags = SubmitGpfifoFlags.None;
+                S2ADirect.NoteGpfifo(header.Fence.Id, header.Fence.Value);
 
                 return NvInternalResult.Success;
             }
