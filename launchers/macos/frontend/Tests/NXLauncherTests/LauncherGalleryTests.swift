@@ -102,6 +102,30 @@ import S2ArmAppleAdapter
         XCTFail("页面一直在发新的读取，落不定")
     }
 
+    /// 量框只量看得见的部分（12-29）：框外扩 3 点伸出滚动区（页头线在区外）→ 不量；同一条线画在滚动区里、贴着框 → 照样判红（判据没放水）
+    func testCrowdedRingsSkipOnlyWhatSpillsPastClip() throws {
+        final class Lined: NSView {   // 深底、离框上沿 1.5 点处一条 1 点亮线
+            override func draw(_ dirty: NSRect) {
+                NSColor(white: 0.1, alpha: 1).setFill(); bounds.fill()
+                NSColor.white.setFill(); NSRect(x: 0, y: 66.5, width: bounds.width, height: 1).fill()
+            }
+        }
+        let host = Lined(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        UIStage.show(window)
+        defer { window.close() }
+        func screen(_ r: CGRect) -> CGRect { window.convertToScreen(host.convert(r, to: nil)) }
+        let own = screen(CGRect(x: 60, y: 40, width: 80, height: 20))   // 框 = 外扩 8×5 点 → 上沿 y 65，亮线在 66.5–67.5
+        func target(clipTop: CGFloat) -> LauncherPadTarget {
+            LauncherPadTarget(id: "probe.row", frame: own, role: "AXButton", element: host, unclippedFrame: own, clippingFrame: screen(CGRect(x: 0, y: 0, width: 200, height: clipTop)))
+        }
+        let bitmap = try XCTUnwrap(TestPixels.render(host))
+        XCTAssertEqual(Self.crowdedRings([target(clipTop: 100)], bitmap, host, in: window).count, 1, "线在滚动区里、贴着框：要判红")
+        XCTAssertEqual(Self.crowdedRings([target(clipTop: 66)], bitmap, host, in: window), [], "线在滚动区外（区上沿 66 点，框外扩 3 点到 68）：不量")
+    }
+
     /// 指到或选中时的框（画法同 LauncherPadRing）不压到、不贴着别的内容。直接看画面：沿着框外侧 2 点那一圈取样，
     /// 背景是平滑的渐层，忽明忽暗就是压到了字、图标或别的控件
     private static func crowdedRings(_ targets: [LauncherPadTarget], _ bitmap: NSBitmapImageRep, _ host: NSView, in window: NSWindow) -> [String] {
@@ -119,6 +143,9 @@ import S2ArmAppleAdapter
             // 备份那一列的垃圾桶：停上去时大小才让开，没停的时候底下是大小那行字。整列按钮照样量
             if t.id.hasPrefix("saves.row."), own.width < 40 { return nil }
             let ring = t.ringRadius == nil ? own.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY) : t.ringFrame.insetBy(dx: -t.ringOutset, dy: -t.ringOutset)
+            // 下面最远量到框外 3 点（边缘那圈 gap 到 3、平行线射线到 2）：滚动区里的控件，框外扩 3 点要整个落在裁切区里才量。
+            //   伸出去的那段是滚动区外面的页头线 / 底栏，不是这个控件挨着的内容（12-29：按比例滚动，有的语言把一行停在页头线下 2 点内，换一台 Mac 字体度量不同，R06-X31/en 必红）
+            if let clip = t.clippingFrame, !clip.contains(ring.insetBy(dx: -3, dy: -3)) { return nil }
             // 框线本身、往里 1 点、往外 2~3 点都要干净
             var hits = 0, seen = 0
             for gap in [CGFloat(-1), 0, 2, 3] {
