@@ -837,6 +837,33 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         }
     }
 
+    /// 玩家面板：手柄按「添加」，焦点直接进输入框；按「移除」落在取消上，确认键不会直接删；按返回收起，回到刚才那一颗，面板不关
+    func testPlayerPanelLandsTheFocus() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let store = S2ArmLauncherModel.playerStore()
+        let before = UserDefaults.standard.array(forKey: LocalPlayers.listKey), was = UserDefaults.standard.string(forKey: LocalPlayers.currentKey)
+        defer { UserDefaults.standard.set(before, forKey: LocalPlayers.listKey); UserDefaults.standard.set(was, forKey: LocalPlayers.currentKey) }
+        let extra = try store.add("示例玩家")
+        var closed = 0
+        try await show("R12-land", fixture, act: { window in
+            closed = 0
+            let pad = fixture.navigation
+            @MainActor func land(_ id: String) async {
+                for _ in 0..<40 where pad.focusedID != id { try? await Task.sleep(for: .milliseconds(25)) }
+                XCTAssertEqual(pad.focusedID, id)
+            }
+            pad.focus("players.add"); pad.handle(.confirm); await land("players.name")
+            pad.handle(.back); await land("players.add")
+            pad.focus("players.remove." + extra.uid); pad.handle(.confirm); await land("players.cancel")
+            pad.handle(.submit)
+            XCTAssertTrue(store.all.contains { $0.uid == extra.uid }, "焦点不在移除上，确认键不能删")
+            pad.handle(.confirm); await land("players.remove." + extra.uid)
+            pad.focus("players.row.first"); pad.handle(.confirm)
+            XCTAssertTrue(store.current.isFirst); XCTAssertEqual(closed, 0, "选了玩家，面板不关")
+            pad.handle(.back); XCTAssertEqual(closed, 1)
+        }) { AnyView(InLoc { LocalPlayersPanel(loc: $0, close: { closed += 1 }, changed: {}) }) }
+    }
+
     /// 证书弹窗按扩展名收文件，别的不收；整格能用手柄停上去
     func testCertificateFieldsTakeOnlyTheirOwnFiles() async throws {
         let urls = ["/a/me.P12", "/a/dev.mobileprovision", "/a/notes.txt", "/a/p12"].map { URL(fileURLWithPath: $0) }

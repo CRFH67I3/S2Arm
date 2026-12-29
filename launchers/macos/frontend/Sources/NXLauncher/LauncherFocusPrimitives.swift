@@ -139,16 +139,37 @@ package struct LauncherRowIconStyle: ButtonStyle, PadRingShaped {
                 configuration.label.frame(width: 24, height: 24)
                     .foregroundStyle(tint.map { $0.opacity(lit ? 1 : 0.8) } ?? (lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary))
                     .background {
-                        if lit, hoverFill || tint != nil {
+                        if hoverFill || tint != nil {
                             RoundedRectangle(cornerRadius: LauncherTheme.Radius.small, style: .continuous)
                                 .fill(tint?.opacity(configuration.isPressed ? 0.3 : 0.18) ?? LauncherTheme.Colors.hover)
+                                .opacity(lit ? 1 : 0).animation(.easeOut(duration: 0.14), value: lit)
                         }
                     }
                     .contentShape(Rectangle())
-                    .onHover { hovering = $0 }
+                    .launcherSteadyHover($hovering)
             }
         }
     }
+}
+
+/// 内容重排时行会短暂挪开，鼠标没动也会先报「离开」、十几毫秒后再报「进入」，底色就闪一下。离开要持续一小会儿才算数
+private struct LauncherSteadyHover: ViewModifier {
+    @Binding var over: Bool
+    @State private var leaving: Task<Void, Never>?
+    func body(content: Content) -> some View {
+        content.onHover { inside in
+            leaving?.cancel(); leaving = nil
+            if inside { over = true; return }
+            leaving = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                if !Task.isCancelled { over = false }
+            }
+        }
+    }
+}
+package extension View {
+    /// 会淡入淡出的底色用它代替 `onHover`
+    func launcherSteadyHover(_ over: Binding<Bool>) -> some View { modifier(LauncherSteadyHover(over: over)) }
 }
 
 /// 清单里一行的底：指到或停在这一行时垫一层，左右比文字宽 `Space.small`；`tail` 往右伸到行尾按钮后面
@@ -164,9 +185,9 @@ package struct LauncherRowBox: ViewModifier {
     package func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Focus.rowRadius, style: .continuous)
         content.frame(maxWidth: .infinity, alignment: .leading).frame(height: height).padding(.horizontal, LauncherTheme.Space.small)
-            .background { shape.fill(lit || over && hoverable ? LauncherTheme.Colors.hover : .clear).padding(.trailing, -tail) }
+            .background { shape.fill(LauncherTheme.Colors.hover).opacity(lit || over && hoverable ? 1 : 0).animation(.easeOut(duration: 0.14), value: lit || over).padding(.trailing, -tail) }
             .contentShape(shape)
-            .onHover { over = $0 }
+            .launcherSteadyHover($over)
             .padding(.horizontal, -LauncherTheme.Space.small)
     }
 }

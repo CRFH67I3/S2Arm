@@ -525,6 +525,13 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "launch", title: "启动设置", figma: "R06-02") { $0.model.displayRequest = "fixture" },
         Scenario(id: "panel-messages", title: "消息面板") { try await $0.press("top.messages"); try await $0.pause(500) },
         Scenario(id: "panel-players", title: "玩家面板") { try await $0.press("top.player"); try await $0.pause(500) },
+        Scenario(id: "panel-home-more", title: "首页更多菜单") { try await $0.press("home.more"); try await $0.pause(500) },
+        Scenario(id: "panel-game-more", title: "游戏更多菜单") { try await $0.press("hero.more"); try await $0.pause(500) },
+        Scenario(id: "panel-players-two", title: "玩家面板 · 两位玩家") {
+            let store = S2ArmLauncherModel.playerStore(firstDefault: "玩家 1")
+            if store.all.count < 2 { _ = try? store.add("示例玩家") }
+            try await $0.press("top.player"); try await $0.pause(500)
+        },
         Scenario(id: "space", title: "存储空间", figma: "R05-08") { $0.model.spaceRequest = "fixture" },
         Scenario(id: "space-all", title: "存储总览") { s in s.model.spaceRequest = "fixture"; try await s.press("space.mode.overview") },
         Scenario(id: "update", title: "S2Arm 有新版", figma: "R08-01") { s in s.model.availableUpdate = DemoUpdateDriver.offer; s.model.updatePopup = DemoUpdateDriver.offer.merging(["kind": "update"]) { $1 } },

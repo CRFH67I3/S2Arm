@@ -484,7 +484,7 @@ package struct LauncherDropdown: View {
                     .controllerButtonStyle(.plain)
                     .dropdownRing(bare: dropdown.bare != nil)
                     .opacity(enabled ? 1 : 0.55)
-                    .popover(isPresented: $open, arrowEdge: .bottom) {
+                    .launcherPopover(isPresented: $open) {
                         LauncherDropdownList(options: dropdown.options, selection: dropdown.selection, label: dropdown.label, artwork: dropdown.artwork, disabledOptions: dropdown.disabledOptions, details: dropdown.details, marks: dropdown.marks, compact: dropdown.compact,
                                              choose: { dropdown.choose($0); open = false }, close: { open = false })
                             .frame(width: LauncherDropdownLayout.width(labels: dropdown.options.map { LauncherDropdownLayout.label($0, dropdown.marks[$0.value]) } + dropdown.details.values, button: 0),
@@ -514,7 +514,7 @@ private struct PopoverEscape: ViewModifier {
     }
 }
 package extension View {
-    /// 放在 .popover 的内容上
+    /// 放在 launcherPopover 的内容上
     func launcherPopoverEscape(_ close: @escaping () -> Void) -> some View { modifier(PopoverEscape(close: close)) }
 }
 

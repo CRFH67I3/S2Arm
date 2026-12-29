@@ -28,14 +28,19 @@ struct ModHelpButton: View {
             shown = false
         }
         .onChange(of: shown) { if !$0 { pinned = false; inside = false } }
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            LauncherFadingScroll { ModHelpText(loc: loc) }
-            .frame(width: 440).frame(maxHeight: 620).background(LauncherSheetGlass()).launcherText().preferredColorScheme(.dark)
+        .launcherPopover(isPresented: $shown) {
+            ModHelpPanel(loc: loc).background(LauncherSheetGlass()).launcherText().preferredColorScheme(.dark)
             .onHover { inside = $0 }
             .launcherPopoverEscape { shown = false }
         }
         .accessibilityLabel(label).controllerID(id)
     }
+}
+
+private struct ModHelpPanel: View {
+    let loc: Localizer
+    @Environment(\.launcherPopoverRoom) private var room
+    var body: some View { LauncherFadingScroll { ModHelpText(loc: loc) }.frame(width: 440).frame(maxHeight: min(620, room)) }
 }
 
 struct ModHelpText: View {

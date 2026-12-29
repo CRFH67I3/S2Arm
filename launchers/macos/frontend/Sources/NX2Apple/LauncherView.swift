@@ -713,7 +713,7 @@ struct LauncherView: View {
         }
         .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true)).launcherTooltip(txt("messages.button"), placement: .below)
         .accessibilityLabel(txt("messages.button")).accessibilityValue("\(model.unreadMessages)").controllerID("top.messages")
-        .popover(isPresented: $showMessages, arrowEdge: .bottom) { MessagesPanel(model: model, language: uiLanguage) }
+        .launcherPopover(isPresented: $showMessages) { MessagesPanel(model: model, language: uiLanguage) { showMessages = false } }
     }
 
     /// 更新下载好了、等着重启：那时是写字的胶囊，和胶囊排在一起；其余状态是圆图标
@@ -754,7 +754,6 @@ private struct ControllerToolbarButton: View {
     @StateObject private var systems = SystemControllers()   // 系统手柄（PS5 / Xbox / 一代 Joy-Con…），面板「玩家」列表一起列（#520 F）
     @Binding var show: Bool
     let lang: String   // 界面语言代码（Lang.code）
-    @Environment(\.padControls) private var padControls
 
     private var toolbarStatus: String {
         NS2LauncherController.statusText(controller.hasSystemController ? .connected : controller.status, lang: lang, bluetoothDenied: controller.bluetoothDenied)
@@ -778,10 +777,9 @@ private struct ControllerToolbarButton: View {
         //   先没连、面板里连上（多出玩家区块）后再开齿轮选单 / 改开关，面板内容上下被裁（11-16，真窗口单测重现不出来）。
         //   高度照内容自动撑（NSHostingController.sizingOptions = .preferredContentSize），不写死
         // 开着「模擬手把」面板（本地 / 自测构建的开发工具）时，点面板外面不收手柄面板，方便两个对着测；点手柄钮 / 按 B 照常收
-        .background(AppKitPopover(isPresented: $show, stayOpen: { ControllerSimulatorPanel.isOpen }) {
+        .launcherPopover(isPresented: $show, stayOpen: { ControllerSimulatorPanel.isOpen }) {
             Switch2ProConnectionPopover(controller: controller, systems: systems, lang: lang, onClose: { show = false })
-                .environment(\.padControls, padControls).environment(\.launcherGlowArt, LauncherGlow.current)
-        })
+        }
         // 蓝牙手柄接上 / 断开：分配跟着整理（新连上的自动排进玩家位，#520 E）；HID 兜底手柄同样（#1151）
         .onReceive(systems.$pads.combineLatest(systems.$hidNames)) { pads, hid in controller.updateSystem(SystemControllers.assignmentKeys(pads: pads, hidNames: hid)) }
         .onReceive(controller.$assignment) { systems.applyPlayerLights($0) }
@@ -795,54 +793,6 @@ private struct ControllerToolbarButton: View {
         // 游戏打开了系统的手柄设置画面：面板自己弹出来（已进分配玩家）
         .onChange(of: controller.panelRequested) { wanted in if wanted { controller.panelRequested = false; if !show { toggle() } } }
     }
-}
-
-/// 用 AppKit NSPopover 呈现 SwiftUI 内容：开关由 isPresented 决定，内容大小跟着 SwiftUI 的理想大小走（preferredContentSize），
-///   不会被 SwiftUI 在背后重新呈现、套回旧高度。点外面关（transient），关了把 isPresented 设回 false
-private struct AppKitPopover<Content: View>: NSViewRepresentable {
-    @Binding var isPresented: Bool
-    var stayOpen: () -> Bool = { false }   // true 时点外面不收（只有 isPresented 改成 false 才收）
-    let content: () -> Content
-
-    final class Coordinator: NSObject, NSPopoverDelegate {
-        var parent: AppKitPopover
-        var popover: NSPopover?
-        var host: NSHostingController<Content>?
-        var requested = false   // 这次关是 isPresented 改成 false 要的（不是点外面）
-        init(_ parent: AppKitPopover) { self.parent = parent }
-        func popoverShouldClose(_ popover: NSPopover) -> Bool { requested || !parent.stayOpen() }
-        func popoverDidClose(_ notification: Notification) {
-            requested = false
-            popover = nil; host = nil
-            if parent.isPresented { parent.isPresented = false }
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ view: NSView, context: Context) {
-        let c = context.coordinator
-        c.parent = self
-        if isPresented {
-            if let host = c.host { host.rootView = content(); return }
-            guard view.window != nil else { return }
-            let host = NSHostingController(rootView: content())
-            host.sizingOptions = .preferredContentSize
-            let popover = NSPopover()
-            popover.contentViewController = host
-            popover.behavior = .transient
-            popover.appearance = NSAppearance(named: .darkAqua)
-            popover.delegate = c
-            c.host = host; c.popover = popover
-            DispatchQueue.main.async { [weak view] in
-                guard let view, view.window != nil, c.popover === popover else { return }
-                LauncherWindowPresenter.current.showPopover(popover, view.bounds, view, .minY)   // 按钮下方
-            }
-        } else if let popover = c.popover {
-            c.requested = true
-            LauncherWindowPresenter.current.closePopover(popover)
-        }
-    }
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { if let popover = coordinator.popover { LauncherWindowPresenter.current.dismissPopover(popover) } }
 }
 
 /// 浮动提示卡片左边的状态图标：各种提示同一个大小；小字旁边的图标不带圆框

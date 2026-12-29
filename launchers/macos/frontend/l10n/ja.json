@@ -2431,7 +2431,6 @@
   "home.menu.export": "ビルド…",
   "home.menu.appleTV": "Apple TV にインストール…",
   "home.menu.input": "コントローラと操作",
-  "home.menu.total": "合計 {0}",
   "home.menu.clearCache": "キャッシュを消去…",
   "home.delete.body": "セーブと元のゲームファイルは残ります",
   "home.delete.onPhone": "スマートフォンにも入っています\n次にこの Mac からゲームを入れると\nスマートフォン側では開けなくなります。セーブは残ります",

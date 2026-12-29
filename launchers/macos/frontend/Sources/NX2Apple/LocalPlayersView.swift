@@ -28,9 +28,7 @@ struct PlayerToolbarButton: View {
         .accessibilityLabel(loc.t("s2arm.players.player") + "：" + (currentPlayer.map(name) ?? ""))
         .controllerID("top.player")
         .onAppear(perform: reload)
-        .popover(isPresented: $show, arrowEdge: .bottom) {
-            LocalPlayersPanel(loc: loc, close: { show = false }, changed: reload)
-        }
+        .launcherPopover(isPresented: $show) { LocalPlayersPanel(loc: loc, close: { show = false }, changed: reload) }
     }
     private func reload() { players = store.all; current = store.current.uid }
 }
@@ -40,12 +38,20 @@ struct LocalPlayersPanel: View {
     @ObservedObject var loc: Localizer
     let close: () -> Void
     let changed: () -> Void
-    @State private var players: [LocalPlayer] = []
-    @State private var current = ""
+    private static let rowHeight: CGFloat = 48
+    @State private var players: [LocalPlayer]   // 打开前就取好：第一次量到的高度就是对的
+    @State private var current: String
     @State var editing: Editing = .none
     @State private var text = ""
     @State private var error: String?
+    @FocusState private var typing: Bool
+    @Environment(\.padControls) private var padControls
     enum Editing: Equatable { case none, adding, renaming(String), removing(String) }
+    init(loc: Localizer, close: @escaping () -> Void, changed: @escaping () -> Void, editing: Editing = .none) {
+        self.loc = loc; self.close = close; self.changed = changed; _editing = State(initialValue: editing)
+        let store = S2ArmLauncherModel.playerStore(firstDefault: loc.t("s2arm.players.first"))
+        _players = State(initialValue: store.all); _current = State(initialValue: store.current.uid)
+    }
 
     private var store: LocalPlayers { S2ArmLauncherModel.playerStore(firstDefault: loc.t("s2arm.players.first")) }
     private func name(_ p: LocalPlayer) -> String { p.displayName(firstDefault: loc.t("s2arm.players.first")) }
@@ -53,7 +59,7 @@ struct LocalPlayersPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.large) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                Text(loc.t("s2arm.players.title")).font(LauncherTheme.TypeStyle.panelTitle)
+                Text(loc.t("s2arm.players.title")).font(LauncherTheme.TypeStyle.panelTitle).accessibilityAddTraits(.isHeader)
                 HStack(spacing: LauncherTheme.Space.info) {
                     Text(loc.t("s2arm.players.intro")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                         .launcherWrap()
@@ -61,23 +67,24 @@ struct LocalPlayersPanel: View {
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(players) { p in divider; row(p).padding(.vertical, LauncherTheme.Space.medium) }
+                ForEach(players) { p in divider; row(p).padding(.vertical, LauncherTheme.Space.small) }
                 divider
                 Group {
                     if editing == .adding { field(loc.t("s2arm.players.add.confirm"), prompt: loc.t("s2arm.players.name")) { commit { try store.add(text) } } }
                     else {
-                        Button { start(.adding, "") } label: { line("plus", LauncherTheme.Colors.secondary, loc.t("s2arm.players.add")) }
-                            .controllerButtonStyle(.plain).accessibilityIdentifier("players.add")
+                        Button { start(.adding, "") } label: {
+                            line("plus", LauncherTheme.Colors.secondary, loc.t("s2arm.players.add")).modifier(LauncherRowBox(height: Self.rowHeight, hoverable: true))
+                        }
+                        .controllerButtonStyle(.launcherRow).launcherRowRingBox(height: Self.rowHeight).controllerID("players.add")
                     }
                 }
-                .padding(.top, LauncherTheme.Space.medium)
+                .padding(.top, LauncherTheme.Space.small)
             }
         }
         .frame(width: 320).padding(LauncherTheme.Space.xLarge).launcherText().background(LauncherSheetGlass())
-        .preferredColorScheme(.dark)   // 弹出面板是独立窗口，不跟主窗口的深色；不写时输入框的提示字按浅色画，看不清
+        .preferredColorScheme(.dark)   // 弹出面板是独立窗口，不跟主窗口的深色；不写时系统控件按浅色画
         .controllerButtonStyle(LauncherSecondaryButtonStyle())
         .controllerBackAction("players.back") { if editing != .none { finish() } else { close() } }
-        .onAppear(perform: reload)
     }
 
     /// 这个面板没有行内缩，线和标题一样宽
@@ -106,31 +113,33 @@ struct LocalPlayersPanel: View {
                     Text(loc.t("s2arm.players.remove.title").replacingOccurrences(of: "{0}", with: name(p))).font(LauncherTheme.TypeStyle.section).launcherWrap()
                     Text(loc.t("s2arm.players.remove.body")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap()
                 }
-                actions(loc.t("s2arm.players.remove"), form: false) { store.remove(p.uid); finish(); reload(); changed() }
+                actions(loc.t("s2arm.players.remove"), form: false) { store.remove(p.uid); finish(removed: true); reload(); changed() }
             }
             .padding(.vertical, LauncherTheme.Space.xSmall)
         default:
-            HStack(spacing: 0) {   // 图标按钮的点击区比图标大，往右让出来，图标才和标题那条右缘对齐
-                Button { store.select(p.uid); changed(); close() } label: {
-                    line(p.uid == current ? "checkmark.circle.fill" : "circle", p.uid == current ? LauncherPalette.cream : LauncherTheme.Colors.secondary,
-                         name(p), note: p.uid == current ? loc.t("s2arm.players.now") : "")
-                }.controllerButtonStyle(.launcherSteady).accessibilityIdentifier("players.row." + (p.isFirst ? "first" : p.uid))
-                    .padding(.trailing, LauncherTheme.Space.medium)   // 名字的选中框往外让开一圈，不压到铅笔
-                Button { start(.renaming(p.uid), p.name) } label: { Image(systemName: "pencil") }
-                    .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).launcherTooltip(loc.t("s2arm.players.rename")).accessibilityLabel(loc.t("s2arm.players.rename"))
-                if !p.isFirst {
-                    Button { start(.removing(p.uid), "") } label: { Image(systemName: "trash") }
-                        .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).launcherTooltip(loc.t("s2arm.players.remove")).accessibilityLabel(loc.t("s2arm.players.remove"))
+            let now = p.uid == current
+            LauncherActionRow(height: Self.rowHeight, id: "players.row." + (p.isFirst ? "first" : p.uid), accessibilityLabel: name(p),
+                              accessibilityValue: now ? loc.t("s2arm.players.now") : "", action: { store.select(p.uid); reload(); changed() }) {   // 选了不关面板：点外面或按返回才关
+                line(now ? "checkmark.circle.fill" : "circle", now ? LauncherPalette.cream : LauncherTheme.Colors.secondary, name(p), note: now ? loc.t("s2arm.players.now") : "")
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            } actions: {
+                HStack(spacing: LauncherTheme.Space.xSmall) {
+                    icon("pencil", loc.t("s2arm.players.rename"), id: "players.rename." + p.uid) { start(.renaming(p.uid), p.name) }
+                    if !p.isFirst { icon("trash", loc.t("s2arm.players.remove"), id: "players.remove." + p.uid, tint: LauncherPalette.danger) { start(.removing(p.uid), "") } }
                 }
             }
-            .padding(.trailing, -LauncherTheme.Space.small)
         }
+    }
+
+    private func icon(_ symbol: String, _ title: String, id: String, tint: Color? = nil, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .medium)) }
+            .controllerButtonStyle(LauncherRowIconStyle(tint: tint, hoverFill: true)).controllerID(id).launcherTooltip(title).accessibilityLabel(title)
     }
 
     private func field(_ confirm: String, prompt: String, _ action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            TextField(loc.t("s2arm.players.name"), text: $text, prompt: Text(prompt).foregroundColor(LauncherTheme.Colors.placeholder))
-                .textFieldStyle(LauncherTextFieldStyle()).onSubmit(action).accessibilityLabel(loc.t("s2arm.players.name"))
+            TextField("", text: $text).launcherPrompt(prompt, shown: text.isEmpty)
+                .textFieldStyle(LauncherTextFieldStyle()).focused($typing).onSubmit(action).accessibilityLabel(loc.t("s2arm.players.name")).controllerID("players.name")
             if let error { Text(error).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap() }
             actions(confirm, ready: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, action)
         }
@@ -140,12 +149,12 @@ struct LocalPlayersPanel: View {
     private func actions(_ confirm: String, form: Bool = true, ready: Bool = true, _ action: @escaping () -> Void) -> some View {
         HStack(spacing: LauncherTheme.Space.small) {
             Spacer(minLength: 0)
-            Button(loc.t("s2arm.players.cancel"), icon: "xmark") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerShortcut(.back)
+            Button(loc.t("s2arm.players.cancel"), icon: "xmark") { finish() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerShortcut(.back).controllerID("players.cancel")
             if form {
                 Button(confirm, icon: "checkmark", action: action).controllerButtonStyle(LauncherPrimaryButtonStyle(size: .compact)).disabled(!ready)
                     .keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
             } else {
-                Button(confirm, icon: "trash", action: action).controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerShortcut(.rightTrigger)
+                Button(confirm, icon: "trash", action: action).controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger, size: .compact)).controllerShortcut(.rightTrigger, focused: true).controllerID("players.remove.confirm")   // 焦点走到它上面才能按，确认键不会直接删
             }
         }
     }
@@ -158,7 +167,24 @@ struct LocalPlayersPanel: View {
             }
         }
     }
-    private func start(_ mode: Editing, _ initial: String) { editing = mode; text = initial; error = nil }
-    private func finish() { editing = .none; text = ""; error = nil }
+    private func start(_ mode: Editing, _ initial: String) {
+        editing = mode; text = initial; error = nil
+        if case .removing = mode { land("players.cancel") } else { land("players.name", field: true) }
+    }
+    /// 收起后回到刚才按的那一颗；玩家移除了就落在「添加」
+    private func finish(removed: Bool = false) {
+        let back = switch editing {
+        case .renaming(let uid): "players.rename." + uid
+        case .removing(let uid) where !removed: "players.remove." + uid
+        default: "players.add"
+        }
+        editing = .none; text = ""; error = nil; land(back)
+    }
+    /// 等新的一行画出来再落焦点。用手柄时移焦点框；用键盘鼠标时光标直接进输入框
+    private func land(_ id: String, field: Bool = false) {
+        DispatchQueue.main.async {
+            if let pad = padControls as? LauncherPadNavigation, pad.visible { pad.focus(id) } else if field { typing = true }
+        }
+    }
     private func reload() { players = store.all; current = store.current.uid }
 }

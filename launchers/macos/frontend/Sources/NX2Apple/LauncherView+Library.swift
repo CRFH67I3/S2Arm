@@ -72,6 +72,7 @@ extension LauncherView {
     func moreMenu(_ game: GameSummary) -> some View {
         MoreMenu(model: model, game: game) { moreFor = nil; menuAction($0, game) }
             .controllerBackAction("home.more.close") { moreFor = nil }
+            .environmentObject(loc)
     }
 
     /// 游戏卡片右键菜单：各项都来自 model.cardMenuRows（0.7.3，离屏核对图 CardMenuPreview 用同一份），这里只接动作
@@ -311,25 +312,27 @@ struct MoreMenu: View {
     let game: GameSummary
     let act: (String) -> Void
     @EnvironmentObject var loc: Localizer
+    @Environment(\.launcherPopoverRoom) private var room
 
     private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
 
     var body: some View {
+        LauncherFadingScroll { list }.frame(width: 260).frame(maxHeight: room)
+            .font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var list: some View {
         let reachable = S2ArmLauncherModel.reachable(game)
         // 出包、启动设置、移动等和右键菜单同一处定（cardMenuRows）：用不了的两边都不放
         let card = Dictionary(uniqueKeysWithValues: model.cardMenuRows(game).map { ($0.id, $0) })
         VStack(alignment: .leading, spacing: 2) {
-            if game.sizes.measured {   // 没统计过就整块不放：全是「-」没有用
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: LauncherTheme.Space.small) {
-                        Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
-                        Spacer(minLength: LauncherTheme.Space.small)
-                        Text(loc.t("home.menu.total").replacingOccurrences(of: "{0}", with: FreeSpaceView.size(GameSizesList.total(game.sizes)))).monospacedDigit()
-                    }
-                    .font(LauncherTheme.TypeStyle.captionStrong)
-                    GameSizesList(sizes: game.sizes)
+            if game.sizes.measured {   // 没统计过就整块不放：全是「-」没有用。只写总计，明细在释放空间里
+                HStack(spacing: LauncherTheme.Space.small) {
+                    Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
+                    Spacer(minLength: LauncherTheme.Space.small)
+                    Text(FreeSpaceView.size(GameSizesList.total(game.sizes))).monospacedDigit()
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
+                .font(LauncherTheme.TypeStyle.captionStrong).padding(.horizontal, 12).padding(.vertical, 6).accessibilityElement(children: .combine)
                 menuLine
             }
             let results = model.tasks.contains { $0.kind == .export && $0.gameID == game.id }
@@ -358,7 +361,7 @@ struct MoreMenu: View {
             }
             cardRow(card["delete"])
         }
-        .padding(8).frame(width: 260).font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
+        .padding(8)
     }
 
     @ViewBuilder private func cardRow(_ r: CardMenuRow?) -> some View {

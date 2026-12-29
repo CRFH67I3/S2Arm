@@ -145,7 +145,7 @@ extension LauncherView {
                 Button { moreFor = game.id } label: { Image(systemName: "ellipsis") }
                     .controllerButtonStyle(ConsoleIconButtonStyle(size: LauncherTheme.Metrics.heroControlHeight)).controllerID("hero.more")
                     .launcherTooltip(loc.t("home.details"), placement: .above).accessibilityLabel(loc.t("home.details"))
-                    .popover(isPresented: Binding(get: { moreFor == game.id }, set: { if !$0 { moreFor = nil } }), arrowEdge: .bottom) { moreMenu(game) }
+                    .launcherPopover(isPresented: Binding(get: { moreFor == game.id }, set: { if !$0 { moreFor = nil } })) { moreMenu(game) }
                 let favorited = home.favorites.contains(game.id)
                 Button { home.toggleFavorite(game.id) } label: {
                     Image(systemName: favorited ? "heart.fill" : "heart")
@@ -201,7 +201,7 @@ extension LauncherView {
             Button { showHomeMore.toggle() } label: { Image(systemName: "ellipsis") }
                 .controllerButtonStyle(ConsoleIconButtonStyle()).controllerID("home.more")
                 .launcherTooltip(loc.t("home.details"), placement: .below).accessibilityLabel(loc.t("home.details"))
-                .popover(isPresented: $showHomeMore, arrowEdge: .bottom) { homeMoreMenu }
+                .launcherPopover(isPresented: $showHomeMore) { homeMoreMenu }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showHomeSearch)
     }

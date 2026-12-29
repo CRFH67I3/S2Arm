@@ -1,4 +1,4 @@
-// S2Arm（不是上游文件）：启动器子窗口上屏的唯一出口——即时提示（LauncherTooltip）、屏幕键盘（LauncherPadKeyboard）、手柄面板（LauncherView 的 AppKitPopover）。
+// S2Arm（不是上游文件）：启动器子窗口上屏的唯一出口——即时提示（LauncherTooltip）、屏幕键盘（LauncherPadKeyboard）、弹出面板（launcherPopover）。
 //   生产 = AppKit 原样（appKit：每个钩子就是原来那一句调用，行为不变）。单测换成不上屏的版本（Tests 的 OffscreenPresenter）：
 //   这几处一调 addChildWindow / orderFront / NSPopover.show，父窗口会被一起放上真桌面（11-26 探针：不上屏的父窗口挂了子窗口 / 弹出框后「可见」变 true），
 //   测试结果就随桌面焦点、前台程序变（门禁偶发红），本机跑单测还会在开发者桌面上弹窗。
