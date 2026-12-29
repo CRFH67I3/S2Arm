@@ -46,7 +46,8 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *, const char *con
 int s2a_loader_source_guest_vk(const struct s2a_loader_source *, const char *const *, int, unsigned *, int *, char *, size_t) __attribute__((weak));
 int s2a_android_vk_guest_derived(unsigned, const char *) __attribute__((weak));   // direct_session.c
 void s2a_caps_apply(const char *);   // runtime/src/caps.c
-int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n);   // runtime/src/caps.c：清单里一项出包结论，旧包没有 → -1
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n) __attribute__((weak));   // runtime/src/caps.c：清单里一项出包结论，旧包没有 → -1；
+//   弱引用同上几行：只链 runtime.c 不链 caps.c 的宿主单测（core-link runtime-tests 各脚本）取不到时按「清单没有这一行」算，走现场判
 void s2a_game_defaults_apply(const char *, const char *);   // runtime/src/gdefaults.c：逐款测过的缺省（11-27）
 const char *s2a_module_dir(void);   // runtime/src/loader.c
 void s2a_fps_start(const char *);    // runtime/src/fps.c
@@ -292,7 +293,7 @@ static int run_common(const struct s2a_android_runtime_request *r,
         //   运行时另判一遍是第二份实现，两份会漂：guest_gl.c 原先见 main 导入 nvnBootstrapLoader 而不导入 glShaderSource 就判否，
         //   gfx_api ① 不看 NVN、glShaderSource 认名字串，一款 main 两样都带的 GL 款于是被冻结进 NVN 直连，自带 GL 驱动的提交没人接、0 帧。
         //   清单没有这一行（这一行之前出的旧包）才现场判，现场判法已与 gfx_api ① 对齐（guest_gl.c），只是兜底。
-        const int gl_pack = !vk_guest && !vk_generic ? s2a_caps_value(data_dir, "gl_guest", gl_why, sizeof gl_why) : -1;
+        const int gl_pack = !vk_guest && !vk_generic && s2a_caps_value ? s2a_caps_value(data_dir, "gl_guest", gl_why, sizeof gl_why) : -1;
         int gl_guest = !vk_guest && !vk_generic && (gl_pack >= 0 ? gl_pack
             : gl_probe && s2a_loader_source_guest_gl
               && s2a_loader_source_guest_gl(gl_probe, r->module_names, (int)r->module_count, gl_why, sizeof gl_why));
