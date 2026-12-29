@@ -8,6 +8,7 @@
 #   ② 原样直编（关 ccache）单个 .c：记 .c 和它含的头；多个 .c 只记 .c
 #   ③ 不出可执行文件（-c）不记；没设 S2A_VK_DEPS_DIR 不记、照样编得出来
 #   ④ 链接失败（未定义符号）→ 退非 0、不记（门禁按绿那次的记录取依赖）
+#   ④b 同上、关 ccache 走原样直编多个 .c（12-29：没装 ccache 的门禁台先记后链接，④ 只在那种台上红）
 #   ⑤ vk_deps_dump：每个夹具一行「[vk 依赖] 名 路径…」、去重排序，只由设目录的那层打，打完删目录
 #   负对照：垫片去掉 -MMD（只记 .c、不记头）→ ① 的断言必须抓得到（头文件漏记）；改前的垫片（不认 S2A_VK_DEPS_DIR）跑本单测 ①②⑤ 不通
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); bad=0; trap 'rm -rf "$T"' EXIT
@@ -41,6 +42,8 @@ run S2A_VK_FIXTURE=fx-e bash "$SHIM" -I inc src/a.c src/b.c -o "$T/e.out"; r=$?
 ck "③ 没设 S2A_VK_DEPS_DIR：照样编出、不记（rc=${r}）" '[ $r = 0 ] && [ -x "$T/e.out" ] && [ ! -e "$D/fx-e.deps" ]'
 run S2A_VK_DEPS_DIR=$D S2A_VK_FIXTURE=fx-f bash "$SHIM" src/bad.c src/b.c -o "$T/f.out"; r=$?
 ck "④ 链接失败（未定义符号）→ 退非 0、不记（rc=${r}）" '[ $r != 0 ] && grep -q missing "$T/o" && [ ! -e "$D/fx-f.deps" ]'
+run S2A_VK_DEPS_DIR=$D S2A_VK_FIXTURE=fx-g S2A_VK_CCACHE=0 bash "$SHIM" src/bad.c src/b.c -o "$T/g.out"; r=$?
+ck "④b 原样直编多个 .c（关 ccache）链接失败 → 退非 0、不记（rc=${r}）" '[ $r != 0 ] && grep -q missing "$T/o" && [ ! -e "$D/fx-g.deps" ]'
 # ⑤ run.sh 里的 vk_deps_dump 原文取出来跑
 eval "$(sed -n '/^vk_deps_dump() {/,/^}/p' "$H/android/tests/vk/run.sh")"
 printf 'src/b.c\nsrc/a.c\nsrc/a.c\n' > "$D/zz.deps"
