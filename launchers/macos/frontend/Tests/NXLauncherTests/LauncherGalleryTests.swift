@@ -538,21 +538,21 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
 
     /// 停在游戏卡片上，确认那条提示写的就是主按钮会做的事
     func testConfirmHintSaysWhatTheCardDoes() throws {
-        func key(_ extra: [String: Any], queued: Bool = false, busy: Bool = false) throws -> String {
-            LauncherView.homeConfirmHintKey(try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", extra))), queued: queued, busy: busy)
+        func key(_ extra: [String: Any], queued: Bool = false, back: String? = nil) throws -> String {
+            LauncherView.homeConfirmHintKey(try XCTUnwrap(GameSummary(catalog: Self.game("fixture", "示例冒险", extra))), queued: queued, back: back)
         }
         XCTAssertEqual(try key([:]), "library.play")
         XCTAssertEqual(try key(["ready": false]), "exportsheet.go")
         XCTAssertEqual(try key(["ready": false, "iphoneInstall": ["at": 1, "free": true]]), "console.do.renew")
         XCTAssertEqual(try key(["ready": false, "iphoneReady": false]), "home.prepare")
-        XCTAssertEqual(try key([:], busy: true), "console.game.open")
-        XCTAssertEqual(try key(["ready": false], queued: true, busy: true), "home.queue.cancel")
+        XCTAssertEqual(try key([:], back: "home.returnToGame"), "home.returnToGame")
+        XCTAssertEqual(try key(["ready": false], queued: true, back: "home.viewGame"), "home.queue.cancel")
         // 主按钮和提示用同一条字，写的都是出包；名字下面的状态写未出包
         let build = ["zh": "出包", "zh-Hant": "出包", "en": "Build", "ja": "ビルド", "fr": "Compiler", "es": "Compilar"]
         for language in Lang.all {
             XCTAssertEqual(Localizer(language).t("home.prepare"), build[language.code], language.code)
             XCTAssertEqual(Localizer(language).t("s2arm.library.notPrepared"), Localizer(language).t("batch.tab.unpacked"), "\(language.code)：首页状态和批量页的说法一样")
-            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.prepare", "console.game.open", "home.queue.cancel"] {
+            for key in ["library.play", "exportsheet.go", "console.do.renew", "home.prepare", "console.game.open", "home.returnToGame", "home.viewGame", "home.queue.cancel"] {
                 XCTAssertNotEqual(Localizer(language).t(key), key, "\(language.code) 缺 \(key)")
             }
         }
@@ -1435,6 +1435,34 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await play("R04-01-playing", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中", gameStarted: ended, stages: ["校验运行文件", "游戏运行中"]))
         try await play("R04-02-ended", wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", phase: .finished(.completed), ended: ended, gameStarted: ended.addingTimeInterval(-2520), playedBefore: 60000))
         try await play("R04-02-play-failed", narrow, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", phase: .finished(.failed), message: "x", failureCode: "disk_full", suggestion: "清出空间后重试"))
+        // iCloud 存档：开局前同步是第一步、结束后上传写在统计下面；传的时候「再玩一次」按不了，停上去有说明
+        for (name, cloud) in [("checking", .checking), ("synced", .done), ("failed", .failed(Localizer().t("save.cloud.notDownloaded"))), ("conflict", .conflict)] as [(String, JobSession.CloudSync)] {
+            try await play("R04-06-cloud-start-" + name, wide, JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: cloud == .checking ? "" : "验证运行文件", cloud: cloud))
+        }
+        for (name, cloud) in [("uploading", .uploading), ("done", .done), ("failed", .failed(Localizer().t("save.cloud.notDownloaded"))), ("conflict", .conflict)] as [(String, JobSession.CloudSync)] {
+            m.cloudSyncing = cloud == .uploading
+            m.playSession = JobSession(kind: .play, gameID: "fixture", name: "示例冒险", phase: .finished(.completed), ended: ended, gameStarted: ended.addingTimeInterval(-2520), playedBefore: 60000, cloud: cloud)
+            try await show("R04-06-cloud-end-" + name, fixture, size: wide, act: { window in
+                func walk(_ v: NSView) -> [LauncherTooltipAnchor] { (v as? LauncherTooltipAnchor).map { [$0] } ?? v.subviews.flatMap(walk) }
+                let again = walk(window.contentView!).first { a in Lang.all.contains { Localizer($0).t("s2arm.play.again.wait") == a.text } }
+                XCTAssertEqual(again != nil, cloud == .uploading, "只有上传时有说明")
+                XCTAssertEqual(m.gamepad.controlTargets(in: window).contains { $0.id == "play.again" }, cloud != .uploading)
+                XCTAssertTrue(m.gamepad.controlTargets(in: window).contains { $0.id == "play.back" }, "游戏库随时能回")
+            }) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        }
+        m.cloudSyncing = false; m.playSession = nil
+        m.cloudSyncing = true
+        try await show("R04-06-cloud-home", fixture, size: wide) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        m.cloudSyncing = false
+        // 玩着的时候回到首页：正在玩的这款写回到游戏，换到别的款写查看游戏
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true]), Self.game("other", "示例远航")])
+        m.playSession = JobSession(kind: .play, gameID: "fixture", name: "示例冒险", stage: "游戏运行中", gameStarted: ended); m.playHidden = true
+        for (name, id) in [("own", "fixture"), ("other", "other")] {
+            m.selectedID = id
+            try await show("R04-07-home-playing-" + name, fixture, size: wide) { AnyView(LauncherView(model: m, brand: "S2ARM")) }
+        }
+        m.playSession = nil
+        try await library(fixture, [Self.game("fixture", "示例冒险", ["appleTvReady": true])])
         let tools = Self.progress(["下载"], count: 2, overall: 0.5)
         try await main("R04-05-metal", wide, JobSession(kind: .downloadMetal, gameID: nil, name: "Metal 工具链", stage: "下载", log: log, progress: tools, stages: ["下载"]))
         try await main("R04-05-metal-done", wide, JobSession(kind: .downloadMetal, gameID: nil, name: "Metal 工具链", phase: .finished(.completed), log: log, ended: ended))

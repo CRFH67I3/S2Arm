@@ -117,6 +117,9 @@ struct JobSession: Equatable {
     /// 一局：进游戏的时刻（没进到游戏为 nil）和当时的累计游玩秒数；结束页的「这次玩了」「游玩时段」从这里算
     var gameStarted: Date?
     var playedBefore = 0
+    /// 一局：iCloud 存档走到哪了（开局前取回、结束后上传）；没开同步为 nil。`checking` 时游戏还没起，取消就不开局
+    enum CloudSync: Equatable { case checking, uploading, done, conflict, failed(String) }
+    var cloud: CloudSync?
     /// 做在哪台装置上（任务清单按它分段）；没有装置的为 nil
     var device: TaskDevice?
     /// 传送证书：交给哪个 S2Arm、点名用哪个 Apple ID 的（重试照旧；没点名为 nil）
@@ -250,7 +253,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var playSession: JobSession? {
         didSet {
             if playSession?.started != oldValue?.started { playHidden = false }
-            if LauncherActivity.shared.gameRunning != playBusy { LauncherActivity.shared.gameRunning = playBusy }   // 游戏在跑：启动器不抢显卡
+            let running = playBusy && playSession?.cloud != .checking   // 还在同步存档：游戏没起，动画照常
+            if LauncherActivity.shared.gameRunning != running { LauncherActivity.shared.gameRunning = running }   // 游戏在跑：启动器不抢显卡
         }
     }
     /// 一局的页面收起了（回游戏库 / 去看别的作业页；顶栏留入口）
@@ -762,7 +766,10 @@ public final class S2ArmLauncherModel: ObservableObject {
     ///   在出这款、或在做全库独占动作（删除 / 清缓存 / 导入 / 放密钥 / 搬家 / 换游戏库 / 环境下载…）时不行（作业层排锁到上限后报忙）；
     ///   这款正在装到手机、排着队等出包、在正出的这批里还没出完，也不行（同一款不边玩边出包）
     func canPlay(_ gameID: String) -> Bool {
-        if playBusy || cloudSyncing { return false }
+        !playBusy && !cloudSyncing && jobsAllowPlay(gameID)
+    }
+    /// 开局判据里别的作业那一半：一局已经开了页面、同步完存档要起游戏时只核这些
+    func jobsAllowPlay(_ gameID: String) -> Bool {
         if mainJobs.contains(where: { !(Self.packKinds.contains($0.kind) && $0.gameID != gameID) }) { return false }   // 按款作业槽（删除 / 搬家）同主槽：全库独占，不开局
         if phoneHolds(gameID) || exportQueue.contains(where: { $0.game.id == gameID }) { return false }
         return !(batchRunning && batchPendingIDs.contains(gameID))
@@ -1959,6 +1966,7 @@ public final class S2ArmLauncherModel: ObservableObject {
         guard canPlay(game.id) else { return }
         playLanguage = uiLanguage ?? "en"; addrShortNoticed = false
         failAction(nil, game: nil)
+        let opened = openCloudStart(game)   // 开了 iCloud 存档：马上换到启动页，下面几次读取不让玩家停在首页等
         // 崩了能恢复（11-13 维护者改定：开局前不问）：上次开着某几条时异常退出，作业层已当场关掉（pack/jobs/cheats.py note_crash）→
         //   这次照常开局，同时弹一条通知说关了什么、想用去设置里再开；读不到记录照常开局
         Task {
@@ -1969,10 +1977,15 @@ public final class S2ArmLauncherModel: ObservableObject {
             }
             // 上一局读存档出事、且有上一份存档：先问要不要回到上一份（PreviousSavePromptHost），玩家选了再开局
             if let prompt = await previousSavePromptIfNeeded(game, uiLanguage: uiLanguage) {
+                if let opened {
+                    cloudSyncing = false
+                    guard cloudStartWaiting(opened) else { return }
+                    dropCloudStart()
+                }
                 previousSavePrompt = prompt
                 return
             }
-            playChecked(game, uiLanguage: uiLanguage)
+            if let opened { await startAfterCloud(game, uiLanguage: uiLanguage, opened) } else { playChecked(game, uiLanguage: uiLanguage) }
         }
     }
 
@@ -1989,22 +2002,37 @@ public final class S2ArmLauncherModel: ObservableObject {
         guard canPlay(game.id) else { return }
         // 不按前端的环境检查结果拦（剃刀 M4）：launch 作业自己校验运行文件与环境，缺什么回真实原因
         // 开了 iCloud 存档：先取回 / 处理冲突再开局（S2ArmLauncherModel+CloudSaves）；同步失败本地存档没动，照常开局、错误行写原因
-        if cloudFolder != nil {
-            cloudSyncing = true
-            Task {
-                let why = await cloudSync(game.id)
-                cloudSyncing = false
-                // 同步期间别的作业（出这款 / 导入 / 删除…）可能已经开始：按开局判据再核一次，不行就不开局（11-09 审查）
-                if !canPlay(game.id) { failAction(Self.cloudBusyAfterSync, game: game.id); return }
-                startPlay(game, uiLanguage: uiLanguage)
-                if let why { failAction(Self.cloudFailure(why), game: game.id) }
-            }
-            return
-        }
+        if let opened = openCloudStart(game) { Task { await startAfterCloud(game, uiLanguage: uiLanguage, opened) }; return }
         startPlay(game, uiLanguage: uiLanguage)
     }
 
-    private func startPlay(_ game: GameSummary, uiLanguage: String?) {
+    /// 开了 iCloud 存档：先把这一局的页面开出来，同步是它的第一步；没开回 nil。返回值认得是哪一局（玩家可能中途取消、再开一局）
+    private func openCloudStart(_ game: GameSummary) -> Date? {
+        guard cloudFolder != nil else { return nil }
+        cloudSyncing = true
+        var s = JobSession(kind: .play, gameID: game.id, name: game.name)
+        s.cloud = .checking
+        playSession = s
+        return s.started
+    }
+    /// 这一局还在等同步（没被取消）
+    private func cloudStartWaiting(_ opened: Date) -> Bool { playSession?.started == opened && playSession?.cloud == .checking }
+    /// 收起还没起游戏的一局：它不再占着这款，让排着的作业接上
+    private func dropCloudStart() { playSession = nil; pumpPhone(); Task { pumpQueue() } }
+
+    private func startAfterCloud(_ game: GameSummary, uiLanguage: String?, _ opened: Date) async {
+        // 取消只是不开局：已经在写的存档让它写完，不从中间切断；这时才发现两边不同就先不问，两边都不动
+        let why = cloudStartWaiting(opened) ? await cloudSync(game.id, asks: { self.cloudStartWaiting(opened) }) : nil
+        cloudSyncing = false
+        guard cloudStartWaiting(opened) else { return }
+        // 同步期间别的作业（出这款 / 导入 / 删除…）可能已经开始：按开局判据再核一次，不行就不开局（11-09 审查）
+        guard jobsAllowPlay(game.id) else { dropCloudStart(); failAction(Self.cloudBusyAfterSync, game: game.id); return }
+        startPlay(game, uiLanguage: uiLanguage, cloud: cloudResult(why, game.id))
+        if let why, playBusy { failAction(Self.cloudFailure(why), game: game.id) }
+    }
+
+    /// `cloud`：开局前那次同步的结果，页面已经开着，接着用同一局
+    private func startPlay(_ game: GameSummary, uiLanguage: String?, cloud: JobSession.CloudSync? = nil) {
         // The helper accepts one consumer. Release the launcher's reader before
         // the host can connect, including launches initiated by the control port.
         gamepad.releaseRelay()
@@ -2030,8 +2058,9 @@ public final class S2ArmLauncherModel: ObservableObject {
                                        settings: S2ArmAppleAdapter.Settings(
                                         values: controllerArguments,
                                         uiLanguage: uiLanguage), events: sink)
-            playSession = JobSession(kind: .play, gameID: game.id, name: game.name)
+            if cloud != nil { playSession?.cloud = cloud } else { playSession = JobSession(kind: .play, gameID: game.id, name: game.name) }
         } catch {
+            if cloud != nil { dropCloudStart() }
             failAction(error.localizedDescription, game: game.id)
         }
     }
@@ -2588,9 +2617,12 @@ public final class S2ArmLauncherModel: ObservableObject {
         // 一局结束：开了 iCloud 存档就上传这局的进度（失败写在出包页错误行上，本地存档不动）
         if session.kind == .play, let id = session.gameID, cloudFolder != nil {
             cloudSyncing = true
+            let ended = session.started   // 玩家可能已经回了游戏库、又开了一局：结果只写回这一局的页面
+            if playSession?.started == ended { playSession?.cloud = .uploading }
             Task {
                 let why = await cloudSync(id)
                 cloudSyncing = false
+                if playSession?.started == ended { playSession?.cloud = cloudResult(why, id) }
                 if let why { failAction(Self.cloudFailure(why), game: id) }
             }
         }
@@ -2692,6 +2724,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 停这一局（一局页面的「停止」）：请作业层关掉游戏，结局从事件来
     func stopPlay() {
         guard var s = playSession, s.phase == .running else { return }
+        if s.cloud == .checking { dropCloudStart(); return }   // 还在同步存档，游戏没起：不开局，回到游戏库
         s.phase = .stopping; playSession = s
         if let running { provider.control(running, .stop) } else { playWork?.cancel() }
     }

@@ -385,12 +385,12 @@ extension LauncherView {
         guard let game = homeSelected, !navigation.visible || navigation.focusedID == "card." + game.id else { return loc.t("home.hint.confirm") }
         let queued = model.exportQueued(game.id)
         if !queued, homePrimaryBlocked(game) { return nil }
-        return loc.t(Self.homeConfirmHintKey(game, queued: queued, busy: homeReturnSlot(game) != nil))
+        return loc.t(Self.homeConfirmHintKey(game, queued: queued, back: homeReturnKey(game, short: true)))
     }
     /// 顺序同 homePrimaryButton、homePrimaryTitle，字更短
-    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, busy: Bool) -> String {
+    static func homeConfirmHintKey(_ game: GameSummary, queued: Bool, back: String?) -> String {
         if queued { return "home.queue.cancel" }
-        if busy { return "console.game.open" }
+        if let back { return back }
         if game.playable { return "library.play" }
         if game.iphoneReady { return renews(game) ? "console.do.renew" : "exportsheet.go" }
         return "home.prepare"
@@ -401,18 +401,26 @@ extension LauncherView {
     // 主按钮在这款开不了局 / 主槽有作业时变成「回到当前任务」：在玩（游戏槽）回那一局，否则回主槽的作业（出包 / 导入…）；
     //   出包在跑时别的款照样「开始游戏」（游戏槽并行），玩着时没出过 Mac 版的款照样「准备」（出包页）。手机作业在顶栏胶囊里看，不占主按钮
     private func homeReturnSlot(_ game: GameSummary) -> S2ArmLauncherModel.Slot? {
-        if game.playable, model.canPlay(game.id) { return nil }
+        if game.playable, !model.playBusy, model.jobsAllowPlay(game.id) { return nil }   // 在同步 iCloud 存档也算：按钮不换字，见 homeCloudBlocked
         if model.playBusy, game.playable || model.playHolds(game.id) { return .game }
         // 主槽在出 / 删 / 搬别的款：还没有 Mac 版的这款照样能准备 / 导出（出包页会排队），不把主按钮换成「查看任务」；这款自己、批次里还没轮到的款照旧回任务页
         if model.mainBusy, game.playable || !model.mainQueueable || model.mainHolds(game.id) || model.batchHolds(game.id) { return .main }
         return nil
+    }
+    /// 主按钮是「回去」时写什么：正在玩的这款「回到游戏」，别的款「查看游戏」，出包 / 导入这类作业「查看任务」；`short` = 手柄底栏，作业只写「查看」
+    func homeReturnKey(_ game: GameSummary, short: Bool = false) -> String? {
+        homeReturnSlot(game).map { $0 == .game ? (model.playHolds(game.id) ? "home.returnToGame" : "home.viewGame") : short ? "console.game.open" : "home.currentTask" }
     }
     /// 按款作业（删除 / 搬家）占着、此刻真的开不了：主按钮写它本来的动作并置灰，进度在页顶那一行。原先变成「查看任务」、点了没有反应
     private func homeSideBlocked(_ game: GameSummary) -> Bool {
         homeReturnSlot(game) == nil && model.sideBusy && (model.sideHolds(game.id) || (game.playable && !model.canPlay(game.id)))
     }
     private func homePrimaryBlocked(_ game: GameSummary) -> Bool {
-        model.cloudSyncing || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+        homeCloudBlocked(game) || model.sgradeUpgrading(game.id) || homeSideBlocked(game)
+    }
+    /// 正在同步 iCloud 存档，暂时开不了局：按钮的字和宽度不变，只走流光、按不了；不用开局的（导出、出包、回到任务）照常能点
+    private func homeCloudBlocked(_ game: GameSummary) -> Bool {
+        model.cloudSyncing && game.playable && homeReturnSlot(game) == nil
     }
     /// 主按钮：排着队的款是次要样式的「取消排队」，其余是奶油色主动作
     @ViewBuilder private func homePrimaryButton(_ game: GameSummary) -> some View {
@@ -421,30 +429,32 @@ extension LauncherView {
                 .controllerButtonStyle(ConsolePillButtonStyle()).layoutPriority(2)
                 .controllerID("hero.unqueue").controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         } else {
+            let syncing = homeCloudBlocked(game)
             let working = model.sgradeUpgrading(game.id) && !model.sgradeQueued(game.id)
             Button { homePrimary(game) } label: {
                 if working { HeroPercentLabel(title: homePrimaryTitle(game), widest: Self.sgradeUpgradingTitle(0.88, txt), symbol: homePrimarySymbol(game)) }
                 else { Label(homePrimaryTitle(game), systemImage: homePrimarySymbol(game)) }
             }
-                .controllerButtonStyle(ConsolePlayButtonStyle(working: working)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
+                .controllerButtonStyle(ConsolePlayButtonStyle(working: working || syncing)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
                 .disabled(homePrimaryBlocked(game))
                 .busyHint(model, disabled: homeSideBlocked(game))
+                .launcherTooltip(syncing ? loc.t("s2arm.cloud.syncing") : "", placement: .above)
                 .keyboardShortcut(.return, modifiers: [])
                 .accessibilityLabel(homePrimaryTitle(game))
                 .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger).controllerShortcutHintHidden()
         }
     }
     private func homePrimarySymbol(_ game: GameSummary) -> String {
-        if homeReturnSlot(game) != nil { return "arrow.up.forward.app" }
-        if game.playable { return model.cloudSyncing ? "arrow.triangle.2.circlepath" : "play.fill" }
+        if let slot = homeReturnSlot(game) { return slot == .game ? "gamecontroller.fill" : "arrow.up.forward.app" }
+        if game.playable { return "play.fill" }
         if game.iphoneReady { return "square.and.arrow.up" }
         return "shippingbox"
     }
     func homePrimaryTitle(_ game: GameSummary) -> String {
         if model.sgradeQueued(game.id) { return txt("sgrade.upgrade.queued") }   // 排在队里还没轮到：写「排队中」，不冒充在升
         if model.sgradeUpgrading(game.id) { return Self.sgradeUpgradingTitle(model.sgradeProgress(game.id), txt) }   // 这款在升 S 级优化：按钮上直接写进度，不另弹框
-        if homeReturnSlot(game) != nil { return loc.t("home.currentTask") }
-        if game.playable { return loc.t(model.cloudSyncing ? "s2arm.cloud.syncing" : "library.play") }
+        if let back = homeReturnKey(game) { return loc.t(back) }
+        if game.playable { return loc.t("library.play") }
         if game.iphoneReady { return txt(Self.renews(game) ? "library.hero.renew" : "exportsheet.open") }
         return loc.t("home.prepare")
     }

@@ -145,7 +145,7 @@ import LauncherPadBridge
     func platforms(_ want: Set<ExportPlatform>) { for p in ExportPlatform.allCases where model.exportTargets.contains(p) != want.contains(p) { model.toggleExport(p) } }
     func finished(_ s: @autoclosure () -> JobSession?) -> Bool { if case .finished = s()?.phase { return true }; return false }
     /// 假装接上这种手柄：只换画面上的键，没有真的手柄
-    func pad(_ family: ControllerFaceFamily, sideways: Bool = false) {
+    func pad(_ family: ControllerFaceFamily, sideways: Int? = nil) {
         let nav = model.gamepad; nav.source.updatePresentation = { _, _ in }
         nav.presentation.symbols = ControllerFaceMapping.identity.symbols(for: family, sideways: sideways); nav.presentation.connected = true
     }

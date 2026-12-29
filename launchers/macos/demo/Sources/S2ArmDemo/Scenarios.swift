@@ -456,14 +456,14 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
 
     // MARK: 手柄
 
-    private static func pads(_ id: String, _ title: String, _ family: ControllerFaceFamily, sideways: Bool = false, figma: String = "23:57461", data: @escaping (inout DemoScene) -> Void = { _ in }, _ then: @escaping @MainActor (Stage) async throws -> Void = { _ in }) -> Scenario {
+    private static func pads(_ id: String, _ title: String, _ family: ControllerFaceFamily, sideways: Int? = nil, figma: String = "23:57461", data: @escaping (inout DemoScene) -> Void = { _ in }, _ then: @escaping @MainActor (Stage) async throws -> Void = { _ in }) -> Scenario {
         Scenario(id: "pad-" + id, title: title, figma: figma, data: data) { s in s.pad(family, sideways: sideways); try await land(s, "card.fixture"); try await then(s) }
     }
     static let pads = ScenarioGroup(id: "手柄", items: [
         pads("ns", "首页：A B X Y", .nintendo, figma: "23:57053"),
         pads("ps", "首页：PS5", .playstation),
         pads("xbox", "首页：Xbox", .xbox),
-        pads("side", "首页：单只 Joy-Con 横拿", .nintendo, sideways: true),
+        pads("side", "首页：单只 Joy-Con 横拿", .nintendo, sideways: 1),
         pads("button", "停在别的按钮：写确认", .nintendo, figma: "24:74649") { try await land($0, "hero.more") },
         pads("build", "还没出包：写出包", .nintendo, figma: "24:74649", data: { d in d.games[0].merge(["ready": false, "needsPreparation": true, "iphoneReady": false, "androidReady": false, "appleTvReady": false]) { $1 } }),
         pads("sheet", "弹窗底栏的键", .playstation) { s in s.model.openExportSheet("fixture"); try await s.pause(500) },

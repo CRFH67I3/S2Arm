@@ -730,7 +730,7 @@ struct LauncherView: View {
     /// 收起的一局：回到它的页面（写游戏名，和主槽那颗分得清）
     private var playPill: TopPill? {
         guard let play = model.playSession, model.playHidden else { return nil }
-        return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.currentTask") + " · " + play.name, lit: true) { model.playHidden = false }
+        return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.returnToGame") + " · " + play.name, lit: true) { model.playHidden = false }
     }
 
     /// The file URLs of a drop, delivered together on the main queue.
