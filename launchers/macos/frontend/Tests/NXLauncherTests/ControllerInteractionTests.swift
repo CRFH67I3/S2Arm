@@ -147,6 +147,40 @@ import TestPixels
         XCTAssertEqual(fixture.navigation.focusRingFrame(in: fixture.window), focused.frame, "焦点框必须跟随滚动后的实际控件边界")
     }
 
+    /// 版面动画每一帧都在挪控件，没有滚动也没有新控件：排完版焦点框当场跟上，不留在原地
+    func testFocusRingFollowsAControlThatLayoutMoves() async throws {
+        final class Gap: ObservableObject { @Published var height: CGFloat = 0 }
+        struct Page: View {
+            @ObservedObject var gap: Gap
+            var body: some View {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: gap.height)
+                    Button("移动的按钮") {}.controllerButtonStyle(.plain).controllerID("moving")
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 300, height: 300)
+            }
+        }
+        let gap = Gap(), navigation = LauncherPadNavigation()
+        let host = NSHostingView(rootView: Page(gap: gap).environment(\.padControls, navigation))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        navigation.source.controllers = { [] }; navigation.source.isActive = { false }
+        navigation.attach(window); UIStage.show(window)
+        defer { navigation.detach(); window.close() }
+        try await settledUI(window, navigation)
+        navigation.focus("moving")
+        let now = { navigation.controlTargets(in: window).first { $0.id == "moving" } }
+        let start = try XCTUnwrap(now())
+        for step in 1...3 {
+            gap.height = CGFloat(step) * 20
+            host.layoutSubtreeIfNeeded()   // 只排版，不等下一轮：定时重扫还没发生
+            let moved = try XCTUnwrap(now())
+            XCTAssertEqual(start.frame.midY - moved.frame.midY, CGFloat(step) * 20, accuracy: 0.5)
+            XCTAssertEqual(navigation.focusRingFrame(in: window), moved.ringFrame, "第 \(step) 步")
+        }
+    }
+
     func testDownRevealsTheNextRowBeforeJumpingToFooter() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }

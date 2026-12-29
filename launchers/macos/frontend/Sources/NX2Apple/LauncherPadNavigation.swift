@@ -102,6 +102,9 @@ enum LauncherPadSpatial {
     private var groups: [UUID: () -> [PadControl]] = [:]
     private var known: [PadControl] { groups.values.reduce(into: Array(controls.values)) { $0 += $1() } }
     private var geometryRefreshPending = false
+    /// 焦点框正跟着的控件，和听它挪位置的通知
+    private weak var followed: NSView?
+    private var following: [NSObjectProtocol] = []
     private let nativeButtons = LauncherPadNativeButtons()
 
     func register(_ control: PadControl) {
@@ -616,7 +619,24 @@ enum LauncherPadSpatial {
         scrollView.contentView.scroll(to: origin); scrollView.reflectScrolledClipView(scrollView.contentView)
         return origin != before
     }
-    private func clearRings() { for overlay in overlays.values { overlay.target = nil }; setFocusedToken(nil) }
+    private func clearRings() { for overlay in overlays.values { overlay.target = nil }; setFocusedToken(nil); follow(nil) }
+    /// 版面动画推着控件走时，焦点框跟着它一起走：听这个控件和它外面几层的位置，只挪框，不重扫整窗
+    private func follow(_ view: NSView?) {
+        guard followed !== view else { return }
+        for observer in following { NotificationCenter.default.removeObserver(observer) }
+        followed = view; following = []
+        var layer = view
+        while let current = layer, current !== current.window?.contentView, !(current is NSClipView) {
+            following.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: current, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.moveRing() }
+            })
+            layer = current.superview
+        }
+    }
+    private func moveRing() {
+        guard visible, !trackingMenu, let view = followed, let window = view.window, window === activeWindow, let control = known.first(where: { $0.view === view && $0.id == focusedID }) else { return }
+        draw(controlTarget(control), in: window)
+    }
     private func setFocusedToken(_ token: UUID?) { if presentation.focusedToken != token { presentation.focusedToken = token } }
     private func draw(_ target: LauncherPadTarget?, in window: NSWindow) {
         for overlay in overlays.values { overlay.target = nil }
@@ -639,6 +659,7 @@ enum LauncherPadSpatial {
         overlay.outset = target.ringOutset
         overlay.tint = target.ringTint
         overlay.target = overlay.convert(window.convertFromScreen(target.ringFrame), from: nil)
+        follow(target.element as? NSView)
     }
 }
 
