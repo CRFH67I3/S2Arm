@@ -18,13 +18,17 @@ OLD = "T = tempfile.mkdtemp(prefix='rwc')\n"
 SIG = "if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL"
 # 子进程：按路径导入执行器（同十几支单测的导法），往 T 里写个文件，再按模式退出
 DRIVER = r"""
-import importlib.util, os, signal, sys, time
+import faulthandler, importlib.util, os, signal, sys, time
+# 探针（12-29 门禁 4cc7d9ab：SIGTERM 发出 60 秒子进程没退，1/64）：记下继承来的 SIGTERM 处置与导入后的处置，超时时父进程发 SIGUSR1 要一份栈
+_d = lambda h: {signal.SIG_DFL: 'dfl', signal.SIG_IGN: 'ign'}.get(h, 'py' if callable(h) else repr(h))
+_term0 = _d(signal.getsignal(signal.SIGTERM))
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 # SIGINT 场景模拟交互式 Ctrl-C：门禁从非交互 shell 后台起单测，SIGINT 继承成「忽略」，Python 不装 Ctrl-C 处理、信号到了也不退
 #   （那种环境 Ctrl-C 根本杀不掉进程，谈不上收尾）。这里显式装回 Python 的缺省处理，和终端里按 Ctrl-C 的条件一致
 signal.signal(signal.SIGINT, signal.default_int_handler)
 spec = importlib.util.spec_from_file_location('corpus', sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 open(os.path.join(m.T, 'x'), 'w').write('x')
-print('ready', flush=True)
+print('ready', 'TERM继承=' + _term0, '导入后=' + _d(signal.getsignal(signal.SIGTERM)), flush=True)
 if sys.argv[2] == 'exc': raise RuntimeError('故意抛')
 if sys.argv[2] == 'wait': time.sleep(120)
 """
@@ -47,11 +51,15 @@ def left_after(run_py, mode):
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 line = p.stdout.readline().strip()
-                if line != "ready":
+                if line.split()[:1] != ["ready"]:
                     raise RuntimeError(f"子进程没走到建好临时目录：{p.stderr.read()[-400:]}")
                 if mode in ("SIGTERM", "SIGINT"):
                     p.send_signal(signal.SIGTERM if mode == "SIGTERM" else signal.SIGINT)
-                p.wait(timeout=60)
+                try:
+                    p.wait(timeout=60)
+                except subprocess.TimeoutExpired:   # 不再只抛 TimeoutExpired：带上子进程自报的信号处置和它此刻的栈
+                    p.send_signal(signal.SIGUSR1); time.sleep(1); p.kill(); p.wait(timeout=30)
+                    raise RuntimeError(f"{mode}：信号发出 60 秒子进程没退；子进程自报「{line}」；栈：{p.stderr.read()[-1500:]}")
             finally:   # 出错 / 超时也收掉子进程（12-18 门禁那次 SIGINT 没退、子进程留着，门禁实读到一个 rwc*）
                 if p.poll() is None:
                     p.kill(); p.wait(timeout=30)
