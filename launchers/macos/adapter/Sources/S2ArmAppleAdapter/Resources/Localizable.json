@@ -10000,6 +10000,14 @@
   "en": "This game's Apple TV resource manifest has no pack ID. Build the Apple TV version again, then export."
  },
  {
+  "source": "这款的 Apple TV 资源包本体（game.img）读不出目录：请重新出 Apple TV 包后再导出。",
+  "en": "This game's Apple TV resource image (game.img) has an unreadable file table. Build the Apple TV version again, then export."
+ },
+ {
+  "source": "这款的 Apple TV 资源包本体（game.img）比目录表短：请重新出 Apple TV 包后再导出。",
+  "en": "This game's Apple TV resource image (game.img) is shorter than its file table says. Build the Apple TV version again, then export."
+ },
+ {
   "source": "把游戏资源打进安装包（.ipa）",
   "en": "Putting the game resources into the installer (.ipa)"
  },
