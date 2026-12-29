@@ -15366,7 +15366,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs) {   // C
     // The descriptor is made in the block, off the submit thread: picking the fragment entry can specialize it (fs_atms_fn: output types, alpha test; #427), and the draw's wait
     //   (pso_pend_take, fu_take) then counts that time instead of the submit thread spending it before the wait starts (the first-use split showed "built here 0.6 ms" for 90–157 ms)
     dispatch_semaphore_t hold = g_pp_test_hold; unsigned delay = g_pp_test_delay_us; int by = g_pp_kick_by;
-    FIRST_PEND_IN(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ FIRST_PEND_SCOPE;
+    FIRST_PEND_IN(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ FIRST_PEND_SCOPE; PAR_WHO_SCOPE(PAR_WHO_KICK);
         if (hold) { hl_sem_wait(hold, DISPATCH_TIME_FOREVER); dispatch_semaphore_signal(hold); }
         if (delay) hl_usleep(delay);
         MTLRenderPipelineDescriptor *d = pso_desc(&kc, vs, fs, nil, 0);
@@ -16727,10 +16727,11 @@ static int warm_roll_low(void) {
 typedef struct { NSArray<WarmTask *> *__unsafe_unretained tasks; long n, pw; _Atomic long next, bnext, wnext, pnext; long *worder, wm; int base_first, roll; _Atomic int left, bown; uint64_t t0; } warm_bg;   // roll：精确遍也受低余量压（真首装）
 static int warm_bg_urgent(warm_bg *b) { long u = warm_pick_urgent(); if (u < 0) return 0; atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BG_TASK(b->tasks[(NSUInteger)u]); return 1; }
 static void warm_bg_worker(warm_bg *b) {
+    PAR_WHO_SCOPE(PAR_WHO_PRE);   // 慢编译行「替谁编的」（pso_archive.h）：各遍开头改，派发线程还回去时清零
     for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;   // 先补首帧前跳过的拉取基础查询（g_warm_front）：它们盖住清单外的新状态，比窗外的精确管线先要
         if (warm_bg_urgent(b)) continue;
         long q = atomic_fetch_add(&b->pnext, 1); if (q >= b->pw) break; WARM_PRE_R(b->tasks[(NSUInteger)q]); }
-    if (b->base_first) {
+    if (b->base_first) { par_who_set(PAR_WHO_EXACT);
         for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;
             if (warm_bg_urgent(b)) continue;
             long q = atomic_fetch_add(&b->wnext, 1); if (q >= b->wm) break;
@@ -16738,7 +16739,7 @@ static void warm_bg_worker(warm_bg *b) {
         // 基础遍只一路（b->bown 先到的工人领）、utility 优先级（编译服务也按它排在首遇现建之后）；别的工人直接去精确遍
         int own = 0;
         if (atomic_compare_exchange_strong(&b->bown, &own, 1)) {
-            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); par_who_set(PAR_WHO_BASE);
             for (;;) { warm_yield(); if (warm_base_gate()) break;
                 if (warm_bg_urgent(b)) continue;
                 if (warm_roll_low()) { if (!b->roll) break; hl_usleep(WARM_HOLD_US); continue; }   // 不是真首装：余量低就不再建基础，精确遍照旧（基础遍加开之前它们不受余量压）
@@ -16746,6 +16747,7 @@ static void warm_bg_worker(warm_bg *b) {
             pthread_set_qos_class_self_np(WARM_BG_QOS, 0);
         }
     }
+    par_who_set(PAR_WHO_EXACT);
     for (;;) { if (dm_gfx_session_stopping()) break;
         if (b->roll && warm_roll_low()) { if (!warm_bg_urgent(b)) hl_usleep(WARM_HOLD_US); continue; }
         long i = warm_pick(&b->next, b->n); if (i < 0) break; atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BG_TASK(b->tasks[(NSUInteger)i]); }
@@ -16757,7 +16759,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
     atomic_store(&g_wp_total, lines); atomic_store(&g_wp_phase, WARM_FRONT); atomic_store(&g_warm_front, 1);
     __block _Atomic long next = 0; __block _Atomic int stop = 0;   // stop：到点放行后满核的准备工人不再领新行（剩下的交后台低优先，见下）
     dispatch_group_t g = dispatch_group_create();
-    for (int w = 0; w < workers; w++) dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    for (int w = 0; w < workers; w++) dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ PAR_WHO_SCOPE(PAR_WHO_PREP);
         for (;;) { if (atomic_load(&stop)) break; long i = warm_pick(&next, n); if (i < 0 || dm_gfx_session_stopping()) break; WARM_PREPARE_TASK(tasks[(NSUInteger)i]); }
     });
     int shown = 0, late = 0; long seen = -1; uint64_t moved = t0;
@@ -16830,7 +16832,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
         //   另一条线程就把 pfn / pull_lib 清成 nil，工人拿 nil 拼 Metal 4 描述，系统转换时中止「vertexFunction must not be nil」（12-12 手机出包首开局 177/177 命中、首帧前做完必中，010013C00E930000）
         const char *e = getenv("DM_PSO_BG_THREADS"); int bw = e && atoi(e) > 0 ? atoi(e) : 2; __block _Atomic long pn = 0;
         dispatch_group_t pg = dispatch_group_create();
-        for (int w = 0; w < bw; w++) dispatch_group_async(pg, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{
+        for (int w = 0; w < bw; w++) dispatch_group_async(pg, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{ PAR_WHO_SCOPE(PAR_WHO_PRE);
             for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break; long q = atomic_fetch_add(&pn, 1); if (q >= n) break; WARM_PRE_R(tasks[(NSUInteger)q]); } });
         dispatch_group_notify(pg, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ warm_finish(); });
     }

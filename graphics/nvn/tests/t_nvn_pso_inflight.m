@@ -125,8 +125,12 @@ int main(int argc, char **argv) { @autoreleasepool {
     // 原先桩编 300 ms、门槛 100 ms、事后再睡 200 ms：负载高时门槛定时器晚于 300 ms 才跑，看到已编完就不报不留，假红。
     //   现在桩一直编到慢编译定时器把源留下（k10_b.slow.metal 出现，日志行写在留源之前）才返回，兜底 30 秒
     g_par_slow_ms = 100; g_par_compute_impl = stub_until_kept; g_keep_path = keep10;
-    NSString *log10 = log_during(^{ NSError *e2 = nil; t_par_msl_note = n9.UTF8String; t_par_msl_src = src10.fileSystemRepresentation;
-        (void)par_compute_wait(fn, @"t-s1", &e2, -1, NULL); t_par_msl_note = t_par_msl_src = NULL; });
+    //   这条按「基础遍发起」编（t_par_who）：行尾期望逐字手写——替基础遍编、此刻在编只有它这 1 条、写手空闲；编完各类在编归零
+    NSString *log10 = log_during(^{ NSError *e2 = nil; t_par_msl_note = n9.UTF8String; t_par_msl_src = src10.fileSystemRepresentation; t_par_who = PAR_WHO_BASE;
+        (void)par_compute_wait(fn, @"t-s1", &e2, -1, NULL); t_par_msl_note = t_par_msl_src = NULL; t_par_who = PAR_WHO_OTHER; });
+    int fly10 = 0; for (int i = 0; i < PAR_WHO_N; i++) fly10 += atomic_load(&g_par_fly_who[i]);
+    VERIFY([log10 containsString:@"; built for the base pass; compiling now: submit thread / other 0, prepare 0, base lookup 0, exact 0, base 1, kicks 0; archive writer idle"] && fly10 == 0,
+           "⑩b 慢编译行带发起者与在编分布、编完在编归零（%d）：%s", fly10, log10.UTF8String);
     NSData *k10 = [NSData dataWithContentsOfFile:keep10];
     VERIFY([log10 containsString:[NSString stringWithFormat:@"still compiling after 100 ms on thread"]] && [log10 containsString:[@"; MSL: " stringByAppendingString:n9]] && [k10 isEqualToData:[big dataUsingEncoding:NSUTF8StringEncoding]],
            "⑩ 编 300 ms、门槛 100 ms：日志带摘要（%s）、留源 k10_b.slow.metal（%s）", [log10 containsString:@"; MSL: k9_b"] ? "是" : "否", k10 ? "是" : "否");
