@@ -476,6 +476,7 @@ struct shader_modules {
     VkShaderModule mod_no_ps;   // 鸿蒙顶点阶段：去掉 gl_PerVertex.PointSize 的同一模块（nvn_vk_point_size.h）；不画点的管线用它，安卓恒空
     struct nvn_vk_blend_shader *blend_guard;
     uint8_t spirv_digest[32];
+    uint32_t *vp_src, vp_words;          // 通用 varying ≥ VP_KEEP_MIN 个的顶点 / 片元：留一份交给 Vulkan 的原文，建管线报内存不足时接口打包重试（nvn_vk_varying_pack.h）
     uint32_t *lw_src; size_t lw_words;   // 写 / 读 BuiltIn Layer 的原始模块字（layer_wrap_module 按层数改写用）；其余阶段为 NULL
     uint8_t lw_role, lw_mu_ok;           // nvk_layer_wrap_role：1 = VS 写 Layer，2 = FS 读 Layer
     long lw_loc_end;                     // 顶点输出（角色 1）/ 片元输入（角色 2）已占位置号的上界（nvk_lw_next_location；-1 = 认不出）
@@ -7832,6 +7833,7 @@ static void destroy_shader_modules(VkDevice dev, struct shader_modules *m) {
         free(v);
         v = nx;
     }
+    free(m->vp_src);
     free(m->lw_src);
     if (m->lw_mu_ok) pthread_mutex_destroy(&m->lw_mu);
     if (m->blend_guard) {
@@ -8159,6 +8161,8 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 #include "nvn_vk_barrier_uniform.h"  // 「分支里的 barrier」提到包住它的最外层选择头之前 / 换成 OpNop（屏障不支配出口 = 非一致控制流里的 barrier；nvk_barrier_uniform=1/2 开）
 #include "nvn_vk_hmma_gather.h"
 #include "nvn_vk_sg_inline.h"
+#include "nvn_vk_varying_pack.h"   // 建管线报内存不足时顶点 / 片元接口打包重试
+#define VP_KEEP_MIN 9
 // 数组采样层坐标改写（nvn_vk_array_query.h）的缺省值按设备定：规范要求驱动自己把层号夹到视图的层范围，合规驱动上这段改写结果不变、
 //   只是每次数组采样多一次尺寸查询和一次夹取，所以只对实测需要的驱动缺省开。目前只有华为 Maleoon 一族（vendorID 0x19E5、驱动名以 Maleoon 开头；
 //   实测 Maleoon 920，驱动名 "Maleoon 920"、driverID 9、驱动版本 3104880233）。nvk_array_query 显式设 0 / 1 仍能强制。
@@ -8262,6 +8266,11 @@ static nvn_gpu_rc shader_modules_create(const struct nvn_gpu_shader_s *sh, VkSha
         s2a_sha256_init(&hash);
         s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
         s2a_sha256_final(&hash, m->spirv_digest);
+    }
+    // 接口打包重试要两端原文：只留通用 varying 多的顶点 / 片元（实测 11 个建不出、10 个能建的驱动，留到 9 个起有余量；多数着色器不留）
+    if ((sh->stage == NVN_GPU_SH_VS || sh->stage == NVN_GPU_SH_FS) && ci.codeSize / 4 <= UINT32_MAX &&
+        nvn_vk_vpack_count(ci.pCode, (uint32_t)(ci.codeSize / 4), sh->stage == NVN_GPU_SH_VS) >= VP_KEEP_MIN && (m->vp_src = malloc(ci.codeSize))) {
+        memcpy(m->vp_src, ci.pCode, ci.codeSize); m->vp_words = (uint32_t)(ci.codeSize / 4);
     }
     {   // 层号回绕的改写源：只对写 BuiltIn Layer 的模块（顶点阶段）/ 读它的模块（片元阶段）留一份字；其余阶段不留。
         const size_t lw_n = ci.codeSize / sizeof(uint32_t);
@@ -10456,6 +10465,55 @@ static nvn_gpu_rc pipe_gpl_prepare_states(const nvn_gpu_pipe_desc *d, const stru
     return rc(NVN_GPU_OK);
 }
 
+// 建管线报 OUT_OF_HOST_MEMORY 时：两端通用 varying 按片元实际读到的分量打包进更少的 Location 再建一次（只动这一条失败的管线）。
+//   有的驱动（实测一款移动 GPU）重顶点把 11 个 vec4 输出槽全给片元时建不出，同样分量打包成 9–10 槽就能建（见 nvn_vk_varying_pack.h）。
+//   只认两阶段（VS+FS）、两端模块是装载时那份（顶点可以是去掉点大小那份，打包后同样去掉；片元混合保护 / 深度替换 / 层号回绕变体不打包）；
+//   认不出的形状原样返回失败。
+static VkResult pipe_retry_packed(const nvn_gpu_pipe_desc *d, const struct pipe_gpl_lay_ctx *lay, const VkGraphicsPipelineCreateInfo *gp, VkPipeline *out) {
+    const struct shader_modules *vm = d->st[NVN_GPU_SH_VS].sh ? lay->modules[NVN_GPU_SH_VS] : NULL, *fm = d->st[NVN_GPU_SH_FS].sh ? lay->modules[NVN_GPU_SH_FS] : NULL;
+    if (!vm || !fm || !vm->vp_src || !fm->vp_src || gp->stageCount != 2) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkPipelineShaderStageCreateInfo st[2];
+    int vs_no_ps = 0;
+    for (uint32_t k = 0; k < 2; k++) {
+        st[k] = gp->pStages[k];
+        if (st[k].stage == VK_SHADER_STAGE_VERTEX_BIT) {
+            if (st[k].module == vm->mod_no_ps && vm->mod_no_ps) vs_no_ps = 1;
+            else if (st[k].module != vm->mod) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        } else if (st[k].stage != VK_SHADER_STAGE_FRAGMENT_BIT || st[k].module != fm->mod) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    uint32_t *nv = NULL, *nf = NULL, nvw = 0, nfw = 0; int before = 0; const char *why = "";
+    int after = nvn_vk_vpack_link(vm->vp_src, vm->vp_words, fm->vp_src, fm->vp_words, &nv, &nvw, &nf, &nfw, &before, &why);
+    if (after > 0 && vs_no_ps) {   // 顶点原先用的是去掉点大小那份：打包后的顶点同样去掉，去不掉就不重试
+        uint32_t ps_words = 0; int ps_status = NVK_PS_UNCHANGED; const char *ps_why = "";
+        uint32_t *ps = nvn_vk_drop_point_size(nv, nvw, &ps_words, &ps_status, &ps_why);
+        if (ps) { free(nv); nv = ps; nvw = ps_words; } else { after = -1; why = "打包后的顶点去不掉点大小"; }
+    }
+    VkResult r = VK_ERROR_OUT_OF_HOST_MEMORY, mr = VK_SUCCESS;
+    if (after > 0) {
+        VkShaderModule m[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+        for (int k = 0; k < 2 && mr == VK_SUCCESS; k++) {
+            VkShaderModuleCreateInfo mi = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)(k ? nfw : nvw) * 4, .pCode = k ? nf : nv };
+            mr = vkCreateShaderModule(g.d, &mi, NULL, &m[k]);
+        }
+        if (mr == VK_SUCCESS) {
+            for (uint32_t k = 0; k < 2; k++) st[k].module = m[st[k].stage == VK_SHADER_STAGE_VERTEX_BIT ? 0 : 1];
+            VkGraphicsPipelineCreateInfo t = *gp; t.pStages = st;
+            r = plc_vk_gfx(g.d, g_plc, 1, &t, NULL, out);
+        }
+        for (int k = 0; k < 2; k++) if (m[k] != VK_NULL_HANDLE) vkDestroyShaderModule(g.d, m[k], NULL);
+    }
+    free(nv); free(nf);
+    static unsigned logs;
+    if (__atomic_fetch_add(&logs, 1, __ATOMIC_RELAXED) < 32) {
+        const uint8_t *vk = d->st[NVN_GPU_SH_VS].sh->src_key, *fk = d->st[NVN_GPU_SH_FS].sh->src_key;
+        char line[260];
+        snprintf(line, sizeof line, "%s接口打包重试 vs %02x%02x%02x%02x fs %02x%02x%02x%02x：槽 %d→%d%s%s 模块 %d 管线 %d", r == VK_SUCCESS ? "" : "【红】",
+                 vk[0], vk[1], vk[2], vk[3], fk[0], fk[1], fk[2], fk[3], before, after, *why ? " " : "", why, (int)mr, (int)r);
+        nvn_plat_log(r == VK_SUCCESS ? NVN_PLAT_LOG_INFO : NVN_PLAT_LOG_RED, "pipe", line);
+    }
+    return r;
+}
+
 static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreateFlags extra_flags,
                                      struct nvn_gpu_pipe_s **out, nvn_gpu_err *err, int *compile_required,
                                      enum pipe_canon_mode canon) {
@@ -10912,6 +10970,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         else if (!t_warm_scope) draw_create_begin();
         const uint64_t c0 = thread_cpu_ns(), w0 = now_ns();
         gvr = plc_vk_gfx(g.d, g_plc, 1, &gp, NULL, &p->pipe);
+        if (gvr == VK_ERROR_OUT_OF_HOST_MEMORY && !cache_probe) gvr = pipe_retry_packed(d, &lay, &gp, &p->pipe);
         const uint64_t w1 = now_ns(), c1 = thread_cpu_ns();
         if (canon) atomic_fetch_sub_explicit(&g_canon_creating, 1, memory_order_relaxed);
         else if (!t_warm_scope) draw_create_end();
