@@ -145,6 +145,21 @@ python3 "$repo/android/tests/vk/sim_profile.py" "$out/host.json" "$tiers_json" "
 
 fails=0
 red() { echo "【红】$1：$2" >&2; fails=$((fails + 1)); }
+# 12-28 本片实测比用时表估的超出 50% → 打一次【黄】点名（不判红）：表过时、装箱失衡时在撞 40 分钟之前就看得见
+#   （fe9d02080 的 fixtures-4of8：表估约 160 秒/档、实测 600 秒/档，一路涨到被掐都没有提示）。逐档比，超了只打第一次；
+#   同一档的夹具按 run.sh 装箱时用的那一列估（基线第 3 列，模拟档第 2 列），表里没有的按表内最大值（与 run.sh 一致）
+over_said=
+over_check() {
+    [ -z "$over_said" ] && [ "$part" != main ] || return 0
+    local col=2 m e; [ "$1" != 基线 ] || col=3
+    read -r m e < <(sed -n 's/^夹具用时 \([0-9][0-9]*\)s：\(.*\)\.sh$/\2\t\1/p' "$2" | awk -F '\t' -v c="$col" -v tbl="$repo/android/tests/vk/fixture_times.tsv" \
+        'BEGIN { while ((getline l < tbl) > 0) { if (l ~ /^#/ || l == "") continue; split(l, a, "\t"); t[a[1]] = a[c] + 0; if (a[c] + 0 > mx) mx = a[c] + 0 } }
+         { m += $2; e += ($1 in t) ? t[$1] : mx } END { print m + 0, e + 0 }')
+    [ "${e:-0}" -gt 0 ] && [ $((m * 2)) -gt $((e * 3)) ] || return 0
+    over_said=1
+    echo "【黄】${S2A_SIM_SHARD:-整跑} 档 $1：独立夹具实测合计 ${m} 秒，用时表估 ${e} 秒，超出 50%——用时表多半过时、装箱失衡，跑 android/tests/vk/fixture_times.py 重生成" >&2
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning title=android-vk 用时表过时::${S2A_SIM_SHARD:-整跑} 档 $1 实测 ${m} 秒 / 表估 ${e} 秒"
+}
 has() { grep -qF -- "$2" "$1"; }
 # 日志里各遍整套的检查数之和（t_backend_vk 汇总行「共 N 项检查」，一次 run.sh 跑好几遍整套）。绿要同时报射程：一项没判就是红
 checks() { sed -n 's/.*处不符，共 \([0-9][0-9]*\) 项检查.*/\1/p' "$1" | awk '{ s += $1 } END { print s + 0, NR }'; }
@@ -291,6 +306,7 @@ report() {
     if [ "$part" != main ] && grep -q '^夹具用时 [0-9]*s：' "$log"; then   # 不分片整跑也含独立夹具，一样打
         echo "夹具用时表｜${tier}｜$(sed -n 's/^夹具用时 \([0-9][0-9]*\)s：\(.*\)$/\2=\1/p' "$log" | tr '\n' ' ' | sed 's/ $//')"
     fi
+    over_check "$tier" "$log"
     if [ "$fails" -ne "$before" ]; then show_fail "$log"
     elif [ -n "$fx" ]; then echo "【绿】${tier}（${t}s，独立夹具 ${fx} 个$(sed -n 's/^独立夹具 .*\(，不适用 [0-9][0-9]* 个\)$/\1/p' "$log")）"
     else echo "【绿】${tier}（${t}s，检查 ${n} 项 / 整套 ${p} 遍）"; fi
