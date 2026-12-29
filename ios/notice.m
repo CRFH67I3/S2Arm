@@ -4,6 +4,7 @@
 #import "notice.h"
 #import "tv_compat.h"
 #import "s2a_l10n.h"
+#import "files_where.h"   // 「文件」App 里的位置，LiveContainer 装法另给说法（#3514）
 #include "s2a_launch_ctx.h"   // s2a_launch_ctx_single_game：包里只有一款（独立 App）
 
 UIColor *s2a_notice_accent(void) { return [UIColor colorWithRed:0.02 green:0.53 blue:0.57 alpha:1]; }   // 启动器 Brand.accent（launchers/macos/Sources/S2ArmLauncher/Appearance.swift）
@@ -119,7 +120,7 @@ UIView *s2a_notice_help_page(CGRect f, NSString *title, NSString *detail, NSStri
     char gid[64]; int single = s2a_launch_ctx_single_game(s2a_launch_ctx_bundle_dir(), gid, sizeof gid);
     NSArray *steps = @[
         S2AL(@"notice.step.auto"),
-        single ? [NSString stringWithFormat:S2AL(@"notice.step.imgApp"), app] : [NSString stringWithFormat:S2AL(@"notice.step.img"), app, app]];
+        single ? [NSString stringWithFormat:S2AL(@"notice.step.imgApp"), s2a_files_where(app)] : [NSString stringWithFormat:S2AL(@"notice.step.img"), s2a_files_where(app), app]];
     NSMutableArray *rows = [NSMutableArray arrayWithObjects:t, d, nil];
     for (NSUInteger i = 0; i < steps.count; i++) {
         UILabel *n = label(13, UIFontWeightBold, UIColor.whiteColor); n.text = [NSString stringWithFormat:@"%lu", (unsigned long)i + 1]; n.textAlignment = NSTextAlignmentCenter;
