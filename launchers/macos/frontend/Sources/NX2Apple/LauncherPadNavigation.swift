@@ -428,12 +428,14 @@ enum LauncherPadSpatial {
                     targets.first { ($0.element as? NSView) === pair.1 || ($0.element as? NSCell)?.controlView === pair.1 }?.id }
             let preferred = registeredDefault ?? (window === self.window ? defaultFocus() : nil) ?? submit ?? nativeSubmit
             let content = window === self.window ? targets.filter { $0.frame.maxY < window.frame.maxY - 64 } : targets
-            // 原来停着的控件没了、或刚打开还没有焦点：不自己落到 ⓘ、停止/取消游戏、或关闭/取消类按钮上，避免误触；等手柄移动再落焦
+            // 原来停着的控件没了、或刚打开还没有焦点：不自己落到 ⓘ、危险色和停止的按钮、或关闭/取消类按钮上，避免误触；等手柄移动再落焦
             let backIDs = Set(known.filter { $0.view.window === window && $0.shortcuts.contains(.back) }.map(\.id))
-            let autoSafe: (LauncherPadTarget) -> Bool = { !$0.id.hasSuffix(".info") && $0.id != "play.stop" && $0.id != "play.cancel" && !backIDs.contains($0.id) }
+            let risky: (LauncherPadTarget) -> Bool = { $0.ringTint == LauncherPalette.danger || $0.id.hasSuffix(".stop") || ["play.cancel", "task.end"].contains($0.id) }
+            let autoSafe: (LauncherPadTarget) -> Bool = { !$0.id.hasSuffix(".info") && !risky($0) && !backIDs.contains($0.id) }
             let landable = content.filter(autoSafe)
             let fallbackSafe = targets.filter(autoSafe)
             focusedID = preferred.flatMap { id in targets.first(where: { $0.id == id })?.id } ?? landable.first?.id ?? fallbackSafe.first?.id
+                ?? (targets.contains(where: risky) ? targets.first { backIDs.contains($0.id) }?.id : nil)   // 只有取消和删除、停止两颗的确认窗口：停在取消
         }
         return targets
     }

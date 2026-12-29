@@ -229,7 +229,7 @@ struct UpdatePopupView: View {
             Button(loc.t("update.gate.notNow"), icon: "clock") { model.updateGate = nil }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back)
+                .accessibilityIdentifier("update.gate.cancel").controllerID("update.gate.cancel").controllerShortcut(.back).controllerPreferredFocus(true)
         }
     }
 

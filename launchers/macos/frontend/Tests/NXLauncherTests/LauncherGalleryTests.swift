@@ -838,6 +838,40 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
     }
 
     /// 玩家面板：手柄按「添加」，焦点直接进输入框；按「移除」落在取消上，确认键不会直接删；按返回收起，回到刚才那一颗，面板不关
+    /// 删除、移除、停止的确认窗口：打开时停在取消，按 R2 也不执行，要移到那一颗再按确认
+    func testDangerousConfirmationsLandOnCancel() async throws {
+        let fixture = try SettingsFixture(); defer { fixture.remove() }
+        let m = fixture.model, pad = fixture.navigation
+        func check(_ name: String, _ danger: String, lands: String, _ page: () -> AnyView) async throws {
+            try await show("R12-danger-" + name, fixture, act: { window in
+                try await waitForUI { pad.targets(in: window).contains { $0.id == danger } }
+                pad.handle(.submit)   // 手柄第一下就按 R2：先落焦，没有绑 R2 的危险按钮不动
+                XCTAssertEqual(pad.focusedID, lands, name)
+                XCTAssertTrue(pad.targets(in: window).contains { $0.id == danger }, "\(name)：R2 不能执行")
+            }, page)
+        }
+        try await library(fixture, [Self.game("fixture", "示例冒险")])
+        let game = try XCTUnwrap(m.games.first)
+        var run = JobSession(kind: .export, gameID: "fixture", name: "示例冒险", progress: Self.progress(["出包"], count: 2, overall: 0.5)); run.export = ExportRun(platforms: [.ios])
+        m.session = run
+        let task = try XCTUnwrap(m.tasks.first { $0.action == .stop })
+        for stops in [true, false] {   // 停止正在做的、取消排着的
+            var t = task; if !stops { t.state = .queued }
+            try await check("task-\(stops)", "task.end", lands: "task.goOn") { AnyView(TaskConfirmSheet(model: m, task: t)) }
+        }
+        m.session = nil
+        fixture.runner.overrides["signingInfo"] = DeviceSigningTests.phone
+        let state = DeviceSigningState(model: m, target: SigningTarget(device: TaskDevice(id: "P1", name: "示例 iPhone", kind: "iPhone"), host: "main"))
+        state.load(); try await waitForUI { !state.loading }
+        state.ask(.app(try XCTUnwrap(state.draft?.apps.first)))
+        try await check("app", "sign.remove.do", lands: "sign.step.cancel") { AnyView(DeviceRemovalSheet(model: m, state: state)) }
+        fixture.runner.overrides["deletePlan"] = DeleteGameTests.plan(missing: 2, saves: 0)   // 没有能勾的
+        try await check("game", "delete.go", lands: "delete.cancel") { AnyView(DeleteGameSheet(model: m, game: game)) }
+        m.updatePopup = ["kind": "update", "version": "0.6.3"]; m.updateGate = "update.gate.confirm"
+        try await check("restart", "update.gate.restart", lands: "update.gate.cancel") { AnyView(InLanguage { UpdatePopupView(model: m, language: $0) }) }
+        m.updateGate = nil; m.updatePopup = nil
+    }
+
     func testPlayerPanelLandsTheFocus() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
         let store = S2ArmLauncherModel.playerStore()
