@@ -4,6 +4,7 @@
 #import "picker_present.h"   // 选文件界面弹出 + 日志（#1939）
 #import "app_settings.h"   // s2a_top_presenter
 #import "s2a_l10n.h"
+#import "files_where.h"   // 「文件」App 里的位置，LiveContainer 装法另给说法（#3514）
 #import "settings.h"
 #import "play_layout.h"
 #include "save_gate.h"
@@ -59,7 +60,7 @@ static NSString *save_location(NSString *root) {
     if (![full hasPrefix:[base stringByAppendingString:@"/"]]) return @"";
     NSString *path = [[[full substringFromIndex:base.length + 1] pathComponents] componentsJoinedByString:@" → "];
     NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"S2Arm";
-    NSString *text = [NSString stringWithFormat:S2AL(@"save.location"), name, path, name];
+    NSString *text = [NSString stringWithFormat:S2AL(@"save.location"), s2a_files_where(name), path, s2a_finder_app(name)];
     if (player) text = [[NSString stringWithFormat:S2AL(@"save.players"), player[@"name"].length ? player[@"name"] : S2AL(@"save.player.first")] stringByAppendingFormat:@"\n\n%@", text];
     NSString *problem = player && player[@"uid"].length ? [NSString stringWithFormat:@"savedata-problem-%@.txt", player[@"uid"]] : @"savedata-problem.txt";
     NSString *why = root ? [[NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:problem] encoding:NSUTF8StringEncoding error:nil]
@@ -279,7 +280,8 @@ S2A_VERTICAL_BAR_OFF
 // 恢复失败：说清楚数据在哪、怎么拷走，并给「仍要开始游戏」（单独确认）。事务记录原样保留，下次打开照常先试恢复（新版本可能恢复得了）
 - (void)blockRecovery:(enum s2a_save_event)event reason:(NSString *)reason {
     self.phase = s2a_save_next(self.phase, event); self.recoveryOverridden = NO; self.preview = nil;
-    [self showError:[NSString stringWithFormat:S2AL(@"save.blocked"), reason, NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"S2Arm"]];
+    NSString *name = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"S2Arm";
+    [self showError:[NSString stringWithFormat:S2AL(@"save.blocked"), reason, s2a_files_where(name), s2a_finder_app(name)]];
 }
 - (void)confirmOverride {
     // 读不到存档位置（审计 18:00 P2-14）与恢复失败共用这个确认，但不冒充「有没做完的事务」：各说各的

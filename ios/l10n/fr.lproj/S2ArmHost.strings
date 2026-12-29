@@ -326,7 +326,7 @@
 "app.library.cantOpen.storage" = "Ce téléphone n'a pas pu créer un dossier pour ce jeu, probablement parce que le stockage est plein. Libérez de l'espace dans Réglages > Général > Stockage iPhone, puis fermez l'app depuis le sélecteur d'apps et rouvrez-la.";
 "app.library.missing.title" = "Les ressources du jeu sont manquantes";
 "app.library.packBroken" = "Seule une partie des ressources de ce jeu a été copiée — la copie a probablement été interrompue. Dans S2Arm sur votre ordinateur, cliquez sur « Exporter… » pour ce jeu, cochez ce téléphone et lancez pour ajouter ce qui manque. Une fois terminé, appuyez sur « Vérifier à nouveau ».";
-"app.library.packMissing" = "Les ressources de ce jeu ne sont pas encore sur le téléphone. Dans S2Arm sur votre ordinateur, cliquez sur « Exporter… » pour ce jeu, cochez ce téléphone et lancez : les ressources seront copiées automatiquement. Vous pouvez aussi exporter sans cocher d'appareil et placer ses deux fichiers du dossier « S2Arm Game Packs », le .s2arm et le .img, dans le dossier « Import Here » de cette app dans l'app Fichiers. Appuyez ensuite sur « Vérifier à nouveau ».";
+"app.library.packMissing" = "Les ressources de ce jeu ne sont pas encore sur le téléphone. Dans S2Arm sur votre ordinateur, cliquez sur « Exporter… » pour ce jeu, cochez ce téléphone et lancez : les ressources seront copiées automatiquement. Vous pouvez aussi exporter sans cocher d'appareil et placer ses deux fichiers du dossier « S2Arm Game Packs », le .s2arm et le .img, dans le dossier « Import Here » de %@. Appuyez ensuite sur « Vérifier à nouveau ».";
 "app.library.reopen.message" = "Vous ne pouvez jouer qu'à un seul jeu par ouverture de l'app. Fermez l'app depuis le sélecteur d'apps, rouvrez-la, puis choisissez ce jeu.";
 "app.library.reopen.title" = "Fermez et rouvrez l'app";
 "app.library.stillMissing" = "Vérification effectuée à l'instant — les ressources complètes ne sont toujours pas présentes.\n\n";
@@ -493,10 +493,10 @@
 "notice.batch" = "Lot %d sur %d";
 "notice.cable" = "Câble";
 "notice.imgFile" = "NomDuJeu.img";
-"notice.step.img" = "Ou exportez ce jeu sur votre ordinateur, placez ses deux fichiers du dossier « S2Arm Game Packs », le .s2arm et le .img, dans le dossier « Import Here » de « %@ » dans l'app Fichiers, et rouvrez « %@ ». Il est reconnu automatiquement.";
-"notice.step.imgApp" = "Ou exportez ce jeu sur votre ordinateur et placez le .s2arm du dossier de ce jeu sur l'ordinateur (et le .img, s'il y en a un) dans le dossier « Import Here » de « %@ » dans l'app Fichiers, puis touchez « Je l'ai copié — vérifier à nouveau » ci-dessous.";
+"notice.step.img" = "Ou exportez ce jeu sur votre ordinateur, placez ses deux fichiers du dossier « S2Arm Game Packs », le .s2arm et le .img, dans le dossier « Import Here » de %1$@, et rouvrez « %2$@ ». Il est reconnu automatiquement.";
+"notice.step.imgApp" = "Ou exportez ce jeu sur votre ordinateur et placez le .s2arm du dossier de ce jeu sur l'ordinateur (et le .img, s'il y en a un) dans le dossier « Import Here » de %@, puis touchez « Je l'ai copié — vérifier à nouveau » ci-dessous.";
 "notice.step.auto" = "Dans S2Arm sur votre ordinateur, cliquez sur « Exporter… » pour ce jeu, cochez ce téléphone et lancez : les ressources sont copiées automatiquement — la méthode la plus simple.";
-"save.blocked" = "%@\n\nCopiez vos données ailleurs avant de décider : ouvrez l'app Fichiers → « Sur mon iPhone » (« Sur mon iPad » sur iPad) → « %@ », et copiez l'intégralité du dossier « S2A » ailleurs. Les opérations inachevées sont enregistrées dans S2A/save-transfer/save-transactions. Vous pouvez aussi sélectionner cet appareil dans le Finder sur un Mac → « Fichiers », et faire glisser le dossier « S2A » de cette app vers l'extérieur.\n\nUne fois la copie effectuée, vous pouvez repackager et installer pour réessayer, ou appuyer sur « Lancer le jeu quand même… ».";
+"save.blocked" = "%1$@\n\nCopiez vos données ailleurs avant de décider : ouvrez %2$@, et copiez l'intégralité du dossier « S2A » ailleurs. Les opérations inachevées sont enregistrées dans S2A/save-transfer/save-transactions. Vous pouvez aussi sélectionner cet appareil dans le Finder sur un Mac → « Fichiers », et faire glisser vers l'extérieur le dossier « S2A » de « %3$@ ».\n\nUne fois la copie effectuée, vous pouvez repackager et installer pour réessayer, ou appuyer sur « Lancer le jeu quand même… ».";
 "save.busy" = "L'opération de sauvegarde précédente est toujours en cours. Réessayez une fois qu'elle sera terminée.";
 "save.checking" = "Vérification des sauvegardes…";
 "save.deviceSave" = "Sauvegarde de l'appareil";
@@ -513,7 +513,7 @@
 "save.inspected" = "Sauvegarde vérifiée. En attente de confirmation.";
 "save.intro" = "Le jeu n'a pas encore démarré. Vous pouvez exporter votre sauvegarde vers Fichiers, importer une sauvegarde .s2asave depuis un Mac ou un autre appareil, ou importer un dossier ou un zip de sauvegarde d’un autre émulateur ou outil (JKSV, Checkpoint, Ryujinx, yuzu, etc.). La sauvegarde actuelle est conservée avant la restauration.";
 "save.journalUnreadable" = "Impossible de lire le dossier des enregistrements d'opérations de sauvegarde (%@) ; impossible de déterminer si le dernier import / restauration s'est terminé.\n%@";
-"save.location" = "Emplacement des sauvegardes : ouvrez l'app Fichiers → Sur mon iPhone (Sur mon iPad sur iPad) → %@ → %@\n\nPlacez-y un dossier de sauvegarde dans son format d'origine (exporté depuis une console, via JKSV / Checkpoint ou des outils similaires, ou copié depuis SaveData du même jeu sur votre ordinateur) et le jeu l'utilisera au prochain démarrage. À la fermeture, il est mis à jour avec votre progression ; copiez l'intégralité du dossier au même emplacement sur votre ordinateur ou un autre appareil pour continuer à jouer.\n\nUne sauvegarde .s2asave exportée ici ne va pas dans ce dossier : touchez « Choisir une sauvegarde à vérifier… » pour la restaurer.\n\nCopier depuis un ordinateur : sur un Mac, sélectionnez cet appareil dans la barre latérale du Finder → Fichiers, faites glisser le dossier sur « %@ », puis utilisez l'app Fichiers pour le déplacer vers l'emplacement ci-dessus.";
+"save.location" = "Emplacement des sauvegardes : ouvrez %1$@ → %2$@\n\nPlacez-y un dossier de sauvegarde dans son format d'origine (exporté depuis une console, via JKSV / Checkpoint ou des outils similaires, ou copié depuis SaveData du même jeu sur votre ordinateur) et le jeu l'utilisera au prochain démarrage. À la fermeture, il est mis à jour avec votre progression ; copiez l'intégralité du dossier au même emplacement sur votre ordinateur ou un autre appareil pour continuer à jouer.\n\nUne sauvegarde .s2asave exportée ici ne va pas dans ce dossier : touchez « Choisir une sauvegarde à vérifier… » pour la restaurer.\n\nCopier depuis un ordinateur : sur un Mac, sélectionnez cet appareil dans la barre latérale du Finder → Fichiers, faites glisser le dossier sur « %3$@ », puis utilisez l'app Fichiers pour le déplacer vers l'emplacement ci-dessus.";
 "save.location.problem" = "La sauvegarde placée là la dernière fois n'a pas été chargée : %@. La sauvegarde actuelle est inchangée.";
 "save.players" = "Joueur : %@. L'emplacement des sauvegardes ci-dessous ne contient que les sauvegardes de ce joueur. Les exports, imports et la synchronisation iCloud couvrent les sauvegardes de tous les joueurs pour ce jeu.";
 "save.player.first" = "Joueur 1";
@@ -817,7 +817,10 @@
 "d2r.simulator" = "Le simulateur permet uniquement de vérifier le raccordement de la vue tactile.";
 "d2r.title" = "Diablo II";
 "d2r.manage" = "Gestion des sauvegardes de Diablo II";
-"d2r.location" = "Fichiers → Sur mon iPad → S2Arm";
+"files.where" = "l'app Fichiers → « Sur mon iPhone » (« Sur mon iPad » sur iPad) → « %@ »";
+"files.where.lc" = "LiveContainer → maintenez le doigt sur « %@ » → « Ouvrir le dossier de données » → « Documents »";
+"files.where.lcShared" = "LiveContainer → réglages de « %1$@ » → « Convertir en application privée », puis maintenez le doigt sur « %1$@ » → « Ouvrir le dossier de données » → « Documents »";
+"files.where.lcOther" = "le dossier de données que LiveContainer a attribué à « %@ » → « Documents »";
 "d2r.import" = "Importer un dossier de personnage…";
 "d2r.export" = "Exporter le dossier de sauvegarde…";
 "d2r.play" = "Jouer";

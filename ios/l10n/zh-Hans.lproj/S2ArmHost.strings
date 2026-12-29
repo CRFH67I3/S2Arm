@@ -331,7 +331,7 @@
 "app.library.cantOpen.storage" = "手机上没法给这款游戏建存放目录，多半是存储空间满了。请在「设置 → 通用 → iPhone 储存空间」腾出空间后，从后台划掉 App 再打开。";
 "app.library.missing.title" = "还缺游戏资源";
 "app.library.packBroken" = "这款游戏的资源只拷了一部分，多半是拷到一半断了。请在电脑上的 S2Arm 里对这款点「导出…」，勾上这台手机后开始，它会把缺的补上。补好后点「重新检查」。";
-"app.library.packMissing" = "这款游戏的资源还不在手机上。请在电脑上的 S2Arm 里对这款点「导出…」，勾上这台手机后开始，资源会自动拷进来；也可以导出时不勾设备，把「S2Arm 游戏包」文件夹里这款的 .s2arm 和 .img 两个文件一起放进「文件」App 里本 App 的「放这里导入」文件夹。放好后点「重新检查」。";
+"app.library.packMissing" = "这款游戏的资源还不在手机上。请在电脑上的 S2Arm 里对这款点「导出…」，勾上这台手机后开始，资源会自动拷进来；也可以导出时不勾设备，把「S2Arm 游戏包」文件夹里这款的 .s2arm 和 .img 两个文件一起放进 %@ 里的「放这里导入」文件夹。放好后点「重新检查」。";
 "app.library.reopen.message" = "同一次打开只能玩一款游戏。请从后台划掉 App 后重新打开，再选这款。";
 "app.library.reopen.title" = "请关掉 App 重新打开";
 "app.library.stillMissing" = "刚刚查过，还是没有完整的资源包。\n\n";
@@ -498,10 +498,10 @@
 "notice.batch" = "第 %d / %d 批";
 "notice.cable" = "数据线";
 "notice.imgFile" = "游戏名.img";
-"notice.step.img" = "或者在电脑上导出这款游戏，把「S2Arm 游戏包」文件夹里这款的 .s2arm 和 .img 两个文件一起放进「文件」App 里「%@」的「放这里导入」文件夹，再重新打开「%@」，它会自动认出来。";
-"notice.step.imgApp" = "或者在电脑上导出这款游戏，把电脑上这款游戏文件夹里的 .s2arm（有 .img 的话一起）放进「文件」App 里「%@」的「放这里导入」文件夹，再点下面的「我已放好，重新检查」。";
+"notice.step.img" = "或者在电脑上导出这款游戏，把「S2Arm 游戏包」文件夹里这款的 .s2arm 和 .img 两个文件一起放进 %1$@ 里的「放这里导入」文件夹，再重新打开「%2$@」，它会自动认出来。";
+"notice.step.imgApp" = "或者在电脑上导出这款游戏，把电脑上这款游戏文件夹里的 .s2arm（有 .img 的话一起）放进 %@ 里的「放这里导入」文件夹，再点下面的「我已放好，重新检查」。";
 "notice.step.auto" = "在电脑上的 S2Arm 里对这款点「导出…」，勾上这台手机后开始，资源会自动拷进来——最省事。";
-"save.blocked" = "%@\n\n先把数据拷走再决定：打开“文件”App →“我的 iPhone”（iPad 为“我的 iPad”）→“%@”，把整个“S2A”文件夹拷到别处；未完成的操作记录在 S2A/save-transfer/save-transactions 里。也可以用 Mac 访达选中这台设备 →“文件”，把这个 App 下的“S2A”拖出来。\n\n拷好后，可以重新打包安装再试，或点“仍要开始游戏…”。";
+"save.blocked" = "%1$@\n\n先把数据拷走再决定：打开 %2$@，把整个“S2A”文件夹拷到别处；未完成的操作记录在 S2A/save-transfer/save-transactions 里。也可以用 Mac 访达选中这台设备 →“文件”，把“%3$@”下的“S2A”拖出来。\n\n拷好后，可以重新打包安装再试，或点“仍要开始游戏…”。";
 "save.busy" = "上一项存档操作还在进行，请等它完成后再试。";
 "save.checking" = "正在检查存档…";
 "save.deviceSave" = "设备存档";
@@ -518,7 +518,7 @@
 "save.inspected" = "备份检查通过，等待确认。";
 "save.intro" = "游戏尚未启动。可导出存档到“文件”，或导入 Mac / 其他设备的 .s2asave 备份，也能导入其他模拟器 / 工具（JKSV、Checkpoint、Ryujinx、yuzu 等）的存档文件夹或 zip。恢复前会保留当前存档。";
 "save.journalUnreadable" = "读不到存档操作记录目录（%@），没法确认上次的导入 / 恢复有没有做完。\n%@";
-"save.location" = "存档位置：打开“文件”App →“我的 iPhone”（iPad 为“我的 iPad”）→“%@”→ %@\n\n把原生格式的存档文件夹放进去（主机、JKSV / Checkpoint 等工具导出的，或电脑上同一款游戏 SaveData 里拷来的都行），下次开始游戏就用它；退出游戏后这里会更新成最新进度，整个文件夹拷到电脑或另一台设备的同一位置就能接着玩。\n\n这里导出的 .s2asave 备份不用放进来，点「选择备份并检查…」恢复。\n\n从电脑拷过来：Mac 在访达侧边栏选中这台设备 →“文件”，把文件夹拖到“%@”上，再到“文件”App 里挪进上面的位置。";
+"save.location" = "存档位置：打开 %1$@ → %2$@\n\n把原生格式的存档文件夹放进去（主机、JKSV / Checkpoint 等工具导出的，或电脑上同一款游戏 SaveData 里拷来的都行），下次开始游戏就用它；退出游戏后这里会更新成最新进度，整个文件夹拷到电脑或另一台设备的同一位置就能接着玩。\n\n这里导出的 .s2asave 备份不用放进来，点「选择备份并检查…」恢复。\n\n从电脑拷过来：Mac 在访达侧边栏选中这台设备 →“文件”，把文件夹拖到“%3$@”上，再到“文件”App 里挪进上面的位置。";
 "save.location.problem" = "上次放进来的存档没读进来：%@。当前存档没有改动。";
 "save.players" = "当前玩家：%@。下面的存档位置只放这位玩家的存档；导出、导入的备份和 iCloud 同步是这款游戏所有玩家的存档一起。";
 "save.player.first" = "玩家 1";
@@ -823,7 +823,10 @@
 "d2r.simulator" = "模拟器只用于核对触屏视图接线。";
 "d2r.title" = "暗黑2";
 "d2r.manage" = "暗黑2存档管理";
-"d2r.location" = "文件 → 我的 iPad → S2Arm";
+"files.where" = "“文件”App →“我的 iPhone”（iPad 为“我的 iPad”）→“%@”";
+"files.where.lc" = "LiveContainer → 长按“%@”→“打开数据文件夹”→“Documents”";
+"files.where.lcShared" = "LiveContainer →“%1$@”的设置 →“转换为私有App”，再长按“%1$@”→“打开数据文件夹”→“Documents”";
+"files.where.lcOther" = "LiveContainer 给“%@”设的数据文件夹 →“Documents”";
 "d2r.import" = "导入角色文件夹…";
 "d2r.export" = "导出存档文件夹…";
 "d2r.play" = "开始游戏";
