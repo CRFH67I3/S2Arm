@@ -72,8 +72,10 @@ if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
 fi
 grep '^seg-cmd-prereset ' "$log"
 
-mut_dir=$(mktemp -d)
-trap 'rm -rf "$mut_dir"' EXIT
+# 编进去的源放仓内固定目录、深度同 android/native/nvn（3 层）：编译缓存按预处理结果判命中，里面带源文件路径，
+#   原先 mktemp -d 在仓外、每次换名，模拟机型档每档都不命中（12-28 android-vk，同 fence-waiters.sh）
+mut_dir="$out/mut"
+mkdir -p "$mut_dir"
 
 # 负对照 1：撤掉 seg_give_cmd 预重置，预期 on dq=1 精确拦截
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_dir/m1.c" <<'PY'

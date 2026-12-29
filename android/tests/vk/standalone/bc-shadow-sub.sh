@@ -6,8 +6,10 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 out="$repo/build/vk-bc-shadow-sub"
 mkdir -p "$out"
-build=$(mktemp -d)
-trap 'rm -rf "$build"' EXIT
+# 编进去的源放仓内固定目录、深度同 android/native/nvn（3 层）：编译缓存按预处理结果判命中，里面带源文件路径，
+#   原先 mktemp -d 在仓外、每次换名，模拟机型档每档都不命中（12-28 android-vk，同 fence-waiters.sh）
+build="$out/build"
+mkdir -p "$build"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}" "${S2A_VK_LAYER_DIR:?validation required}"
 inc=()
 for d in build/c883-ndk android/tests/vkhost graphics/nvn graphics/nvn/replay graphics/nvn/gfx/nvn \

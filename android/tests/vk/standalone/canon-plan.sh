@@ -5,8 +5,12 @@
 # Exercise the installed seed reader and receipt logic with a fake driver.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
-d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+# 编进去的源放仓内固定目录、深度同 android/native/nvn（3 层）：编译缓存按预处理结果判命中，里面带源文件路径，
+#   原先 mktemp -d 在仓外、每次换名，模拟机型档每档都不命中（12-28 android-vk，同 fence-waiters.sh）
+#   每次先清空：下面 mkdir "$d/<kind>" 与测试自己写的产物要从空目录起
+d="$PWD/build/vk-canon-plan/work"
+rm -rf "$d"
+mkdir -p "$d"
 awk '/^static void lp_warm_marker\(/{keep=1}
      /^void nvk_shader_driver_cache_saved\(/{keep=0}
      keep' android/native/gfx_plat/nvk_shader.c > "$d/marker.inc"
