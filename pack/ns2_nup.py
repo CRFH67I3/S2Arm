@@ -32,11 +32,11 @@ NUP 是公开的打包格式（https://github.com/a55uka/nup ，SPEC.md v1）：
                                             启动器作业层（pack/jobs/build.py）与共享解包阶段（pack/stages/unpack.sh）都走这一个入口
 """
 import hashlib
-import mmap
 import os
 import shutil
 import struct
 import sys
+import threading
 
 try:
     from compression import zstd as _zstd   # Python 3.14+
@@ -106,7 +106,7 @@ class Package:
 
     def meta(self):   # {TLV 类型: 内容}
         out = {}
-        b = self.nup.mm[self.meta_off:self.meta_off + self.meta_size] if self.meta_size else b''
+        b = self.nup.pread(self.meta_off, self.meta_size) if self.meta_size else b''
         p = 0
         while p + TLV.size <= len(b):
             t, _, n = TLV.unpack_from(b, p)
@@ -122,33 +122,41 @@ class Nup:
     """校验过的 NUP（SPEC §6.1）：超级块、目录表 SHA-256、每条记录的边界；文件内容读出时再核 SHA-256。"""
 
     def __init__(self, path):
+        # 不整文件 mmap：12-28 手机出包 25.6 GB 的 .nup，iOS 进程地址空间放不下整文件映射，识别段报 [Errno 12] Cannot allocate memory。
+        #   改为持文件句柄按偏移读（目录表、包元数据一次读出；文件内容按块读），Windows 没有 os.pread，统一 seek + read 加锁
         self.path = path
-        with open(path, 'rb') as f:
-            try:
-                self.mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-            except ValueError:
-                raise Error(f'{path}：空文件') from None
+        self.f = open(path, 'rb')
+        self.size = os.fstat(self.f.fileno()).st_size
+        self._lock = threading.Lock()
+        if not self.size:
+            self.f.close()
+            raise Error(f'{path}：空文件')
         try:
             self._read()
         except BaseException:
-            self.mm.close()
+            self.f.close()
             raise
 
+    def pread(self, off, n):   # 从 off 起读 n 字节；读不满（文件被截短）照实返回短的，由调用方按长度判
+        with self._lock:
+            self.f.seek(off)
+            return self.f.read(n)
+
     def _read(self):
-        if len(self.mm) < SUPER.size:
+        if self.size < SUPER.size:
             raise Error(f'{self.path}：不是 NUP（太短）')
-        magic, hsize, _, toc_off, toc_size, toc_sha, self.blob, fsize, npkg, flags, _uuid, _ = SUPER.unpack_from(self.mm)
+        magic, hsize, _, toc_off, toc_size, toc_sha, self.blob, fsize, npkg, flags, _uuid, _ = SUPER.unpack_from(self.pread(0, SUPER.size))
         if magic[:3] != b'NUP':
             raise Error(f'{self.path}：不是 NUP')
         if magic[3] != 1:
             raise Error(f'{self.path}：NUP 格式版本 {magic[3]}，本脚本只读版本 1')
         if hsize < SUPER.size or toc_off != hsize or flags:
             raise Error(f'{self.path}：不支持的 NUP 头')
-        if fsize != len(self.mm):
-            raise Error(f'{self.path}：文件 {len(self.mm):,} 字节，头里写 {fsize:,}（没拷完 / 没下完？）')
+        if fsize != self.size:
+            raise Error(f'{self.path}：文件 {self.size:,} 字节，头里写 {fsize:,}（没拷完 / 没下完？）')
         if self.blob < toc_off + toc_size or self.blob % 16 or self.blob > fsize:
             raise Error(f'{self.path}：目录表与数据区重叠')
-        toc = self.mm[toc_off:toc_off + toc_size]
+        toc = self.pread(toc_off, toc_size)
         self.toc_sha = toc_sha
         if hashlib.sha256(toc).digest() != toc_sha:   # 维护者 11-17：只打黄照常读；目录表真坏时下面的逐条边界检查会按原因报
             print(f'🟡 {os.path.basename(self.path)}：目录表和它的 SHA-256 对不上（疑改版 / 整合版或损坏），照常读', flush=True)
@@ -196,20 +204,13 @@ class Nup:
                 raise Error(f'{self.path}：第 {k.index} 个包越界')
 
     def close(self):
-        self.mm.close()
+        self.f.close()
 
     def __enter__(self):
         return self
 
     def __exit__(self, et, ev, tb):
-        # with 块里已经出错时，关映射失败不能盖掉原异常（11-06 Windows 出包机0400486024DEC000：并发出包把 T 盘写满，原样文件写到一半抛 OSError 28，
-        #   退出时 mm.close() 因还有导出的视图抛 BufferError，日志只剩 BufferError）：原异常照抛，附一句关映射失败的说明
-        try:
-            self.close()
-        except BufferError as e:
-            if ev is None:
-                raise
-            ev.add_note(f'（随后关闭原件映射也失败：{e}；以上面的原异常为准）')
+        self.close()
 
     def children(self, d):   # [(名字, 是目录, 目录或文件下标)]，按名字排序，去掉导出工具留下的文件
         _, first, count = self.dirs[d]
@@ -230,34 +231,27 @@ class Nup:
     def copy(self, i, out):
         """第 i 个文件的内容流式写到 out（有 write 的对象），核大小与 SHA-256；返回字节数。"""
         name, size, sha, eoff, esz, codec = self.files[i]
-        h, n, view = hashlib.sha256(), 0, memoryview(self.mm)
+        h, n = hashlib.sha256(), 0
 
         def put(b):
             nonlocal n
             h.update(b)
             out.write(b)
             n += len(b)
-        try:
-            if codec == 0:
-                for p in range(eoff, eoff + esz, 8 << 20):
-                    s = view[p:min(p + (8 << 20), eoff + esz)]
-                    try:
-                        put(s)
-                    finally:
-                        s.release()   # 写出失败时这块切片还挂在异常回溯的栈帧里，不放掉 mmap 就关不上（BufferError）
-            elif size:
-                d, zerr = _decompressor()
-                try:
-                    for p in range(eoff, eoff + esz, 4 << 20):
-                        put(d.decompress(view[p:min(p + (4 << 20), eoff + esz)]))
-                        if n > size:
-                            break
-                except zerr as e:
-                    raise Error(f'{self.path}：{name.decode(errors="replace")}：{e}') from e
-                if not getattr(d, 'eof', True):
-                    n = -1
-        finally:
-            view.release()
+        if codec == 0:
+            for p in range(eoff, eoff + esz, 8 << 20):
+                put(self.pread(p, min(8 << 20, eoff + esz - p)))
+        elif size:
+            d, zerr = _decompressor()
+            try:
+                for p in range(eoff, eoff + esz, 4 << 20):
+                    put(d.decompress(self.pread(p, min(4 << 20, eoff + esz - p))))
+                    if n > size:
+                        break
+            except zerr as e:
+                raise Error(f'{self.path}：{name.decode(errors="replace")}：{e}') from e
+            if not getattr(d, 'eof', True):
+                n = -1
         if n != size:   # 大小不对：读出的东西放不进清单给的位置，物理上用不了，照旧报红
             raise Error(f'{self.path}：{name.decode(errors="replace")} 大小对不上（文件损坏）')
         if h.digest() != sha:   # 只是哈希不对（维护者 11-17：「校验不过就整个拒绝」一律撤掉）：打黄 + 【校验跳过】机读行，照常写出
@@ -592,20 +586,76 @@ def inspect_row(src):
     return f'{src}\t{st.st_size}\t{st.st_mtime_ns // 10**9}.{st.st_mtime_ns % 10**9:09d}\t{app:016X}'
 
 
+def _dump():   # 同目录 pack/ns2_dump.py 按文件路径装进来（同 ns2_dump._display_name 的口径：不靠 sys.path）；每次一份新模块对象，进程内 nx_unpack 设在它身上
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ns2_dump', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ns2_dump.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def inspect_packages(src):
+    """NUP 容器 → (与读取器 nx_unpack --inspect 同形的包元数据, 图标字节或 None)：本体 / 最新更新 / 每个 DLC 各一条，同一原件、format=nup。
+    电脑端导入（pack/jobs/library.py nup_inspect）与手机出包认游戏段（pack/onphone/phone_pack.py identify）共用这一份。
+    标题与显示版本取容器里的控制分区（NACP，后面的版本覆盖前面的），没带就用文件名去掉「 [程序号][版本]」
+    （同 pack/oneclick/oneclick.sh：ns2_dump 没有控制分区时拿它当标题）。程序位数不在这里判：解包后由 nx_unpack --npdm-isa 判（全仓唯一判法）"""
+    with Nup(str(src)) as n:
+        app, base, vers, dlc = scan(n)
+        ver = max(vers, default=0)
+        meta = {}
+        for k in sorted((k for k in n.packages if k.kind in (BASE, UPDATE)), key=lambda k: (k.kind, k.version)):
+            meta.update(k.meta())
+        own = {id(k): n.tree_bytes(k.root) for k in [base, vers.get(ver), *dlc.values()] if k is not None}   # 每项各自的内容字节（界面 / 错误摘要逐项显示）
+    nacp = meta.get(T_NACP) if len(meta.get(T_NACP) or b'') == 0x4000 else None
+    dump = _dump()
+    stem = os.path.splitext(os.path.basename(src))[0]
+    name = ((dump.nacp_title(nacp, 0) or dump.nacp_title(nacp, 14) or dump.nacp_title(nacp, 13)) if nacp else None) or stem.split(' [')[0]
+    display = nacp[0x3060:0x3070].split(b'\0')[0].decode('ascii', 'replace') if nacp else ''
+    icon = meta.get(T_ICON) or localized_icon(meta.get(T_LICONS, b''))
+    common = dict(baseId=f'{app:016X}', display=display, guestIsa='unknown', builds={}, format='nup')
+    out = [dict(common, titleId=f'{app:016X}', type='base', version=0, name=name, contentBytes=own.get(id(base), 0))]
+    if ver:
+        out.append(dict(common, titleId=f'{app | 0x800:016X}', type='update', version=ver, name=name, contentBytes=own[id(vers[ver])]))
+    out += [dict(common, titleId=f'{tid:016X}', type='dlc', version=k.version, name='', contentBytes=own[id(k)]) for tid, k in sorted(dlc.items())]
+    return out, icon or None
+
+
+def run_npdm(src):
+    """容器里真正会跑的那份 exefs/main.npdm（最新更新的，更新没有 exefs 用本体的）的字节：程序位数交 nx_unpack --npdm-isa 判（全仓唯一判法），
+    手机出包认游戏段在选包前要它（读取器 --inspect 给 Switch 1 原件填 guestIsa，NUP 这里补上同一个字段）"""
+    with Nup(str(src)) as n:
+        _, base, vers, _ = scan(n)
+        for k in ([vers[max(vers)]] if vers else []) + ([base] if base else []):
+            i = n.child(k.exefs, b'main.npdm') if k.exefs != NO_DIR else None
+            if i is not None:
+                return n.read(i)
+    raise Error(f'{src}：本体和更新里都没有 exefs/main.npdm')
+
+
 def default_name(src):   # 同 pack/oneclick/oneclick.sh / pack/orch/oneclick_win.py：文件名去掉「 [程序号][版本]」
     return os.path.splitext(os.path.basename(src))[0].split(' [')[0]
 
 
-def to_extract(src, out, name=None, say=print):
-    """NUP → 解包目录：本脚本展开成导出目录布局，再交 pack/ns2_dump.py 整理（子进程：它报红即退出）。返回退出码"""
-    import subprocess
+def to_extract(src, out, name=None, say=print, nxu=None):
+    """NUP → 解包目录：本脚本展开成导出目录布局，再交 pack/ns2_dump.py 整理。返回退出码。
+    nxu = None（电脑端）：ns2_dump 起子进程跑（它报红即退出），它再起 S2A_NX_UNPACK 解 ZBIC / 建 romfs.std；
+    nxu = 进程内 nx_unpack（手机出包：iOS 起不了子进程，参数 → (退出码, 标准错误)）：ns2_dump 在本进程里跑、经它调原生库，报红的退出码照样返回"""
     out = os.path.abspath(out)
     dump = out + '.ns2_dump'
     try:
         convert(src, dump, say)
         sys.stdout.flush()   # 日志里展开的行在 ns2_dump 的行前面（管道下 stdout 是块缓冲）
+        args = [dump, out, '--name', name or default_name(src), '--consume']
+        if nxu is not None:
+            m = _dump()
+            m.NXU = nxu
+            try:
+                return m.main(args) or 0
+            except SystemExit as e:   # ns2_dump.red：已往标准错误写了红字
+                return e.code if isinstance(e.code, int) else 1
+        import subprocess
         return subprocess.run([sys.executable, '-X', 'utf8', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ns2_dump.py'),
-                               dump, out, '--name', name or default_name(src), '--consume']).returncode
+                               *args]).returncode
     finally:
         shutil.rmtree(dump, ignore_errors=True)   # 中间目录：散文件 / DLC 已被 --consume 挪进解包目录，余下（exefs 等）是克隆来源，留着白占一份
         shutil.rmtree(dump + '.tmp', ignore_errors=True)

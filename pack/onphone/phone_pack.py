@@ -6,9 +6,10 @@
   s2a_onphone_pack_py_wait() 取一个段请求（JSON：stage / job / srcs / keys / progress / shell / engine）→ 跑这一段 → s2a_onphone_pack_py_done(退出码, 结果 JSON)。
   退出码 0 成功 / 1 失败（结果里 why = 真实原因）/ 2 取消。解释器一个进程只起一次，所以常驻不退。
 段（各段都从段开头重做、可重入：App 被杀后从没完成的段重跑）：
-  identify 认游戏   nx_unpack --inspect（玩家选的每个文件各一次）→ pack/source_pick.py；结果 gid / name / version 交回宿主，并写 <job>/ctx.json 给后面的段
+  identify 认游戏   nx_unpack --inspect（玩家选的每个文件各一次；Switch 2 的 NUP 容器由 pack/ns2_nup.py inspect_packages 认，同电脑端导入）→ pack/source_pick.py；结果 gid / name / version 交回宿主，并写 <job>/ctx.json 给后面的段
   saveid   存档身份 pack/save_identity.py --inspect
-  unpack   解包     nx_unpack 完整解包 → out/extract（库按 S2A_PROGRESS 报「解包·资源镜像（MB）」，宿主读进度文件推进度条）
+  unpack   解包     nx_unpack 完整解包 → out/extract（库按 S2A_PROGRESS 报「解包·资源镜像（MB）」，宿主读进度文件推进度条）；
+                    选中的是 NUP 容器：pack/ns2_nup.py to_extract 进程内展开 + ns2_dump 整理（ZBIC 与 romfs.std 经同一个原生库），同电脑端 build.extract_nup
   rewrite  改写     播种（重新克隆产物根，所以可重入）→ driver.rewrite（逐款表 / 宽屏扫描 / 各模块改写…）→ driver.caps（能力清单）
   profile  推导临时档  driver.direct_profile（同 Mac 编排 pack/orch/stages.py _direct_profile：同一个 pack/direct_profile_stage.py、同参数、同产物位置）
   shaderextract 着色器抽取  driver.shader_extract（ctypes 调 nx_unpack 库的 s2a_nx_extract_main；DM_GAMES_DIR 取上一段选中的档）
@@ -18,6 +19,7 @@
 检查点：inproc.CHECK = 调宿主 s2a_onphone_pack_py_check（暂停时阻塞，取消返回 1 → 这里抛 Cancelled）；inproc.run_py / Native 每次跑脚本、调原生库前都过一次。
 壳清单：手机上没有出壳时的 manifest.json（它记的是 App 包自己的指纹，放不进 App 包），ship_ext.py program 只要随包表，
   所以把 pack.shell.manifest 的 load / verify / require 换成按 App 自己的信息（<job>/engine.json）给出的结果；随包表用 App 包里那份 S2AShell.tables。"""
+import contextlib
 import faulthandler
 import json
 import os
@@ -206,6 +208,43 @@ def unpack_why(log, tail):
     return f"{red[-1]}{code}" if red else tail(log)
 
 
+def _ns2_nup():
+    """pack/ns2_nup.py（连同它装进来的 ns2_dump）按「pack/ 在 sys.path 上」写（同按脚本跑时：orch.dirrename、img），这里同样摆好再导入"""
+    p = str(R / "pack")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import ns2_nup
+    return ns2_nup
+
+
+PICK_GAME = "请选游戏文件（xci / nsp / nup）"
+_KEY_LINE = re.compile(r"\s*[A-Za-z0-9_]+\s*=\s*[0-9A-Fa-f]{16,}\s*")
+
+
+def not_game_why(src):
+    """选到的文件明显不是游戏时给玩家的一句话（D-R566：prod.keys 当游戏选了，读取器只会报「分区表坏了」）；像游戏 / 是文件夹 / 读不了 → None，照常交读取器。
+    读取器（pack/nx_unpack Program.cs Index）只认两种：0x100 处有 HEAD 的卡带镜像、开头 PFS0 的安装包；NUP 在这之前已单独认过"""
+    p = Path(src)
+    if not p.is_file():
+        return None
+    try:
+        with open(p, "rb") as f:
+            head = f.read(0x104)
+            f.seek(0)
+            text = f.read(1 << 16) if p.stat().st_size <= (1 << 20) else b""
+    except OSError:
+        return None
+    if head[:4] == b"PFS0" or head[0x100:0x104] == b"HEAD":
+        return None
+    try:
+        lines = [l for l in text.decode("utf-8").splitlines() if l.strip() and not l.lstrip().startswith((";", "#"))]
+    except UnicodeDecodeError:
+        lines = []
+    if lines and all(_KEY_LINE.fullmatch(l) for l in lines):
+        return f"{p.name}：这是密钥文件，{PICK_GAME}"
+    return f"{p.name} 不是游戏文件（不是卡带镜像、安装包，也不是 Switch 2 的 nup），{PICK_GAME}"
+
+
 def _v(items, zero_why="", flags=()):
     """段结论（宿主 s2a_opp_verdict 出结论行，格式见 ios/onphone_verdict.h）：items[0] 是主要产物 [名, 数(, 总数)]"""
     return {"items": [list(i) for i in items], "flags": list(flags), "zero_why": zero_why}
@@ -248,8 +287,28 @@ class Stages:
         D.clear_dir(tmp)
         tmp.mkdir()
         srcs = req["srcs"]
+        ns2_nup = _ns2_nup()
         for i, src in enumerate(srcs, 1):
             self.sub("读内容清单", 0.8 * (i - 1) / len(srcs), 0.8 * i / len(srcs))
+            if ns2_nup.is_nup(src):   # Switch 2 NUP 容器：不加密、不要密钥，读取器不认这个格式（D-QFAK / D-JZMT：原先一律报「分区表坏了」）
+                try:
+                    pk, _ = ns2_nup.inspect_packages(src)
+                    (tmp / f"i{i}.npdm").write_bytes(ns2_nup.run_npdm(src))
+                except (ns2_nup.Error, OSError, ValueError) as e:
+                    raise D.Red(f"读不出 {Path(src).name} 的内容清单：{e}") from e
+                # 程序位数：容器元数据里没有，同电脑端解包后那样交 nx_unpack --npdm-isa 判（全仓唯一判法；退 3 = 判不出，留 unknown 由 source_pick 报）
+                rc = nat.nx_unpack(["--npdm-isa", tmp / f"i{i}.npdm"], tmp / f"i{i}.isa", tmp / f"i{i}.err")
+                isa = (tmp / f"i{i}.isa").read_text(encoding="utf-8", errors="replace").strip() if rc in (0, 3) else ""
+                if rc not in (0, 3):
+                    raise D.Red(f"读不出 {Path(src).name} 的程序位数：{D.tail(tmp / f'i{i}.err')}")
+                for x in pk:
+                    if x["type"] != "dlc":
+                        x["guestIsa"] = isa or "unknown"
+                (tmp / f"i{i}.json").write_text(json.dumps({"packages": pk}, ensure_ascii=False), encoding="utf-8")
+                continue
+            why = not_game_why(src)
+            if why:
+                raise D.Red(why)
             rc = nat.nx_unpack([req["keys"], "--inspect", src], tmp / f"i{i}.json", tmp / f"i{i}.err")
             if rc:
                 raise D.Red(f"读不出 {Path(src).name} 的内容清单：{D.tail(tmp / f'i{i}.err')}")
@@ -291,6 +350,12 @@ class Stages:
         x = out / "extract"
         D.clear_dir(x.with_suffix(".tmp"))   # 删不掉就点名报红（D-T47B：续跑解包 0.2 秒报 io、子步日志又被挤掉，看不出是哪一步）
         self.sub("解包", 0.0, 1.0)   # 段内进度由 nx_unpack 写进度文件（解包·资源镜像（MB））
+        ns2_nup = _ns2_nup()
+        chosen = [req["srcs"][i] for i in c["sel"]]
+        nups = [s for s in chosen if ns2_nup.is_nup(s)]
+        if nups:
+            self._unpack_nup(nups, chosen, c, x, out)
+            return {"verdict": _v([("解出文件", _nfiles(x))], "NUP 展开退 0 但 extract 是空的", multi_program_flags(x))}
         rc = self.nat.nx_unpack([req["keys"], x.with_suffix(".tmp"), "--aoc-index", f"--title-id={c['tid']}", *(req["srcs"][i] for i in c["sel"])], out / "logs/unpack.log")
         if rc:
             raise D.Red(f"解包失败：{unpack_why(out / 'logs/unpack.log', D.tail)}")
@@ -299,6 +364,38 @@ class Stages:
         os.replace(x.with_suffix(".tmp"), x)
         D.say("  " + D.tail(out / "logs/unpack.log"))
         return {"verdict": _v([("解出文件", _nfiles(x))], f"nx_unpack 退 0 但 extract 是空的（{D.tail(out / 'logs/unpack.log')}）", multi_program_flags(x))}
+
+    def _unpack_nup(self, nups, chosen, c, x, out):
+        """同电脑端 build.extract_nup：一个 NUP 自带本体 + 更新 + DLC，整个容器一起展开；选了几个 NUP 时用最新更新所在的那个（没有更新用本体所在的），
+        别的文件里的内容这次不带、点名说一句。展开 + ns2_dump 整理在本进程里跑（iOS 起不了子进程），ZBIC 解压与建 romfs.std 经 self.nat.nx_unpack"""
+        ns2_nup = _ns2_nup()
+        D = self.D
+        main, best = nups[0], -1
+        for s in nups:
+            pk, _ = ns2_nup.inspect_packages(s)
+            v = max((p["version"] for p in pk if p["baseId"] == c["tid"] and p["type"] == "update"), default=0)
+            if any(p["baseId"] == c["tid"] for p in pk) and v > best:
+                main, best = s, v
+        left = [Path(s).name for s in chosen if s != main]
+        if left:
+            D.say(f"  🟡 用 {Path(main).name}（一个 NUP 已含本体、更新与 DLC），这次不带：{'、'.join(left)}")
+        log, err = out / "logs/unpack.log", out / "logs/unpack.nxu.err"
+
+        def nxu(args):   # ns2_dump 的 nx_unpack 调用（--nso-normalize / --romfs-image）：标准输出并进出包日志，标准错误单独收、作报红原因
+            o = out / "logs/unpack.nxu.out"
+            rc = self.nat.nx_unpack(args, o, err)
+            print(o.read_text(encoding="utf-8", errors="replace"), end="", flush=True)   # 此刻标准输出已换成 log（下面 redirect_stdout），同一个句柄写，不另开
+            return rc, err.read_text(encoding="utf-8", errors="replace")
+
+        stage = x.with_suffix(".tmp")
+        with open(log, "w", encoding="utf-8") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
+            rc = ns2_nup.to_extract(main, str(stage), name=c["name"], say=print, nxu=nxu)
+        if rc:
+            raise D.Red(f"解包失败：{D.tail(log)}")
+        self.chk()
+        D.clear_dir(x)
+        os.replace(stage, x)
+        D.say("  " + D.tail(log))
 
     def rewrite(self, req):
         D, inproc = self.D, self.inproc
