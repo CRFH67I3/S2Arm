@@ -554,7 +554,7 @@ void main() {{
             (pipe, '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) goto done;',
              '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) continue;',
              'conflict', 'contradictory numeric classes invalidate all matching recipes'),
-            (original, '} else libpack_mark_bad(rec->identity,', '    libpack_mark_bad(rec->identity, NULL);\n        } else libpack_mark_bad(rec->identity,',
+            (original, '} else libpack_mark_bad_why(rec->identity,', '    libpack_mark_bad(rec->identity, NULL);\n        } else libpack_mark_bad_why(rec->identity,',
              'incompatible', 'first draw retries the library after warm rejection'),
             (original, 'return lib_check_outputs(e, writes, types, 0);', 'return lib_check_outputs(e, writes, types, 1);',
              'incompatible', 'warm rejection does not report a foreground output mismatch'),
