@@ -146,19 +146,27 @@ python3 "$repo/android/tests/vk/sim_profile.py" "$out/host.json" "$tiers_json" "
 fails=0
 red() { echo "【红】$1：$2" >&2; fails=$((fails + 1)); }
 # 12-28 本片实测比用时表估的超出 50% → 打一次【黄】点名（不判红）：表过时、装箱失衡时在撞 40 分钟之前就看得见
-#   （fe9d02080 的 fixtures-4of8：表估约 160 秒/档、实测 600 秒/档，一路涨到被掐都没有提示）。逐档比，超了只打第一次；
-#   同一档的夹具按 run.sh 装箱时用的那一列估（基线第 3 列，模拟档第 2 列），表里没有的按表内最大值（与 run.sh 一致）
-over_said=
+#   （fe9d02080 的 fixtures-4of8：表估约 160 秒/档、实测 600 秒/档，一路涨到被掐都没有提示）。
+#   按模拟档用的第 2 列估，表里没有的按表内最大值（与 run.sh 一致）。基线不比：一档撞不到 40 分钟，又只有冷缓存一种读数
+#   （跨次缓存随被编的源改动整片失效：3c2ab2b15 那跑 0/1/3/5of8 基线实测是表估 1.6–2.2 倍，模拟档都在表估以内）。
+#   模拟档头一档不计（编译缓存是冷的：43a433a1d fixtures-2of8 no_bc 376 / 227 打了黄，后 15 档都在表估以内；
+#   计进累计也一样，fe9d02080 fixtures-7of8 头一档 440 / 162 把前两档累计拉到 199%，热档都在 111–127%），从第 2 档起每档拿累计比；
+#   不等全部档跑完，表过时的片会被 40 分钟掐掉、轮不到
+over_said= over_m=0 over_e=0 over_n=0
 over_check() {
     [ -z "$over_said" ] && [ "$part" != main ] || return 0
-    local col=2 m e; [ "$1" != 基线 ] || col=3
+    [ "$1" != 基线 ] || return 0
+    local col=2 m e what
     read -r m e < <(sed -n 's/^夹具用时 \([0-9][0-9]*\)s：\(.*\)\.sh$/\2\t\1/p' "$2" | awk -F '\t' -v c="$col" -v tbl="$repo/android/tests/vk/fixture_times.tsv" \
         'BEGIN { while ((getline l < tbl) > 0) { if (l ~ /^#/ || l == "") continue; split(l, a, "\t"); t[a[1]] = a[c] + 0; if (a[c] + 0 > mx) mx = a[c] + 0 } }
          { m += $2; e += ($1 in t) ? t[$1] : mx } END { print m + 0, e + 0 }')
+    over_n=$((over_n + 1)); [ "$over_n" -ge 2 ] || return 0
+    over_m=$((over_m + m)) over_e=$((over_e + e))
+    m=$over_m e=$over_e what="第 2–${over_n} 个模拟档累计（到 $1）"
     [ "${e:-0}" -gt 0 ] && [ $((m * 2)) -gt $((e * 3)) ] || return 0
     over_said=1
-    echo "【黄】${S2A_SIM_SHARD:-整跑} 档 $1：独立夹具实测合计 ${m} 秒，用时表估 ${e} 秒，超出 50%——用时表多半过时、装箱失衡，跑 android/tests/vk/fixture_times.py 重生成" >&2
-    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning title=android-vk 用时表过时::${S2A_SIM_SHARD:-整跑} 档 $1 实测 ${m} 秒 / 表估 ${e} 秒"
+    echo "【黄】${S2A_SIM_SHARD:-整跑} 档 ${what}：独立夹具实测合计 ${m} 秒，用时表估 ${e} 秒，超出 50%——用时表多半过时、装箱失衡，跑 android/tests/vk/fixture_times.py 重生成" >&2
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning title=android-vk 用时表过时::${S2A_SIM_SHARD:-整跑} 档 ${what} 实测 ${m} 秒 / 表估 ${e} 秒"
 }
 has() { grep -qF -- "$2" "$1"; }
 # 日志里各遍整套的检查数之和（t_backend_vk 汇总行「共 N 项检查」，一次 run.sh 跑好几遍整套）。绿要同时报射程：一项没判就是红
