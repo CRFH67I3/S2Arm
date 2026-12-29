@@ -24,7 +24,7 @@
 #   键 = tests/visual/widen_lib_key.sh：只认翻译代码 + 打包脚本，渲染器里翻译用不到的代码改了不换库）。原因：运行时现编在低优先级线程上，本机负载 60–80 时动森到第 30 帧 167 秒、
 #   带离线库 7 秒、出图逐字节相同（10-21 实测）。回放里有现编（库里没有的新 SPIR-V，如包装层改了着色器）就在判完后重建库，下次就快。
 set -u
-R=$(pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+R=$(pwd); T=$(mktemp -d); LIVE=; trap 'rm -rf "$T" ${LIVE:+"$LIVE"}' EXIT
 source "$R/tests/visual/crash_keep.sh"   # 回放器被信号打死时留崩溃报告与日志（不稳定项 15）
 RECS=${S2A_GAL_RECS:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/replay/gal}
 C=${S2A_WIDEN_GATE_CACHE:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/cache/widen_gate}
@@ -38,8 +38,17 @@ command -v zstd > /dev/null || die "没有 zstd（brew install zstd），录像�
 mkdir -p "$T/rec" "$C/sh" "$C/rec" || die "缓存目录建不了：$C"
 RECC=$C/rec; free_gb=$(df -Pk "$RECC" 2> /dev/null | awk 'NR == 2 { print int($4 / 1048576) }')
 [ "${free_gb:-0}" -ge "${WIDEN_REC_MIN_FREE_GB:-30}" ] || { echo "⚪ 录像缓存所在盘只剩 ${free_gb:-?} GB（< ${WIDEN_REC_MIN_FREE_GB:-30}）：本次解到临时目录、退出即删"; RECC=; }
+# rec_live：本局的 rec/ 放到缓存同一块盘上（$C/live.<pid>），$T/rec 是指过去的软链（12-29：门禁机临时目录在内置盘、缓存在外置盘，
+#   下面 rec_get 的硬链接跨卷必失败、退回复制，一局把 15 份 12.6 GB 录像整拷进内置盘，门禁机系统盘 40 → 25 GB，局末删 $T 才回来）。
+#   同卷硬链照旧（缓存条目被清理删了本局这份还在），内置盘零拷贝；退出随 trap 删。被杀没删的 live.* 6 小时后下一局顺手收
+rec_live() {
+  local live=$C/live.$$
+  find "$C" -maxdepth 1 -name 'live.*' -mmin +360 -exec rm -rf {} + 2> /dev/null
+  mkdir -p "$live" && rmdir "$T/rec" && ln -s "$live" "$T/rec" && LIVE=$live
+}
+[ -n "$RECC" ] && { rec_live || die "本局录像目录建不了：$C/live.$$"; }
 # rec_get <名> <压缩包>：让 $T/rec/<名>.rec 就位。有 RECC：按压缩包内容常驻（同内容直接用，别的树刚解完的也算——mv 原子到位；
-#   同一录像的旧版本删），本次临时目录里放硬链接（跨卷复制）；没有 RECC：解到本次临时目录。解压失败返回 1
+#   同一录像的旧版本删），本次临时目录里放硬链接（rec/ 经 rec_live 与缓存同卷，链得上）；没有 RECC：解到本次临时目录。解压失败返回 1
 rec_get() {
   local k=$1 z=$2 zh base cf old
   [ -e "$T/rec/$k.rec" ] && return 0
@@ -52,7 +61,7 @@ rec_get() {
     # 复用也刷新时间（12-11）：维护方清理按「2 小时没改过」删 rec/ 下的缓存，复用不刷新时一份早解好、一直在用的录像会在本局建好软链后被删，
     #   回放一开就 FileNotFoundException（一台 Mac 门禁机 d3 那次）；刷新后「2 小时没改过」= 2 小时没人用
     touch "$cf" 2> /dev/null
-    # 放硬链接不放软链（12-11）：缓存条目被清理删了，本局手里这份照样在（同一份数据多一个名字），用完随 $T 回收；跨卷硬链不了就复制
+    # 放硬链接不放软链（12-11）：缓存条目被清理删了，本局手里这份照样在（同一份数据多一个名字），用完随 $T 回收；硬链不了（不支持硬链的盘）才复制，复制也落在缓存那块盘
     ln "$cf" "$T/rec/$k.rec" 2> /dev/null || cp "$cf" "$T/rec/$k.rec" || return 1
   else
     zstd -q -d -f "$z" -o "$T/rec/$k.rec.tmp.$$" && mv "$T/rec/$k.rec.tmp.$$" "$T/rec/$k.rec" || { rm -f "$T/rec/$k.rec.tmp.$$"; return 1; }
