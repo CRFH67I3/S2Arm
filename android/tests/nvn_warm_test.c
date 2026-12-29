@@ -391,7 +391,11 @@ void nvk_prog_warm_stats(struct nvk_prog_warm_stats *o) {
 
 int nvk_pipe_warm_load(void) { return g_pipe_total; }
 static atomic_int g_pipe_pending_reads;   // 预热线程读管线预算的次数：nvn_warm.c 只在开局冻结预算时读一次（紧跟程序预算之后）
-int nvk_pipe_warm_pending(void) { atomic_fetch_add(&g_pipe_pending_reads, 1); return g_pipe_total - g_pipe_taken; }
+int nvk_pipe_warm_pending(void) {
+    atomic_fetch_add(&g_pipe_pending_reads, 1);
+    pthread_mutex_lock(&g_take_mu); const int n = g_pipe_total - g_pipe_taken; pthread_mutex_unlock(&g_take_mu);
+    return n;
+}
 int nvk_pipe_warm_plan_compute(void) { return g_gate_mode ? GATE_CS : 0; }
 int nvk_pipe_warm_take_upto(struct nvk_pipe_rec *out, uint32_t limit) {
     pthread_mutex_lock(&g_take_mu);
@@ -449,7 +453,8 @@ void nvk_pipe_warm_stats(struct nvk_pipe_warm_stats *o) {
     o->save_ok = 2; o->saved_bytes = 808; o->saved_entries = 2;
     o->loaded = (uint64_t)g_pipe_total;
     o->built = (uint64_t)atomic_load(&g_pipe_built);
-    o->pending = (uint64_t)(g_pipe_total - g_pipe_taken);
+    // 同生产（nvn_vk_pipe_warm.c 持 g.mu 读剩余）：首帧门的帮手线程在锁里取配方，预热线程的成批落盘同时来读统计
+    pthread_mutex_lock(&g_take_mu); o->pending = (uint64_t)(g_pipe_total - g_pipe_taken); pthread_mutex_unlock(&g_take_mu);
     o->recorded = atomic_load(&g_pipe_recorded);
 }
 
