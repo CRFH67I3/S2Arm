@@ -114,6 +114,9 @@ struct PhoneSaveInfo: Equatable, Identifiable {
     let indexed: Bool
     /// 同一台更新的那份内容一样的是什么时候留的
     let twinAt: Date?
+    /// 从哪个 S2Arm 拉回来的；旧备份没记，为空。standalone：这款自己的独立 App
+    let bundleId: String
+    let standalone: Bool
 
     init?(_ r: [String: Any]) {
         guard let id = r["id"] as? String, let at = (r["at"] as? NSNumber)?.doubleValue else { return nil }
@@ -125,6 +128,7 @@ struct PhoneSaveInfo: Equatable, Identifiable {
         before = r["before"] as? Bool ?? false
         indexed = r["indexed"] as? Bool ?? false
         twinAt = (r["twinAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        bundleId = r["bundleId"] as? String ?? ""; standalone = r["standalone"] as? Bool ?? false
     }
 }
 

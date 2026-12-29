@@ -11812,6 +11812,14 @@
   "en": "{0} disconnected. Plug the cable back in or join the same Wi-Fi, then try again."
  },
  {
+  "source": "装在 LiveContainer 里的 S2Arm 不能从电脑接收证书：LiveContainer 已有证书时会直接用；没有的话，从安装 LiveContainer 的工具导出证书，再到手机上的 S2Arm 导入。",
+  "en": "S2Arm inside LiveContainer cannot receive a certificate from the computer. If LiveContainer already has one, it is used directly. If not, export it from the tool that installed LiveContainer, then import it into S2Arm on your device."
+ },
+ {
+  "source": "装在 LiveContainer 里的 S2Arm 还不能在电脑上备份或恢复存档：在签署管理里改选这台 {0} 上的另一个 S2Arm，再试一次。",
+  "en": "S2Arm inside LiveContainer cannot back up or restore saves from the computer yet. Choose another S2Arm on this {0} in Signing, then try again."
+ },
+ {
   "source": "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。",
   "en": "This backup has no save index or player data. Another device could not read it, so it can only go back to the device it came from."
  },

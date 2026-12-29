@@ -4719,6 +4719,8 @@
   "没能把证书写进 {0} 上的 S2Arm：确认它连着、已解锁，再试一次。": "Impossible d'écrire le certificat dans S2Arm sur votre {0}. Vérifiez qu'il est connecté et déverrouillé, puis réessayez.",
   "先在 {0} 上退出 S2Arm，再删这款。": "Quittez d'abord S2Arm sur l'{0}, puis supprimez ce jeu.",
   "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。": "{0} s’est déconnecté. Rebranchez le câble ou rejoignez le même réseau Wi-Fi, puis réessayez.",
+  "装在 LiveContainer 里的 S2Arm 不能从电脑接收证书：LiveContainer 已有证书时会直接用；没有的话，从安装 LiveContainer 的工具导出证书，再到手机上的 S2Arm 导入。": "Le S2Arm installé dans LiveContainer ne peut pas recevoir de certificat depuis l’ordinateur. Si LiveContainer a déjà un certificat, il est utilisé directement. Sinon, exportez-le depuis l’outil qui a installé LiveContainer, puis importez-le dans S2Arm sur l’appareil.",
+  "装在 LiveContainer 里的 S2Arm 还不能在电脑上备份或恢复存档：在签署管理里改选这台 {0} 上的另一个 S2Arm，再试一次。": "Le S2Arm installé dans LiveContainer ne permet pas encore de sauvegarder ou de restaurer depuis l’ordinateur. Choisissez un autre S2Arm de cet {0} dans Gestion de la signature, puis réessayez.",
   "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。": "Cette sauvegarde n’a pas d’index ni de données joueur. Un autre appareil ne pourrait pas la lire : elle ne peut revenir que sur son appareil d’origine.",
   "没能把存档恢复到 {0}，原来的存档已经放回去了，再试一次。": "Impossible de restaurer la sauvegarde sur {0}. La sauvegarde d’origine a été remise en place. Réessayez.",
   "没能把存档恢复到 {0}，设备上的存档可能不完整。重新连上并保持解锁，再试一次。": "Impossible de restaurer la sauvegarde sur {0}. Celle de l’appareil est peut-être incomplète. Reconnectez-le, gardez-le déverrouillé et réessayez.",

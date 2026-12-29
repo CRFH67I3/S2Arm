@@ -303,7 +303,7 @@ private struct ExportSigning: View {
         SigningMethods(mode: sign == "none" ? .external : sign == "devCert" ? .devCert : .appleId,
                        account: .init(name: a?.account ?? "", team: a.flatMap { $0.team.isEmpty ? nil : .init(id: $0.team, name: $0.teamName.isEmpty ? $0.team : $0.teamName, free: $0.free) }),
                        cert: .init(imported: model.devCert?.imported == true, note: note.text, color: note.color, importTitle: BackendText.launcherText("exportsheet.sign.importCert", language: loc.lang.sharedCode)),
-                       externalNote: loc.t(sign == "none" ? "s2arm.sign.externalNote" : "exportsheet.sign.none.note"), id: "exportsheet.sign",
+                       id: "exportsheet.sign",
                        pick: { choose($0 == .external ? "none" : $0.rawValue) }, login: { model.openAppleLogin(host: "exportSheet") },
                        openCert: { importedBefore = model.devCert?.imported == true; importing = !importedBefore })
             .sheet(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }), onDismiss: closed) {

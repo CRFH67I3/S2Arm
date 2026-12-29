@@ -279,6 +279,16 @@ def choose(c):
     return dict(device=device, bundleId=requested)
 
 
+def app_rows(rec):
+    """签署管理清单里 LiveContainer 里的那几个（照上次现查记下的）→ 同 signing.apps 的形状，多一个 name；游戏数按手机上读回的清单，没读过 = None"""
+    using, out = (rec.get(SELECTED) or {}).get("id"), []
+    for t in rec.get(KEY) or []:
+        ledger = ((rec.get(STATE) or {}).get(t["id"]) or {}).get("ledger")
+        out.append(dict(bundleId=t["id"], team="", version=None, mine=False, using=t["id"] == using, name=t["displayName"],
+                        games=None if ledger is None else sum(v.get("state") == "present" for v in ledger.values())))
+    return out
+
+
 def selected(c):
     device = c.r.get("device")
     if not device:

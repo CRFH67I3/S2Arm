@@ -130,6 +130,125 @@ import S2ArmAppleAdapter
         desk.aim("D1"); XCTAssertNil(desk.fileProblem)
     }
 
+    // ---- 手机上装着两个 S2Arm ----
+
+    private static let apps: [PhoneOverview.Candidate] = [.init(bundleId: "io.s2arm.games.team1", team: "TEAM1", byThisLauncher: true, identityTeam: nil),
+                                                         .init(bundleId: "io.s2arm.games.team1.TEAMALT", team: "TEAMALT", byThisLauncher: false, identityTeam: nil)]
+    /// `using` 空 = 还没选
+    private func two(_ using: String = "", indexed: Bool = true) async {
+        await ready(indexed: indexed)
+        func phone(_ id: String, _ name: String) -> PhoneOverview.Phone {
+            .init(device: id, name: name, installed: true, shellCurrent: true, bundleId: using, signedAt: nil, free: true, expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .appleId, games: [],
+                  needsChoice: using.isEmpty, candidates: Self.apps)
+        }
+        m.phoneOverview = PhoneOverview(phones: [phone("D1", "甲"), phone("D2", "乙")])
+        set("signingInfo", ["mode": "appleId", "apps": [["bundleId": "io.s2arm.games.team1", "games": 3], ["bundleId": "io.s2arm.games.team1.TEAMALT", "games": 1]]])
+        set("phoneOverview", ["phones": ["D1", "D2"].map { ["device": $0, "name": "x", "installed": true, "bundleId": Self.apps[0].bundleId, "online": "usb", "games": []] as [String: Any] }])
+    }
+
+    /// 还没选：先问，取消就什么都不做；选好记下来，窗口收起后接着备份
+    func testBackupAsksWhichAppFirst() async throws {
+        await two()
+        set("phoneSaveBackup", ["backup": "p9", "added": true]); set("phoneChooseApp", [:])
+        XCTAssertEqual(desk.unchosen("D1"), 2)
+        desk.backUp("D1")
+        XCTAssertEqual(desk.choice?.device, "D1"); XCTAssertEqual(desk.choice?.restoring, false); XCTAssertNil(desk.backing["D1"])
+        try await wait { desk.choiceGames.count == 2 }
+        XCTAssertEqual(desk.choiceGames[Self.apps[0].bundleId], 3)
+        desk.cancelChoice(); desk.afterChoosing()
+        XCTAssertNil(desk.choice); XCTAssertNil(desk.backing["D1"]); XCTAssertTrue(sent("phoneChooseApp").isEmpty); XCTAssertTrue(sent("phoneSaveBackup").isEmpty)
+
+        desk.backUp("D1"); desk.choose(Self.apps[0].bundleId)
+        try await wait { desk.choice == nil && !desk.choosing }
+        XCTAssertEqual(sent("phoneChooseApp").last?["bundleId"] as? String, Self.apps[0].bundleId)
+        XCTAssertTrue(sent("phoneSaveBackup").isEmpty)
+        desk.afterChoosing()
+        try await wait { desk.backing["D1"] == .done(added: true) }
+        XCTAssertEqual(sent("phoneSaveBackup").count, 1)
+    }
+
+    /// 没记成：留在窗口里写原因，不接着备份
+    func testFailedChoiceStaysOpen() async throws {
+        await two()
+        set("phoneChooseApp", ["failCode": "phone_app_gone", "message": "不在了"])
+        desk.backUp("D1"); desk.choose("x")
+        try await wait { desk.choiceProblem != nil && !desk.choosing }
+        XCTAssertNotNil(desk.choice)
+        desk.cancelChoice(); desk.afterChoosing()
+        XCTAssertNil(desk.backing["D1"])
+    }
+
+    /// 从一台读、放到另一台，两台都没选：一台一台问，都选好才开始
+    func testRestoreAsksForBothDevices() async throws {
+        await two()
+        set("phoneChooseApp", [:]); set("phoneSaveBackup", ["backup": "p1", "added": true]); set("phoneSaveRestore", ["indexed": true])
+        let stale = m.phoneOverview
+        desk.pick(.deviceNow("D1")); desk.aim("D2"); desk.start(from: "a", to: "b")
+        XCTAssertEqual(desk.choice?.device, "D1"); XCTAssertEqual(desk.choice?.restoring, true); XCTAssertNil(desk.restore)
+        desk.choose(Self.apps[0].bundleId)
+        try await wait { desk.choice == nil && !desk.choosing }
+        m.phoneOverview = stale   // 总览还是旧的：选过的那台不再问一次
+        desk.afterChoosing()
+        XCTAssertEqual(desk.choice?.device, "D2"); XCTAssertNil(desk.restore)
+        desk.choose(Self.apps[1].bundleId)
+        try await wait { desk.choice == nil && !desk.choosing }
+        desk.afterChoosing()
+        try await wait { desk.restore?.step == .done(note: "") }
+        XCTAssertEqual(sent("phoneSaveRestore").last?["device"] as? String, "D2")
+    }
+
+    /// 总览是旧的、作业才说要选：照样跳出来选，不写成失败
+    func testStaleOverviewStillAsks() async throws {
+        await two(Self.apps[0].bundleId)
+        let need: [String: Any] = ["failCode": "phone_app_choice_required", "message": "x", "facts": ["device": "D1", "candidates": Self.apps.map { ["bundleId": $0.bundleId, "team": $0.team, "byThisLauncher": $0.byThisLauncher] }]]
+        set("phoneSaveBackup", need); set("phoneSaveRestore", need)
+        desk.backUp("D1")
+        try await wait { desk.choice != nil }
+        XCTAssertEqual(desk.choice?.candidates.count, 2); XCTAssertNil(desk.backing["D1"])
+        desk.cancelChoice()
+        desk.pick(.mac("new")); desk.aim("D1"); desk.start(from: "a", to: "b")
+        try await wait { desk.choice != nil }
+        XCTAssertEqual(desk.choice?.restoring, true); XCTAssertNil(desk.restore)
+    }
+
+    /// 从另一个 S2Arm 来的备份认得出；没带索引的不能放到现在用的这个
+    func testBackupsFromTheOtherApp() async throws {
+        await two(Self.apps[0].bundleId, indexed: false)
+        func row(_ id: String, _ bundle: String?, _ standalone: Bool = false) -> [String: Any] {
+            var r: [String: Any] = ["id": id, "device": "D1", "at": 1, "bytes": 1, "indexed": false, "standalone": standalone]; r["bundleId"] = bundle; return r
+        }
+        set("phoneSaves", ["games": [["backups": [row("same", "IO.s2arm.games.team1"), row("other", Self.apps[1].bundleId), row("old", nil), row("own", "io.s2arm.games.x", true)]]], "devices": [["device": "D1", "name": ""]]])
+        await desk.load()
+        XCTAssertEqual(desk.phones.backups.filter(desk.fromOther).map(\.id), ["other"])
+        XCTAssertEqual(["same", "other", "old", "own"].map { desk.fits(.phone($0), "D1") }, [true, false, true, true])
+    }
+
+    // ---- LiveContainer 里的 S2Arm ----
+
+    private func inside(_ using: String, _ candidates: [PhoneOverview.Candidate], standalone: Bool = false) {
+        var one = PhoneOverview.Phone(device: "D1", name: "甲", installed: true, shellCurrent: true, bundleId: using, signedAt: nil, free: true, expiresAtEstimate: nil, online: .some("usb"), lastSeen: nil, signMode: .external, games: [],
+                                      needsChoice: using.isEmpty, candidates: candidates)
+        if standalone { one.apps = [.init(gameId: "FIXTURE", bundleId: "io.s2arm.games.x", shellCurrent: true, signedAt: nil, expiresAtEstimate: nil)] }
+        m.phoneOverview = PhoneOverview(phones: [one])
+    }
+
+    /// 用着里面的：事先就不能选它，不等作业报错；独立 App 的那款不受影响
+    func testAppInsideLiveContainerCannotBeUsed() async throws {
+        await ready()
+        let lc = PhoneOverview.Candidate(bundleId: "lc:one", team: "", byThisLauncher: false, identityTeam: nil, displayName: "LiveContainer / S2Arm / one")
+        desk.aim("D1")
+        inside("lc:one", [lc, Self.apps[0]])
+        await desk.load()
+        XCTAssertTrue(desk.inLiveContainer("D1")); XCTAssertEqual(desk.target, SaveDesk.mac); XCTAssertFalse(desk.targets.contains { $0.id == "D1" })
+        XCTAssertEqual(desk.phoneBackups("D1").count, 1, "已有的备份照旧")
+        inside("lc:one", []); XCTAssertTrue(desk.inLiveContainer("D1"), "只有里面的一个")
+        inside(Self.apps[0].bundleId, [lc, Self.apps[0]]); XCTAssertFalse(desk.inLiveContainer("D1"))
+        inside("", [lc, Self.apps[0]]); XCTAssertFalse(desk.inLiveContainer("D1")); XCTAssertEqual(desk.unchosen("D1"), 2)
+        inside("", [lc, .init(bundleId: "lc:two", team: "", byThisLauncher: false, identityTeam: nil)]); XCTAssertTrue(desk.inLiveContainer("D1")); XCTAssertNil(desk.unchosen("D1"), "没有能选的，不问")
+        inside("lc:one", [lc, Self.apps[0]], standalone: true); XCTAssertFalse(desk.inLiveContainer("D1"))
+        inside("", Self.apps, standalone: true); XCTAssertNil(desk.unchosen("D1"))
+    }
+
     func testOnlyReadableBackupsCanBePicked() async throws {
         await ready()
         var bad = backup("bad", 100); bad["readable"] = false

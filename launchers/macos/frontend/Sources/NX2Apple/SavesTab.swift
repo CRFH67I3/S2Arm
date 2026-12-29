@@ -77,6 +77,7 @@ struct SavesTab: View {
         .sheet(isPresented: Binding(get: { desk.restore != nil }, set: { if !$0 { desk.finish() } })) {
             SaveRestoreSheet(desk: desk, game: game?.name ?? "", lockWait: lockWait).environmentObject(loc)
         }
+        .sheet(item: $desk.choice, onDismiss: { desk.afterChoosing() }) { SaveChooseSheet(desk: desk, choice: $0).environmentObject(loc) }
         .task { await desk.open() }
         .task { await model.loadPhoneOverview(probe: true) }
         .onDisappear { desk.close() }
@@ -171,7 +172,18 @@ struct SavesTab: View {
                     tag: !b.readable ? loc.t("save.tag.damaged") : b.same ? loc.t("save.same") : b.before ? loc.t("save.tag.before") : b.twinAt.map(twin) ?? "")
             } ?? []
         }
-        return desk.phoneBackups(place).map { b in Row(id: .init(mac: false, backup: b.id), at: b.at, bytes: b.bytes, tag: b.before ? loc.t("save.tag.before") : b.twinAt.map(twin) ?? "") }
+        return desk.phoneBackups(place).map { b in Row(id: .init(mac: false, backup: b.id), at: b.at, bytes: b.bytes, tag: [b.before ? loc.t("save.tag.before") : b.twinAt.map(twin) ?? "", origin(b)].filter { !$0.isEmpty }.joined(separator: " · ")) }
+    }
+    /// 从这台上另一个 S2Arm 来的写明是哪一个
+    private func origin(_ b: PhoneSaveInfo) -> String {
+        guard desk.fromOther(b) else { return "" }
+        let known = desk.phone(b.device)?.candidates.first { $0.bundleId.lowercased() == b.bundleId.lowercased() }?.source
+        return loc.t("save.from." + (known ?? .init(bundleId: b.bundleId, mine: false)).rawValue)
+    }
+    /// 装着不止一个 S2Arm、选过了，或用的在 LiveContainer 里：现在用的是哪一个；别的情况为空
+    private func using(_ device: String) -> String {
+        guard let phone = desk.phone(device), phone.candidates.count > 1 || desk.inLiveContainer(device), !phone.needsChoice, let source = S2ArmLauncherModel.source(of: phone) else { return "" }
+        return loc.t(S2ArmLauncherModel.installedKey(source, mode: S2ArmLauncherModel.signMode(phone)))
     }
     private func twin(_ at: Date) -> String { fill("save.twin", loc.moment(at, inline: true)) }
 
@@ -211,7 +223,7 @@ struct SavesTab: View {
     @ViewBuilder private func place(_ id: String, name: String, device: SaveDevice?) -> some View {
         let rows = rows(id), shown = open.contains(id) && !rows.isEmpty
         SavePlaceRow(id: id, symbol: desk.symbol(id), name: name, tag: tag(device), subtitle: subtitle(id, rows), open: rows.isEmpty ? nil : shown,
-                     offline: device?.online == false ? fill("save.place.offline.info", desk.symbol(id) == "ipad" ? "iPad" : "iPhone") : nil,
+                     info: desk.inLiveContainer(id) ? liveContainer(id) : device?.online == false ? fill("save.place.offline.info", desk.symbol(id) == "ipad" ? "iPad" : "iPhone") : nil,
                      toggle: { withAnimation(.easeInOut(duration: 0.18)) { if shown { open.remove(id) } else { open.insert(id) } } }) {
             actions(id, name: name, device: device)
         }
@@ -258,8 +270,15 @@ struct SavesTab: View {
         .modifier(SaveRowBox(height: SaveBackupRow.height))
     }
 
+    /// 用着 LiveContainer 里的：为什么不能备份，外面还有别的 S2Arm 时写去哪里换
+    private func liveContainer(_ device: String) -> String {
+        let other = desk.phone(device)?.candidates.contains { $0.source != .liveContainer } == true
+        return loc.t("save.lc.info") + (other ? "\n" + loc.t("save.lc.other") : "")
+    }
+
     private func tag(_ device: SaveDevice?) -> (String, Color)? {
-        device?.online.map { $0 ? (loc.t("save.place.online"), LauncherTheme.Colors.secondary) : (loc.t("save.place.offline"), LauncherPalette.warning) }
+        if let device, desk.inLiveContainer(device.id) { return (loc.t("save.lc.tag"), LauncherPalette.warning) }
+        return device?.online.map { $0 ? (loc.t("save.place.online"), LauncherTheme.Colors.secondary) : (loc.t("save.place.offline"), LauncherPalette.warning) }
     }
 
     /// 备份进行到哪一步也写在这里
@@ -274,18 +293,20 @@ struct SavesTab: View {
         case .failed(let why): return SaveSubtitle(text: why, color: LauncherPalette.danger)
         case nil: break
         }
+        if let n = desk.unchosen(id) { return SaveSubtitle(text: fill("save.choose.first", "\(n)"), color: warn) }
+        let using = using(id), lead = using.isEmpty ? "" : using + " · "
         guard let last = rows.first else {
-            return SaveSubtitle(text: loc.t(id == SaveDesk.mac && desk.shelf != nil && desk.shelf?.current == nil ? "save.empty" : "save.device.never"), color: plain)
+            return SaveSubtitle(text: lead + loc.t(id == SaveDesk.mac && desk.shelf != nil && desk.shelf?.current == nil ? "save.empty" : "save.device.never"), color: plain)
         }
         let at = loc.moment(last.at, inline: true)
-        if rows.count == 1 { return SaveSubtitle(text: fill("save.place.count.one", "1", at), color: plain) }
-        return SaveSubtitle(text: fill(id != SaveDesk.mac && rows.count >= desk.phones.keep ? "save.place.recent" : "save.place.count", "\(rows.count)", at), color: plain)
+        if rows.count == 1 { return SaveSubtitle(text: lead + fill("save.place.count.one", "1", at), color: plain) }
+        return SaveSubtitle(text: lead + fill(id != SaveDesk.mac && rows.count >= desk.phones.keep ? "save.place.recent" : "save.place.count", "\(rows.count)", at), color: plain)
     }
 
     @ViewBuilder private func actions(_ id: String, name: String, device: SaveDevice?) -> some View {
         let state = desk.backing[id], mac = id == SaveDesk.mac
         HStack(spacing: LauncherTheme.Space.small) {
-            if mac || device?.online != false && device?.hasGame == true {
+            if mac || device.map(desk.reachable) == true {
                 let failed: Bool = { if case .failed = state { return true }; return false }()
                 Button(loc.t(state?.live == true ? "save.back.running" : failed ? "fail.retry" : "save.back"),
                        icon: state?.live == true ? "arrow.triangle.2.circlepath" : failed ? "arrow.clockwise" : "square.and.arrow.down") { desk.backUp(id) }
@@ -395,7 +416,7 @@ struct SavesTab: View {
         if let now = desk.shelf?.current { add(.macNow, loc.t("save.now"), FreeSpaceView.size(now.bytes), place: SaveDesk.mac) }
         for b in desk.shelf?.backups ?? [] { add(.mac(b.id), loc.moment(b.at), b.readable ? FreeSpaceView.size(b.bytes) : loc.t("save.tag.damaged"), place: SaveDesk.mac, disabled: !desk.canPickBackup(.mac(b.id))) }
         for d in desk.places {
-            if d.online == true, d.hasGame { add(.deviceNow(d.id), loc.t("save.now"), loc.t("save.menu.read"), place: d.id) }
+            if d.online == true, desk.reachable(d) { add(.deviceNow(d.id), loc.t("save.now"), loc.t("save.menu.read"), place: d.id) }
             for b in desk.phoneBackups(d.id) {
                 let home = desk.canPickBackup(.phone(b.id))
                 add(.phone(b.id), loc.moment(b.at), home ? FreeSpaceView.size(b.bytes) : loc.t("save.menu.own"), place: d.id, disabled: !home)
@@ -415,11 +436,12 @@ struct SavesTab: View {
     private var targetMenu: some View {
         let devices = desk.devices
         var marks = [SaveDesk.mac: LauncherDropdownMark(icon: icon(SaveDesk.mac))], off: Set<String> = []
-        for d in devices { marks[d.id] = LauncherDropdownMark(icon: icon(d.id), trailing: loc.t(d.online == false ? "save.place.offline" : d.hasGame ? "save.place.online" : "save.menu.noGame")) ; if d.online == false || !d.hasGame { off.insert(d.id) } }
+        for d in devices { marks[d.id] = LauncherDropdownMark(icon: icon(d.id), trailing: loc.t(d.online == false ? "save.place.offline" : d.hasGame ? "save.place.online" : "save.menu.noGame")) ; if !desk.reachable(d) { off.insert(d.id) } }
+        for d in devices where desk.inLiveContainer(d.id) { marks[d.id]?.trailing = loc.t("save.lc.tag") }
         if let s = desk.source {   // 这份放不上去的那几台
             for id in [SaveDesk.mac] + devices.map(\.id) where !off.contains(id) && !desk.fits(s, id) { off.insert(id); marks[id]?.trailing = loc.t("save.menu.own") }
         }
-        return LauncherDropdown(options: [(SaveDesk.mac, name(SaveDesk.mac))] + devices.map { ($0.id, $0.name) }, selection: desk.target, label: loc.t("save.restore.to"), fill: true, disabledOptions: off, marks: marks, compact: true) { desk.aim($0) }
+        return LauncherDropdown(options: [(SaveDesk.mac, name(SaveDesk.mac))] + devices.map { ($0.id, [$0.name, using($0.id)].filter { !$0.isEmpty }.joined(separator: "  ")) }, selection: desk.target, label: loc.t("save.restore.to"), fill: true, disabledOptions: off, marks: marks, compact: true) { desk.aim($0) }
             .disabled(desk.restore?.live == true).controllerID("saves.target")
     }
 
@@ -508,7 +530,8 @@ private struct SavePlaceRow<Actions: View>: View {
     let subtitle: SaveSubtitle
     /// nil = 没有备份，不能展开
     let open: Bool?
-    let offline: String?
+    /// 标记后面的 ⓘ
+    let info: String?
     let toggle: () -> Void
     @ViewBuilder let actions: Actions
     @State private var tail: CGFloat = 0
@@ -525,7 +548,7 @@ private struct SavePlaceRow<Actions: View>: View {
                 HStack(spacing: LauncherTheme.Space.small) {
                     Text(name).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.tail).allowsHitTesting(false).accessibilityHidden(open != nil)
                     if let tag { Text(tag.0).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tag.1).lineLimit(1).fixedSize().allowsHitTesting(false).accessibilityHidden(open != nil) }
-                    if let offline { LauncherInfoTip(text: offline, id: "saves.offline." + id, placement: .above).frame(height: 20) }
+                    if let info { LauncherInfoTip(text: info, id: "saves.offline." + id, placement: .above).frame(height: 20) }
                 }
                 line.allowsHitTesting(false).accessibilityHidden(open != nil)
             }
@@ -636,5 +659,51 @@ struct SaveDeleteSheet: View {
         .padding(LauncherTheme.Space.section)
         .launcherSheet(.confirm, height: nil, minHeight: 172)
         .accessibilityElement(children: .contain).accessibilityIdentifier("saves.delete.sheet")
+    }
+}
+
+/// 装着不止一个 S2Arm、还没选：备份或恢复前先选一个，选好接着做
+struct SaveChooseSheet: View {
+    @ObservedObject var desk: SaveDesk
+    let choice: SaveDesk.Choice
+    @EnvironmentObject var loc: Localizer
+    @State private var pick = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LauncherSheetHeading(loc.t("console.choose.name"), game: choice.name).launcherSheetHeader()
+            LauncherSheetScroll {
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
+                    Text(loc.t("save.choose.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
+                    ForEach(choice.candidates, id: \.bundleId) { app in
+                        let inside = app.source == .liveContainer
+                        SigningOption(selected: pick == app.bundleId, title: loc.t(S2ArmLauncherModel.installedKey(app.source, mode: S2ArmLauncherModel.signMode(desk.phone(choice.device)))),
+                                      note: [S2ArmLauncherModel.gamesText(desk.choiceGames[app.bundleId.lowercased()], loc), inside ? loc.t("sign.app.noSaves") : ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                                      color: inside ? LauncherTheme.Colors.secondary.opacity(0.45) : nil, id: "saves.choose." + app.bundleId, strong: true) { pick = app.bundleId }
+                            .disabled(inside).help(app.displayName ?? app.bundleId)
+                    }
+                }
+                .disabled(desk.choosing)
+            }
+            LauncherSheetFooter {
+                if let why = desk.choiceProblem { Text(why).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).lineLimit(2).launcherTooltip(why) }
+                Spacer(minLength: 0)
+                Button(loc.t("sign.cancel"), icon: "xmark") { desk.cancelChoice() }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("saves.choose.cancel").disabled(desk.choosing).fixedSize()
+                go.keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger).controllerID("saves.choose.go").disabled(pick.isEmpty || desk.choosing).fixedSize()
+            }
+        }
+        .launcherSheet(.small, height: 332)
+        .interactiveDismissDisabled(desk.choosing)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("saves.choose.sheet")
+    }
+
+    /// 选了才变成主要按钮
+    @ViewBuilder private var go: some View {
+        let button = Button { desk.choose(pick) } label: {
+            if desk.choosing { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("save.choose.saving")).launcherProcessing() } }
+            else { Label(loc.t(choice.restoring ? "save.do.restore" : "save.choose.backup"), systemImage: choice.restoring ? "clock.arrow.circlepath" : "square.and.arrow.down") }
+        }
+        if pick.isEmpty || desk.choosing { button.controllerButtonStyle(LauncherSecondaryButtonStyle()) } else { button.controllerButtonStyle(LauncherPrimaryButtonStyle()) }
     }
 }

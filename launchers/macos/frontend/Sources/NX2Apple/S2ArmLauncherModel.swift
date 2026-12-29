@@ -119,6 +119,8 @@ struct JobSession: Equatable {
     var playedBefore = 0
     /// 做在哪台装置上（任务清单按它分段）；没有装置的为 nil
     var device: TaskDevice?
+    /// 传送证书：交给哪个 S2Arm、点名用哪个 Apple ID 的（重试照旧；没点名为 nil）
+    var app: String?, account: String?
     /// 更新所选：这一单里的各款
     var pushes: [PushItem] = []
     /// 停下来等玩家（解锁、重新连线）；没在等为 nil

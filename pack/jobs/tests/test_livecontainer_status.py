@@ -29,7 +29,7 @@ class Status(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.c = types.SimpleNamespace(private=Path(self.temp.name), r={"probe": True})
+        self.c = types.SimpleNamespace(private=Path(self.temp.name), r={"probe": True}, redact=lambda text, people=False: str(text))
         self.store = {livecontainer.KEY: [TARGET], "chosenLCHostId": TARGET["id"],
                       "games": {GID: {"program": {"sha": "native"}, "pack": {"sha": "native"}}}}
         self.row = dict(device="PHONE", online="network", installed=False,

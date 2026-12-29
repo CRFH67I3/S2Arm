@@ -377,7 +377,7 @@ final class LauncherTooltipBubble: NSView {
         if single {
             label.attributedStringValue = styled(.center)
             measured = measure(room); measured.width += 4   // 居中的格子要多留一点，不然最后一个字会折到下一行去
-        } else if !text.contains("\n") {   // 一句话折成几行：收窄到行数快要变多为止，各行差不多长，最后一行不剩一个字
+        } else if note || !text.contains("\n") {   // 说明句折成几行：收窄到行数快要变多为止，各行差不多长，最后一行不剩一个字
             while room > 120, measure(room - 8).height <= measured.height { room -= 8 }
             measured = CGSize(width: room, height: measured.height)
         }

@@ -1175,6 +1175,12 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await step("R20-10-delete-app", prepare: { $0.ask(.app($0.draft!.apps[0])) }, removal)
         fixture.runner.overrides["deviceForget"] = ["stayAt": 0.4, "event": ["current": "FIXTURE-1", "stageIndex": 2, "stageCount": 4, "done": 1, "total": 3]]
         try await step("R20-11-removing", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { s.current == "FIXTURE-1" } }, removal)
+        fixture.runner.overrides["deviceForget"] = ["stayAt": 0.9, "event": ["installing": true, "stageIndex": 3, "stageCount": 4]]
+        try await step("R20-11-deleting", prepare: { s in
+            s.ask(.device); s.uninstall = true; s.remove()
+            try await waitForUI { s.locked }
+            XCTAssertTrue(s.showsProgress)
+        }, removal)
         fixture.runner.overrides["deviceForget"] = ["failCode": "save_backup_failed", "message": "x", "facts": ["gameId": "FIXTURE-1", "locked": true]]
         try await step("R20-12-backup-failed", prepare: { s in s.ask(.device); s.uninstall = true; s.remove(); try await waitForUI { !s.removing } }, removal)
 

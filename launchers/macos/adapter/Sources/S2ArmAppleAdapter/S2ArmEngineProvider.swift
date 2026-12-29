@@ -399,8 +399,8 @@ public final class S2ArmEngineProvider: EngineProvider {
     }
 
     /// 「把签名身份交给手机」（总控台 ① 手机与 App，作业 phoneIdentity）
-    public func phoneIdentity(device: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
-        try await installer.phoneIdentity(device: device, force: force, events: events)
+    public func phoneIdentity(device: String? = nil, bundleId: String? = nil, account: String? = nil, force: Bool = false, events: EventSink = .discard) async throws -> PhoneIdentityResult {
+        try await installer.phoneIdentity(device: device, bundleId: bundleId, account: account, force: force, events: events)
     }
 
     public func restorePhone(device: String? = nil, events: EventSink = .discard) async throws {
