@@ -431,14 +431,23 @@ class SignTest(TvCase):
 class ExportTvTest(TvCase):
     """导出 Apple TV 安装包（tvos.export_tv）：资源包整份进 App 本体 Payload/S2Arm.app/Games/<号>/资源包/、补 .applied / index.applied.tsv、
     每款一个包名、Switch 2 款才加扩展虚拟寻址。期望按下面写进去的输入手写"""
-    FILES = {"game.img": b"IMG" * 5, "shaders/direct/lib.idx": b"idx", "romfs.s2aidx": b"s2aidx"}
+    FILES = {"shaders/direct/lib.idx": b"idx", "romfs.s2aidx": b"s2aidx"}
+    # game.img 里的小文件（IMG 形态：index.tsv 不列它们，机上从 game.img 解出来，宿主 pack_apply.c img_extract_at）
+    INNER = {"exefs/main.npdm": b"NPDM" * 7, "control.nacp": b"N" * 33}
 
     def make(self, switch2=False, broken=None):
-        import hashlib
+        import hashlib, importlib.util
         image = layout.path(self.c, G, "image", "tvos")
         (image / "kit").mkdir(parents=True); (image / "kit/main.npdm").write_bytes(npdm(switch2))
         pack = image / ".pack"; pack.mkdir()
-        rows = []
+        spec = importlib.util.spec_from_file_location("s2a_pack_img", Path(__file__).resolve().parents[2] / "img.py")
+        img = importlib.util.module_from_spec(spec); spec.loader.exec_module(img)
+        src = self.root / "inner"; others = []
+        for rel, data in self.INNER.items():
+            (src / rel).parent.mkdir(parents=True, exist_ok=True); (src / rel).write_bytes(data); others.append((rel, str(src / rel)))
+        img.build(None, others, str(pack / "game.img"), G, say=lambda *a: None)
+        self.img_bytes = (pack / "game.img").read_bytes()
+        rows = [f"game.img\t{len(self.img_bytes) + (1 if broken == 'game.img' else 0)}\tPACKID"]
         for rel, data in self.FILES.items():
             (pack / rel).parent.mkdir(parents=True, exist_ok=True); (pack / rel).write_bytes(data)
             rows.append(f"{rel}\t{len(data) + (1 if rel == broken else 0)}\t{hashlib.sha256(data).hexdigest()}")
@@ -482,8 +491,15 @@ class ExportTvTest(TvCase):
             names = set(z.namelist())
             for rel, data in self.FILES.items():
                 self.assertEqual(z.read(root + rel), data)
+            self.assertEqual(z.read(root + "game.img"), self.img_bytes)
             pack = layout.path(self.c, G, "image", "tvos", ".pack")
             self.assertEqual(z.read(root + ".applied"), b"SHA-OF-INDEX\n")   # = 清单 index_sha256：电视上的闸门判「已应用」，不用在只读区写
+            # #3599：包内只读、电视上解不了——game.img 里的小文件按机上解好的样子一并打进、.img_extracted = 清单号（宿主 applied_ready 要
+            #   exefs/main.npdm 在、.img_extracted 等于清单号；原先这两样都不在，判不就绪 → 去解 → 只读区写不进）
+            for rel, data in self.INNER.items():
+                self.assertEqual(z.read(root + rel), data)
+            self.assertEqual(z.read(root + ".img_extracted"), b"SHA-OF-INDEX\n")
+            self.assertNotIn(root + "romfs.list", names)
             self.assertEqual(z.read(root + "index.applied.tsv"), (pack / "index.tsv").read_bytes())
             self.assertEqual(z.read(root + "manifest.json"), (pack / "manifest.json").read_bytes())
             self.assertNotIn(root + "game.imgmap", names)
