@@ -241,6 +241,71 @@ def copied_only(test, txt):
     return out - {test}, dirs
 
 
+# Python 模块解析进键（12-26：clonedir_exfat_test 的键只有 .sh + tools/clonedir.py，连它跑的 tests/clonedir_exfat_test.py 都不在；
+#   12-15 pack/jobs/tests 加 __init__.py 成了常规包，PYTHONPATH=pack/jobs 下 tests.X 被它抢走、单测 0 秒红，键没变、旧绿沿用 11 天）。
+#   原先只认「import X → 任意 X.py」，点分模块名（-m unittest tests.X、import a.b）不解析、PYTHONPATH / sys.path 引进的目录不看。
+#   现在按 Python 自己的查找顺序列出它会去碰的每个路径：搜索目录 = 仓库根 + 本文件所在目录 + 文本里 PYTHONPATH= / sys.path 改动点名的目录；
+#   模块 a.b.c 在每个搜索目录 e 下的候选 = e/a.py、e/a/__init__.py、e/a/b.py、e/a/b/__init__.py、e/a/b/c.py、e/a/b/c/__init__.py（-m 再加 __main__.py）。
+#   存在的并进闭包（照常顺着展开）；全部候选都当通配交出去——今天不存在的（以后有人加一个同名包 / __init__.py）出现时，
+#   增量探针按通配命中重算、新文件进键，键就变（不靠逐步手补「门禁覆盖」）。标准库模块不列（遮标准库不是这里要防的）
+PY_MINUS_M = re.compile(r'(?<![\w-])-m\s+(?:unittest\s+(?:-\S+\s+)*)?((?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*)+)')
+PY_FROM = re.compile(r'^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+\(?([\w\s,]+)', re.M)
+PY_IMPORT = re.compile(r'^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)', re.M)
+PYPATH_ENV = re.compile("PYTHONPATH=[\"']?([^\"'\\s;&|)]+)")
+SYSPATH_STMT = re.compile(r'sys\.path(?:\.insert|\.append|\.extend|\s*\[[^\]]*\]\s*=|\s*=|\s*\+=)[^\n]*')
+STR_LIT = re.compile("[\"']([A-Za-z0-9_.][A-Za-z0-9_./-]*)[\"']")
+PARENTS = re.compile(r'__file__\)?(?:\.resolve\(\))?((?:\.parent)+|\.parents\[(\d+)\])')
+STDLIB = frozenset(getattr(sys, 'stdlib_module_names', ())) | {'__future__'}
+_PYMOD = {}
+
+
+def _repo_dir(e):
+    """PYTHONPATH / sys.path 里的一项 → 仓库相对目录 / None（变量前缀 $R/、${H}/、"$X"/ 去掉；不是仓库里的目录就不算）"""
+    e = re.sub(r'^"?\$\{?\w+\}?"?/?', '', e.strip()).strip('"\'').rstrip('/')
+    if e in ('', '.'): return ''
+    e = os.path.normpath(e)
+    return e if e in DIRNAMES_FULL else None
+
+
+def py_mod_cover(path, txt):
+    """一份 .sh / .py 按 Python 模块查找规则会碰的仓库路径 → (存在的文件, 全部候选路径)。只取决于文件路径、内容与仓库目录表"""
+    k = (path, hash(txt))
+    if k in _PYMOD: return _PYMOD[k]
+    code = '\n'.join(l for l in txt.split('\n') if not l.lstrip().startswith('#'))
+    own = os.path.dirname(path)
+    entries = {'', own}
+    for m in PYPATH_ENV.finditer(code):
+        entries |= {d for d in map(_repo_dir, m.group(1).split(':')) if d is not None}
+    mods = {(m, True) for g in PY_MINUS_M.findall(code) for m in g.split()}
+    if path.endswith('.py'):
+        for st in SYSPATH_STMT.findall(code):
+            for lit in STR_LIT.findall(st):
+                d = _repo_dir(lit)
+                if d is not None: entries.add(d)
+            for pm in PARENTS.finditer(st):
+                up = int(pm.group(2)) + 1 if pm.group(2) else pm.group(1).count('.parent')
+                d = path
+                for _ in range(up): d = os.path.dirname(d)
+                entries.add(d)
+        for a, b in PY_FROM.findall(code):
+            mods.add((a, False))
+            mods |= {(a + '.' + n, False) for n in re.findall(r'[A-Za-z_]\w*', b) if n != 'as'}
+        for g in PY_IMPORT.findall(code):
+            mods |= {(x.split()[0], False) for x in g.split(',') if x.strip()}
+    cands = set()
+    for mod, main in mods:
+        ps = mod.split('.')
+        if ps[0] in STDLIB: continue
+        for e in entries:
+            for i in range(1, len(ps) + 1):
+                b = '/'.join(([e] if e else []) + ps[:i])
+                cands |= {b + '.py', b + '/__init__.py'}
+            if main: cands.add(b + '/__main__.py')
+    r = (frozenset(c for c in cands if c in FILESET), frozenset(cands))
+    _PYMOD[k] = r
+    return r
+
+
 def test_cover(test, files, by_name, full=False):
     """单测的覆盖面：自身 + 文本里点名的本线文件的传递闭包 + 头部「门禁覆盖」通配。
     full=True（缓存键用）：「门禁只看」不截断闭包，只并进去——路由可以窄，缓存输入只能宽（10-30：train_test「门禁只看」漏 known_red.py，
@@ -268,7 +333,9 @@ def test_cover(test, files, by_name, full=False):
     while todo:
         f = todo.pop()
         if not f.endswith(('.sh', '.py')) and f != test or f in stub: continue
-        got = first if f == test else refs(f, by_name)[0]
+        got, ftxt = (first, txt) if f == test else refs(f, by_name)
+        pyhit, pycand = py_mod_cover(f, ftxt)
+        got = got | pyhit; globs += sorted(pycand - set(globs))
         for g in got - seen: seen.add(g); todo.append(g)
     for a in closures:   # 10-27 维护者：#550 改 runtime/run_mac.sh、新增 tools/mac_chain_check.py，落进直连阶段闭包，门禁没选 stage_keys_test，main 红
         seen |= stage_closure(tuple(a))

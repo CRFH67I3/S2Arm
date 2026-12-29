@@ -11,6 +11,8 @@
 //   5. Crash-loop sentinel: pre-existing sentinel skips GPU submission (NVK_VP_SKIPPED_CRASH);
 //      normal run creates and cleanly unlinks the sentinel on completion.
 //   6. Packed pipeline creation failure automatically falls back to single-format pipelines (16/16).
+//   6b. Slow fence (3 s, past the 2 s player-phone limit but inside the fixture's 60 s) on the fallback submit still
+//      passes 16/16: the fixture judges function, not CI machine speed (NVK_VP_FENCE_WAIT_NS).
 //   7. gl_Position checksum negative control: perturbing exp_h[0] by +1.0 ejects vertex off-screen
 //      so pixel remains clear sentinel -999999.0f.
 //   8. Bit-for-bit pixel parity: native packed USCALED/SSCALED vs CPU-decoded RGBA32F (240/240 pixels).
@@ -22,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -50,6 +53,8 @@ typedef struct {
     VkPipeline pipes[64]; int n_pipes;
     VkCommandPool cps[4]; int n_cps;
     VkFence fences[4]; int n_fences;
+    uint64_t slow_fence_ns;      // 注入慢围栏：围栏要过这么久才「到」（等的时限短于它就超时返回）
+    uint64_t max_wait_ns;        // 探针传给 vkWaitForFences 的最大时限（核夹具时限真的传到了）
 } test_vk_hook;
 static test_vk_hook g_hook;
 
@@ -187,7 +192,16 @@ static VkResult h_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, V
     }
     return vkQueueSubmit(q, n, si, f);
 }
+static void hook_nap_ns(uint64_t ns) {
+    struct timespec t = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
+    while (nanosleep(&t, &t) != 0) {}
+}
 static VkResult h_vkWaitForFences(VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t ns) {
+    if (ns > g_hook.max_wait_ns) g_hook.max_wait_ns = ns;
+    if (g_hook.slow_fence_ns) {
+        if (ns < g_hook.slow_fence_ns) { hook_nap_ns(ns); return VK_TIMEOUT; }
+        hook_nap_ns(g_hook.slow_fence_ns);
+    }
     if (g_hook.inject_wait_result == VK_TIMEOUT) return VK_TIMEOUT;
     if (g_hook.inject_wait_result == VK_ERROR_DEVICE_LOST) {
         (void)vkWaitForFences(d, n, f, all, ns);
@@ -237,6 +251,9 @@ static void hook_reap_fallback(VkDevice dev) {
 #define vkDestroyImage             h_vkDestroyImage
 #define vkQueueSubmit              h_vkQueueSubmit
 #define vkWaitForFences            h_vkWaitForFences
+// 夹具的围栏时限（见 nvn_vk_vattr_probe.inc 的 NVK_VP_FENCE_WAIT_NS）：共享 CI 上 lavapipe 抢不到 CPU 时一次提交能过 2 秒，
+//   夹具要判的是功能，不判机器快慢，所以给宽；玩家机上仍是 2 秒
+#define NVK_VP_FENCE_WAIT_NS (60ull * 1000000000ull)
 #include "nvn_vk_vattr_probe.inc"
 #undef vkCreateImage
 #undef vkCreateImageView
@@ -579,6 +596,25 @@ int main(void) {
             fprintf(stderr, "FAIL: packed failure must fall back to single-format pipelines and pass 16/16\n");
             bad++;
         }
+    }
+
+    // 6b. 慢围栏（12-26）：回落那次提交的围栏要 3 秒才到（超过玩家机上的 2 秒、在夹具的 60 秒之内）。
+    //   期望手写：rc=0、16/16 通过、用时 ≥ 3000 ms（注入真生效）、探针传下去的等待时限 = 夹具的 60 秒。
+    //   旧码把 2 秒写死在 vkWaitForFences 里 → 这里超时 rc=-2，必须红
+    {
+        uint32_t sf_feat = 0, sf_pass = 0; double sf_ms = 0.0;
+        memset(&g_hook, 0, sizeof g_hook);
+        g_hook.expected_mu = &submit_mu;
+        g_hook.fail_first_pipe = 1;
+        g_hook.slow_fence_ns = 3000000000ull;
+        int rc_sf = nvn_vk_vattr_probe_run_raw(phys, dev, q, qfi, &submit_mu, NULL, NULL, &sf_feat, &sf_pass, &sf_ms, NULL);
+        printf("slow-fence: rc=%d (期望 0) pass=0x%04x (期望 0xffff) ms=%.0f (期望 ≥3000) wait_limit_s=%.0f (期望 60)\n",
+               rc_sf, sf_pass, sf_ms, (double)g_hook.max_wait_ns / 1e9);
+        if (rc_sf != NVK_VP_OK || sf_pass != 0xffffu || sf_ms < 3000.0 || g_hook.max_wait_ns != 60ull * 1000000000ull) {
+            fprintf(stderr, "FAIL: slow fence within the fixture limit must not time out the fallback probe\n");
+            bad++;
+        }
+        memset(&g_hook, 0, sizeof g_hook);
     }
 
     // 7. gl_Position checksum negative control + 8. Bit-exact pixel parity (240/240)

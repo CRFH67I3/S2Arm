@@ -65,6 +65,7 @@ done
 # 编译单独的撤回版本，每轮只撤掉一处生产守卫。
 python3 - "$res" "$repo/graphics/nvn/replay/rp_tex_bytes.inc" "$out" <<'PYTHON'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, byte_inc, out = map(Path, sys.argv[1:])
@@ -77,15 +78,13 @@ for old, new in (
     ('    atomic_fetch_add_explicit(&g_pool_backing_gen, 1, memory_order_relaxed);',
      '    if (!getenv("S2A_TEST_WITHDRAW_POOL_ABORT")) atomic_fetch_add_explicit(&g_pool_backing_gen, 1, memory_order_relaxed);'),
 ):
-    if core.count(old) != 1:
-        raise SystemExit(f"bindless-refresh mutation anchor changed: {old}")
+    need(core, old, f"bindless-refresh mutation anchor changed: {old}")
     core = core.replace(old, new)
 # _GNU_SOURCE 要在一切系统头之前（rp_res.c 首行定义它；先插的 stdlib.h 会把 glibc 特性锁成非 GNU，经 rp_tex_pre.inc → rp_cpu_peek.h 的 process_vm_readv 就成隐式声明）
 (out / "rp_res_withdrawn.c").write_text("#define _GNU_SOURCE 1\n#include <stdlib.h>\n" + core)
 byte_src = byte_inc.read_text()
 publish = '    atomic_fetch_add_explicit(&g_pool_backing_gen, 1, memory_order_release);'
-if byte_src.count(publish) != 1:
-    raise SystemExit("bindless-refresh async failure mutation anchor changed")
+need(byte_src, publish, "bindless-refresh async failure mutation anchor changed")
 (out / byte_inc.name).write_text(byte_src.replace(publish, '    if (!getenv("S2A_TEST_WITHDRAW_POOL_ASYNC")) ' + publish.lstrip()))
 PYTHON
 compile "$out/rp_res_withdrawn.c" "$out/test-withdrawn"

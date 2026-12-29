@@ -15,30 +15,13 @@ import TestPixels
 
     // ---- 选法 ----
 
-    func testPrimaryActionAndSubtitleBranchOnAndroid() {
-        XCTAssertEqual(ExportSessionView.primaryAction(.android), .revealAndroidFiles, "安卓主按钮是「在访达中显示」两个文件所在文件夹，不是开始游戏 / 导出…")
-        XCTAssertEqual(ExportSessionView.primaryAction(.mac), .play)
-        XCTAssertEqual(ExportSessionView.primaryAction(.ios), .exportIOS)
-        XCTAssertEqual(ExportSessionView.primaryAction(.tvos), .installAppleTV)
-        XCTAssertNil(ExportSessionView.subtitleID([.android]), "只有安卓成了：副标题按安卓写（不落进 Mac「开玩」）")
-        XCTAssertEqual(ExportSessionView.subtitleID([.mac]), "done.mac")
-        XCTAssertEqual(ExportSessionView.subtitleID([.mac, .android]), "done.mac")
-        XCTAssertEqual(ExportSessionView.subtitleID([.ios, .android]), "done.ios")
-        XCTAssertEqual(ExportSessionView.reportOperation(.android), "android")
-        XCTAssertEqual(ExportSessionView.reportOperation(.mac), "build")
-        XCTAssertEqual(ExportSessionView.reportOperation(.ios), "ipa")
-    }
-
-    func testAndroidSubtitle() {
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: "10AF4N00TA002NC"), "done.android.pushed", "推到手机了")
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: nil), "done.android.built", "只出两个文件没推")
-        XCTAssertEqual(AndroidResult.subtitle(installedSerial: ""), "done.android.built")
+    func testReportOperationBranchesOnPlatform() {
+        XCTAssertEqual(ExportSessionText.reportOperation(.android), "android")
+        XCTAssertEqual(ExportSessionText.reportOperation(.mac), "build")
+        XCTAssertEqual(ExportSessionText.reportOperation(.ios), "ipa")
     }
 
     func testFilesAndFolder() {
-        XCTAssertTrue(AndroidResult.fileNames(s2arm: "/lib/Android/0100A/Alpha.s2arm", img: "/lib/Android/0100A/Alpha.img")! == ("Alpha.s2arm", "Alpha.img"))
-        XCTAssertNil(AndroidResult.fileNames(s2arm: "/lib/Android/0100A/Alpha.s2arm", img: nil), "缺 .img 不写半句")
-        XCTAssertNil(AndroidResult.fileNames(s2arm: "", img: "/x/Alpha.img"))
         XCTAssertEqual(AndroidResult.folder(folder: "/lib/Android/0100A", s2arm: "/elsewhere/Alpha.s2arm"), "/lib/Android/0100A", "folder 优先")
         XCTAssertEqual(AndroidResult.folder(folder: nil, s2arm: "/lib/Android/0100A/Alpha.s2arm"), "/lib/Android/0100A", "没 folder 取 s2arm 所在目录")
         XCTAssertEqual(AndroidResult.folder(folder: "", s2arm: "/lib/Android/0100A/Alpha.s2arm"), "/lib/Android/0100A")
@@ -62,7 +45,7 @@ import TestPixels
             }
         }
         XCTAssertEqual(BackendText.launcherText("export.fail.android.reason.app_missing", language: "zh-Hans"),
-                       "手机上还没装通用 S2Arm App。点「打开下载页」，在手机上装一次 S2Arm-Android 安装包（.apk），装好后再点「重新推到手机」。")
+                       "手机上还没装通用 S2Arm App\n点打开下载页，在手机上装一次 S2Arm-Android 安装包（.apk），装好后再点重新发送")
         XCTAssertEqual(AndroidResult.downloadPage.absoluteString, "https://github.com/jhaizhou-ops/S2Arm/releases")
     }
 
@@ -156,7 +139,7 @@ import TestPixels
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
-        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: rep)
+        let rep = try XCTUnwrap(TestPixels.render(host))
         var ink = 0; let px = try XCTUnwrap(TestPixels(rep))
         for y in stride(from: 0, to: px.height, by: 4) { for x in stride(from: 0, to: px.width, by: 4) {
             if let c = px[x, y], c.red + c.green + c.blue > 0.9 { ink += 1 } } }
@@ -170,8 +153,8 @@ import TestPixels
         var run = ExportRun(platforms: [.android])
         run.outcomes[.android] = outcome
         let session = JobSession(kind: .export, gameID: gid, name: "Alpha", phase: .finished(outcome.state), export: run)
-        m.session = session
-        return ExportSessionView(model: m, covers: CoverCache(), session: session, run: run, install: { _ in }, freeSpace: { _ in }, uiLanguage: language)
+        m.recordTask(session); m.openTasks(kind: .export, gameID: gid)
+        return TaskPage(model: m, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: language)
     }
 
     func testShotsPushedNotPushedFailed() throws {

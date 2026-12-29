@@ -140,28 +140,28 @@ void nvn_plat_log(int level, const char *cat, const char *line) {
     }
     if (strstr(line, "device-lost candidate")) {
         // 段 1 已正常退役：前一段在 GPU 上出错、到后一次提交才报丢设备时，报告要点到它（角色 retired、段号 1）
-        if (strstr(line, "role=retired signal=1 program=0 stage=cs key=1111111111111111 origin=lib "))
+        if (strstr(line, "role=retired signal=1 program=0 stage=cs shader=1111111111111111 origin=lib "))
             atomic_fetch_add(&retired_prev, 1);
-        else if (strstr(line, "key=1111111111111111") ||
-            strstr(line, "key=6666666666666666") || strstr(line, "key=7777777777777777"))
+        else if (strstr(line, "shader=1111111111111111") ||
+            strstr(line, "shader=6666666666666666") || strstr(line, "shader=7777777777777777"))
             atomic_fetch_add(&non_candidates, 1);
-        if (strstr(line, "stage=vs key=4444444444444444 origin=lib ")) atomic_fetch_add(&graphics_lib, 1);
+        if (strstr(line, "stage=vs shader=4444444444444444 origin=lib ")) atomic_fetch_add(&graphics_lib, 1);
         // 现编片元（装载时 precompiled=0）也是嫌疑：键取装载键，没有库件摘要（12-19：整局现编时报告要能点名）
-        if (strstr(line, "stage=fs key=5555555555555555 origin=live spirv_sha256=-") ||
-            strstr(line, "stage=cs key=a5a5a5a5a5a5a5a5 origin=live spirv_sha256=-")) {
+        if (strstr(line, "stage=fs shader=5555555555555555 origin=live spirv_sha256=-") ||
+            strstr(line, "stage=cs shader=a5a5a5a5a5a5a5a5 origin=live spirv_sha256=-")) {
             atomic_fetch_add(strstr(line, "stage=fs") ? &graphics_live : &compute_live, 1);
             s2a_test_logf("[%s] %s\n", cat ? cat : "", line);
             return;
         }
-        if (strstr(line, "key=2222222222222222")) {
+        if (strstr(line, "shader=2222222222222222")) {
             if (strstr(line, "role=observed signal=2 ")) atomic_fetch_add(&observed, 1);
             if (strstr(line, "role=inflight signal=2 ")) atomic_fetch_add(&pending, 1);
         }
-        if (strstr(line, "key=3333333333333333")) {
+        if (strstr(line, "shader=3333333333333333")) {
             if (strstr(line, "role=inflight signal=3 ")) atomic_fetch_add(&pending, 1);
             if (strstr(line, "role=submit-uncertain signal=3 ")) atomic_fetch_add(&uncertain, 1);
         }
-        if (strstr(line, "key=9090909090909090")) atomic_fetch_add(&recorded_tail, 1);
+        if (strstr(line, "shader=9090909090909090")) atomic_fetch_add(&recorded_tail, 1);
         const char *digest = strstr(line, "stage=vs") ? vertex_digest : compute_digest;
         const char *got = strstr(line, "spirv_sha256=");
         if (!got || strcmp(got + strlen("spirv_sha256="), digest)) atomic_fetch_add(&bad_digest, 1);

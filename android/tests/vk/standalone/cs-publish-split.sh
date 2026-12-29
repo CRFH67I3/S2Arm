@@ -62,12 +62,13 @@ done
 # 只编译临时副本，逐条核对锚点。负控和正控共享其余对象、着色器、层设置。
 python3 - "$out" <<'PY'
 import pathlib, sys
+from mutate import need
 src = pathlib.Path("android/native/nvn/backend_vulkan.c").read_text()
 # 除了上面的完整生产路径，用配对夹具隔离有双重保护的边。两臂都撤下相同的旁路，
 # 先要求未变异臂像素和校验全绿，再只改变一处发布逻辑。隔离结果不能解读成生产路径必报冒险。
 def isolate(old, new):
     global src
-    assert src.count(old) == 1, old
+    need(src, old, old)
     src = src.replace(old, new)
 
 # 2：① 的间接取参也会给 VS 排序。3：① 和通道入口依赖都已经覆盖颜色 LOAD。
@@ -102,7 +103,7 @@ control = pathlib.Path(sys.argv[1]) / "paired"
 control.mkdir(exist_ok=True)
 (control / "backend_vulkan.c").write_text(src)
 for name, (old, new) in changes.items():
-    assert body.count(old) == 1, name
+    need(body, old, name)
     path = pathlib.Path(sys.argv[1]) / name
     path.mkdir(exist_ok=True)
     (path / "backend_vulkan.c").write_text(src[:start] + body.replace(old,new) + src[end:])

@@ -81,10 +81,11 @@ run_mut() {
     cp "$repo/android/native/nvn/backend_vulkan.c" "$mdir/backend_vulkan.c"
     python3 - "$mdir/backend_vulkan.c" "$old" "$new" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 p, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 s = p.read_text()
-assert s.count(old) == 1, f'expected 1 match for {old!r}, got {s.count(old)}'
+need(s, old, f'expected 1 match for {old!r}, got {s.count(old)}')
 p.write_text(s.replace(old, new))
 PYM
     compile_bin "$mdir/test" "$mdir/backend_vulkan.c"

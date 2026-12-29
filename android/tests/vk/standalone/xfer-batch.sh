@@ -74,10 +74,11 @@ mut="$out/mut"
 mkdir -p "$mut"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'if (xfer_batch_overlaps(c, b->buffer, off, bytes)) need_waw = 1;'
 new = 'if (0 && xfer_batch_overlaps(c, b->buffer, off, bytes)) need_waw = 1;'
-assert old in src, 'xfer-batch mutation anchor missing'
+need(src, old, 'xfer-batch mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut/backend_vulkan.c" "$mut/test"

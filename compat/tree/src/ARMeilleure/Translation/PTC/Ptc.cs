@@ -117,7 +117,7 @@ namespace ARMeilleure.Translation.PTC
                 $"Initializing Profiled Persistent Translation Cache v{InternalVersion}\n\t\t " +
                 $"(pid: {cacheInfo.ProcessId}, title: {cacheInfo.TitleIdText}, application: {cacheInfo.ApplicationIdText}, " +
                 $"programIndex: {cacheInfo.ProgramIndex}, version: '{cacheInfo.DisplayVersion}', kind: {cacheInfo.ProcessKind}, " +
-                $"selector: '{cacheInfo.CacheSelector}', key: '{cacheInfo.CacheKey}', enabled: {enabled}).");
+                $"selector: '{cacheInfo.CacheSelector}', hash: '{cacheInfo.CacheKey}', enabled: {enabled}).");
 
             if (!enabled || cacheInfo.TitleIdText == PtcCacheInfo.TitleIdTextDefault)
             {
@@ -151,7 +151,7 @@ namespace ARMeilleure.Translation.PTC
                 LogClass.Ptc,
                 $"PPTC cache owner selected (pid: {CacheInfo.ProcessId}, title: {CacheInfo.TitleIdText}, application: {CacheInfo.ApplicationIdText}, " +
                 $"version: '{CacheInfo.DisplayVersion}', kind: {CacheInfo.ProcessKind}, selector: '{CacheInfo.CacheSelector}', " +
-                $"key: '{CacheInfo.CacheKey}', path: '{CachePathActual}').");
+                $"hash: '{CacheInfo.CacheKey}', path: '{CachePathActual}').");
 
             PreLoad();
             Profiler.PreLoad();
@@ -434,7 +434,7 @@ namespace ARMeilleure.Translation.PTC
                 LogClass.Ptc,
                 $"{(isBackup ? "Loaded Backup Translation Cache" : "Loaded Translation Cache")} " +
                 $"(pid: {CacheInfo.ProcessId}, title: {CacheInfo.TitleIdText}, version: '{CacheInfo.DisplayVersion}', kind: {CacheInfo.ProcessKind}, " +
-                $"selector: '{CacheInfo.CacheSelector}', key: '{CacheInfo.CacheKey}', path: '{fileName}', " +
+                $"selector: '{CacheInfo.CacheSelector}', hash: '{CacheInfo.CacheKey}', path: '{fileName}', " +
                 $"size: {fileSize} bytes, translated functions: {GetEntriesCount()}).");
 
             return true;

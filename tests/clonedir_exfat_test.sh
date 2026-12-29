@@ -4,5 +4,9 @@
 set -eu
 R=$(cd "$(dirname "$0")/.." && pwd)
 PY=${S2A_PYTHON:-${S2A_PY:-python3}}
-cd "$R" && PYTHONPATH=pack/jobs:tools PYTHONWARNINGS=ignore::ResourceWarning "$PY" -m unittest tests.clonedir_exfat_test > /dev/null 2>&1
+# 不设 PYTHONPATH：用例按文件路径找 tools/clonedir.py，不导入 pack/jobs、tools 里的模块。原先带 PYTHONPATH=pack/jobs:tools，
+#   pack/jobs/tests/ 是带 __init__.py 的普通包，压过仓库根的 tests/（无 __init__.py 的命名空间包），tests.clonedir_exfat_test 导入失败；
+#   输出又整段丢进 /dev/null，门禁红格只有「0 秒（rc=1）」、没有一行原因。红了打出末尾，别再静默
+cd "$R" || exit 1
+out=$(PYTHONWARNINGS=ignore::ResourceWarning "$PY" -m unittest tests.clonedir_exfat_test 2>&1) || { printf '%s\n' "$out" | tail -30; echo "✗ clonedir exFAT 单测不通"; exit 1; }
 echo "✓ clonedir exFAT 单测全过"

@@ -11,6 +11,9 @@ import json
 import pathlib
 import shutil
 import subprocess
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 p = argparse.ArgumentParser()
 p.add_argument('--out', type=pathlib.Path, required=True)
@@ -74,8 +77,7 @@ def build(label, replace=None):
         source = root / rel
         if replace and replace[0] == rel:
             text = source.read_text()
-            if text.count(replace[1]) != 1:
-                raise SystemExit(f'mutant {label}: {rel} 原文出现 {text.count(replace[1])} 次，必须恰好 1 次')
+            need(text, replace[1], f'mutant {label}: {rel} 原文出现 {text.count(replace[1])} 次，必须恰好 1 次')
             source = work / pathlib.Path(rel).name
             source.write_text(text.replace(replace[1], replace[2]))
         obj = work / f'{i}.o'

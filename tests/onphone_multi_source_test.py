@@ -10,6 +10,7 @@ sys.path[:0] = [str(R), str(R / "pack/onphone")]
 import subprocess
 import shader_build as SB
 import phone_pack as PP
+import driver as DRV   # 假 D 借真的 clear_dir（删掉上次留下的目录再复用，D-T47B）
 
 A, B = "01AAAAAAAAAAA000", "01BBBBBBBBBBB000"
 
@@ -43,7 +44,7 @@ class Multi(unittest.TestCase):
         def py(script, *a, env=None, **k):
             p = subprocess.run([sys.executable, str(R / script), *map(str, a)], env={**os.environ, **(env or {})}, capture_output=True, text=True)
             return p.returncode, p.stdout
-        D = types.SimpleNamespace(py=py, Red=Red, say=lambda *a: None, tail=lambda *a: "")
+        D = types.SimpleNamespace(py=py, Red=Red, say=lambda *a: None, tail=lambda *a: "", clear_dir=DRV.clear_dir)
         st = PP.Stages.__new__(PP.Stages)
         st.D, st.nat, st.sub, st.chk = D, types.SimpleNamespace(nx_unpack=nx_unpack), (lambda *a: None), (lambda: None)
         self.st = st

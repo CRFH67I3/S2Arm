@@ -132,6 +132,7 @@ static void run_group_cond(int fpsl_cond, char *out, size_t n) {
 //   改在 main 的帧率补丁不封（游戏自己的步长补丁，出图间隔照游戏）。期望手写：sdk 模块「开 1 关 0」，main 模块「开 0 关 0」
 // ⑨ #1517：段名 FPSLocker（pack/cpatch.py 给 FPSLocker 配置的段名）的帧率补丁在 main 也封——真机 NX-FPS 插件按目标锁游戏设的间隔：
 //   目标 60 → 「开 1 关 0」；目标 30 → 「开 2 关 0」（60 Hz 节拍下 60 / 30）
+static int g_itv_pick;   // ⑨ 玩家选的档（S2A_FPS_PICK；0 = 自动）
 static void run_itv(const char *mod, const char *name, int tgt, char *out, size_t n) {
     char dir[] = "/tmp/t_cpatch_itv.XXXXXX"; if (!mkdtemp(dir)) { out[0] = 0; return; }
     char p[256]; snprintf(p, sizeof p, "%s/cpatch.tsv", dir); FILE *f = fopen(p, "w");
@@ -140,7 +141,8 @@ static void run_itv(const char *mod, const char *name, int tgt, char *out, size_
     fclose(f);
     int pp[2]; pipe(pp); pid_t c = fork();
     if (c == 0) {
-        close(pp[0]); unsetenv("DM_PRESENT_LINK"); unsetenv("DM_PRESENT_HZ"); unsetenv("S2A_CPATCH_ON"); unsetenv("S2A_FPS_PICK"); unsetenv("DM_PRESENT_FI");
+        close(pp[0]); unsetenv("DM_PRESENT_LINK"); unsetenv("DM_PRESENT_HZ"); unsetenv("S2A_CPATCH_ON"); unsetenv("DM_PRESENT_FI");
+        if (g_itv_pick) { char v[16]; snprintf(v, sizeof v, "%d", g_itv_pick); setenv("S2A_FPS_PICK", v, 1); } else unsetenv("S2A_FPS_PICK");
         module_t m; memset(&m, 0, sizeof m); snprintf(m.name, sizeof m.name, "%s", mod);
         m.size = 0x8000; m.base = mmap(NULL, m.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); m.key_page_off = 0x4000; m.key_page_size = 0x4000;
         s2a_cpatch_load(&m, dir);
@@ -321,8 +323,11 @@ int main(void) {
     CHECK(!strcmp(got, "开 0 关 0"), "⑧ main 模块的帧率补丁不封出图间隔：期望 开 0 关 0，实得 %s", got);
     run_itv("main", "FPSLocker", 60, got, sizeof got);
     CHECK(!strcmp(got, "开 1 关 2"), "⑨ FPSLocker 配置（main）目标 60 封出图间隔到 1；局中关保持补丁按 30 帧档封 2（⑫）：期望 开 1 关 2，实得 %s", got);
+    // 目标 30 的档自动不开（⑯ #3339：≤ 30 的是锁帧、不是 60 帧来源），封 2 的机制按玩家自己选 30 档测
     run_itv("main", "FPSLocker", 30, got, sizeof got);
-    CHECK(!strcmp(got, "开 2 关 2"), "⑨ FPSLocker 配置目标 30 封到 2；局中关仍 2：期望 开 2 关 2，实得 %s", got);
+    CHECK(!strcmp(got, "开 0 关 0"), "⑨ FPSLocker 配置目标 30、自动档：不开（⑯），期望 开 0 关 0，实得 %s", got);
+    g_itv_pick = 30; run_itv("main", "FPSLocker", 30, got, sizeof got); g_itv_pick = 0;
+    CHECK(!strcmp(got, "开 2 关 2"), "⑨ FPSLocker 配置目标 30、玩家选 30 档：封到 2；局中关仍 2：期望 开 2 关 2，实得 %s", got);
     run_screen(dir, got, sizeof got);
     const char *want5 = "起 40 55 1 屏120 40 55 1 再报 40 55 选60后屏120 40 55";
     CHECK(!strcmp(got, want5), "⑤ 起局后才知道屏幕 120 Hz：期望 %s，实得 %s", want5, got);
@@ -361,6 +366,18 @@ int main(void) {
         run_tier(d120, 1, got, sizeof got); CHECK(!strcmp(got, "装载 1 开 1"), "⑮ 只有 120 档、玩家选 120：有档能开 期望 装载 1 开 1，实得 %s", got);
         run_tier(dir, 0, got, sizeof got); CHECK(!strcmp(got, "装载 1 开 1"), "⑮ 60 + 120 两档、自动：有档能开 期望 装载 1 开 1，实得 %s", got);
         unlink(q); rmdir(d120); }
+    // ⑯ #3339（12-28，iPad 一款原生 60 帧的格斗游戏）：社区帧率补丁只有 30 帧一档（锁帧）+ 高于 60 的档。30 帧档压的是帧率、不是抬到 60 的来源：
+    //   自动档不开它（原先「不超过 60 的最高一档」取到 30，帧率来源判有补丁、档位梯子跑起来，压档时撤掉补丁游戏停在补丁设的交换间隔 2，原生 60 帧整局半速）。
+    //   期望（手算）：只有 30 + 120 两档、自动 → 一档都不开：装载 0 开 0；玩家自己选 120 → 装载 1 开 1（玩家选档不受影响）
+    { char d3[] = "/tmp/t_cpatch_l30.XXXXXX"; if (mkdtemp(d3)) {
+        char q[256]; snprintf(q, sizeof q, "%s/cpatch.tsv", d3); FILE *g = fopen(q, "w");
+        fprintf(g, "编号\t模块\t位\t类别\t段名\t许可\t来源\t数据写入\t缺省开\t目标帧率\t画幅\t模式\n");
+        fprintf(g, "fps:T\tmain\t6\t60fps\t30FPS\t\tt.pchtxt\t40:00:33\t1\t30\t\t\n");
+        fprintf(g, "fps:H\tmain\t7\t60fps\t120 帧\t\th.pchtxt\t40:00:77\t1\t120\t\t\n");
+        fclose(g);
+        run_tier(d3, 0, got, sizeof got); CHECK(!strcmp(got, "装载 0 开 0"), "⑯ 只有 30 + 120 档、自动：30 帧锁帧不算 60 帧来源 期望 装载 0 开 0，实得 %s", got);
+        run_tier(d3, 1, got, sizeof got); CHECK(!strcmp(got, "装载 1 开 1"), "⑯ 只有 30 + 120 档、玩家选 120：期望 装载 1 开 1，实得 %s", got);
+        unlink(q); rmdir(d3); } }
     run_snap(dir, got, sizeof got);
     const char *want6 = "关→关 对 关→开 对 开→关 对 开→开 对 非帧率位 对";
     CHECK(!strcmp(got, want6), "⑩ 即时存档恢复后按本进程开关重写：期望 %s，实得 %s", want6, got);

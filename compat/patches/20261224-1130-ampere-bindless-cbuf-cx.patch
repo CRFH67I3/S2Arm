@@ -1,0 +1,416 @@
+diff --git a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+index e7664d7fa59504ea2355d50f66442a94646914a2..f0988b7f21f7ff83b36edc89f9503ea9cdab886a 100644
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+@@ -1,3 +1,4 @@
++// S2Arm: decode bindless constant operands and keep their loaded words across modifier changes.
+ // Ported from the upstream reference port (MIT), dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+ // at 0a759de7 (Ampere frontend: d3995ca4, a7bd05f4, fdb3710d, 5251763d, c4b0618c, 4de40e62, c8521eeb, 0a759de7); S2Arm keeps it unchanged except where its patch says; synced with 777a5f6c (03d92a9f, 3fe755a2, 641d1480, c94ce657, 1d4b8e82)
+ using Ryujinx.Graphics.Shader.Decoders;
+@@ -25,6 +26,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public const int IpaIdx = 0x526;
+         public const int Ald = 0x321;
+         public const int Ast = 0x322;
++        public const int LdcCx = 0x582;
+         public const int Ldc = 0xb82;
+         public const int Ldl = 0x983;
+     }
+@@ -138,6 +140,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         UReg,
+         Imm,
+         Cbuf,
++        Cx,
+     }
+ 
+     readonly struct ASrc
+@@ -147,17 +150,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public readonly int Bank;
+         public readonly bool Neg;
+         public readonly bool Abs;
++        public readonly Operand[] Words;
+ 
+-        public ASrc(AKind kind, int value, int bank = 0, bool neg = false, bool abs = false)
++        public ASrc(AKind kind, int value, int bank = 0, bool neg = false, bool abs = false, Operand[] words = null)
+         {
+             Kind = kind;
+             Value = value;
+             Bank = bank;
+             Neg = neg;
+             Abs = abs;
++            Words = words;
+         }
+ 
+-        public ASrc WithMods(bool neg, bool abs) => new(Kind, Value, Bank, neg, abs);
++        public ASrc WithMods(bool neg, bool abs) => new(Kind, Value, Bank, neg, abs, Words);
+ 
+         public bool IsZeroReg => (Kind == AKind.Reg && Value == RegisterConsts.RegisterZeroIndex) || (Kind == AKind.UReg && Value == RegisterConsts.UniformZeroIndex);
+     }
+@@ -185,8 +190,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         // ---- operands ----
+ 
+         // A, B, C of an ALU instruction by its form. Uniform instructions name uniform registers (6 bits) in the register fields and take no constant buffer.
++        // wide: the constant operand (slot 1) consumes two words, checked together against the descriptor size.
+         // neg / abs: whether the operation has the float modifier bits (A 72 / 73, B 63 / 62, C 75 / 74); integer operations use some of them for other fields.
+-        private static (ASrc A, ASrc B, ASrc C) AAluSrcs(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
++        private static (ASrc A, ASrc B, ASrc C) AAluSrcs(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
+         {
+             AKind rk = uniform ? AKind.UReg : AKind.Reg;
+             int rbits = uniform ? 6 : 8;
+@@ -202,7 +208,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 {
+                     AKind.Reg => Reg(32, 63, 62),
+                     AKind.Imm => new ASrc(AKind.Imm, (int)x.Imm32),
+-                    AKind.Cbuf => ACbufOperand(context, x, neg && x.Bit(63), abs && x.Bit(62)),
++                    AKind.Cbuf => ACbufOperand(context, x, neg && x.Bit(63), abs && x.Bit(62), wide),
+                     _ => new ASrc(AKind.UReg, x.Bits(32, 38), 0, neg && x.Bit(63), abs && x.Bit(62)),
+                 };
+             }
+@@ -234,24 +240,32 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         }
+ 
+         // The second source of a two-source ALU operation: B in forms 1, 4, 5, 6; C in forms 2, 3, 7.
+-        private static (ASrc A, ASrc B) ASecond(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
++        private static (ASrc A, ASrc B) ASecond(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
+         {
+-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, uniform, neg, abs);
++            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, uniform, neg, abs, wide);
+ 
+             return (a, x.Form is 1 or 4 or 5 or 6 ? b : c);
+         }
+ 
+         // The only source of a one-source operation (MOV, MUFU, F2I, ...): the B slot.
+-        private static ASrc AOne(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
++        private static ASrc AOne(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
+         {
+-            return AAluSrcs(context, x, uniform, neg, abs).B;
++            return AAluSrcs(context, x, uniform, neg, abs, wide).B;
+         }
+ 
+-        private static ASrc ACbufOperand(EmitterContext context, AmpereOp x, bool neg, bool abs)
++        private static ASrc ACbufOperand(EmitterContext context, AmpereOp x, bool neg, bool abs, bool wide)
+         {
+             if (x.Bit(91))
+             {
+-                throw AFail(context, "constant buffer operand with its bank in a uniform register");
++                // The handle is in the constant operand slot, not Ra or the ALU control word.
++                int imm = x.Bits(38, 54);
++                if ((imm & 3) != 0)
++                {
++                    throw AFail(context, "unaligned bindless constant buffer operand");
++                }
++
++                Operand[] words = ALoadCx(context, x.Bits(32, 38), Const(imm), wide ? LsSize.B64 : LsSize.B32);
++                return new ASrc(AKind.Cx, imm, neg: neg, abs: abs, words: words);
+             }
+ 
+             (int bank, int offset) = AMapC0(context, x.Bits(54, 59), x.Bits(38, 54));
+@@ -350,6 +364,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                     return Register(s.Value, RegisterType.Uniform);
+                 case AKind.Imm:
+                     return Const(s.Value);
++                case AKind.Cx:
++                    return s.Words[0];
+                 default:
+                     if ((s.Value & 3) != 0)
+                     {
+@@ -368,6 +384,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 AKind.Reg => s.Value == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Gpr),
+                 AKind.UReg => s.Value == RegisterConsts.UniformZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Uniform),
+                 AKind.Imm => Const(s.Value < 0 ? -1 : 0),
++                AKind.Cx => s.Words[1],
+                 _ => Cbuf(s.Bank, (s.Value >> 2) + 1),
+             };
+         }
+diff --git a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+index f583a53b3cabcbcb7dca1541e5771a1da4fe1b7f..747824e37570bb2301db52653c320a0e0b2db31a 100644
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -1,3 +1,4 @@
++// S2Arm: sm_86 bindless constant loads and full-width bounds for paired ALU sources.
+ // Ported from the upstream reference port (MIT), dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+ // at 0a759de7 (Ampere frontend: d3995ca4, a7bd05f4, fdb3710d, 5251763d, c4b0618c, 4de40e62, c8521eeb, 0a759de7); S2Arm keeps it unchanged except where its patch says; synced with 777a5f6c (03d92a9f, 3fe755a2, 641d1480, c94ce657, 1d4b8e82)
+ using System;
+@@ -96,6 +97,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x3c2, InstName.Mov, AR2ur, N);
+             x(0xab9, InstName.Ldc, AUldc, N, uniform: true);
+             x(0xabb, InstName.Ldc, AUldc, N, uniform: true);
++            x(AmpereOpcodes.LdcCx, InstName.Ldc, ALdcCx, N);
+             x(AmpereOpcodes.Ldc, InstName.Ldc, ALdc, N);
+             x(0x822, InstName.Fswzadd, AFswzadd, N);
+             x(0x804, InstName.R2p, AR2p, N, writesRd: false);
+@@ -296,7 +298,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         // The float source of a conversion in its own precision: FP32 for a half or a single, a packed double for a double; modifiers (neg 63, abs 62) applied
+         private static (Operand Value, Instruction Type) AConvSrc(EmitterContext context, AmpereOp x, int size)
+         {
+-            ASrc s = AOne(context, x);
++            ASrc s = AOne(context, x, wide: size == 3);
+             Operand v;
+ 
+             if (size == 3)
+@@ -402,7 +404,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 return;
+             }
+ 
+-            ASrc s = AOne(context, x);
++            ASrc s = AOne(context, x, wide: srcSize == 3);
+             IDstFmt dst = (IDstFmt)((signed ? 4 : 0) | System.Math.Max(size, 1));
+ 
+             Operand src = AGet(context, s);
+@@ -464,7 +466,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                     return;
+                 }
+ 
+-                ASrc p = AOne(context, x, neg: false, abs: false);
++                ASrc p = AOne(context, x, neg: false, abs: false, wide: true);
+                 lo = AGet(context, p);
+                 hi = AGetHigh(context, p);
+ 
+@@ -579,7 +581,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 return;
+             }
+ 
+-            ASrc s = AOne(context, x);
++            ASrc s = AOne(context, x, wide: srcSize == 3);
+             Operand src = AGet(context, s);
+ 
+             if (srcSize == 1)
+@@ -632,7 +634,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public static void ADadd(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (ASrc a, ASrc b) = ASecond(context, x);
++            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
+ 
+             ASetDouble(context, x.Rd, context.FPAdd(ADouble(context, a), ADouble(context, b), Instruction.FP64));
+         }
+@@ -640,7 +642,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public static void ADmul(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (ASrc a, ASrc b) = ASecond(context, x);
++            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
+ 
+             ASetDouble(context, x.Rd, context.FPMultiply(ADouble(context, a), ADouble(context, b), Instruction.FP64));
+         }
+@@ -648,7 +650,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public static void ADfma(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x);
++            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, wide: true);
+ 
+             ASetDouble(context, x.Rd, context.FPFusedMultiplyAdd(ADouble(context, a), ADouble(context, b), ADouble(context, c), Instruction.FP64));
+         }
+@@ -657,7 +659,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public static void ADsetp(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (ASrc a, ASrc b) = ASecond(context, x);
++            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
+ 
+             Operand cmp = GetFPComparison(context, (FComp)x.Bits(76, 80), ADouble(context, a), ADouble(context, b), Instruction.FP64);
+             Operand p = APred(context, x, 87, 90);
+@@ -889,7 +891,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             if (x.Opcode == 0xab9 && x.Bit(91))
+             {
+-                throw AFail(context, "ULDC with its bank in a uniform register");
++                ALdcCx(context);
++                return;
+             }
+ 
+             if (x.Opcode == 0xabb)
+@@ -903,6 +906,81 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
++        // sm_86 OpLdc (Mesa NAK): cx[URa][Rc + u16]. ULDC uses the same handle but has no Rc field.
++        public static void ALdcCx(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            bool uniform = x.Opcode == 0xab9;
++            LsSize size = (LsSize)x.Bits(73, 76);
++
++            if (!x.Bit(91) || x.Bits(30, 38) != 0 || x.Bits(54, 64) != 0 || x.Bit(72) ||
++                x.Bits(76, 91) != 0 || x.Bits(92, 96) != 0 || size > LsSize.B128 ||
++                (uniform && (x.Rc != 0 || x.Bits(22, 24) != 0)))
++            {
++                throw AFail(context, "unsupported bindless constant load encoding");
++            }
++
++            Operand offset = Const(x.Bits(38, 54));
++            if (!uniform && x.Rc != RegisterConsts.RegisterZeroIndex)
++            {
++                offset = context.IAdd(Register(x.Rc, RegisterType.Gpr), offset);
++            }
++
++            // Finish the whole read before writing even the first destination (it may be Rc or URa).
++            Operand[] words = ALoadCx(context, x.Bits(24, 30), offset, size);
++            int rd = ARd(x, uniform);
++            int zero = uniform ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
++
++            for (int k = 0; k < words.Length && rd + k < zero; k++)
++            {
++                context.Copy(ADestReg(rd + k, uniform), words[k]);
++            }
++        }
++
++        // nvnDeviceGetUniformBufferHandle packs 45 address bits and 19 size bits, both in 16-byte units.
++        // A cx load carries its whole-access guard through SSA to the raw pool helper (GlobalToStorage).
++        private static Operand[] ALoadCx(EmitterContext context, int ur, Operand offset, LsSize size)
++        {
++            Operand[] words = new Operand[GetVectorCount(size)];
++            if (ur == RegisterConsts.UniformZeroIndex)
++            {
++                Array.Fill(words, Const(0));
++                return words;
++            }
++
++            if ((ur & 1) != 0)
++            {
++                throw AFail(context, $"odd bindless constant buffer handle UR{ur}");
++            }
++
++            Operand hLo = Register(ur, RegisterType.Uniform);
++            Operand hHi = Register(ur + 1, RegisterType.Uniform);
++            Operand addrLo = context.ShiftLeft(hLo, Const(4));
++            Operand addrHi = context.BitwiseOr(context.ShiftRightU32(hLo, Const(28)),
++                context.ShiftLeft(context.BitwiseAnd(hHi, Const(0x1fff)), Const(4)));
++            Operand length = context.ShiftLeft(context.ShiftRightU32(hHi, Const(13)), Const(4));
++            int bytes = size < LsSize.U16 ? 1 : size < LsSize.B32 ? 2 : words.Length * 4;
++
++            // offset + bytes can wrap. Even an empty descriptor may point into a resident pool.
++            Operand valid = context.BitwiseAnd(context.ICompareGreaterOrEqualUnsigned(length, Const(bytes)),
++                context.ICompareLessOrEqualUnsigned(offset, context.ISubtract(length, Const(bytes))));
++            for (int k = 0; k < words.Length; k++)
++            {
++                Operand delta = k == 0 ? offset : context.IAdd(offset, Const(k * 4));
++                Operand lo = context.IAdd(addrLo, delta);
++                Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(lo, addrLo), Const(1), Const(0));
++                Operand hi = context.IAdd(addrHi, carry);
++                words[k] = context.Add(Instruction.Load, StorageKind.BindlessConstantBuffer, Local(), lo, hi, valid);
++            }
++
++            if (size < LsSize.B32)
++            {
++                words[0] = ExtractSmallInt(context, size, GetBitOffset(context, offset), words[0]);
++            }
++
++            return words;
++        }
++
+         // LDC Rd, c[bank][Ra + offset]
+         public static void ALdc(EmitterContext context)
+         {
+@@ -1195,7 +1273,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         {
+             AmpereOp x = new(context.CurrOp);
+             bool u = AUniform(context);
+-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false);
++            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false, wide: x.Form == 3);
+ 
+             if (b.Neg || c.Neg)
+             {
+@@ -1257,7 +1335,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+         public static void AImadHi(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false);
++            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false, wide: x.Form == 3);
+ 
+             if (c.Neg)
+             {
+diff --git a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/StorageKind.cs b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/StorageKind.cs
+index 2b39e85ea04ce34456d8d41d3b279fc4a0029a0c..3806e8472789b235f22d05cd6b809f845354b3ea 100644
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/StorageKind.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/StorageKind.cs
+@@ -1,3 +1,4 @@
++// S2Arm: preserve guarded bindless constant reads until global memory lowering.
+ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+ {
+     enum StorageKind
+@@ -18,6 +19,7 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+         GlobalMemoryS16, // TODO: Remove this and store type as a field on the Operation class itself.
+         GlobalMemoryU8, // TODO: Remove this and store type as a field on the Operation class itself.
+         GlobalMemoryU16, // TODO: Remove this and store type as a field on the Operation class itself.
++        BindlessConstantBuffer, // Load(address low, address high, whole-access guard)
+     }
+ 
+     static class StorageKindExtensions
+diff --git a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+index 543df198977b6fd79fa4a057e00f6c4f05982420..89991e88e7e5a6ddc16419437aef472b5f30a296 100644
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -1,3 +1,4 @@
++// S2Arm: route guarded cx reads directly through the raw memory pool table.
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using System;
+ using System.Collections.Generic;
+@@ -370,7 +371,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+         private static bool IsGlobalMemory(StorageKind storageKind)
+         {
+-            return storageKind is StorageKind.GlobalMemory or
++            return storageKind is StorageKind.BindlessConstantBuffer or
++                   StorageKind.GlobalMemory or
+                    StorageKind.GlobalMemoryS8 or
+                    StorageKind.GlobalMemoryS16 or
+                    StorageKind.GlobalMemoryU8 or
+@@ -395,6 +397,16 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             LinkedListNode<INode> node)
+         {
+             Operation operation = node.Value as Operation;
++
++            // A cx descriptor already provides the base. Its offset may itself come from a cbuf:
++            // neither the single-target search nor the phi walk may treat it as a storage base.
++            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
++            {
++                return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out int rawId)
++                    ? GenerateCallStorageOp(node, operation, null, rawId)
++                    : null;
++            }
++
+             Operand globalAddress = operation.GetSource(0);
+             SearchResult result = FindUniqueBaseAddressCb(gtsContext, block, globalAddress, needsOffset: true);
+ 
+@@ -723,8 +735,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             //   and the count ran past the record into the next one's arguments (a draw the GPU cannot finish). Addresses in no pool are still read as 0 and not written.
+             if (targetCbs.Count == 0)
+             {
+-                gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
+-
+                 return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out functionId);
+             }
+ 
+@@ -903,6 +913,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             Operation operation,
+             out int functionId)
+         {
++            gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
+             functionId = 0;
+ 
+             // A later word of a vector access right after the access's earlier words (the same block, no other raw access in between): the cache holds the entry its first word chose,
+@@ -983,6 +994,15 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             Operand deltaHigh = Local();
+             Operand lblSkip = Label();
+ 
++            // Test the descriptor bound before even probing the cache or marking a pool resident.
++            // StorageKind is part of the helper cache key: ordinary LDG helpers still take two arguments.
++            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
++            {
++                inArgumentsCount = 3;
++                context.BranchIfTrue(lblSkip, context.ICompareEqual(Argument(2), Const(0)));
++                addrLow = context.BitwiseAnd(addrLow, Const(~3)); // As for LDC, extract byte / half from its word.
++            }
++
+             context.Copy(deltaLow, Cached(RawCacheDeltaLow));
+             context.Copy(deltaHigh, Cached(RawCacheDeltaHigh));
+ 
+@@ -1278,6 +1298,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+             nameBuilder.Append(baseOp.StorageKind switch
+             {
++                StorageKind.BindlessConstantBuffer => "Cx",
+                 StorageKind.GlobalMemoryS8 => "S8",
+                 StorageKind.GlobalMemoryS16 => "S16",
+                 StorageKind.GlobalMemoryU8 => "U8",

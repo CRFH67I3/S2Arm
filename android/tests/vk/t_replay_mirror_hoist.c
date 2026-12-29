@@ -69,6 +69,9 @@ void rp_tex_gland_flush(nvn_gpu_cmd c) { (void)c; }   // 提交末尾的贴图�
 static struct rp_rec g_rec_stub = { .prim = ~0u, .quads = -1, .raster = -1 };
 __thread struct rp_rec *rp_rec_cur = &g_rec_stub;
 int rp_rec_on_default(void) { return rp_rec_cur == &g_rec_stub; }
+// 统一缓冲异步填充的围栏也在 rp_draw.c：本夹具没有填充队列，回放线程改游戏内存前没有要等的填充，替身空着即同语义。
+//   rp_buf.c 对跨队列门（rp_exec.c 的 rp_xqueue.inc）的弱引用在本夹具里解析成真定义，门放行路径带进 rp_op_update_ub / copy_b2b / clear_buf，才用到它
+void rp_ub_fill_fence(uint64_t addr, uint64_t len) { (void)addr; (void)len; }
 uint64_t rp_gpu_wr_gen;
 void rp_draw_stats(uint64_t *draws, uint64_t *skips) {
     if (draws) *draws = 0;
@@ -305,14 +308,19 @@ int main(int argc, char **argv) {
     nvn_gpu_buf readback = make_buf(pixel_bytes, NVN_GPU_MEM_SHARED, NULL);
     REQUIRE(pipe && tex && view && readback);
     nvn_be_sub_begin();
+    struct sigaction land_action = {.sa_sigaction = alias_page_fault, .sa_flags = SA_SIGINFO}, land_old;
     if (pending) {
         const uint64_t gpu_off = 5 * page;
         const uint32_t marker = 0xdecafbad;
-        // 完成回调在宿主写回；把目标页开放给它，回写数据仍必须来自 GPU。
+        // 完成回调在宿主写回。登记时落地保护（缺省开）给这一段加写保护，落地那一笔写会缺页：
+        //   同别名臂，只认领这一个字的一次缺页、交给真实脏页钩子放行；回写数据仍必须来自 GPU。
         prepare_write(guest + gpu_off, sizeof marker);
         REQUIRE(rp_post_gpu_write((uint64_t)(uintptr_t)(guest + gpu_off), sizeof marker));
         nvn_gpu_buf_write(g_cmd, mirror, gpu_off, &marker, sizeof marker);
         REQUIRE(rp_buf_gpu_pending((uint64_t)(uintptr_t)(guest + gpu_off), sizeof marker));
+        sigemptyset(&land_action.sa_mask);
+        REQUIRE(atomic_is_lock_free(&landing_word) && !sigaction(SIGSEGV, &land_action, &land_old));
+        atomic_store(&landing_word, (uintptr_t)(guest + gpu_off));
     }
     // [第 0 页，第 6 页] 的老桶包络罩住第 3 页。overlap 臂再让第一笔真实读取第 3 页。
     draw_column(view, pipe, ov ? target : guest, 0);
@@ -324,6 +332,7 @@ int main(int argc, char **argv) {
     rp_pass_end(g_cmd);
     nvn_gpu_copy_tex_buf(g_cmd, tex, 0, 0, NULL, readback, 0, WIDTH * 4, pixel_bytes);
     commit_mirror();
+    if (pending) { atomic_store(&landing_word, 0); REQUIRE(!sigaction(SIGSEGV, &land_old, NULL)); }
 
     static const uint8_t row[WIDTH][4] = {{255, 0, 0, 255}, {255, 0, 0, 255},
                                            {0, 255, 0, 255}, {0, 0, 0, 255}};

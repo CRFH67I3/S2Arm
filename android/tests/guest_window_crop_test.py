@@ -12,6 +12,10 @@ import os
 import shlex
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 a64 = os.environ.get('S2A_WINDOW_CROP_A64') == '1'
@@ -62,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='s2a-native-window-') as tmp:
         if before not in original:
             raise RuntimeError(f'{name}: mutation anchor missing')
         variant = tmp / f'{name}.c'
-        variant.write_text(original.replace(before, after, 1))
+        variant.write_text(original.replace(need(original, before, 'guest_window_crop_test.py:65'), after, 1))
         check(name, variant, expected_error=error)
     if a64:
         original_asm = assembly.read_text()
@@ -72,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix='s2a-native-window-') as tmp:
             if before not in original_asm:
                 raise RuntimeError(f'{name}: mutation anchor missing')
             variant = tmp / f'{name}.S'
-            variant.write_text(original_asm.replace(before, after, 1))
+            variant.write_text(original_asm.replace(need(original_asm, before, 'guest_window_crop_test.py:75'), after, 1))
             check(name, source, variant, 'FAIL line')
     else:
         print('A64 production assembly: not run (set S2A_WINDOW_CROP_A64=1 with compiler/runner)')

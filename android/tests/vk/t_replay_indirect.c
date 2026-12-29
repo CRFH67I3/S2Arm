@@ -32,7 +32,10 @@ int nvn_plat_window_size(void *w,uint32_t *x,uint32_t *y){(void)w;(void)x;(void)
 void nvn_plat_safepoint(void){}
 static int hz_flag=2;
 static int land_noresync_flag=-1;
-int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_land_noresync"))return land_noresync_flag<0?d:land_noresync_flag;if(!strcmp(n,"nvk_binst_hoist"))return hz_flag;return !strcmp(n,"nvk_dq")?!!getenv("S2A_REPLAY_INDIRECT_DQ"):d;}
+// 落地保护档：-1 = 产品缺省。run_land_noresync 钉 0：它在登记后把整页标成游戏写过，只为走「不重同步」那条路，期望 GPU 结果照落；
+//   缺省开的按页保护会正确地跳过这一页（游戏的新数据优先），按页保护由 t_nvn_replay 的 t_land_page_guard / t_land_chain_guard 管。
+static int land_check_flag=-1;
+int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_land_check"))return land_check_flag<0?d:land_check_flag;if(!strcmp(n,"nvk_land_noresync"))return land_noresync_flag<0?d:land_noresync_flag;if(!strcmp(n,"nvk_binst_hoist"))return hz_flag;return !strcmp(n,"nvk_dq")?!!getenv("S2A_REPLAY_INDIRECT_DQ"):d;}
 #include "../s2a_test_log.h"   // 一行一次 write：长行不被别的线程劈开（12-18 main android-vk 偶发红）
 void nvn_plat_log(int l,const char *c,const char *s){(void)l;s2a_test_logf("[%s] %s\n",c?c:"",s?s:"");}
 static void done(void *u,const nvn_gpu_done *d){(void)u;(void)d;}
@@ -81,7 +84,9 @@ uint64_t nvn_dirty_mapping_generation(void){return 1;}int nvn_dirty_tracking_unr
 const void *nvn_dirty_span(const void *a,size_t n){(void)a;(void)n;return g_track?(const void *)guest:NULL;}
 long nvn_dirty_page_gens(const void *s,const void *a,size_t l,uint64_t *g,size_t n){(void)s;(void)a;(void)l;if(!g_track)return -1;for(size_t i=0;i<n;i++)g[i]=g_gen;return (long)n;}
 #include "replay_single_page_fixture.h"
-void nvn_dirty_protect(const void *a,size_t n){(void)a;(void)n;}
+// 写保护按真实写跟踪建模：加保护时记下当时的页代号，之后改游戏内存会推 g_gen，页就不再算已武装（真实实现里写会解保护）。
+static uint64_t g_prot_gen;
+void nvn_dirty_protect(const void *a,size_t n){(void)a;(void)n;if(g_track)g_prot_gen=g_gen;}
 void rp_view_pin_begin(void){}void rp_view_pin_end(void){}
 nvn_gpu_view rp_view_by_id(int i,nvn_gpu_cmd c,tex_t *t){(void)i;(void)c;if (t) memset(t, 0, sizeof *t);return NULL;}
 uint32_t rp_storage_srgb_alias(uint32_t f) { (void)f; return 0; }
@@ -289,7 +294,7 @@ static void run_hoist(struct s2a_vk_device *d,const char *dir,int mode){
  for(unsigned i=0;i<6;i++)((uint32_t*)(void*)(guest+2052))[i]=i;
  nvn_gpu_tex_desc td={0};td.d.target=NVN_TEXTURE_TARGET_2D;td.d.format=NVN_FORMAT_RGBA8;td.d.width=td.d.height=64;td.d.depth=td.d.levels=1;td.usage=NVN_GPU_TEX_RENDER;nvn_gpu_tex tex=NULL;GPU(nvn_gpu_tex_create(&td,&tex,&err));GPU(nvn_gpu_view_create(tex,NULL,&target_view,&err));nvn_gpu_buf rb=buffer(16384,NULL);
  memset(&target_tex,0,sizeof target_tex);target_tex.d=td.d;target_tex.serial=1;memset(&target,0,sizeof target);target.n=1;target.color[0]=&target_tex;
- hz_flag=mode==3?0:mode==4?1:2;g_track=1;g_gen=g_now=1;
+ hz_flag=mode==3?0:mode==4?1:2;g_track=1;g_gen=g_now=1;g_prot_gen=0;
  rp_state_reset();rp_draw_reset();nvn_unimpl_reset();rp_S.nattr=1;rp_S.nstream=1;rp_S.attr[0].fmt=NVN_FORMAT_RGBA32F;rp_S.stream[0].stride=32;rp_S.vbuf[0].address=(uint64_t)(uintptr_t)(guest+256);rp_S.vbuf[0].size=192;rp_S.color.logic_op=3;rp_S.chmask.mask=15;rp_S.poly.mode=NVN_POLYGON_MODE_FILL;
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;
  nvn_gpu_buf mirror=NULL;uint64_t off=0,key=0,id=0;REQUIRE(rp_buf_resolve(active,(uint64_t)(uintptr_t)guest,192,&mirror,&off));
@@ -408,7 +413,7 @@ static void run_land_noresync(struct s2a_vk_device *d, const char *dir, int enab
  const uint64_t base=(uint64_t)(uintptr_t)guest;
  rp_S.vbuf[0].address=base; rp_S.vbuf[0].size=sizeof vertices;
  rp_S.color.logic_op=3; rp_S.chmask.mask=15; rp_S.poly.mode=NVN_POLYGON_MODE_FILL;
- g_track=1; land_noresync_flag=enabled;
+ g_track=1; land_noresync_flag=enabled; land_check_flag=0;
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err)); serial++;
  nvn_gpu_buf mirror=NULL; uint64_t off=0, key=0;
  REQUIRE(rp_buf_resolve(active,base,sizeof gpu_page,&mirror,&off));
@@ -429,7 +434,7 @@ static void run_land_noresync(struct s2a_vk_device *d, const char *dir, int enab
  const int landed=!memcmp(guest,gpu_page,sizeof gpu_page);
  printf("land-noresync Vulkan enabled=%d cuts=%u expected=%d wrong-pixels=%u landed=%d\n",enabled,cuts,!enabled,bad,landed);
  if (bad || cuts!=(unsigned)!enabled || !landed || nvn_unimpl_kinds()) failures++;
- g_track=0; land_noresync_flag=-1; rp_draw_reset(); rp_buf_reset();
+ g_track=0; land_noresync_flag=-1; rp_draw_reset(); rp_buf_reset(); land_check_flag=-1;
  nvn_gpu_shader_release(prog.sh[0]); nvn_gpu_shader_release(prog.sh[1]);
  nvn_gpu_view_release(target_view); nvn_gpu_tex_release(tex); nvn_gpu_buf_release(rb,NULL,NULL);
  GPU(nvn_gpu_close(S2A_TEST_FENCE_NS,&err));
@@ -482,4 +487,4 @@ int main(int argc,char **argv) {
 // 本夹具不模拟真实块代号；返回未知，让回放沿用逐页保守路径。
 int nvn_dirty_log_open(const void *s, uint64_t *i, uint64_t *c) { (void)s; (void)i; (void)c; return 0; }   // 本夹具没有脏页追加日志：回放核心走原路径
 int nvn_dirty_log_read(const void *s, uint64_t i, uint64_t *c, void (*f)(void *, uintptr_t, uintptr_t), void *u) { (void)s; (void)i; (void)c; (void)f; (void)u; return 0; }
-int nvn_dirty_page_armed(const void *s, const void *a) { (void)s; (void)a; return 0; }
+int nvn_dirty_page_armed(const void *s, const void *a) { (void)a; return s && g_track && g_prot_gen == g_gen; }

@@ -77,6 +77,7 @@ cp "$backend" "$build/backend_vulkan.c"
 for mutation in scratch-war shadow-mip; do
     python3 - "$backend" "$build/backend_vulkan_deswizzle.inc" "$mutation" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 backend, out, mutation = sys.argv[1:]
@@ -91,7 +92,7 @@ old, new = {
         "0, row, level, layer, bc.off, bc.extent, 0);",
     ),
 }[mutation]
-assert text.count(old) == 1, mutation
+need(text, old, mutation)
 Path(out).write_text(text.replace(old, new))
 PY
     compile "$build/backend_vulkan.c"

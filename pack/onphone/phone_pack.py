@@ -180,6 +180,32 @@ def pick_why(files):
     return f"{b.get('name') or b['baseId']}：这款是 32 位游戏，目前不支持" if b.get("guestIsa") not in (None, "aarch64") or (t >= 0 and t not in (1, 3)) else f"认不出这款游戏，原因见出包日志。{each}"
 
 
+GB = 1 << 30
+SPACE_SPARE = 1 * GB   # 解出资源之外：程序件、着色器、日志、库布局的余量（估算口径，只用于提示）
+
+
+def space_short(content, free):
+    """D-M2CN：出包前空间提示（只提示、不拦起出包）。content = 选中文件的内容字节（--inspect contentBytes），
+    free = 宿主给的「重要用途可用」字节（含系统可清除的缓存；读不到 / 老宿主没给 = 0 / None → 不提示）。
+    要的（内容 + 余量）比可用多 → {"need", "free"}，否则 None"""
+    if not free or content <= 0:
+        return None
+    need = content + SPACE_SPARE
+    return {"need": need, "free": free} if need > free else None
+
+
+def unpack_why(log, tail):
+    """解包失败报给玩家的话：nx_unpack 的红字（🔴 那句，盘满时带要多少 / 剩多少 / 还差多少）+ 末行分类码【原因 …】；
+    没有红字照旧取末行（D-M2CN：原先只取末行，玩家只看到「【原因 disk_full】」）"""
+    try:
+        lines = [l.strip() for l in Path(log).read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+    except OSError:
+        lines = []
+    red = [l[1:].strip() for l in lines if l.startswith("🔴")]
+    code = next((l for l in reversed(lines) if l.startswith("【原因 ")), "")
+    return f"{red[-1]}{code}" if red else tail(log)
+
+
 def _v(items, zero_why="", flags=()):
     """段结论（宿主 s2a_opp_verdict 出结论行，格式见 ios/onphone_verdict.h）：items[0] 是主要产物 [名, 数(, 总数)]"""
     return {"items": [list(i) for i in items], "flags": list(flags), "zero_why": zero_why}
@@ -219,7 +245,7 @@ class Stages:
             raise D.Red(why)
         j, out, tmp = self._paths(req)
         (out / "logs").mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+        D.clear_dir(tmp)
         tmp.mkdir()
         srcs = req["srcs"]
         for i, src in enumerate(srcs, 1):
@@ -240,7 +266,14 @@ class Stages:
         D.say(f"  认出：{gname}（{gver}，{tid}，款 {g}）；{note}；选了 {len(srcs)} 个文件、用 {len(sel)} 个" + (f"；不是这款的：{'、'.join(unused)}" if unused else ""))
         ctx = dict(tid=tid, name=gname, version=gver, g=g, sel=[srcs.index(s) for s in sel])   # 存第几个、不存路径：续跑时同一个文件的路径可能变了
         (j / "ctx.json").write_text(json.dumps(ctx, ensure_ascii=False), encoding="utf-8")
-        return dict(gid=tid.upper(), name=gname, version=gver, unused=unused, verdict=_v([("选中的包", len(sel))], "pack/source_pick.py 没选出包"))
+        r = dict(gid=tid.upper(), name=gname, version=gver, unused=unused, verdict=_v([("选中的包", len(sel))], "pack/source_pick.py 没选出包"))
+        need = sum(p.get("contentBytes") or 0 for i, src in enumerate(srcs, 1) if src in sel
+                   for p in json.loads((tmp / f"i{i}.json").read_text(encoding="utf-8"))["packages"])
+        sp = space_short(need, req.get("free"))
+        if sp:
+            r["space"] = sp
+            D.say(f"  🟡 空间可能不够（只提示、照样出）：大约要 {sp['need'] / GB:.1f} GB，可用 {sp['free'] / GB:.1f} GB")
+        return r
 
     def saveid(self, req):
         j, out, tmp = self._paths(req)
@@ -256,13 +289,13 @@ class Stages:
         j, out, _ = self._paths(req)
         c = self._ctx(req)
         x = out / "extract"
-        shutil.rmtree(x.with_suffix(".tmp"), ignore_errors=True)
+        D.clear_dir(x.with_suffix(".tmp"))   # 删不掉就点名报红（D-T47B：续跑解包 0.2 秒报 io、子步日志又被挤掉，看不出是哪一步）
         self.sub("解包", 0.0, 1.0)   # 段内进度由 nx_unpack 写进度文件（解包·资源镜像（MB））
         rc = self.nat.nx_unpack([req["keys"], x.with_suffix(".tmp"), "--aoc-index", f"--title-id={c['tid']}", *(req["srcs"][i] for i in c["sel"])], out / "logs/unpack.log")
         if rc:
-            raise D.Red(f"解包失败：{D.tail(out / 'logs/unpack.log')}")
+            raise D.Red(f"解包失败：{unpack_why(out / 'logs/unpack.log', D.tail)}")
         self.chk()
-        shutil.rmtree(x, ignore_errors=True)
+        D.clear_dir(x)
         os.replace(x.with_suffix(".tmp"), x)
         D.say("  " + D.tail(out / "logs/unpack.log"))
         return {"verdict": _v([("解出文件", _nfiles(x))], f"nx_unpack 退 0 但 extract 是空的（{D.tail(out / 'logs/unpack.log')}）", multi_program_flags(x))}
@@ -322,7 +355,7 @@ class Stages:
         self.sub("取件", 0.3, 1.0)
         sys.path.insert(0, str(R / "pack/jobs"))
         from library import kit_files
-        shutil.rmtree(kit, ignore_errors=True)
+        D.clear_dir(kit)
         files = list(kit_files(w))
         for i, (rel, p) in enumerate(files, 1):
             (kit / rel).parent.mkdir(parents=True, exist_ok=True)

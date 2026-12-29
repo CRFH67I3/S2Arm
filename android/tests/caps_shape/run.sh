@@ -10,6 +10,7 @@
 # 新测试接入：在下面 SHAPE_TESTS 加一行「名字 命令…」，命令里用 ${S2A_CAPS_SHAPE} / ${S2A_CAPS_SHAPE_OUT}，退出码非 0 = 该档红。
 # 宿主 cc 即可，不要 NDK / 设备 / Vulkan 库；本机约 10 秒。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 here="$repo/android/tests/caps_shape"
 mkdir -p "$repo/build/caps-shape"
@@ -87,10 +88,11 @@ neg_policy() {
   fresh_src
   "${PY:-python3}" - "$out/src/dev_policy.c" "$2" "$3" <<'PY'
 import sys
+from mutate import need
 from pathlib import Path
 path, before, after = Path(sys.argv[1]), *sys.argv[2:]
 source = path.read_text(encoding='utf-8')
-assert source.count(before) == 1, before
+need(source, before, before)
 path.write_text(source.replace(before, after), encoding='utf-8')
 PY
   build policy-neg "$out" "$here/t_dev_policy.c"
@@ -242,10 +244,10 @@ dp_build dp_ohos "$repo/android/native/direct" -D__OHOS__ -I "$repo/ohos/native/
 mkdir -p "$out/dp_mut.h"
 "${PY:-python3}" - "$repo/android/native/direct/debug_prop.h" "$out/dp_mut.h/debug_prop.h" <<'PY'
 import sys
+from mutate import need
 s = open(sys.argv[1], encoding='utf-8').read()
 a = '#if defined(__ANDROID__) || defined(__OHOS__)'
-assert s.count(a) == 2, s.count(a)
-open(sys.argv[2], 'w', encoding='utf-8').write(s.replace(a, '#if defined(__ANDROID__)'))
+open(sys.argv[2], 'w', encoding='utf-8').write(s.replace(need(s, a, 'caps_shape 诊断开关读法', times=2), '#if defined(__ANDROID__)'))
 PY
 dp_build dp_mut "$out/dp_mut.h" -D__OHOS__ -I "$repo/ohos/native/compat_android"
 if "$out/dp_mut" > "$out/dp_mut.log"; then echo '【红】诊断开关读法负对照漏抓：头里只认 __ANDROID__ 时鸿蒙例仍绿'; cat "$out/dp_mut.log"; exit 1; fi
@@ -262,8 +264,9 @@ cat "$out/fallback.log"
 echo '【负对照开始】'
 "${PY:-python3}" - "$out/src/vk_device.c" <<'PY'
 import sys; p = sys.argv[1]; s = open(p).read()
+from mutate import need
 a = '    if (device_create_once(out, why, why_size) == 0) return 0;\n    if (!out || !s2a_android_vk_custom_driver_prepare'
-assert s.count(a) == 1, '负对照原文找不到'
+need(s, a, '负对照原文找不到')
 open(p, 'w').write(s.replace(a, '    if (device_create_once(out, why, why_size) == 0) return 0;\n    return -1;\n    if (!out || !s2a_android_vk_custom_driver_prepare'))
 PY
 build fallback_mut "$out" "$here/vk_device_fallback_test.c"

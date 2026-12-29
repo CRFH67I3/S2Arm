@@ -66,7 +66,7 @@ static int32_t attempt_write_all(const char *state_dir, const struct s2a_direct_
 }
 
 int32_t s2a_direct_finish(int normal) {
-    fprintf(stderr, "[s2a] direct attempt finish: held=%d normal=%d key=%.64s\n", g_lock_held, normal, g_lock_key);
+    fprintf(stderr, "[s2a] direct attempt finish: held=%d normal=%d impl=%.64s\n", g_lock_held, normal, g_lock_key);
     if (!g_lock_held) return S2A_DIRECT_RES_OK;
     if (!normal) {
         fprintf(stderr, "[s2a] direct attempt lock kept (session did not end normally)\n");
@@ -79,7 +79,7 @@ int32_t s2a_direct_finish(int normal) {
             fprintf(stderr, "[s2a] direct attempt lock clear failed for %.64s (%d)\n", g_lock_keys[i], (int)rc);
             if (first_error == S2A_ATTEMPT_OK) first_error = rc;
         } else {
-            SEL_LOG("direct attempt: cleared key=%.64s dir=%s", g_lock_keys[i], g_lock_state_dir);
+            SEL_LOG("direct attempt: cleared impl=%.64s dir=%s", g_lock_keys[i], g_lock_state_dir);
         }
     }
     if (first_error != S2A_ATTEMPT_OK) return first_error;
@@ -140,7 +140,7 @@ static int pending_previous(const struct s2a_graphics_descriptor_v1 *descriptor,
                                           error, sizeof error))
             return S2A_DIRECT_RES_IDENTITY;
         int pending = s2a_direct_attempt_pending(state_dir, key);
-        SEL_LOG("direct attempt: pending check key=%.64s state_dir=%s -> %d", key, state_dir, pending);
+        SEL_LOG("direct attempt: pending check impl=%.64s state_dir=%s -> %d", key, state_dir, pending);
         if (pending) {
             set_reason(why, why_size, "previous direct attempt did not end normally");
             return 1;

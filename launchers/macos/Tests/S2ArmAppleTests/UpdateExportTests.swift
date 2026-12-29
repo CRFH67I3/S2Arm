@@ -50,7 +50,7 @@ import TestPixels
         model.updateHints = [:]
         XCTAssertEqual(model.updateButton(ready), .upToDate, "做过、没有原因：灰色「无需更新」")
         model.updateHints = ["0100A": ["shader", "hostAbi"]]
-        XCTAssertEqual(model.updateButton(ready), .update(["shader", "hostAbi"]), "有原因：「更新这款」+ 原因")
+        XCTAssertEqual(model.updateButton(ready), .update(["shader", "hostAbi"]), "有原因：「更新游戏」+ 原因")
         model.updateHints = ["0100B": ["shader"]]
         XCTAssertEqual(model.updateButton(never), .hidden, "没做过 iPhone 版：就算有提示也不出（作业层本就不判它）")
     }
@@ -60,7 +60,7 @@ import TestPixels
         model.updateHints = ["0100A": ["shader"]]
         // 形状照作业层实际输出（c.diagnostic → summary / suggestion / detail，没有 message 字段；#1961 旧假诊断手写 message 致漏读）
         runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "缺原件，这一项没更新：重新添加这款的游戏文件",
-                                     "suggestion": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。", "detail": ""]]
+                                     "suggestion": "按黄字里写的补上缺的那一项，再点一次「更新游戏」；其余部分这次已经更新好了。", "detail": ""]]
         model.updateGame(g)
         XCTAssertEqual(model.gameUpdate(g)?.running, true, "点了当场就是进度态，不二次确认")
         let reqs = await waitRequests("updateGame", count: 1)
@@ -98,14 +98,14 @@ import TestPixels
         XCTAssertFalse(UpdateGameResult(outcome: [:], diagnostics: [["code": "update_incomplete", "summary": "没装工具"]]).relinkSource, "没 action 的黄字不给按钮")
     }
 
-    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.create
+    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.append
     private func assertNoBatchQueued(_ why: String) async {
-        let queued = await waitRequests("batch.create", count: 1)
+        let queued = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(queued.count, 0, why)
     }
 
     private func assertWholeRebuildQueued(_ why: String) async {
-        let reqs = await waitRequests("batch.create", count: 1)
+        let reqs = await waitRequests("batch.append", count: 1)
         XCTAssertEqual(reqs.count, 1, why)
         let items = reqs.first?["items"] as? [[String: Any]] ?? []
         XCTAssertEqual(items.compactMap { $0["gameId"] as? String }, ["0100A"], "排进的正是这款")
@@ -160,7 +160,7 @@ import TestPixels
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("frontend/Sources/NX2Apple")
         let view = try String(contentsOf: dir.appendingPathComponent("LauncherView+Library.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("Button(txt(\"update.repackButton\")) { model.repackWholeGame(game) }"), "建议下的「重新出包」按钮调整款重出")
+        XCTAssertTrue(view.contains("Button { model.repackWholeGame(game) } label: { HeroFitLabel(title: txt(\"update.repackButton\")"), "详情区的「重新出包」按钮调整款重出")
         var calls = 0
         for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
             let src = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
@@ -174,6 +174,7 @@ import TestPixels
         let g = try game("0100A")
         model.updateHints = ["0100A": ["shader"]]
         XCTAssertFalse(model.repackNoteNeeded(g), "只缺着色器链：换库就够，不写要整款重出")
+        XCTAssertFalse(model.rebuildInsteadOfUpdate(g), "只缺着色器链：给「更新」")
         model.updateHints = ["0100A": ["hostAbi", "shader"]]
         XCTAssertTrue(model.repackNoteNeeded(g), "宿主约定号变了：按钮下写「要整款重新出包」")
         model.updateHints = [:]
@@ -213,19 +214,21 @@ import TestPixels
         runner.hints = ["0100A": ["hostAbi"]]
         model.updateHints = ["0100A": ["hostAbi"]]
         XCTAssertTrue(model.repackNoteNeeded(g))
-        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "C 原因带 hostAbi、没点过更新：主色「更新这款」")
+        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "C 原因带 hostAbi、没点过更新：有事要做")
+        XCTAssertEqual(model.rebuildInsteadOfUpdate(g), g.buildable, "C 还没点过：原件在就直接给「重新出包」，不全就先给「更新」去找原件")
         // A：reasons 非空（hostAbi 换库消不掉，真作业里留着）
         runner.updateDiagnostics = diag(Self.repackHostAbiLine, "repack", why: "hostAbi"); runner.updateLeft = ["hostAbi"]
         await runUpdate(g)
         XCTAssertEqual(model.gameUpdate(g)?.repack, true)
         XCTAssertTrue(model.repackNoteNeeded(g), "A 作业回 repack：下方写要整款重新出包")
-        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "A reasons 非空 + repack：主色「更新这款」")
+        XCTAssertTrue(model.rebuildInsteadOfUpdate(g), "A 作业说原件在、只有重出有用：那颗按钮换成「重新出包」")
+        XCTAssertEqual(model.updateButton(g), .update(["hostAbi"]), "A reasons 非空 + repack：主色「更新游戏」")
         // B：reasons 空（夹具 / 读不到约定号时作业层不报 hostAbi）
         runner.hints = [:]; runner.updateLeft = []
         await runUpdate(g)
         XCTAssertTrue(model.repackNoteNeeded(g), "B 作业回 repack：下方写要整款重新出包")
         XCTAssertNotEqual(model.updateButton(g), .upToDate, "B reasons 空 + repack：按钮不许是灰色「无需更新」")
-        XCTAssertEqual(model.updateButton(g), .update([]), "B reasons 空 + repack：按「需要重新出包」算有事要做，主色「更新这款」")
+        XCTAssertEqual(model.updateButton(g), .update([]), "B reasons 空 + repack：按「需要重新出包」算有事要做，主色「更新游戏」")
     }
 
     // 建议句按真实原因出（期望手写：作业 facts.why → 共享文案键），不再一律说「提速」；六种语言都有、三句互不相同
@@ -301,18 +304,17 @@ import TestPixels
     // 导出 / 推送（作业层 refresh_local 不在游戏页）的黄字原句（pack/jobs/install.py *_ELSEWHERE，照抄）：导出页没有「重新出包」「重新添加原件…」按钮，
     //   六种语言的显示都不许叫玩家点这两颗按钮，改指去游戏页点「更新这款」；各语言都有自己的译文（不落回英文 / 简中原句）
     static let exportLines = [
-        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
-        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。"]
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+        "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。"]
 
     func testExportLinesNeverPointAtMissingButtons() {
         func quoted(_ label: String, _ lang: String) -> String {
-            switch lang {
+            switch lang {   // 译文里的按钮名不套引号（简中是作业层原句，显示时才去掉）
+            case "zh-Hans": return "「" + label + "」"
             case "en": return "\"" + label + "\""
-            case "es": return "«" + label + "»"
-            case "fr": return "« " + label + " »"
-            default: return "「" + label + "」"
+            default: return label
             }
         }
         for line in Self.exportLines {
@@ -320,10 +322,10 @@ import TestPixels
                 let shown = BackendText.translate(line, language: lang)
                 if lang != "zh-Hans" { XCTAssertNotEqual(shown, line, "\(lang) 缺译文：\(line)") }
                 if !["zh-Hans", "zh-Hant", "en"].contains(lang) { XCTAssertNotEqual(shown, BackendText.translate(line, language: "en"), "\(lang) 缺译文（落回英文）") }
-                for key in ["update.repackButton", "update.relink"] {
+                for key in ["update.repackButton", "update.relink"] where ["zh-Hans", "en"].contains(lang) {   // 不套引号的译文分不出按钮名和普通动词，不判
                     XCTAssertFalse(shown.contains(quoted(BackendText.launcherText(key, language: lang), lang)), "\(lang)：导出页没有「\(key)」按钮，不许叫玩家点它：\(shown)")
                 }
-                XCTAssertTrue(shown.contains(quoted(BackendText.launcherText("update.hint.button", language: lang), lang)), "\(lang)：指去游戏页点「更新这款」：\(shown)")
+                XCTAssertTrue(shown.contains(quoted(BackendText.launcherText("update.hint.button", language: lang), lang)), "\(lang)：指去游戏页点「更新游戏」：\(shown)")
             }
         }
     }
@@ -414,15 +416,6 @@ import TestPixels
 
     /// 成功页的独立 App 存档说明（export.done.standaloneSaveCarry）：出法是独立 App 就出（不论签名方式、装到设备或导出到文件夹）；通用 S2Arm 不出。期望手写
     func testStandaloneSaveCarryNote() async throws {
-        var done = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .done)], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(done, folderDone: false), "独立 App 装好一台 → 出")
-        done.layout = "shell"
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(done, folderDone: false), "通用 S2Arm → 不出")
-        let failed = ExportFlow(gameID: "0100A", sign: "appleId", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "甲", state: .failed)], layout: "standalone")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(failed, folderDone: false), "一台都没装好不是成功页 → 不出")
-        let folder = ExportFlow(gameID: "0100A", sign: "none", rows: [], layout: "standalone")
-        XCTAssertTrue(ExportSheetView.showsSaveCarry(folder, folderDone: true), "独立 App 导出到文件夹成功 → 出（自签也出）")
-        XCTAssertFalse(ExportSheetView.showsSaveCarry(folder, folderDone: false))
         XCTAssertFalse(BackendText.launcherText("export.done.standaloneSaveCarry", language: "zh-Hans").hasPrefix("["))
         // 开始时把确认页 ② 选的出法记进这一单
         model.startExportSheet(try game("0100A"), sign: "devCert", layout: "standalone", devices: [])
@@ -431,9 +424,9 @@ import TestPixels
     }
 
     func testFailedRowShellButtonFollowsCode() {
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
-        XCTAssertEqual(ExportSheetView.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
-        XCTAssertNil(ExportSheetView.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_install_required"), "exportsheet.link.installShell", "没装 →「先装 S2Arm」")
+        XCTAssertEqual(TaskDetail.shellLinkKey("shell_update_required"), "exportsheet.link.updateShell", "不是本版 →「先更新 S2Arm」")
+        XCTAssertNil(TaskDetail.shellLinkKey("device_not_connected"), "别的失败码不给这个按钮")
         XCTAssertEqual(BackendText.launcherText("exportsheet.row.installed", language: "zh-Hans"), "已装到这台")
         for lang in ["zh-Hant", "en", "ja", "es", "fr"] {
             XCTAssertFalse(BackendText.launcherText("exportsheet.row.installed", language: lang).hasPrefix("["), "缺 \(lang)")
@@ -571,7 +564,7 @@ import TestPixels
         host.appearance = NSAppearance(named: .darkAqua)
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
-        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: rep)
+        let rep = try XCTUnwrap(TestPixels.render(host, scale: 2))   // 固定 2×：墨量阈值按像素数，不能随这台机器接的屏幕倍率变
         var ink = 0; let px = try XCTUnwrap(TestPixels(rep))
         for y in stride(from: 0, to: px.height, by: 4) { for x in stride(from: 0, to: px.width, by: 4) {
             if let c = px[x, y], c.red + c.green + c.blue > 0.9 { ink += 1 } } }
@@ -599,13 +592,15 @@ import TestPixels
         try shot(detail(try game("0100B")), "1a_详情区_没做过iPhone版_不显示更新", width: 720, height: 260)
         try shot(detail(try game("0100A")), "1b_详情区_无需更新", width: 720, height: 260)
         model.updateHints = ["0100A": ["shader", "hostAbi", "libGen"]]
-        try shot(detail(try game("0100A")), "1c_详情区_更新这款_橙色原因", width: 720, height: 260)
+        try shot(detail(try game("0100A")), "1c_详情区_更新这款_橙色原因", width: 720, height: 300)
+        model.updateHints = ["0100A": ["shader", "libGen"]]
+        try shot(detail(try game("0100A")), "1c2_详情区_只换有变的部分_更新", width: 720, height: 260)
         model.gameUpdates["0100A"] = GameUpdateRun()
         try shot(detail(try game("0100A")), "1d_详情区_更新中", width: 720, height: 260)
         model.updateHints = [:]
         model.gameUpdates["0100A"] = GameUpdateRun(running: false, incomplete: ["缺原件，这一项没更新：重新添加这款的游戏文件"])
         try shot(detail(try game("0100A")), "1e_详情区_更新完成带黄字", width: 720, height: 260)
-        model.gameUpdates["0100A"] = GameUpdateRun(running: false, incomplete: ["这款要整款重新出包才能更新完"], repack: true)
+        model.gameUpdates["0100A"] = GameUpdateRun(running: false, incomplete: ["这款要整款重新出包才能更新完"], repack: true, actionLine: "这款要整款重新出包才能更新完")
         try shot(detail(try game("0100A")), "1f_详情区_建议重新出包_带按钮", width: 720, height: 320)
         // 建议重新出包按真实原因各一句（作业层原句照抄，黄字那条由建议句代替、不重复）：运行环境约定变了 / 重编原料不在 / 原因不明
         model.updateHints = ["0100A": ["hostAbi"]]
@@ -663,8 +658,14 @@ import TestPixels
     func testStandaloneSaveCarryShot() throws {
         model.exportFlows["0100A"] = ExportFlow(gameID: "0100A", sign: "devCert", rows: [ExportFlow.Row(device: "P1", kind: "iPhone", name: "我的 iPhone", state: .done,
                                                  next: [.key("exportsheet.phone.openApp", "甲")])], layout: "standalone")
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "devCert", layout: "standalone"),
+        try shot(resultPage(),
                  "5_独立App装好_存档怎么搬说明", width: 820, height: 700)
+    }
+
+    /// 装完看结果的地方：任务页「装置」那一栏
+    private func resultPage() -> TaskPage {
+        model.openTasks(kind: .install, gameID: "0100A")
+        return TaskPage(model: model, covers: CoverCache(), install: { _ in }, freeSpace: { _ in }, uiLanguage: "zh-Hans")
     }
 
     func testPerDeviceResults() throws {
@@ -677,7 +678,7 @@ import TestPixels
         flow.rows[2].state = .failed; flow.rows[2].code = "shell_update_required"
         flow.rows[2].message = "手机上的 S2Arm 不是这一版：先点「更新 S2Arm」，再把这款推到 iPhone。"
         model.exportFlows["0100A"] = flow
-        try shot(ExportSheetView(model: model, request: ExportSheetRequest(gameID: "0100A", results: true), refreshOnAppear: false, sign: "appleId", layout: "shell"),
+        try shot(resultPage(),
                  "3_逐台结果页_一台装好_没装S2Arm_S2Arm旧", width: 820, height: 700)
     }
 }
@@ -701,11 +702,11 @@ private final class RecordingRunner: JobProcessRunner {
         var request: [String: Any] = [:]
         if let last = arguments.last, last.hasSuffix(".json"), let data = try? Data(contentsOf: URL(fileURLWithPath: last)),
            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { request = r }
-        // 批量出包（batch.py create|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
+        // 批量出包（batch.py append|show ... --json <清单>）：清单直接是参数里的 JSON 串，不是文件；记成 batch.<子命令> 便于断言
         if request.isEmpty, let i = arguments.firstIndex(of: "--json"), arguments.indices.contains(i + 1),
            let obj = (try? JSONSerialization.jsonObject(with: Data(arguments[i + 1].utf8))) as? [String: Any] {
             request = obj
-            request["operation"] = "batch." + (arguments.first { ["create", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
+            request["operation"] = "batch." + (arguments.first { ["append", "show", "mark", "recover", "cancel", "resume", "retry", "clear"].contains($0) } ?? "")
         }
         lock.lock(); seen.append(request); lock.unlock()
         let op = request["operation"] as? String ?? ""
@@ -720,8 +721,8 @@ private final class RecordingRunner: JobProcessRunner {
             event["diagnostics"] = updateDiagnostics
         case "updateHints":
             event["result"] = ["games": hints.map { ["gameId": $0.key, "reasons": $0.value] }]
-        case "batch.create":
-            event["result"] = ["batch": ["items": [Any](), "summary": [String: Any]()], "summary": [String: Any]()]
+        case "batch.append":
+            event = ["batch": ["items": [Any]()], "summary": [String: Any]()]
         case "phoneChooseApp":
             choiceDevice = nil
         case "install" where request["device"] as? String == choiceDevice && choiceDevice != nil:

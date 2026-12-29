@@ -9,7 +9,7 @@
 #include <unistd.h>
 // 夹具等自己提交的 GPU 活用它：100 秒，比外层 timeout 120 秒短，失败时夹具还能打出等到哪；测超时 / 时限语义的调用不用它。
 #define S2A_TEST_FENCE_NS 100000000000ull
-static inline void s2a_vk_die(int rc) {
+__attribute__((noreturn)) static inline void s2a_vk_die(int rc) {   // noreturn：没人跑的 --fsr 夹具缺 return 编不过（-Werror=return-type）
     fflush(NULL);
     _exit(rc);
 }

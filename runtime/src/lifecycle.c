@@ -107,7 +107,7 @@ void s2a_host_shutdown(const char *why) {
 #endif
     { uint64_t s2a_track_protected_pages(void); LOG("写跟踪累计保护页 %llu 页（直连模式下应为 0：写保护只归直连写跟踪）", (unsigned long long)s2a_track_protected_pages()); }
     { void s2a_direct_res_report(void); s2a_direct_res_report(); }   // 直连模式：资源行（s2a_res_report_register 登记）
-    { void s2a_sched_stat_log(const char *); s2a_sched_stat_log("收局"); }   // S2A_CORES 调度计数（虚拟核关时不打）
+    { void s2a_sched_stat_log(const char *); s2a_sched_stat_log("收局"); }   // 取核计数一行（唤醒让先、宿主侧可借）
     { int s2a_handle_peak(void); LOG("句柄表峰值 %d 格（Switch 上限 1024）", s2a_handle_peak()); }
     { void s2a_yield_stat_log(const char *); s2a_yield_stat_log("收局"); }   // 让步退避计数（S2A_YIELD_BACKOFF 关时不打）
     // 诊断打点收局汇总（diag_brk.c，S2A_DIAG_STAMP 没设时不打）

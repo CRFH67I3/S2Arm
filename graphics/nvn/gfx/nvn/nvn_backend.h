@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define NVN_GPU_CONTRACT_VERSION 34   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
+#define NVN_GPU_CONTRACT_VERSION 36   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
 /* 定稿 #1（调用形式）：链接期直接调用 nvn_gpu_*。每个平台构建只链一个后端，Metal 3 / 4 的选择留在 Metal 后端内部。
    理由：零间接、可内联；同进程 A/B 对照没有真实消费者，不为它新增注册实体（vickwv 同意）。 */
 
@@ -118,6 +118,7 @@ enum {
     NVN_GPU_CAP_XFB_DRAW          = 1u << 26,  // v30：按捕获量画（NVN DrawTransformFeedback；nvn_gpu_draw_args.xfb_cnt，Vulkan transformFeedbackDraw）
     NVN_GPU_CAP_REPORT_TS_DEVICE  = 1u << 27,  // v31（同步自 S2Harmony #336，那边是第 26 位；本仓第 26 位是 XFB_DRAW，规范值 27，反向对齐时改）：逐报告位置的时间戳是设备自己的钟（没校准到主机）：dev_ns 有效时同一设备上可以相减。只在没有 REPORT_TIMESTAMP 时置位
     NVN_GPU_CAP_INDEX_UINT8        = 1u << 28,  // 原生 8 位索引（含 GPU 写索引及间接绘制，无需宿主展开）
+    NVN_GPU_CAP_SPARSE_TEX        = 1u << 29,  // 稀疏 2D，未驻留读零；具体组合和页共享还要逐图预检
 };
 // 绑定资源类别（布局项 cls；描述符上限按它分）
 enum { NVN_GPU_RES_UBO = 0, NVN_GPU_RES_SSBO, NVN_GPU_RES_TEX, NVN_GPU_RES_SAMP, NVN_GPU_RES_TEX_SAMP, NVN_GPU_RES_IMAGE,
@@ -228,6 +229,7 @@ enum {   // 用途创建时给全（Vulkan 的 usage 与可变格式事后补不
     NVN_GPU_TEX_BC1_OPAQUE = 1u << 7, // 初始完整压缩快照已证无透明索引，允许宿主选 ASTC 存储。
     NVN_GPU_TEX_RT_FORMAT_LIST = 1u << 8, // 附件首用只开放本格式及 sRGB 孪生。
     NVN_GPU_TEX_RT_ANY_FORMAT = 1u << 9,   // 已实用异格式视图，重建时保留格式兼容类内的自由视图。
+    NVN_GPU_TEX_SPARSE = 1u << 10,         // 建图仅常驻宿主尾部与元数据；不允许整图清零或换存储
 };
 typedef struct {
     nvn_texdesc d;             // NVN 描述原样
@@ -237,6 +239,35 @@ typedef struct {
     uint8_t _rsv[2];           // 保留，恒 0（模板模式只在视图记录 view_t 里表达，建贴图描述不带；字节位置留着是为了回放夹具格式不变）
 } nvn_gpu_tex_desc;
 typedef struct { uint32_t w, h, depth, levels, layers, samples; uint32_t nvn_format; uint32_t fmt_flags; } nvn_gpu_tex_info;
+// v35。预检不建图；失败原因写 why。paged_levels 是 NVN 分页级数，实际可绑级为 [0,miptail_first_lod)。
+typedef struct {
+    uint32_t tile_w, tile_h, tile_d, paged_levels, miptail_first_lod, aliased;
+    uint64_t tail_bytes, metadata_bytes, address_bytes;
+    char why[160];
+} nvn_gpu_sparse_info;
+enum {
+    NVN_GPU_SPARSE_UNMAP = 1u << 0,   // 输入；缺省映射
+    NVN_GPU_SPARSE_KEEP = 1u << 1,    // 输入；GPU 写页在解除后仍按非零物理地址保留
+    NVN_GPU_SPARSE_NEW = 1u << 2,     // 输出；新页须由调用方分区初始化
+    NVN_GPU_SPARSE_REUSED = 1u << 3,  // 输出；复用旧内容，禁止补零
+    NVN_GPU_SPARSE_OPTIONAL = 1u << 4, // 输入；仅独占空洞首次绑定可在物理预算耗尽时推迟
+    NVN_GPU_SPARSE_DEFERRED = 1u << 5, // 输出；本格未绑定、不可上传，待映射变化或物理页归还后重试
+};
+typedef struct {
+    uint32_t level, layer, tile_x, tile_y;
+    uint64_t share_key;  // 客体物理页地址；0 表示独占
+    uint32_t flags;
+} nvn_gpu_sparse_tile;
+nvn_gpu_rc nvn_gpu_tex_sparse_info(const nvn_gpu_tex_desc *d, nvn_gpu_sparse_info *out);
+// [录制线程，通道外] 绑定在段首生效，必须在该段使用前更新。同一虚拟页末项胜，只有胜者回填。
+// 批内失败不发布部分映射。仅显式 OPTIONAL 格可在堆满时回填 DEFERRED 并返回 OK；其余仍返回 E_OOM。跨别名写后读仍需内存屏障。
+// 两个命令缓冲并发录制时，更新同一稀疏图或争用同一共享键返回 NVN_GPU_E_ORDER。
+// 无别名能力时，留存页只有重绑到原图相同的级、层与页坐标才回填 REUSED。
+// 首次映射空洞时，调用方须保证与前段读取同步，不能依赖隐式等待。Vulkan 对已有图的空洞绑定也保守等待前段命令。
+nvn_gpu_rc nvn_gpu_tex_sparse_update(nvn_gpu_cmd c, nvn_gpu_tex t, nvn_gpu_sparse_tile *tiles, uint32_t n);
+// [任意] 地址区间 [lo,hi) 失效；在用页等最后一次使用退休后才释放。
+void nvn_gpu_sparse_phys_drop(uint64_t lo, uint64_t hi);
+
 // 建贴图存储。内容未定义。身份（serial、别名、同池同偏移复用）全在核心，后端不缓存贴图。线程：[任意]。
 // 出错：NVN_GPU_E_UNSUPPORTED（格式 / 用途组合不支持，why 写格式号与用途位）、NVN_GPU_E_OOM。
 nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_gpu_err *err);
@@ -318,6 +349,10 @@ typedef struct {
 // 标记位在采样器槽范围（0..127）之外：不认这种编码的旧消费方会落进「src_reg2 >= 128」的形状检查具名跳过，不会把它当槽号静默绑错。
 #define NVN_GPU_SAMP2_CONST   0x8000u
 #define NVN_GPU_SAMP2_ID_MASK 0x0FFFu
+// src_reg2 的「采样器半在游戏 UBO」编码（#3457）：贴图在 c2 分离贴图槽（src_reg 128..255）、采样器半是游戏 UBO 里的一个字（类型 1 句柄字 / 类型 2 采样器号）。
+//   标记位 | 程序 usrc 表下标（低 8 位，< RP_PROG_USRC_MAX），那一项的 samp 是采样器字来源（NVN_RB_SAMPU）。同样在 0..127 之外：旧消费方具名跳过。
+#define NVN_GPU_SAMP2_UBO     0x4000u
+#define NVN_GPU_SAMP2_UBO_IDX 0x00FFu
 typedef struct {
     const nvn_gpu_layout_ent *ent; uint32_t nent;
     uint32_t push_off, push_bytes;   // 本阶段 push 常量范围（0 字节 = 不用）；nvn_gpu_push 只许写进这个范围
@@ -345,6 +380,10 @@ void nvn_gpu_shader_release(nvn_gpu_shader s);
 // ---------- 管线 ----------
 enum { NVN_GPU_SPEC_BOOL = 0, NVN_GPU_SPEC_INT = 1, NVN_GPU_SPEC_UINT = 2, NVN_GPU_SPEC_FLOAT = 3, NVN_GPU_SPEC_MAX = 48 };
 typedef struct { uint16_t id; uint8_t type, _rsv; uint32_t bits; } nvn_gpu_spec;   // 特化常量（function constant / VkSpecializationInfo）
+// 回放与 nvk 后端约定的保留特化常量号（进管线键当变体身份；后端不把它们交给 Vulkan，而是按值改写着色器模块）：
+//   1026 = 选层折叠（rp_draw.c layer_sel）这一遍画的层号；1027 = 分层通道所画 3D 颜色附件的层数 D（nvk_layer_wrap.h：
+//   顶点阶段写的越界层号回绕进 [0,D)、片元阶段读到的 0 还原成 D，模拟 NVN 硬件把越界层号回绕进第 0 层）。
+enum { NVN_GPU_SPEC_ID_LAYER_SEL = 1026, NVN_GPU_SPEC_ID_LAYER_WRAP = 1027 };
 typedef struct { nvn_gpu_shader sh; uint32_t nspec; nvn_gpu_spec spec[NVN_GPU_SPEC_MAX]; } nvn_gpu_stage_desc;   // sh = NULL：该阶段不用
 // 图形管线描述 = pso_key 去掉 Metal 痕迹（格式改 NVNformat、着色器改句柄）。核心负责规范化（同 pso_key_norm），后端按自己的键去重缓存。
 // 管线布局由后端按各阶段布局确定性合并（同 set / binding 的项类别与数量必须一致，否则 NVN_GPU_E_LAYOUT）。
@@ -477,15 +516,15 @@ typedef struct {
         uint64_t va;
     } u;
 } nvn_gpu_binding;
-// 按池 ID 的资源快照：两个表分别存采样贴图和采样器；调用方区分真正空项和已登记但资源未构建。
+// 按池 ID 的资源快照：采样贴图、采样器、纹素缓冲、计算存储图像分表；调用方区分真正空项和已登记但资源未构建。
 // 空项、类型不符和界外项使用调用方提供的同类型零资源；已登记但不可用的资源必须拒绝，不能换 dummy 报成功。
 // 图像类型由 dummy_view 的目标和数值类别确定。所有非空句柄创建时均须存活；创建成功后由快照保活。
 // 描述符表尾额外有一个 dummy（下标 count），着色器须将越界 ID 限到 count；容量检查须包含这个表尾。
 // 快照不可原地更新，换表先创建新快照；bind 后 release 不影响该命令段，资源至少活到段完成或 abort。
-// 默认没有消费者调用此接口，不启用游戏编译能力。设备能力不足、上限不足明确返回 UNSUPPORTED 并写明 why。
-// create / release 线程：[任意]；bind 线程：[提交]，失败记该 cmd 的粘滞错误。布局来源须为 NVN_RB_TEXP / NVN_RB_SAMPP，
+// STORAGE_IMAGE 只供计算阶段。必须提供独立的可写单级占位图像，绝不能借用采样零贴图。设备能力或上限不足明确返回 UNSUPPORTED。
+// create / release 线程：[任意]；bind 线程：[提交]，失败记该 cmd 的粘滞错误。布局来源须为 NVN_RB_TEXP / NVN_RB_SAMPP / NVN_RB_IMGP，
 // 布局 count 等于池 count + 1；当前布局 count 为 16 位，超过其可表达上限要具名拒绝。
-enum { NVN_GPU_POOL_IMAGE = 1, NVN_GPU_POOL_SAMPLER = 2, NVN_GPU_POOL_IMAGE_TBUF = 3 };
+enum { NVN_GPU_POOL_IMAGE = 1, NVN_GPU_POOL_SAMPLER = 2, NVN_GPU_POOL_IMAGE_TBUF = 3, NVN_GPU_POOL_STORAGE_IMAGE = 4 };
 enum { NVN_GPU_POOL_EMPTY = 0, NVN_GPU_POOL_READY = 1, NVN_GPU_POOL_UNAVAILABLE = 2 };
 typedef struct {
     uint32_t state;

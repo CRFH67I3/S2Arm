@@ -61,8 +61,9 @@ done
 # 负对照：后端副本里去掉派发计数加一，按 on 验收必须红在「按计算派发」那条
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$out/neg/backend_vulkan.c" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'); a = '        c->ntsd++;\n'
-assert s.count(a) == 1, a
+need(s, a, a)
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, ''), encoding='utf-8')
 PY
 build "$out/neg/backend_vulkan.c" "$out/neg/test"

@@ -750,10 +750,6 @@ class MirrorTests(Base):
             self.assertEqual(updater.mirror_url(), "")   # 假 Release 验收没给官网地址：不连真网
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LegacyCleanupTests(unittest.TestCase):
     def test_old_updater_leftovers_are_cleared_notes_and_seen_kept(self):
         """v0.3.10 起换版交给 Sparkle / NetSparkle：旧自写换版留在 updates/ 下的 pending.json、health.ok、last_failure.json、apply.log、
@@ -979,3 +975,7 @@ class LegacyCleanupTests(unittest.TestCase):
                 (u / name).write_text("x")
             self.assertTrue(updater.clear_stale_pending(d, "0.3.10"))
             self.assertEqual(sorted(p.name for p in u.iterdir()), ["notes", "seen.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

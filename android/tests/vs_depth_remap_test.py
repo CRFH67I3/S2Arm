@@ -13,6 +13,10 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / 'android/tests/vk/shaders/libpack_vsdepth_remap.vert.spvasm'
@@ -165,7 +169,7 @@ def fixture_check(remap, temp):
 
     entry = next(line for line in no_glsl_text.splitlines() if 'OpEntryPoint' in line)
     rejected = (
-        ('duplicate-glsl', original_text.replace(memory_model,
+        ('duplicate-glsl', original_text.replace(need(original_text, memory_model, 'vs_depth_remap_test.py:168'),
          '       %duplicate = OpExtInstImport "GLSL.std.450"\n' + memory_model), 'vsdepth_glsl_import'),
         ('missing-memory-model', no_glsl_text.replace(memory_model, ''), 'vsdepth_memory_model'),
         ('duplicate-memory-model', no_glsl_text.replace(memory_model, memory_model + '\n' + memory_model), 'vsdepth_memory_model'),

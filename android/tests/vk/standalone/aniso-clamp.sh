@@ -11,10 +11,11 @@ backend="$repo/android/native/nvn/backend_vulkan.c"
 if [ "${1:-}" = --negative ]; then
     python3 - "$backend" "$out/backend-negative.c" <<'PY'
 import pathlib, sys
+from mutate import need
 source = pathlib.Path(sys.argv[1]).read_text()
 clamp = ('const float limit = g.dev->properties.limits.maxSamplerAnisotropy;\n'
          '        ci.maxAnisotropy = p->aniso > limit ? limit : p->aniso;')
-assert source.count(clamp) == 1, 'anisotropy clamp anchor changed'
+need(source, clamp, 'anisotropy clamp anchor changed')
 pathlib.Path(sys.argv[2]).write_text(source.replace(clamp, 'ci.maxAnisotropy = p->aniso;'))
 PY
     backend="$out/backend-negative.c"

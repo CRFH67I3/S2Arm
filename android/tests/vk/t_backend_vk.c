@@ -330,6 +330,8 @@ static int g_plc_strip_tail;
 #ifdef S2A_PIPE_CACHE_TAIL_TEST
 static _Atomic unsigned char g_plc_tail_byte = 0xA5;
 static atomic_int g_plc_hold_write, g_plc_write_entered, g_plc_release_write;
+// 放行后再拖这么多毫秒才真写（只作用于被拦下的那次写）：模拟慢盘 / 慢 runner 上写一次快照超过等待时限（C907 慢写盘一段）
+static atomic_int g_plc_write_delay_ms;
 static _Atomic size_t g_plc_first_size, g_plc_return_limit;
 // 部分快照的局中跳过（cache_partial_midrun_skip）：钉住驱动报的完整大小，数取大小 / 取数据各几次
 static _Atomic size_t g_plc_fixed_size;
@@ -340,6 +342,8 @@ int __wrap_nvk_driver_cache_write(const char *dir, const uint8_t uuid[16], const
     if (atomic_exchange(&g_plc_hold_write, 0)) {
         atomic_store(&g_plc_write_entered, 1);
         while (!atomic_load(&g_plc_release_write)) sched_yield();
+        int delay = atomic_load(&g_plc_write_delay_ms);
+        if (delay > 0) { struct timespec ts = {delay / 1000, (long)(delay % 1000) * 1000000L}; while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {} }
     }
     return __real_nvk_driver_cache_write(dir, uuid, data, size, partial, why, why_size);
 }
@@ -385,7 +389,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, Vk
     VkResult r;
     if (!extra) {
         r = plc_real_get(device, cache, size, data);
-        if (data && r == VK_SUCCESS) __atomic_store_n(&g_plc_rec.last_data, *size, __ATOMIC_RELAXED);   // C89：局中补写在建管线的线程里取数据，两个线程同时建管线时这里会并发
+        if (data && r == VK_SUCCESS) __atomic_store_n(&g_plc_rec.last_data, *size, __ATOMIC_RELAXED);
         return r;
     }
     size_t rs = 0;   // 真数据大小
@@ -5404,10 +5408,15 @@ static void c59a_buffer_view(void) {
                                  : VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
         v = NULL;
         r = nvn_gpu_view_create_buf(b, 0, 16, NVN_FORMAT_R32UI, &v, &e);
-        CHECK(r.code == NVN_GPU_E_UNSUPPORTED && !v,
-              "C59a 模拟缺一种 texel 特性时不可创建双 usage 视图（%d）：%d", i, r.code);
+        // #3515：缺一种 texel 特性（Adreno 830 的 R32G32B32 只有采样纹素）→ 视图建在只声明另一种用途的别名缓冲上，照样建得出
+        CHECK(OK(r) && v != NULL, "C59a 模拟缺一种 texel 特性（%d）时视图应建在别名缓冲上：%d %s", i, r.code, e.why);
         if (v) nvn_gpu_view_release(v);
     }
+    g_texel_feature_mask = VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    v = NULL;
+    r = nvn_gpu_view_create_buf(b, 0, 16, NVN_FORMAT_R32UI, &v, &e);
+    CHECK(r.code == NVN_GPU_E_UNSUPPORTED && !v, "C59a 两种 texel 特性都没有时不可创建视图：%d", r.code);
+    if (v) nvn_gpu_view_release(v);
     g_texel_feature_mask = 0;
     const uint64_t offsets[] = {0, 0, 16};
     const uint64_t lengths[] = {0, 15, 4};
@@ -5479,6 +5488,62 @@ static void c59_tbuf(const char *dir) {
         nvn_gpu_view_release(view);
     }
     nvn_gpu_buf_release(input, NULL, NULL); nvn_gpu_buf_release(output, NULL, NULL);
+    nvn_gpu_shader_release(sh);
+}
+
+// C59w（#3515）：只有采样纹素特性时视图建在别名缓冲上。同一段显存先经原缓冲传输写（fill_buf），再经别名视图采样：
+//   读回必须是新值，同步校验（run.sh 开 validate_sync，按显存地址记访问）不得报冒险。挂在原缓冲上的缓冲屏障管不到别名，
+//   这条保住「写 → 纹素读」之间走的是全局内存屏障（派发前的传输屏障 mem_barrier_raw）
+void nvn_gpu_vk_test_xfer_barrier(int on);   // 后端测试钩子（backend_vulkan.c 文件末）
+// no_xfer_bar=1：负对照，第二次派发前撤掉「传输写 → 派发」屏障，同步校验（开 syncval_shader_accesses_heuristic）须报别名上的写后读
+static void c59w_alias_write_then_read(const char *dir, int no_xfer_bar) {
+    nvn_gpu_layout_ent ents[2] = {0};
+    ents[0].cls = NVN_GPU_RES_TBUF; ents[0].access = NVN_GPU_ACC_R;
+    ents[0].binding = 0; ents[0].count = 1; ents[0].stages = 1u << NVN_GPU_SH_CS;
+    ents[1].cls = NVN_GPU_RES_SSBO; ents[1].access = NVN_GPU_ACC_W;
+    ents[1].binding = 1; ents[1].count = 1; ents[1].stages = 1u << NVN_GPU_SH_CS;
+    nvn_gpu_layout lay = {0}; lay.ent = ents; lay.nent = 2;
+    nvn_gpu_shader sh = NULL;
+    nvn_gpu_pipe cp = mk_cpipe(dir, "tbuf.comp", &lay, &sh);
+    CHECK(cp != NULL, "C59w 管线创建失败");
+    if (!cp) { if (sh) nvn_gpu_shader_release(sh); return; }
+    const uint32_t old[4] = {11, 22, 33, 44}, fresh = 0x99u;
+    const uint32_t want[4] = {fresh, fresh, fresh, fresh};
+    nvn_gpu_buf input = make_buf(sizeof old, NVN_GPU_MEM_SHARED, old);
+    nvn_gpu_buf before = make_buf(sizeof old, NVN_GPU_MEM_SHARED, NULL);
+    nvn_gpu_buf output = make_buf(sizeof old, NVN_GPU_MEM_SHARED, NULL);
+    g_texel_feature_mask = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;   // 只剩采样纹素 → 视图走别名缓冲
+    nvn_gpu_view view = NULL; nvn_gpu_err e;
+    nvn_gpu_rc r = nvn_gpu_view_create_buf(input, 0, sizeof old, NVN_FORMAT_R32UI, &view, &e);
+    g_texel_feature_mask = 0;
+    CHECK(OK(r) && view, "C59w 别名视图创建失败：%d %s", r.code, e.why);
+    if (view) {
+        // 同一命令里：先经别名读一次旧值（段首的同步在这次派发前用掉），再经原缓冲传输写，再经别名读：
+        //   第二次派发前只有「传输写 → 派发」那一道屏障，读到的必须是新值
+        nvn_gpu_cmd c = begin_cmd();
+        nvn_gpu_set_pipe(c, cp);
+        nvn_gpu_binding b[2] = {0};
+        b[0].ent = 0; b[0].cls = NVN_GPU_RES_TBUF; b[0].u.view = view;
+        b[1].ent = 1; b[1].cls = NVN_GPU_RES_SSBO; b[1].u.b.buf = before; b[1].u.b.len = sizeof old;
+        nvn_gpu_bind(c, NVN_GPU_SH_CS, b, 2);
+        nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);   // 经别名视图读旧值
+        nvn_gpu_fill_buf(c, input, 0, sizeof old, fresh);   // 经原缓冲的传输写
+        nvn_gpu_set_pipe(c, cp);
+        b[1].u.b.buf = output;
+        nvn_gpu_bind(c, NVN_GPU_SH_CS, b, 2);
+        if (no_xfer_bar) nvn_gpu_vk_test_xfer_barrier(0);
+        nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);   // 经别名视图读新值
+        if (no_xfer_bar) nvn_gpu_vk_test_xfer_barrier(1);
+        r = nvn_gpu_cmd_commit(c, 109, on_done, NULL, &e);
+        CHECK(OK(r), "C59w commit：%d %s", r.code, e.why);
+        r = nvn_gpu_fence_wait(109, S2A_TEST_FENCE_NS, &e);
+        CHECK(OK(r), "C59w wait：%d %s", r.code, e.why);
+        CHECK(!memcmp(buf_cpu(before), old, sizeof old), "C59w 写前经别名视图应读到旧值");
+        CHECK(!memcmp(buf_cpu(output), want, sizeof want), "C59w 先写后读：别名视图读到的不是新值（%u %u %u %u）",
+              ((uint32_t *)buf_cpu(output))[0], ((uint32_t *)buf_cpu(output))[1], ((uint32_t *)buf_cpu(output))[2], ((uint32_t *)buf_cpu(output))[3]);
+        nvn_gpu_view_release(view);
+    }
+    nvn_gpu_buf_release(input, NULL, NULL); nvn_gpu_buf_release(before, NULL, NULL); nvn_gpu_buf_release(output, NULL, NULL);
     nvn_gpu_shader_release(sh);
 }
 
@@ -8818,11 +8883,61 @@ static void c690_edge_copy(void) {
     if (rb) nvn_gpu_buf_release(rb, NULL, NULL);
 }
 
+// 单端贴边：14×10 的 4×3 个原块写到 16×16 的 mip 3，再反向拷到另一张小图。
+// 回读整个目标，末行 4 块必须保留原值；反向也逐字节核对，不靠两次拷贝相互抵消。
+static void c690_staged_edge_copy(uint32_t fmt, uint32_t block_bytes, uint64_t signal) {
+    if ((g_dev.bc_decode_mask & (1u << (fmt - 0x41))) || !(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_SAMPLE)) {
+        printf("C690：格式 %#x 非原生存储，跳过单端贴边拷贝\n", fmt);
+        return;
+    }
+    const uint32_t row = 4 * block_bytes, small = 3 * row, large = 4 * row;
+    const uint32_t usage = NVN_GPU_TEX_SAMPLED | NVN_GPU_TEX_CPU_UPLOAD;
+    nvn_gpu_tex src = make_tex(14, 10, fmt, usage), back = make_tex(14, 10, fmt, usage), dst = NULL;
+    nvn_gpu_tex_desc td = {0};
+    td.d.target = NVN_TEXTURE_TARGET_2D_ARRAY; td.d.format = (int)fmt;
+    td.d.width = td.d.height = 128; td.d.depth = 2; td.d.levels = 4; td.usage = usage;
+    nvn_gpu_err e = {0};
+    nvn_gpu_rc r = nvn_gpu_tex_create(&td, &dst, &e);
+    CHECK(OK(r) && dst, "C690 单端贴边目标图：%d %s", r.code, e.why);
+    nvn_gpu_buf rb = make_buf(large + small, NVN_GPU_MEM_SHARED, NULL);
+    if (src && dst && back && rb) {
+        uint8_t a[12 * 16], b[16 * 16];
+        for (unsigned i = 0; i < small; i++) a[i] = (uint8_t)(17 * (i / block_bytes) + i % block_bytes);
+        for (unsigned i = 0; i < large; i++) b[i] = (uint8_t)(255 - i);
+        const NVNcopyRegion region = {0, 0, 0, 14, 10, 1};
+        nvn_gpu_cmd c = begin_cmd();
+        if (c) {
+            nvn_gpu_tex_upload(c, dst, 3, 1, NULL, b, row, large);
+            nvn_gpu_tex_upload(c, src, 0, 0, NULL, a, row, small);
+            nvn_gpu_copy_tex(c, src, 0, 0, NULL, dst, 3, 1, &region);
+            nvn_gpu_copy_tex(c, dst, 3, 1, &region, back, 0, 0, NULL);
+            nvn_gpu_copy_tex_buf(c, dst, 3, 1, NULL, rb, 0, row, large);
+            nvn_gpu_copy_tex_buf(c, back, 0, 0, NULL, rb, large, row, small);
+            r = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e);
+            CHECK(OK(r), "C690 单端贴边提交：%d %s", r.code, e.why);
+            if (OK(r)) {
+                r = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e);
+                CHECK(OK(r), "C690 单端贴边等待：%d %s", r.code, e.why);
+                if (OK(r)) {
+                    const uint8_t *got = buf_cpu(rb);
+                    CHECK(!memcmp(got, a, small), "C690 格式 %#x 正向 12 块不符", fmt);
+                    CHECK(!memcmp(got + small, b + small, row), "C690 格式 %#x 越写末行", fmt);
+                    CHECK(!memcmp(got + large, a, small), "C690 格式 %#x 反向 12 块不符", fmt);
+                }
+            }
+        }
+    }
+    if (src) nvn_gpu_tex_release(src);
+    if (dst) nvn_gpu_tex_release(dst);
+    if (back) nvn_gpu_tex_release(back);
+    if (rb) nvn_gpu_buf_release(rb, NULL, NULL);
+}
+
 // 每个非法命令都使时间线进入失败终态，调用方为每例另开会话。
 static void c690_bad_region(int k) {
     const uint32_t fmt = NVN_FORMAT_RGB_DXT1_SRGB;
     if ((g_dev.bc_decode_mask & (1u << (fmt - 0x41))) || !(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_SAMPLE)) return;
-    uint32_t sw = k == 6 ? 6 : 8, dw = k == 7 ? 6 : 8;
+    uint32_t sw = k == 6 ? 6 : k == 7 ? 7 : 8, dw = k == 7 ? 6 : k == 6 ? 7 : 8;
     nvn_gpu_tex src = make_tex(sw, 8, fmt, NVN_GPU_TEX_SAMPLED);
     nvn_gpu_tex dst = make_tex(dw, 8, fmt, NVN_GPU_TEX_SAMPLED);
     if (src && dst) {
@@ -8834,7 +8949,7 @@ static void c690_bad_region(int k) {
         case 3: dr.yoffset = 1; break;
         case 4: sr.width = dr.width = 2; break;
         case 5: sr.height = dr.height = 2; break;
-        case 6: case 7: sr.width = dr.width = 6; break; // 只到其中一张图的边缘
+        case 6: case 7: sr.width = dr.width = 6; break; // 6 贴边，另一端宽 7，放不下补齐后的 8
         }
         nvn_gpu_cmd c = begin_cmd(); nvn_gpu_err e = {0};
         if (c) {
@@ -10282,11 +10397,11 @@ static void c88_pipe_cache(const char *sdir) {
 
 // ---- C89：驱动管线缓存的局中补写（#868）----
 // 契约（backend_vulkan.c「局中补写」一节）：给了缓存目录，建管线累计「新增 ≥ N 条」，且头一次距会话开始 ≥ F、之后距上一次保存 ≥ E 时，
-// 后端取一份驱动缓存数据交给后台线程落盘（沿用 nvk_driver_cache_write：临时文件 + fsync + 原子替换），被系统杀掉的局也给下一局留下缓存。
+// 后端派后台线程取一份驱动缓存数据并落盘（沿用 nvk_driver_cache_write：临时文件 + fsync + 原子替换），被系统杀掉的局也给下一局留下缓存。
 // 缺省 N=64 条 / F=10 秒 / E=30 秒；宿主用例用调试开关 nvk_plc_new / nvk_plc_first_ms / nvk_plc_every_ms 改成 3 条 / 0 / 0。
 // 驱动缓存数据的大小由用例定（见 g_plc_extra 一段）：lavapipe 的数据恒为文件头，不随管线变，看不出「变没变」。下面「数据 X 字节」= lavapipe 真数据 + 用例补的填充。
 // 期望（手算，不取自被测实现；C88 那组 3 条管线 = 2 图形 + 1 计算，阈值 3 条时第 3 条建完的那一刻触发）：
-//  ① 空目录、数据 S1：建完 3 条（不 close）→ 交给后台写 1 次（统计 pipe_cache_saves +1，建完即可见）；后台写成功 1 次后，目录里恰好 1 个合规文件、
+//  ① 空目录、数据 S1：建完 3 条（不 close）→ 派发后台写者 1 次（取数后决定写时 pipe_cache_saves +1）；后台写成功 1 次后，目录里恰好 1 个合规文件、
 //     没有临时文件，大小 = 文件头 48 字节 + S1；close 不重写（inode、修改时间都不变：数据大小与上次保存一致就不写）；下一局读回 S1 字节、rejected = 0；
 //  ② 负对照（各只改一处、其余同①）：条数没到（阈值 4）/ 头一次的等待没到（1000000 ms）/ 开关 nvk_pipe_cache=0 / 不给目录 → 不触发，close 前目录里没有文件；
 //     头一次的等待 1500 ms 的对照：开会话后立刻建够 3 条 → 不触发；光是时间到了也不触发；到点之后再建管线 → 触发、写成；
@@ -10343,6 +10458,17 @@ static int c89_open(const char *dir, int nnew, int first_ms, int every_ms) {
     g_desc.cache_dir = NULL;
     g_plc_thr_new = g_plc_thr_first_ms = g_plc_thr_every_ms = -1;
     return ok;
+}
+
+// 建完只保证已派发。先等写者空闲再读结果，覆盖还没开始取数和按大小跳过（不计 saves）的窗口。
+static struct c89_st c89_idle_stats(void) {
+    struct nvk_driver_cache_status st;
+    for (int i = 0; i < 2500; i++) {
+        if (!nvn_gpu_vk_pipe_cache_status(&st, 0) || !st.saving) return c89_stats();
+        c89_sleep_ms(2);
+    }
+    CHECK(0, "C89 后台取数 / 写盘未收尾");
+    return c89_stats();
 }
 
 // 等后台写收尾（成功或失败都算）：比基线多 want 次，最多等 timeout_ms。
@@ -10682,7 +10808,10 @@ static void c907_retained_tail(const char *sdir) {
 }
 
 // 局中写放大负对照：未调用 Stop 时，写盘期间新建管线不触发立刻追写，沿用 nvk_plc_every_ms 节流；Stop 后才追写尾片。
-static void c907_midrun_no_amplify(const char *sdir) {
+// mid_wait_ms：放行写盘后等它写完的时限。delay_ms：被拦下的那次写放行后再拖多久（0 = 不拖）。
+//   mid_wait_ms < delay_ms 是负对照：照原先 1 秒时限、写盘 1.5 秒，等待一定先到点，读到的必须是「已开写、未写完」（saves +1 ok +0），
+//   即 12-27 runner 上的那组红；读到后等它真写完再接着核其余各条
+static void c907_midrun_no_amplify_ex(const char *sdir, int delay_ms, int mid_wait_ms) {
     char tmpl[512], file[900];
     const char *tmp = getenv("TMPDIR");
     snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-noamp.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
@@ -10693,6 +10822,7 @@ static void c907_midrun_no_amplify(const char *sdir) {
     atomic_store(&g_plc_tail_byte, 0xA5);
     atomic_store(&g_plc_write_entered, 0);
     atomic_store(&g_plc_release_write, 0);
+    atomic_store(&g_plc_write_delay_ms, delay_ms);
     atomic_store(&g_plc_hold_write, 1);
     CHECK(c89_open(dir, 3, 0, 60000), "C907 节流 open");
     struct c89_st baseline = c89_stats();
@@ -10702,7 +10832,17 @@ static void c907_midrun_no_amplify(const char *sdir) {
     atomic_store(&g_plc_tail_byte, 0xB6);
     c89_more_pipes(sdir, 1);
     atomic_store(&g_plc_release_write, 1);
-    struct c89_st after_mid = c89_wait_done(&baseline, 1, 1000);
+    // 等写盘线程收尾只是「等到为止」：写完立刻返回，时限只兜死锁。原先 1 秒，GitHub runner 上两级回放那遍写盘超过 1 秒，
+    //   读成「saves +1 ok +0」→ 后面两条连红（12-27 main-1of3 no_depth_clamp：Stop 后 ok +2，即那次写其实写完了，只是晚到）；与同组用例一样给 60 秒
+    struct c89_st after_mid = c89_wait_done(&baseline, 1, mid_wait_ms);
+    if (mid_wait_ms < delay_ms) {
+        CHECK(after_mid.saves == baseline.saves + 1 && after_mid.ok == baseline.ok,
+              "C907 慢写盘负对照：时限 %d ms < 写盘 %d ms 应读到已开写未写完 → saves +%llu ok +%llu", mid_wait_ms, delay_ms,
+              (unsigned long long)(after_mid.saves - baseline.saves), (unsigned long long)(after_mid.ok - baseline.ok));
+        printf("C907 慢写盘负对照：时限 %d ms 读到 saves +%llu ok +%llu（写盘 %d ms 还没完）\n", mid_wait_ms,
+               (unsigned long long)(after_mid.saves - baseline.saves), (unsigned long long)(after_mid.ok - baseline.ok), delay_ms);
+        after_mid = c89_wait_done(&baseline, 1, 60000);
+    }
     c89_sleep_ms(50);
     struct c89_st settled = c89_stats();
     CHECK(after_mid.ok == baseline.ok + 1 && settled.saves == baseline.saves + 1 && settled.ok == baseline.ok + 1,
@@ -10716,7 +10856,7 @@ static void c907_midrun_no_amplify(const char *sdir) {
     CHECK(tail1 == 0xA5, "C907 未 Stop 前盘上应仍是旧快照 a5 → 实得 %02x", tail1);
     free(data);
     c907_flush();
-    struct c89_st after_stop = c89_wait_done(&settled, 1, 1000);
+    struct c89_st after_stop = c89_wait_done(&settled, 1, 60000);
     CHECK(after_stop.ok == settled.ok + 1, "C907 Stop 后应补写尾片 → ok +%llu", (unsigned long long)(after_stop.ok - settled.ok));
     struct c89_dir d2 = c89_scan(dir);
     snprintf(file, sizeof file, "%s/%s", dir, d2.name);
@@ -10727,10 +10867,17 @@ static void c907_midrun_no_amplify(const char *sdir) {
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C907 节流 close：%s", e.why);
     atomic_store(&g_plc_hold_write, 0);
+    atomic_store(&g_plc_write_delay_ms, 0);
     atomic_store(&g_plc_tail_byte, 0xA5);
     g_plc_extra = 0;
     c89_rm_tree(dir);
-    printf("C907 局中节流不写放大：局中 %02x -> Stop %02x\n", tail1, tail2);
+    printf("C907 局中节流不写放大（写盘拖 %d ms、等待时限 %d ms）：局中 %02x -> Stop %02x\n", delay_ms, mid_wait_ms, tail1, tail2);
+}
+// 写一次快照的耗时不该决定判词：正常速度、写盘拖 1.5 秒各跑一遍，等待都给 60 秒（写完即返回）；再用原先的 1 秒时限跑慢写盘负对照
+static void c907_midrun_no_amplify(const char *sdir) {
+    c907_midrun_no_amplify_ex(sdir, 0, 60000);
+    c907_midrun_no_amplify_ex(sdir, 1500, 60000);
+    c907_midrun_no_amplify_ex(sdir, 1500, 1000);
 }
 
 // 回归验证：编译等待耗尽 Stop 700ms 预算（进入 flush 时 deadline 已过期）时，仍必须派发写盘，仅等待受时限约束。
@@ -10790,7 +10937,7 @@ static void cache_partial_midrun_skip(const char *sdir) {
     atomic_store(&g_plc_size_queries, 0);
     atomic_store(&g_plc_data_gets, 0);
     c89_more_pipes(sdir, 4);
-    c89_sleep_ms(50);
+    (void)c89_idle_stats();
     unsigned queries = atomic_load(&g_plc_size_queries), gets = atomic_load(&g_plc_data_gets);
     CHECK(queries >= 1, "partial skip: midrun must still be triggered (size queries %u)", queries);
     CHECK(gets == 0, "partial skip: unchanged required size must not fetch data (data gets %u)", gets);
@@ -11080,10 +11227,12 @@ static void c89_midrun_save(const char *sdir) {
     CHECK(c89_open(d1, 3, 0, 0), "C89 ① open");
     struct c89_st b1 = c89_stats();
     c88_make_pipes(sdir);
-    struct c89_st s1 = c89_stats();
-    size_t mid1 = g_plc_rec.last_data;
-    CHECK(s1.saves == b1.saves + 1, "C89 ① 建完 3 条应触发 1 次局中保存 → 触发 %llu 次", (unsigned long long)(s1.saves - b1.saves));
-    struct c89_st w1 = c89_wait_done(&b1, 1, 5000);
+    struct nvk_driver_cache_status dispatched;
+    CHECK(nvn_gpu_vk_pipe_cache_status(&dispatched, 0) && (dispatched.saving || dispatched.committed == 3),
+          "C89 ① 建完 3 条时应已派发或已保存");
+    struct c89_st w1 = c89_idle_stats();
+    size_t mid1 = __atomic_load_n(&g_plc_rec.last_data, __ATOMIC_RELAXED);
+    CHECK(w1.saves == b1.saves + 1, "C89 ① 建完 3 条应触发 1 次局中保存 → 触发 %llu 次", (unsigned long long)(w1.saves - b1.saves));
     CHECK(w1.ok == b1.ok + 1 && w1.failed == b1.failed, "C89 ① 后台写应成功 1 次 → 成功 +%llu、失败 +%llu", (unsigned long long)(w1.ok - b1.ok), (unsigned long long)(w1.failed - b1.failed));
     struct c89_dir a1 = c89_scan(d1);
     CHECK(a1.nreg == 1 && c88_name_ok(a1.name) && a1.nother == 0, "C89 ① 局中写完（还没 close）目录里应恰好 1 个合规文件、没有临时文件 → 文件 %d、其它 %d、名字 %s", a1.nreg, a1.nother, a1.name);
@@ -11110,7 +11259,7 @@ static void c89_midrun_save(const char *sdir) {
         if (!op) continue;
         struct c89_st nb = c89_stats();
         c88_make_pipes(sdir);
-        struct c89_st ns = c89_stats();
+        struct c89_st ns = c89_idle_stats();
         CHECK(ns.saves == nb.saves && ns.same == nb.same, "C89 ② %s：不应触发 → 触发 %llu 次、「没变」%llu 次", neg[k].what, (unsigned long long)(ns.saves - nb.saves), (unsigned long long)(ns.same - nb.same));
         struct c89_dir an = c89_scan(dn);
         CHECK(an.nreg == 0 && an.nother == 0, "C89 ② %s：close 前目录里不应有文件 → 文件 %d、其它 %d", neg[k].what, an.nreg, an.nother);
@@ -11129,7 +11278,7 @@ static void c89_midrun_save(const char *sdir) {
             struct c89_st bt = c89_stats();
             c88_make_pipes(sdir);
             double tc = c89_now_ms();
-            struct c89_st st = c89_stats();
+            struct c89_st st = c89_idle_stats();
             if (tc - ta < 1400) CHECK(st.saves == bt.saves && st.same == bt.same, "C89 ②t 开会话 %.0f ms 时已建够 3 条、等待 1500 ms 还没到：不应触发 → 触发 %llu 次、「没变」%llu 次", tc - ta, (unsigned long long)(st.saves - bt.saves), (unsigned long long)(st.same - bt.same));
             else printf("C89 ②t 本机太慢（开会话到建完 3 条用了 %.0f ms），「没到点不触发」这半条跳过\n", tc - ta);
             while (c89_now_ms() - tb < 1600) c89_sleep_ms(20);   // 从 open 返回算起也已过 1.5 s：后端那边一定到点了
@@ -11147,10 +11296,10 @@ static void c89_midrun_save(const char *sdir) {
     CHECK(c89_open(d1, 3, 0, 0), "C89 ③ open");
     struct c89_st b3 = c89_stats();
     c88_make_pipes(sdir);
-    struct c89_st s3 = c89_stats();
+    struct c89_st s3 = c89_idle_stats();
     CHECK(s3.saves == b3.saves && s3.same == b3.same + 1, "C89 ③ 数据与上次一致：应触发检查 1 次但不写 → 写 +%llu 次、「没变」+%llu 次（期望 0 / 1）", (unsigned long long)(s3.saves - b3.saves), (unsigned long long)(s3.same - b3.same));
     c89_more_pipes(sdir, 3);   // 检查过一次（没变）之后基线就推进了：要再多 3 条才再查一次，不是每建一条就查（每次查都是一回取数据的调用）
-    struct c89_st s3c = c89_stats();
+    struct c89_st s3c = c89_idle_stats();
     CHECK(s3c.saves == b3.saves && s3c.same == b3.same + 2, "C89 ③ 检查过之后再建 3 条：应再检查 1 次（共 2 次）而不是每条都查 → 写 +%llu 次、「没变」+%llu 次（期望 0 / 2）", (unsigned long long)(s3c.saves - b3.saves), (unsigned long long)(s3c.same - b3.same));
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C89 ③ close：%d %s", e.rc.code, e.why);
     struct c89_dir a3 = c89_scan(d1);
@@ -11177,20 +11326,20 @@ static void c89_midrun_save(const char *sdir) {
     CHECK(w4.saves == b4.saves + 1 && w4.ok == b4.ok + 1, "C89 ④ 头一次应写成 1 次 → 触发 +%llu、成功 +%llu", (unsigned long long)(w4.saves - b4.saves), (unsigned long long)(w4.ok - b4.ok));
     g_plc_extra = C89_X2;   // 驱动数据变大了：只剩「间隔没到」一个理由不写
     c89_more_pipes(sdir, 3);
-    struct c89_st s4 = c89_stats();
+    struct c89_st s4 = c89_idle_stats();
     CHECK(s4.saves == w4.saves && s4.same == w4.same, "C89 ④ 再建 3 条新管线、数据也变大了，但距上次保存的间隔没到 → 不应再触发（多触发 %llu 次、「没变」+%llu）", (unsigned long long)(s4.saves - w4.saves), (unsigned long long)(s4.same - w4.same));
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C89 ④ 间隔没到 close：%d %s", e.rc.code, e.why);
     g_plc_extra = C89_X1;
     CHECK(c89_open(d4b, 3, 0, 0), "C89 ④ 间隔 0 open");
     struct c89_st b4b = c89_stats();
     c88_make_pipes(sdir);
-    struct c89_st w4b = c89_wait_done(&b4b, 1, 5000);
+    struct c89_st w4b = c89_idle_stats();
+    CHECK(w4b.ok == b4b.ok + 1, "C89 ④ 间隔 0：第一次保存应成功");
     struct c89_dir a4 = c89_scan(d4b);
     g_plc_extra = C89_X2;
     c89_more_pipes(sdir, 3);
-    struct c89_st s4b = c89_stats();
-    CHECK(s4b.saves == w4b.saves + 1, "C89 ④ 间隔 0：再建 3 条新管线应再触发 1 次 → +%llu 次", (unsigned long long)(s4b.saves - w4b.saves));
-    struct c89_st x4b = c89_wait_done(&w4b, 1, 5000);
+    struct c89_st x4b = c89_idle_stats();
+    CHECK(x4b.saves == w4b.saves + 1, "C89 ④ 间隔 0：再建 3 条新管线应再触发 1 次 → +%llu 次", (unsigned long long)(x4b.saves - w4b.saves));
     struct c89_dir a4b = c89_scan(d4b);
     CHECK(x4b.ok == w4b.ok + 1 && a4b.nreg == 1 && a4b.size > a4.size, "C89 ④ 第二次保存应成功且文件变大 → 成功 +%llu、%ld → %ld 字节", (unsigned long long)(x4b.ok - w4b.ok), a4.size, a4b.size);
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C89 ④ 间隔 0 close：%d %s", e.rc.code, e.why);
@@ -11256,6 +11405,7 @@ static void c89_midrun_save(const char *sdir) {
     CHECK(b6.loaded == (uint64_t)(a6.size - C89_HDR) && b6.rejected == 0, "C89 ⑥ 开局应读到旧文件 %ld 字节、rejected=0 → %llu / %llu", a6.size - C89_HDR, (unsigned long long)b6.loaded, (unsigned long long)b6.rejected);
     c88_make_pipes(sdir);   // blue + compute 是新的：数据变大，第 3 条建完触发，后台写卡在管道上
     struct c89_st s6 = c89_stats();
+    for (int i = 0; i < 2500 && s6.saves == b6.saves; i++) { c89_sleep_ms(2); s6 = c89_stats(); }
     CHECK(s6.saves == b6.saves + 1, "C89 ⑥ 新管线让数据变大：应触发 1 次后台写 → +%llu", (unsigned long long)(s6.saves - b6.saves));
     c89_sleep_ms(100);
     struct c89_st m6 = c89_stats();
@@ -11375,12 +11525,7 @@ static void c89_midrun_save(const char *sdir) {
         int cr = pthread_create(&th[0], NULL, c89_thr_main, &ta) == 0 && pthread_create(&th[1], NULL, c89_thr_main, &tb) == 0;
         CHECK(cr, "C89 ⑩ 起不了线程");
         if (cr) { pthread_join(th[0], NULL); pthread_join(th[1], NULL); }
-        struct c89_st e10 = c89_wait_done(&b10, 1, 5000);
-        for (int i = 0; i < 2500; i++) {   // 等在飞的写收尾：成功 + 失败 = 触发
-            struct c89_st z = c89_stats();
-            if (z.ok + z.failed - (b10.ok + b10.failed) >= z.saves - b10.saves) { e10 = z; break; }
-            c89_sleep_ms(2);
-        }
+        struct c89_st e10 = c89_idle_stats();
         CHECK(e10.made - b10.made == 84, "C89 ⑩ 两个线程应经缓存建出 84 条管线 → %llu 条", (unsigned long long)(e10.made - b10.made));
         // 触发次数只断言 ≥ 1：后台写在飞时新的触发直接跳过、不排队（plc_save_midrun_impl），次数取决于写盘耗时与两线程建管线的快慢，
         //   慢的 CI 机上只有 1–2 次（main 与 #1561 / #1559 都偶发红过 ≥ 3）。≥ 1 是确定的：阈值每 2 条、首次不等时间，第 2 条建好就开写，
@@ -13168,19 +13313,6 @@ int main(int argc, char **argv) {
         return g_fail ? 1 : 0;
     }
 #endif
-    if (argc > 2 && !strcmp(argv[2], "--index-only")) {
-        g_desc.host_device = &g_dev;
-        g_desc.app_label = "index-test";
-        if (!open_backend()) return 1;
-        t31_vertex_format_caps();
-        c36_40(argv[1]);
-        nvn_gpu_err e;
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C36–C40 close：%d %s", e.rc.code, e.why);
-        c977_divisor_guard_cases(argv[1]);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("C36–C40 index failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
     if (argc > 2 && !strcmp(argv[2], "--high-binding")) {   // 只跑绑定号 ≥ 256 的布局用例（默认档里也跑）；给红 / 绿取证用
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "high-binding-test";
         t_high_binding(argv[1]);
@@ -13188,19 +13320,19 @@ int main(int argc, char **argv) {
         printf("HIGH_BINDING failures=%d\n", g_fail);
         return g_fail ? 1 : 0;
     }
-    if (argc > 2 && !strcmp(argv[2], "--compute-warm-core")) {
+    // #3515 别名缓冲的同步：默认档的层设置不含着色器访存启发，看不见纹素视图上的写后读；这一档由 run.sh 带设置文件单跑
+    if (argc > 2 && (!strcmp(argv[2], "--alias-sync") || !strcmp(argv[2], "--alias-sync-neg"))) {
         g_desc.host_device = &g_dev;
-        g_desc.app_label = "compute-warm-test";
-        g_bcdec_prewarm_off = 1;   // 同默认档 C44–C55 组：BC 解码预热不许进 C55 的计数窗口
+        g_desc.app_label = "alias-sync-test";
         if (!open_backend()) {
             s2a_vk_device_destroy(&g_dev, 1);
             return 1;
         }
-        c55_compute(argv[1]);
+        c59w_alias_write_then_read(argv[1], !strcmp(argv[2], "--alias-sync-neg"));
         nvn_gpu_err e = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C55 close %s", e.why);
-        CHECK(!s2a_vk_device_destroy(&g_dev, 1), "C55 destroy");
-        printf("C55 compute warm failures=%d\n", g_fail);
+        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C59w close %s", e.why);
+        CHECK(!s2a_vk_device_destroy(&g_dev, 1), "C59w destroy");
+        printf("C59w alias sync failures=%d\n", g_fail);
         return g_fail ? 1 : 0;
     }
 #ifdef S2A_LAND_READBACK_TEST
@@ -13269,31 +13401,6 @@ int main(int argc, char **argv) {
         nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "GPU deswizzle close %s", e.why);
         printf("GPU_DESWIZZLE failures=%d\n", g_fail);
         s2a_vk_device_destroy(&g_dev, 1); return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--ds-upload-only")) {   // 只跑 C1581K（默认档里也跑）；给红 / 绿 / 负控取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        c1581k_ds_upload(argv[1]);
-        printf("C1581K failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--stencil8-only")) {   // 只跑 C1581O（默认档里也跑）；给红 / 绿 / 负控取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        if (!open_backend()) return 1;
-        c1581o_stencil8(argv[1]);
-        nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C1581O close %s", e.why);
-        printf("C1581O failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--c63-same-view")) {   // 只跑 C63c（默认档里也跑）；给「红在被修的那一处」取证用
-        memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        if (!open_backend()) return 1;
-        c63c_desc_array_same_view(argv[1]);
-        nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e)), "C63c close %s", e.why);
-        printf("C63SAMEVIEW failures=%d\n", g_fail);
-        s2a_vk_device_destroy(&g_dev, 1);
-        return g_fail ? 1 : 0;
     }
     if (getenv("S2A_TEST_PLC_ONLY") && argc > 1) {   // 开发时只跑 C89（run.sh 不设这个变量）
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
@@ -13443,24 +13550,6 @@ int main(int argc, char **argv) {
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
     }
-    if (argc > 2 && !strcmp(argv[2], "--clear-att-only")) {
-        if (!open_backend()) return 1;
-        t11b_clear_att_image_outside(argv[1]);
-        nvn_gpu_err ce = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &ce)), "clear_att_image close：%s", ce.why);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("CLEAR_ATT failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 2 && !strcmp(argv[2], "--host-size-only")) {
-        if (!open_backend()) return 1;
-        t_host_size_storage();
-        nvn_gpu_err ce = {0};
-        CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &ce)), "host_w/h close：%s", ce.why);
-        s2a_vk_device_destroy(&g_dev, 1);
-        printf("HOST_SIZE failures=%d\n", g_fail);
-        return g_fail ? 1 : 0;
-    }
     if (argc > 2 && !strcmp(argv[2], "--sampler-minmax-only")) {
         if (!open_backend()) return 1;
         c976r_reduction(argv[1]);
@@ -13495,6 +13584,8 @@ int main(int argc, char **argv) {
     c690_native_bc_image_copy(NVN_FORMAT_RGB_DXT1_SRGB, 8, 1);
     c690_native_bc_image_copy(NVN_FORMAT_RGBA_DXT5, 16, 2);
     c690_edge_copy();
+    c690_staged_edge_copy(NVN_FORMAT_RGB_DXT1_SRGB, 8, 4);
+    c690_staged_edge_copy(NVN_FORMAT_BPTC_UNORM, 16, 5);
     { nvn_gpu_err e690; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e690)), "C690 close：%d %s", e690.rc.code, e690.why); }
     for (int k = 0; k < 8; k++) {
         if (!open_backend()) return 1;
@@ -13516,7 +13607,10 @@ int main(int argc, char **argv) {
     CHECK(caps.max_sets > 0 && caps.max_buf_bytes > 0, "caps 限值没有填");
     CHECK(caps.caps_id[0] | caps.caps_id[1] | caps.caps_id[15], "caps_id 全 0");
     CHECK(nvn_gpu_format_caps(0x1) != 0, "format_caps 对 R8 无能力位");   // NVN_FORMAT_R8
-    if (argc > 2 && !strcmp(argv[2], "--gs-compiler")) t_gs_compiler_pixels(argv[1]);
+    // argv[1] 始终是通用着色器目录（前面的共用段要用）；编译器链产物另给 argv[3]
+    if (argc > 2 && !strcmp(argv[2], "--gs-compiler")) {
+        if (argc > 3) t_gs_compiler_pixels(argv[3]); else CHECK(0, "--gs-compiler 要第三个参数：编译器链产物目录");
+    }
     else { t_gs_pixels(argv[1]); t_gs_tstrip_pixels(argv[1]); }
     { nvn_gpu_err eg; CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &eg)), "GS fixture close: %d %s", eg.rc.code, eg.why); }
     if (argc > 2 && (!strcmp(argv[2], "--gs-only") || !strcmp(argv[2], "--gs-compiler"))) {
@@ -13741,6 +13835,14 @@ int main(int argc, char **argv) {
     c48_mismatch(argv[1]);
     nvn_gpu_err e17;
     CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e17)), "C48 mismatch close：%d %s", e17.rc.code, e17.why);
+    // #3515 别名会话：commit 的 signal 要严格递增（契约 v2），C59 的 105 / 106 在下一会话还要用，这里独占一会话。
+    //   只有采样纹素特性（存储位抹掉）时视图建在别名缓冲上：C59 采样读回须与输入一致，C59w 先写后读须读到新值
+    if (!open_backend()) return 1;
+    g_texel_feature_mask = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    c59_tbuf(argv[1]);
+    g_texel_feature_mask = 0;
+    c59w_alias_write_then_read(argv[1], 0);
+    CHECK(OK(nvn_gpu_close(S2A_TEST_FENCE_NS, &e17)), "#3515 别名会话 close：%d %s", e17.rc.code, e17.why);
     if (!open_backend()) return 1;
     // 成功路径同会话；C58a–c 预期失败提交，每个独占会话（失败段进终态，关会话重开恢复）。
     c56_push_fs(argv[1]);

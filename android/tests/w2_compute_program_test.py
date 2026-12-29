@@ -11,6 +11,10 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / 'android/native'
@@ -153,24 +157,24 @@ class ComputeProgram(unittest.TestCase):
             td=Path(directory);h=td/'h.c';h.write_text(HARNESS)
             source=(NATIVE/'nvn/nvn_vk_program_result.c').read_text()
             variants={'positive':source,
-                'negative_image_range':source.replace('dst->slot < 72 || dst->slot >= 88 || (dst->slot & 1)', '0'),
-                'negative_texture_range':source.replace('dst->slot < 8 || dst->slot >= 72 || (dst->slot & 1)', '0'),
-                'negative_texture_storage_fields':source.replace('if (dst->kind != 1) {', 'if (0) {'),
-                'negative_support_padding':source.replace('r->size <= scale->element_bytes - delta % scale->stride','r->size <= scale->stride - delta % scale->stride'),
-                'negative_support_required':source.replace('CS_FAIL("compute support reads missing");','reads=(struct s2a_jv){"[]",2};'),
-                'negative_c0_boundary':source.replace('r->size > 12 - (r->offset - begin)', '0'),
-                'negative_c0_required':source.replace('CS_FAIL("compute c0 reads are missing");', 'reads=(struct s2a_jv){"[]",2};'),
-                'negative_rw_required':source.replace('if (s2a_jv_obj_find(b, "rw", &v)) return -1;', 'if (s2a_jv_obj_find(b, "rw", &v)) v=(struct s2a_jv){"true",4};'),
-                'negative_alignment_required':source.replace('CS_FAIL("compute storage alignment fact missing");','alignment=(struct s2a_jv){"false",5};'),
-                'negative_stage_check':source.replace('!compute_string_is(st, "stage", "cs")','0'),
-                'negative_unknown_kind':source.replace('else CS_FAIL("unknown compute binding kind");','else dst->kind = 1;'),
-                'negative_c1_slot':source.replace('if (dst->slot != 0 && dst->slot != 1 && dst->slot != 2 && (dst->slot < 3 || dst->slot > 18) && (dst->slot < 24 || dst->slot > 31))','if ((dst->slot != 0 && dst->slot < 3) || dst->slot > 18)'),
-                'negative_push_storage_rejected':source.replace('if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)','if (0)'),
-                'negative_push_storage_unchecked':source.replace('if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)','if (hq)'),
-                'negative_push_bank_rejected':source.replace(' && (dst->slot < 24 || dst->slot > 31)',''),
-                'negative_c2_bank_rejected':source.replace('dst->slot != 1 && dst->slot != 2 && (dst->slot < 3','dst->slot != 1 && (dst->slot < 3'),
-                'negative_duplicate_binding':source.replace('CS_FAIL("duplicate compute binding");','(void)0;'),
-                'negative_source_mapping':source.replace('nvn == (s->cb_offset - 0x310) / 16u', 'nvn < 16')}
+                'negative_image_range':source.replace(need(source, 'dst->slot < 72 || dst->slot >= 88 || (dst->slot & 1)', 'w2_compute_program_test.py:156'), '0'),
+                'negative_texture_range':source.replace(need(source, 'dst->slot < 8 || dst->slot >= 72 || (dst->slot & 1)', 'w2_compute_program_test.py:157'), '0'),
+                'negative_texture_storage_fields':source.replace(need(source, 'if (dst->kind != 1) {', 'w2_compute_program_test.py:158'), 'if (0) {'),
+                'negative_support_padding':source.replace(need(source, 'r->size <= scale->element_bytes - delta % scale->stride', 'w2_compute_program_test.py:159'),'r->size <= scale->stride - delta % scale->stride'),
+                'negative_support_required':source.replace(need(source, 'CS_FAIL("compute support reads missing");', 'w2_compute_program_test.py:160'),'reads=(struct s2a_jv){"[]",2};'),
+                'negative_c0_boundary':source.replace(need(source, 'r->size > 12 - (r->offset - begin)', 'w2_compute_program_test.py:161'), '0'),
+                'negative_c0_required':source.replace(need(source, 'CS_FAIL("compute c0 reads are missing");', 'w2_compute_program_test.py:162'), 'reads=(struct s2a_jv){"[]",2};'),
+                'negative_rw_required':source.replace(need(source, 'if (s2a_jv_obj_find(b, "rw", &v)) return -1;', 'w2_compute_program_test.py:163'), 'if (s2a_jv_obj_find(b, "rw", &v)) v=(struct s2a_jv){"true",4};'),
+                'negative_alignment_required':source.replace(need(source, 'CS_FAIL("compute storage alignment fact missing");', 'w2_compute_program_test.py:164'),'alignment=(struct s2a_jv){"false",5};'),
+                'negative_stage_check':source.replace(need(source, '!compute_string_is(st, "stage", "cs")', 'w2_compute_program_test.py:165'),'0'),
+                'negative_unknown_kind':source.replace(need(source, 'else CS_FAIL("unknown compute binding kind");', 'w2_compute_program_test.py:166'),'else dst->kind = 1;'),
+                'negative_c1_slot':source.replace(need(source, 'if (dst->slot != 0 && dst->slot != 1 && dst->slot != 2 && (dst->slot < 3 || dst->slot > 18) && (dst->slot < 24 || dst->slot > 31))', 'w2_compute_program_test.py:167'),'if ((dst->slot != 0 && dst->slot < 3) || dst->slot > 18)'),
+                'negative_push_storage_rejected':source.replace(need(source, 'if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)', 'w2_compute_program_test.py:168'),'if (0)'),
+                'negative_push_storage_unchecked':source.replace(need(source, 'if (hq && q < 8 && s->cb_slot == 24 + q && qo == s->cb_offset && qo + 8 <= 256)', 'w2_compute_program_test.py:169'),'if (hq)'),
+                'negative_push_bank_rejected':source.replace(need(source, ' && (dst->slot < 24 || dst->slot > 31)', 'w2_compute_program_test.py:170'),''),
+                'negative_c2_bank_rejected':source.replace(need(source, 'dst->slot != 1 && dst->slot != 2 && (dst->slot < 3', 'w2_compute_program_test.py:171'),'dst->slot != 1 && (dst->slot < 3'),
+                'negative_duplicate_binding':source.replace(need(source, 'CS_FAIL("duplicate compute binding");', 'w2_compute_program_test.py:172'),'(void)0;'),
+                'negative_source_mapping':source.replace(need(source, 'nvn == (s->cb_offset - 0x310) / 16u', 'w2_compute_program_test.py:173'), 'nvn < 16')}
             for label,code in variants.items():
                 if label!='positive':self.assertNotEqual(code,source)
                 c=td/(label+'.c');c.write_text(code);exe=td/label

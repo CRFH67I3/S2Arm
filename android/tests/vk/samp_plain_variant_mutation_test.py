@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools'))
+from mutate import need  # noqa: E402  全仓共用的变异锚点检查
 BACKEND = ROOT / 'android/native/nvn/backend_vulkan.c'
 RUN = ROOT / 'android/tests/vk/run.sh'
 OLD = '''    VkSampler fast = __atomic_load_n(&s->plain_sampler, __ATOMIC_ACQUIRE);
@@ -18,8 +20,7 @@ NEW = '''    VkSampler fast = __atomic_load_n(&s->plain_sampler, __ATOMIC_ACQUIR
 
 def main():
     src = BACKEND.read_text(encoding='utf-8')
-    if src.count(OLD) != 1:
-        sys.exit('快路变异锚点数量不对（%d）' % src.count(OLD))
+    need(src, OLD, '快路变异锚点数量不对（%d）' % src.count(OLD))
     build = ROOT / 'build'
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='s2a-samp-neg-', dir=build) as td:

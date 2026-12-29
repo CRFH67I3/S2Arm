@@ -10,6 +10,9 @@ import resource
 import shutil
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
@@ -160,7 +163,7 @@ def main():
     ]
     for tag, path, old, new, case, cache in mutants:
         text = path.read_text()
-        assert text.count(old) == 1, (tag, "negative control anchor moved")
+        need(text, old, (tag, "negative control anchor moved"))
         mutated = out / (tag + "-" + path.name)
         mutated.write_text(text.replace(old, new))
         objs = []

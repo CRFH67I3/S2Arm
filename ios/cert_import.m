@@ -29,7 +29,7 @@ static UIViewController *top_vc(void) {
         [seen appendFormat:@" scene %ld:", (long)scene.activationState];
         if (scene.activationState == UISceneActivationStateBackground) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            [seen appendFormat:@"[%@ key=%d hidden=%d root=%d]", NSStringFromClass(w.class), w.isKeyWindow, w.hidden, w.rootViewController != nil];
+            [seen appendFormat:@"[%@ keywindow=%d hidden=%d root=%d]", NSStringFromClass(w.class), w.isKeyWindow, w.hidden, w.rootViewController != nil];
             if (!w.rootViewController || w.hidden) continue;
             if (w.isKeyWindow) { pick = w; break; }
             if (!pick) pick = w;

@@ -25,6 +25,7 @@ void rp_op_copy_t2b(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     const tex_t *t = o->tex;
     if (!c) return;   // 本段未建立，提交本身已失败。
     if (!t) { nvn_unimpl("tex", "t2b_no_texture", rec); return; }
+    if (rp_sparse_blocked(t)) { nvn_unimpl_count_only("sparse", "copy"); return; }
     nvn_texdesc d = t->d;
     rp_fold_1d_desc(&d);
     int target = d.target, is3d = target == NVN_TEXTURE_TARGET_3D;
@@ -83,7 +84,7 @@ void rp_op_copy_t2b(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
         });
     }
     if (rp_rs_on()) rp_rs_native(c, t, "拷进缓冲（读回）");   // 内部分辨率：读回按游戏坐标，缩放存储先换回原尺寸（关着时一句返回）
-    nvn_gpu_tex gpu = rp_tex_resolve(t, c);
+    nvn_gpu_tex gpu = rp_copy_sparse(t) ? rp_tex_resolve_copy(t, c, lv, l0, &o->r, 0) : rp_tex_resolve(t, c);
     if (!gpu) return;
     nvn_gpu_buf buf = NULL; uint64_t off = 0;
     if (!rp_buf_resolve(c, o->src, total, &buf, &off)) { nvn_unimpl("buf", "t2b_destination_outside_pools", rec); return; }

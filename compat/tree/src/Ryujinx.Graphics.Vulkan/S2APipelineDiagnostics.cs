@@ -46,7 +46,7 @@ namespace Ryujinx.Graphics.Vulkan
             if (n <= MaxExamples)
             {
                 Console.Error.WriteLine(
-                    $"[vkpb] 【红】建图形管线失败 #{n}：VkResult={result}、管线 key={pipelineKey}、shader={shaderHashes}");
+                    $"[vkpb] 【红】建图形管线失败 #{n}：VkResult={result}、管线 pipe={pipelineKey}、shader={shaderHashes}");
             }
             else if ((n & (n - 1)) == 0)
             {
@@ -71,7 +71,7 @@ namespace Ryujinx.Graphics.Vulkan
             if (n <= MaxExamples)
             {
                 Console.Error.WriteLine(
-                    $"[vkpb] 【红】程序未链接跳过 #{n}：{where}（{bindPoint}）、管线 key={pipelineKey}、shader={shaderHashes}");
+                    $"[vkpb] 【红】程序未链接跳过 #{n}：{where}（{bindPoint}）、管线 pipe={pipelineKey}、shader={shaderHashes}");
             }
             else if ((n & (n - 1)) == 0)
             {

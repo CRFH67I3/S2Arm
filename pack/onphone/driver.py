@@ -77,6 +77,19 @@ def py(script, *args, **kw):
     return inproc.run_py(R / script, list(args), **kw)
 
 
+def clear_dir(p):
+    """删掉上次留下的目录（或同名文件）再复用，删不掉就报红点名，不吞（D-T47B，同 #3556 D-A7M8 的 pack/ns2_dump.py clear_dir）。
+    shutil.rmtree(ignore_errors=True) 删到一半停下时悄悄留下半棵目录，紧接着往里解包 / mkdir / 改名报一句没有路径的 io 错，看不出是哪棵、为什么"""
+    p = Path(p)
+    try:
+        if p.is_symlink() or p.is_file():
+            p.unlink()
+        elif p.exists():
+            shutil.rmtree(p)
+    except OSError as e:
+        raise Red(f"删不掉上次留下的 {p.name}（{p}）：{e}") from e
+
+
 def tail(path, n=1):
     try:
         return " ".join(Path(path).read_text(encoding="utf-8", errors="replace").strip().splitlines()[-n:])[:300]
@@ -202,7 +215,7 @@ def rewrite(nat, g, w, jobs):
         say(f"【黄】{g} 在宽屏已验证名单但仓库没有它依赖的宽屏表，按满屏关出包")
         vr = ""
     ad = w.parent / "rw_tmp"
-    shutil.rmtree(ad, ignore_errors=True)
+    clear_dir(ad)
     ad.mkdir()
     rc, fmo = py("pack/fn_match.py", "tables", pid, w / "exefs/main", ad / "fn_match")
     if rc:
@@ -308,7 +321,7 @@ def uilayout(w, lib):
     """加宽后不拉伸的整画布界面底加宽到屏幕宽。生成器在本进程里跑（S2A_UILYT_LIB）；个别包读不出只打黄、用成功的那些，宽屏不挡出包。→ 覆盖的文件数"""
     sys.path.insert(0, str(R / "graphics/nvn/tools")); import romfs_list   # noqa: E402
     layer = w / "ui_overlay"
-    shutil.rmtree(layer, ignore_errors=True)
+    clear_dir(layer)
     if not any(romfs_list.is_dir(w / "romfs" / d) for d in ("Layout", "UI", "Pack")):
         return 0
     rc, _ = py("graphics/widen/scan/ui_lyt.py", w / "romfs", layer / "romfs", "2346", stdout=w / "ui_lyt.log", stderr="stdout", env={"S2A_UILYT_LIB": str(lib), "NXFMT_YAZ0LIB": str(lib)})
@@ -574,7 +587,7 @@ def main():
     out = Path(a.out).resolve()
     (out / "logs").mkdir(parents=True, exist_ok=True)
     tmp = out / "tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
+    clear_dir(tmp)
     tmp.mkdir()
     detail = {}
     ok = False
@@ -590,11 +603,11 @@ def main():
                 raise Red("存档游戏身份生成失败")
         x = out / "extract"
         with lap("解包"):
-            shutil.rmtree(x.with_suffix(".tmp"), ignore_errors=True)
+            clear_dir(x.with_suffix(".tmp"))
             rc = nat.nx_unpack([a.keys, x.with_suffix(".tmp"), "--aoc-index", f"--title-id={tid}", *sel], out / "logs/unpack.log")
             if rc:
                 raise Red(f"解包失败：{tail(out / 'logs/unpack.log')}")
-            shutil.rmtree(x, ignore_errors=True)
+            clear_dir(x)
             os.replace(x.with_suffix(".tmp"), x)
             say("  " + tail(out / "logs/unpack.log"))
         w = out / "root"
@@ -617,7 +630,7 @@ def main():
                 raise Red(f"存档游戏身份校验失败：{o[-200:]}")
             sys.path.insert(0, str(R / "pack/jobs"))
             from library import kit_files
-            shutil.rmtree(kit, ignore_errors=True)
+            clear_dir(kit)
             for rel, p in kit_files(w):
                 (kit / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(p, kit / rel)

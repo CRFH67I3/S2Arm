@@ -12,6 +12,9 @@ sys.path.insert(0, str(ROOT / 'android/tests'))
 import host_link
 sys.path.insert(0, str(ROOT / 'android/core-link'))
 import link_symbols
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 # Linux 上 TSan 程序关掉本进程地址随机化再跑：mmap_rnd_bits 调高的内核（WSL2 / Ubuntu 24.04 为 32）上
 # gcc 的 TSan 影子内存映射会撞上，起进程就 FATAL「unexpected memory mapping」，而且时好时坏；只改本进程，不动系统设置
 NORAND = ['setarch', os.uname().machine, '-R'] if sys.platform.startswith('linux') and shutil.which('setarch') else []
@@ -77,6 +80,28 @@ def main():
         if result.returncode or sys.argv[1:]:
             return result.returncode
 
+    if sys.argv[1:] in ([], ['--mark-bad-dedup']):
+        # 「不可用」计数按程序身份：多线程同时标同一份程序只算 1 次。负对照：去掉「已在坏表就不计」，8 条线程算 8 次。
+        result = run('mark-bad-dedup', original, args=('--mark-bad-dedup',), extra_flags=['-DS2A_TEST_MARK_BAD'])
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        if result.returncode:
+            return result.returncode
+        src = original.read_text()
+        guard = '    if (!fresh) return;\n'
+        if src.count(guard) != 1:
+            print('FAIL: mark-bad-dedup 变异锚点不唯一', file=sys.stderr)
+            return 1
+        mutant = out/'nvk_shader_mark_bad_every_call.c'
+        mutant.write_text(src.replace(need(src, guard, 'nvk_shader_pool_test.py:96'), '    (void)fresh;\n'))
+        neg = run('mark-bad-every-call', mutant, args=('--mark-bad-dedup',), extra_flags=['-DS2A_TEST_MARK_BAD'])
+        if neg.returncode != 1 or 'FAIL: 8 threads marking one program count once' not in neg.stderr:
+            print(f'FAIL: mark-bad-dedup 负对照没命中断言 rc={neg.returncode}\n{neg.stdout}{neg.stderr}', file=sys.stderr)
+            return 1
+        print('负对照命中：每次调用都计数时，8 条线程标同一份程序算 8 次')
+        if sys.argv[1:]:
+            return 0
+
     if len(sys.argv) >= 2 and sys.argv[1] == '--input-sig':
         mode = sys.argv[2:]
         if mode not in ([], ['address'], ['thread'], ['mutants']):
@@ -108,7 +133,7 @@ def main():
         code = original.read_text()
         print('【负对照开始】', flush=True)
         for name, before, after, expected in variants:
-            assert code.count(before) == 1, name
+            need(code, before, name)
             source = out/f'input-sig-{name}.c'
             source.write_text(code.replace(before, after))
             harness = out/'input-sig-harness.c'
@@ -165,7 +190,7 @@ def main():
         for name, edits, expected in cases:
             text = original.read_text()
             for old, new in edits:
-                assert text.count(old) == 1, (name, old)
+                need(text, old, (name, old))
                 text = text.replace(old, new)
             mutant = out / f'canon-{name}.c'
             mutant.write_text(text)
@@ -204,7 +229,7 @@ def main():
              'short key match cannot hide a full SHA mismatch'),
         ):
             contents = src.read_text()
-            assert contents.count(removed) == 1, removed
+            need(contents, removed, removed)
             mutant = out / ('mutant-' + src.name)
             mutant.write_text(contents.replace(removed, replacement))
             result = run('graphics-epoch-mutant', mutant if src == original else original,
@@ -244,6 +269,7 @@ def main():
 
     if sys.argv[1:] in (['--lp-prepared'], ['--lp-prepared-plain'], ['--lp-prepared-mutants']):
         cases = [('scalar', 'sampler2D tex', '', 'texture(tex, uv)'),
+                 ('fetch', 'sampler2D tex', '', 'texelFetch(tex, ivec2(uv), 0)'),
                  ('array', 'sampler2D tex[2]', '', 'texture(tex[int(gl_FragCoord.x) & 1], uv)'),
                  ('alias', 'sampler2D tex', 'layout(set=0,binding=10) uniform sampler2D aliasTex;',
                   'texture(tex, uv) + texture(aliasTex, uv)'),
@@ -286,6 +312,8 @@ void main() {{
 
         if sys.argv[1:] == ['--lp-prepared-mutants']:
             variants = [
+                ('warm-numeric', 'if (retry_warm || (outputs_ok && e->warm))', 'if (!outputs_ok && retry_warm)',
+                 'fetch', 'warm Float candidate retired before Uint re-fetch'),
                 ('empty-source', 'if (atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
                  'if (0 && atomic_load_explicit(&g_lp_prep_v2, memory_order_relaxed) &&',
                  'scalar', 'empty resident table source acquires'),
@@ -304,7 +332,7 @@ void main() {{
             by_shape = {shape: (spv, shape) for spv, shape in fixtures}
             print('【负对照开始】', flush=True)
             for name, before, after, shape, expected in variants:
-                assert shader_text.count(before) == 1, name
+                need(shader_text, before, name)
                 result = build(f'prepared-mutant-{name}', shader_text.replace(before, after),
                                ('--lp-prepared', *by_shape[shape]))
                 if result.returncode != 1 or f'FAIL: {expected}' not in result.stderr:
@@ -318,7 +346,7 @@ void main() {{
         name = 'libpack-prepared' if sanitized else 'libpack-prepared-plain'
         first = build(name, shader_text, ('--lp-prepared',))
         results = [first]
-        arms = [('--lp-prepared-off',), ('--lp-prepared-facts',),
+        arms = [('--lp-prepared-off',), ('--lp-prepared-facts',), ('--lp-numeric',), ('--lp-numeric-fetch',),
                 *(('--lp-prepared', *fixture) for fixture in fixtures)]
         for args in arms:
             results.append(subprocess.run([str(out / name), *args],
@@ -337,6 +365,10 @@ void main() {{
             return 0
 
         variants = [
+            ('no-memo-numeric', 'if (gfx->sampled_numeric_count)', 'if (0 && gfx->sampled_numeric_count)',
+             'cold memo for numeric class 1'),
+            ('no-source-numeric', '    s2a_sha256_update(&h, q->memo_key + LP_MEMO_SNUM, 32);', '',
+             'source key separates 1 from 0'),
             ('one-class', '    return fi.kind == NVN_FMT_UINT ? 2 : fi.kind == NVN_FMT_SINT ? 3 : 1;',
              '    return 1;', 'prepared rejects cross-class R8Unorm -> R8Uint'),
             ('skip-class-comparison',
@@ -345,7 +377,7 @@ void main() {{
         ]
         print('【负对照开始】', flush=True)
         for variant, before, after, assertion in variants:
-            assert shader_text.count(before) == 1, (variant, 'mutation anchor')
+            need(shader_text, before, (variant, 'mutation anchor'))
             result = build(f'prepared-{variant}', shader_text.replace(before, after), ('--lp-prepared-facts',))
             assert result.returncode == 1 and f'FAIL: {assertion}' in result.stderr, (
                 variant, result.returncode, result.stdout, result.stderr)
@@ -391,7 +423,7 @@ void main() {{
             ('live', '!pg->lib_sourced || ', '', 'live-compiled program refused'),
             ('compute', ' || pg->is_compute', '', 'compute program refused'),
         ]:
-            assert body.count(before) == 1, (name, 'mutation anchor')
+            need(body, before, (name, 'mutation anchor'))
             r = build_run(name, cache[:lo] + body.replace(before, after) + cache[hi:])
             assert r.returncode != 0 and ('FAIL: ' + expected) in r.stderr, (name, r.returncode, r.stdout, r.stderr)
             print(f'NEGATIVE CONTROL PASS: lib mask {name} -> FAIL: {expected}', flush=True)
@@ -421,12 +453,12 @@ void main() {{
         old_flag = 'nvn_plat_flag("nvk_fu_reflect_safe", 1) == 1'
         new_flag = 'nvn_plat_flag("nvk_fu_reflect_safe", 0) == 1'
         shader_src = original.read_text()
-        assert shader_src.count(old_flag) == 1, 'fu_reflect_safe default anchor'
+        need(shader_src, old_flag, 'fu_reflect_safe default anchor')
         mut_shader = out/'nvk_shader_fu_reflect_off.c'
         mut_shader.write_text(shader_src.replace(old_flag, new_flag))
         test_src = (ROOT/'android/tests/graphics_image_layout_test.c').read_text()
         inc_line = '#include "../native/gfx_plat/nvk_shader.c"'
-        assert test_src.count(inc_line) == 1, 'graphics_image_layout_test include anchor'
+        need(test_src, inc_line, 'graphics_image_layout_test include anchor')
         mut_test = out/'graphics_image_layout_fu_reflect_off.c'
         mut_test.write_text(test_src.replace(inc_line, f'#include "{mut_shader}"'))
         mut_exe = out/'graphics-fu-reflection-mut'
@@ -451,7 +483,7 @@ void main() {{
             encoded[name] = base64.b64encode(spv.read_bytes()).decode()
         test_src = (ROOT/'android/tests/graphics_image_layout_test.c').read_text()
         inc_line = '#include "../native/gfx_plat/nvk_shader.c"'
-        assert test_src.count(inc_line) == 1, 'graphics_image_layout_test include anchor'
+        need(test_src, inc_line, 'graphics_image_layout_test include anchor')
         def build_exe(tag, shader):
             src = out/f'graphics_image_layout_{tag}.c'
             src.write_text(test_src.replace(inc_line, f'#include "{shader}"'))
@@ -465,7 +497,7 @@ void main() {{
             assert r.returncode == 0, (name, scale, want, r.stdout, r.stderr)
         shader_src = original.read_text()
         old = 'e->prog.rs_norm[ni] = 1;'
-        assert shader_src.count(old) == 1, 'rs_norm write anchor'
+        need(shader_src, old, 'rs_norm write anchor')
         mut = out/'nvk_shader_rs_unwired.c'
         mut.write_text(shader_src.replace(old, '(void)0;'))
         r = subprocess.run([str(build_exe('unwired', mut)), '--rs-frag', encoded['sample'], '50', '1'], capture_output=True, text=True, timeout=30)
@@ -546,7 +578,7 @@ void main() {{
             with tempfile.TemporaryDirectory(dir=out) as cache:
                 folder = Path(cache)
                 mutated = folder/source.name
-                mutated.write_text(src.replace(before, after))
+                mutated.write_text(src.replace(need(src, before, 'nvk_shader_pool_test.py:581'), after))
                 mutant_exe = folder/'mutant'
                 build_warm(mutant_exe, mutated if source == original else original,
                            mutated if source == pipe else pipe)
@@ -577,7 +609,7 @@ void main() {{
         return rc
 
     live_modes = ('--tess-request', '--live-compile-default', '--live-compile-thread', '--peek-live',
-                  '--cs-libpack', '--lp-gate', '--lp-numeric', '--lp-ubo-peek')
+                  '--cs-libpack', '--lp-gate', '--lp-numeric', '--lp-numeric-fetch', '--lp-ubo-peek')
     if len(sys.argv) == 2 and sys.argv[1] in live_modes:
         result = run(sys.argv[1][2:], original, args=(sys.argv[1],))
         sys.stdout.write(result.stdout)
@@ -645,12 +677,12 @@ void main() {{
              '--live-compile-thread', 'two live programs across graphics, compute and their cache hits'),
         ]
         for name, old, new, mode, expected in mutants:
-            assert text.count(old) == 1, (name, 'mutation anchor')
+            need(text, old, (name, 'mutation anchor'))
             mutant = out / ('live-mutant-' + name + '.c')
             src = text.replace(old, new)
             if name == 'inline':
                 anchor = 'static enum live_status live_compile('
-                assert src.count(anchor) == 1
+                need(src, anchor, 'nvk_shader_pool_test.py')
                 src = src.replace(anchor, off_thread_helper + anchor)
             mutant.write_text(src)
             result = run('live-mutant-' + name, mutant, args=(mode,))
@@ -678,7 +710,7 @@ void main() {{
              'ubo peek fetch admits the library program with seeded UBO facts', '--lp-ubo-peek'),
         ]
         for name, old, new, expected, *more in mutants:
-            assert text.count(old) == 1, (name, 'mutation anchor')
+            need(text, old, (name, 'mutation anchor'))
             mutant = out / ('peek-mutant-' + name + '.c')
             mutant.write_text(text.replace(old, new))
             result = run('peek-mutant-' + name, mutant, args=(more[0] if more else '--peek-live',))
@@ -702,7 +734,7 @@ void main() {{
              'after a missing-fact background reject the submit thread compiles it itself'),
         ]
         for name, old, new, expected in mutants:
-            assert text.count(old) == 1, (name, 'mutation anchor')
+            need(text, old, (name, 'mutation anchor'))
             path = out / ('cs-peek-mutant-' + name + '.c')
             path.write_text(text.replace(old, new))
             with tempfile.TemporaryDirectory(prefix='cs-peek-mutant-', dir=out) as td:
@@ -730,7 +762,7 @@ void main() {{
              'if (!nvn_plat_flag("nvk_compute_warm", 0)) return;', '--compute-warm', 'compute program must be recorded in warm manifest'),
         ]
         for name, old, new, mode, expected in mutants:
-            assert text.count(old) == 1, (name, 'mutation anchor')
+            need(text, old, (name, 'mutation anchor'))
             path = out / ('cs-warm-mutant-' + name + '.c')
             path.write_text(text.replace(old, new))
             with tempfile.TemporaryDirectory(prefix='cs-warm-mutant-', dir=out) as td:
@@ -752,7 +784,7 @@ void main() {{
     if sys.argv[1:] == ['--diag-mutants']:
         code = original.read_text()
         old = 'const uint64_t trace = diag_begin(identity, stages, !bg);'
-        assert code.count(old) == 1
+        need(code, old, 'nvk_shader_pool_test.py')
         path = out / 'trace-mutant.c'
         path.write_text(code.replace(old, 'const uint64_t trace = 0; (void)identity; (void)stages; (void)diag_begin;'))
         result = run('trace-mutant', path, args=('--diag-compile',))
@@ -771,7 +803,7 @@ void main() {{
             ('link-map-no-limit', 'memory_order_relaxed) < LINK_MAP_DIAG_MAX;', 'memory_order_relaxed) < 1000;',
              'link map diag stops after 40 pairs and stops asking'),
         ):
-            assert code.count(old) == 1, name
+            need(code, old, name)
             path = out / ('trace-mutant-' + name + '.c')
             path.write_text(code.replace(old, new))
             result = run('trace-mutant-' + name, path)
@@ -785,7 +817,7 @@ void main() {{
         code = original.read_text()
         print('【负对照开始】库程序事实复用', flush=True)
         reg = 'if (fact_lib_on()) le->fact_ok = (uint8_t)fact_cache_mask_lib(&le->prog, le->fact_mask);'
-        assert code.count(reg) == 1, ('lib-fact-not-registered', 'mutation anchor')
+        need(code, reg, ('lib-fact-not-registered', 'mutation anchor'))
         path = out / 'lib-fact-mutant-not-registered.c'
         path.write_text(code.replace(reg, reg.replace('if (fact_lib_on())', 'if (0 && fact_lib_on())')))
         result = run('lib-fact-not-registered', path, args=('--lib-fact',))
@@ -799,7 +831,7 @@ void main() {{
         # 负对照：「程序累计」行缓冲退回 640 字节（真机被截的那个大小），末段「库件准备复用」读不到，--lp-prepared 必红
         code = original.read_text()
         old, new = 'enum { NVK_TALLY_LINE = 1024 };', 'enum { NVK_TALLY_LINE = 640 };'
-        assert code.count(old) == 1, ('mutation anchor', old)
+        need(code, old, ('mutation anchor', old))
         path = out / 'tally-line-mutant-640.c'
         path.write_text(code.replace(old, new))
         print('【负对照开始】程序累计行缓冲 640 字节', flush=True)
@@ -826,14 +858,14 @@ void main() {{
             if name == 'no-magic-check':
                 header = original.parent / 'nvk_spv_override.h'
                 htext = header.read_text()
-                assert htext.count(old) == 1, (name, 'mutation anchor', old)
+                need(htext, old, (name, 'mutation anchor', old))
                 mdir = out / 'spv-override-mutant-hdr'
                 mdir.mkdir(exist_ok=True)
                 (mdir / 'nvk_spv_override.h').write_text(htext.replace(old, new))
                 path = out / ('spv-override-mutant-' + name + '.c')
-                path.write_text(code.replace('#include "nvk_spv_override.h"', '#include "' + str(mdir / 'nvk_spv_override.h') + '"'))
+                path.write_text(code.replace(need(code, '#include "nvk_spv_override.h"', 'nvk_shader_pool_test.py:866'), '#include "' + str(mdir / 'nvk_spv_override.h') + '"'))
             else:
-                assert mutant.count(old) == 1, (name, 'mutation anchor', old)
+                need(mutant, old, (name, 'mutation anchor', old))
                 path = out / ('spv-override-mutant-' + name + '.c')
                 path.write_text(mutant.replace(old, new))
             result = run('spv-override-' + name, path, args=('--spv-override-off' if name == 'flag-ignored' else '--spv-override',))
@@ -873,7 +905,7 @@ void main() {{
         ):
             mutant = code
             for o, n in (old if isinstance(old, tuple) else ((old, new),)):
-                assert mutant.count(o) == 1, (name, 'mutation anchor', o)
+                need(mutant, o, (name, 'mutation anchor', o))
                 mutant = mutant.replace(o, n)
             path = out / ('gs-libpack-mutant-' + name + '.c')
             path.write_text(mutant)
@@ -881,14 +913,17 @@ void main() {{
             assert result.returncode != 0 and expected in result.stderr, (name, f'returncode={result.returncode}（负数 = 被信号杀）', result.stdout, result.stderr)
             print(f'{name}: expected assertion failure: {expected}', flush=True)
         guard = 'if (!e->prog.lib_sourced || e->numeric_checked) return 1;'
-        assert code.count(guard) == 1
+        need(code, guard, 'nvk_shader_pool_test.py')
         path = out / 'gs-libpack-mutant-sampled-numeric.c'
         path.write_text(code.replace(guard, 'if (e->prog.lib_sourced || e->numeric_checked) return 1;'))
         result = run('gs-libpack-sampled-numeric', path, args=('--lp-numeric',))
         failures = [line for line in result.stderr.splitlines() if line.startswith('FAIL:')]
+        # 核对整个跳过：整数格式不再被拒（准入 4 红），拒收具名原因行也一条不打（原因行 4 红）
         expected = {f'FAIL: {path_kind} sampled numeric admission format {fmt}'
+                    for path_kind in ('cold', 'warm') for fmt in (39, 40)} | {
+                    f'FAIL: {path_kind} sampled numeric reject reason line format {fmt}: (none)'
                     for path_kind in ('cold', 'warm') for fmt in (39, 40)}
-        assert result.returncode == 1 and len(failures) == 4 and {
+        assert result.returncode == 1 and len(failures) == 8 and {
             line.split(',')[0] for line in failures} == expected, (f'returncode={result.returncode}（负数 = 被信号杀）', result.stdout, result.stderr)
         print('PASS: 7 libpack graphics negative controls, including cold and warm integer admission')
         return 0
@@ -993,7 +1028,7 @@ void main() {{
              'ssbo readout line: library read time is recorded'),
         ]
         for name, old, new, expected in cases:
-            assert code.count(old) == 1, (name, 'mutation anchor')
+            need(code, old, (name, 'mutation anchor'))
             path = out / ('lp-gate-mutant-' + name + '.c')
             path.write_text(code.replace(old, new))
             result = run('lp-gate-' + name, path, args=('--lp-gate',))
@@ -1020,14 +1055,14 @@ void main() {{
             ('bad-hit-no-note', '    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD ? CSN_BUILD : CSN_REJECT);\n', '', 'a bad-table hit is reported as a build failure'),
             ('bad-reason-dropped', '(void *)(uintptr_t)LPBAD_BUILD);', '(void *)(uintptr_t)99);', 'a bad-table hit is reported as a build failure'),
         ):
-            assert code.count(old) == 1, (name, 'mutation anchor')
+            need(code, old, (name, 'mutation anchor'))
             path = out / ('cs-libpack-mutant-' + name + '.c')
             path.write_text(code.replace(old, new))
             result = run('cs-libpack-' + name, path, args=('--cs-libpack',))
             assert result.returncode != 0 and expected in result.stderr, (name, f'returncode={result.returncode}（负数 = 被信号杀）', result.stdout, result.stderr)
             print(f'{name}: expected assertion failure: {expected}', flush=True)
         # 正控：把 why 文本清空（模拟改了报错文案 / 文案消失）备忘仍归对类——分类读的是码，不是文本
-        text_gone = code.replace('pc->translator_closure, pf.max_shared, &g, bytes, len, lw, sizeof lw, &lwhy);',
+        text_gone = code.replace(need(code, 'pc->translator_closure, pf.max_shared, &g, bytes, len, lw, sizeof lw, &lwhy);', 'nvk_shader_pool_test.py:1065'),
                                  'pc->translator_closure, pf.max_shared, &g, bytes, len, lw, sizeof lw, &lwhy); lw[0] = 0;')
         assert text_gone != code, 'text-independence anchor'
         path = out / 'cs-libpack-text-gone.c'
@@ -1073,7 +1108,7 @@ void main() {{
         ]
         for name, which, old, new, expected in cases:
             text = parse_text if which == 'parse' else shader_text
-            assert text.count(old) == 1, (name, 'mutation anchor')
+            need(text, old, (name, 'mutation anchor'))
             mutated = out/('gfx-image-mutant-' + name + '.c')
             mutated.write_text(text.replace(old, new), encoding='utf-8')
             exe = out/('gfx-image-' + name)
@@ -1105,7 +1140,7 @@ void main() {{
         )
         print('【负对照开始】', flush=True)
         for name, before, after, expected in variants:
-            assert code.count(before) == 1, (name, 'mutation anchor')
+            need(code, before, (name, 'mutation anchor'))
             path = out / ('ubo-len-mutant-' + name + '.c')
             path.write_text(code.replace(before, after))
             result = run('ubo-len-' + name, path)
@@ -1118,13 +1153,13 @@ void main() {{
     if sys.argv[1:] == ['--cs-ubo-sampler-mutants']:
         # 负对照（#1594 片 10）：计算程序装载时把游戏 UBO 形态的类型 3 句柄放进程序的 usrc 表（build_compute 的 usrc_put），撤掉 / 改成对所有项都放，默认流程里的用例必红
         code = original.read_text()
-        guard = '        if ((le->src_kind == NVN_RB_TEXU || le->src_kind == NVN_RB_TBUFU) && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n'
+        guard = '        if (needs_usrc(le) && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n'
         for name, new, expected in (
             ('no-usrc-put', '', 'compute UBO constant sampler layout entry'),
             ('usrc-put-for-all', '        if (!usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", "cs"); e->failed = 1; break; }\n',
              'the c2 constant sampler entry of the same program stays a plain TEX entry'),
         ):
-            assert code.count(guard) == 1, (name, 'mutation anchor')
+            need(code, guard, (name, 'mutation anchor'))
             path = out / ('cs-ubo-sampler-mutant-' + name + '.c')
             path.write_text(code.replace(guard, new))
             result = run('cs-ubo-sampler-' + name, path)
@@ -1156,7 +1191,7 @@ void main() {{
         profile, closure, src_dir, gfx_result, cs_result = sys.argv[2:]
         code = original.read_text(encoding='utf-8')
         layout_anchor = 'if (b->kind == 2 && b->texel_buffer && b->count == 1 && b->tex_slot >= 0)'
-        assert code.count(layout_anchor) == 1
+        need(code, layout_anchor, 'nvk_shader_pool_test.py')
         mutated = out/'tbuf-withdraw-layout.c'
         mutated.write_text(code.replace(layout_anchor, layout_anchor.replace('&& b->texel_buffer', '&& 0 && b->texel_buffer')))
         fixture = out/'tbuf-withdraw-layout-test.c'
@@ -1169,7 +1204,7 @@ void main() {{
             assert result.returncode == 1 and 'FAIL: BUFFER layout must be TBUF' in result.stderr, result.stderr
         print('NEGATIVE CONTROL PASS: removing TBUF layout fails graphics and compute assertions')
         type_anchor = 'case 5: target = NVN_TEXTURE_TARGET_BUFFER; break;'
-        assert code.count(type_anchor) == 1
+        need(code, type_anchor, 'nvk_shader_pool_test.py')
         mutated = out/'tbuf-withdraw-type.c'
         mutated.write_text(code.replace(type_anchor, 'case 5: return;'))
         for mode, path in [('--execute-tbuf', gfx_result), ('--execute-compute-tbuf', cs_result)]:
@@ -1185,7 +1220,7 @@ void main() {{
             if scope is None:
                 return 0, len(text)
             start = text.index(scope)
-            assert text.count(scope) == 1, (scope, 'scope anchor')
+            need(text, scope, (scope, 'scope anchor'))
             return start, text.index('\n}\n', start) + 3
         for name, scope, before, after in [
             # 锚点取组合表那一行：事实复用放宽（#2166）后，表后高槽事实的检查里也有一模一样的尾巴（那处由 --fact-wide-mutants 的 tail-buffer-accepted 钉）
@@ -1200,7 +1235,7 @@ void main() {{
             directory.mkdir(exist_ok=True)
             shader = directory/'nvk_shader.c'
             shader.write_text(code)
-            (directory/'nvk_shader_fact_cache.h').write_text(cache[:lo] + cache[lo:hi].replace(before, after) + cache[hi:])
+            (directory/'nvk_shader_fact_cache.h').write_text(cache[:lo] + cache[lo:hi].replace(need(cache[lo:hi], before, 'nvk_shader_pool_test.py:1238'), after) + cache[hi:])
             if name == 'input':
                 result = run('tbuf-cache-input-test', shader)
                 expected = 'TBUF input fact prevents dependency identity reuse'
@@ -1247,6 +1282,11 @@ void main() {{
              'st == 2 ? "fs" : st == 3 ? "tcs"', 1, 'GS production request reaches compiler'),
             ('ubo-learn-reported-red', 'g_ubo_learned = 1;\n            else red1("compile_failed", oc.summary);',
              'g_ubo_learned = 1;\n            red1("compile_failed", oc.summary);', 1, 'a rejection that taught a coordinate is a learning step'),
+            # 分离贴图表空槽默认事实（方案A，空分离槽场景）：学习判据撤掉 / 分离表补事实撤掉，sep_empty_slot_learn_test 必红
+            ('sep-learn-c2-word-ignored', 'if (cbuf == 2 && handle >= 90 && handle <= 344 && !(handle & 1)) {',
+             'if (0) {', 1, 'empty separate slot learns its word and compiles in the same draw'),
+            ('sep-learned-fact-dropped', 'sep_learn_default = sep_slot_learned(S, st, (uint32_t)(90 + 2 * slot));',
+             'sep_learn_default = 0;', 1, 'empty separate slot learns its word and compiles in the same draw'),
             ('gs-wrong-stage', 'src.stage = (nvn_gpu_stage)st;',
              'src.stage = st == 2 ? NVN_GPU_SH_FS : (nvn_gpu_stage)st;', 1, 'result loads VS FS and GS'),
             ('gs-key-omitted', 'for (uint32_t active = stages; active; active &= active - 1) MIX(stage_keys[__builtin_ctz(active)]);',
@@ -1390,11 +1430,40 @@ void main() {{
              'a texture-kind rejection prints only the program line'),
             ('image-counter-not-recorded', '    nvn_unimpl("shader", name, NULL);\n    g_img_reject_total++;',
              '    (void)0;\n    g_img_reject_total++;', 1, 'slot unbound, pool entry 0 not registered: counter image_fact_unbound'),
+            # c2 分离表采样事实缺失（#3457 sep_fact_reject）：分类、坐标换算、坐标过滤、接线各撤一次，对应用例必须变红
+            ('sep-unbound-as-no-texture', 'miss->why = h ? IMGF_NO_TEXTURE : IMGF_UNBOUND; continue;', 'miss->why = IMGF_NO_TEXTURE; continue;', 1,
+             'slot 18 unbound, pool entry 0 not registered: counter sep_fact_unbound'),
+            ('sep-no-fact-dropped', '{ miss->why = (uint8_t)IMGF_NO_FACT; continue; }', '{ continue; }', 1,
+             'slot 18 registered texture whose format has no fact: counter sep_fact_no_fact'),
+            ('sep-slot-offset', 'const int slot = (int)((word - 90) / 2);', 'const int slot = (int)((word - 88) / 2);', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: counter'),
+            ('sep-word-range-widened', 'word < 90 || word > 344', 'word < 90 || word > 346', 1, 'word 346 above the table: no separate-fact line'),
+            ('sep-cbuf-ignored', '(cbuf != -1 && cbuf != 2) || ', '', 1, 'cbuf slot 1: no separate-fact line'),
+            ('sep-odd-word-accepted', 'word > 344 || (word & 1)) return;', 'word > 344) return;', 1, 'odd word 127: no separate-fact line'),
+            ('sep-never-called', '    sep_reject_context(s, reason, message, key);\n', '    if (0) sep_reject_context(s, reason, message, key);\n', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: counter'),
+            ('sep-texture-not-printed', '" handle=0x%x texture=%d", m->handle, (int)m->id', '" handle=0x%x texture=%d", m->handle, 0', 1,
+             'constant handle 126, slot 18 handle names an unregistered texture: one separate-fact line that says why'),
+            # 组合贴图槽缺事实（#3515 combo_fact_reject）：分类、缺省事实、坐标换算 / 过滤、接线、原因句各撤一次，对应用例必须变红
+            ('combo-no-fact-dropped', '{ f->combo[st][slot].why = IMGF_NO_FACT; continue; }', '{ continue; }', 1,
+             'handle 44 = slot 18, registered UI2F texture has no fact: counter combo_fact_no_fact'),
+            ('combo-default-as-given', 'm->snap.present ? IMGF_GIVEN : IMGF_DEFAULT', 'IMGF_GIVEN', 1,
+             'slot 18 texture not registered: pool default fact: counter combo_fact_given_default'),
+            ('combo-slot-offset', 'const int slot = (int)((word - 8) / 2);', 'const int slot = (int)((word - 6) / 2);', 1,
+             'handle 44 = slot 18, registered UI2F texture has no fact: counter'),
+            ('combo-word-range-widened', 'word < 8 || word > 70', 'word < 8 || word > 72', 1, 'word 72 above the table: no combined-fact line'),
+            ('combo-cbuf-ignored', '(cbuf != 2 && cbuf != -1) || ', '', 1, 'cbuf slot 1: no combined-fact line'),
+            ('combo-odd-word-accepted', 'word > 70 || (word & 1)) return;', 'word > 70) return;', 1, 'odd word 45: no combined-fact line'),
+            ('combo-never-called', '    combo_reject_context(s, reason, message, key);\n', '    if (0) combo_reject_context(s, reason, message, key);\n', 1,
+             'handle 44 = slot 18, registered UI2F texture has no fact: counter'),
+            ('combo-why-not-printed', 'snprintf(line + n, sizeof line - (size_t)n, " why=%s", why);', '(void)why;', 1,
+             'handle 44 = slot 18, registered UI2F texture has no fact: the line carries the texture-facts reason'),
+            ('combo-texture-not-printed', '" handle=0x%x texture=%ld", m->handle, (long)m->id', '" handle=0x%x texture=%ld", m->handle, 0L', 1,
+             'handle 44 = slot 18, registered UI2F texture has no fact: one combined-fact line that says why'),
         ]
         for name, before, after, count, expected, *more in changes:
-            assert text.count(before) == count, (name, 'mutation anchor')
             path = out/(name+'.c')
-            path.write_text(text.replace(before, after), encoding='utf-8')
+            path.write_text(text.replace(need(text, before, f'{name} mutation anchor', times=count), after), encoding='utf-8')
             result = run(name, path, args=(more[0] if more else ()))
             assert result.returncode != 0 and expected in result.stderr, (name, f'returncode={result.returncode}（负数 = 被信号杀）', result.stdout, result.stderr)
             print(f'{name}: expected assertion failure: {expected}', flush=True)
@@ -1482,7 +1551,7 @@ void main() {{
             assert (header if where == 'header' else code).count(before) == 1, (name, 'mutation anchor')
             directory = out/('fact-wide-src-' + name)   # 与可执行文件 fact-wide-<名字> 分开，不重名
             directory.mkdir(exist_ok=True)
-            (directory/'nvk_shader_fact_cache.h').write_text(header.replace(before, after) if where == 'header' else header, encoding='utf-8')
+            (directory/'nvk_shader_fact_cache.h').write_text(header.replace(need(header, before, 'nvk_shader_pool_test.py:1550'), after) if where == 'header' else header, encoding='utf-8')
             shader = directory/'nvk_shader.c'
             shader.write_text(code.replace(before, after) if where == 'source' else code, encoding='utf-8')
             result = run('fact-wide-' + name, shader, args=(more[0] if more else ()))

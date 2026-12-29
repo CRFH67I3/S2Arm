@@ -45,12 +45,31 @@ static inline int mtl_pfv_compatible(MTLPixelFormat base, MTLPixelFormat view) {
 static inline int mtl_pf_block(MTLPixelFormat f) {
     return (f >= MTLPixelFormatBC1_RGBA && f <= MTLPixelFormatBC7_RGBAUnorm_sRGB) || ((int)f >= 160 /* PVRTC_RGB_2BPP, a deprecated name */ && f < MTLPixelFormatGBGR422);
 }
-// 1 = a pair Metal is known to abort on: compressed over uncompressed (either way), or two uncompressed colour formats of different sizes.
-// Pairs outside the byte table (depth / stencil, two compressed formats) are not judged here: their callers pick valid ones (X32_Stencil8, sRGB twins).
+// Depth / stencil formats (Metal numbering: 250 Depth16Unorm … 262 X24_Stencil8).
+static inline int mtl_pf_ds(MTLPixelFormat f) {
+    switch ((int)f) { case 250: case 252: case 253: case 255: case 260: case 261: case 262: return 1; }
+    return 0;
+}
+// The stencil-only view of a depth-stencil texture: the one view Metal allows that changes a depth / stencil format.
+static inline int mtl_pfv_stencil_view(MTLPixelFormat base, MTLPixelFormat view) {
+    return ((int)base == 260 && (int)view == 261) || ((int)base == 255 && (int)view == 262);   // Depth32Float_Stencil8 → X32_Stencil8, Depth24Unorm_Stencil8 → X24_Stencil8
+}
+// 1 = a pair Metal is known to abort on: compressed over uncompressed (either way), two uncompressed colour formats of different sizes, or a depth / stencil format
+// on either side of a format change other than the stencil-only view (D-9EX6, iPhone17,2: a Depth32Float texture through an R32Float view, "not castable", abort at frame 2).
+// Pairs of two compressed formats are not judged here: their callers pick valid ones (sRGB twins).
 static inline int mtl_pfv_aborts(MTLPixelFormat base, MTLPixelFormat view) {
     if (base == view) return 0;
+    if (mtl_pf_ds(base) || mtl_pf_ds(view)) return !mtl_pfv_stencil_view(base, view);
     if (mtl_pf_block(base) != mtl_pf_block(view)) return 1;
     size_t a = mtl_pf_bytes(base), b = mtl_pf_bytes(view);
     return a && b && a != b;
+}
+// The format to sample a depth texture in when the game reads it through a colour view: the depth format itself where sampling the depth gives the very values the
+// colour view would (Depth32Float / Depth32Float_Stencil8 hold an IEEE float per texel, as R32Float does; Depth16Unorm samples as the normalized value R16Unorm gives).
+// Any other pair is returned as asked, and mtl_pfv_aborts turns it into an empty slot instead of a Metal abort (an integer view of depth bits has no sampled equivalent).
+static inline MTLPixelFormat mtl_pfv_depth_read(MTLPixelFormat base, MTLPixelFormat view) {
+    if (((int)base == 252 || (int)base == 260) && view == MTLPixelFormatR32Float) return base;
+    if ((int)base == 250 && view == MTLPixelFormatR16Unorm) return base;
+    return view;
 }
 #endif

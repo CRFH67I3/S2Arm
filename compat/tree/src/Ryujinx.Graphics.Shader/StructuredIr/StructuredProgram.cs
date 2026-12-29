@@ -43,7 +43,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     outArguments[i] = FuncParameterType;
                 }
 
-                context.EnterFunction(blocks.Length, function.Name, returnType, inArguments, outArguments, function.HmmaVectorScratch, function.S2AWorkgroupBarrier);
+                context.EnterFunction(blocks.Length, function.Name, returnType, inArguments, outArguments, function.HmmaVectorScratch, function.S2AWorkgroupBarrier, function.DontUnroll);
 
                 PhiFunctions.Remove(blocks);
 

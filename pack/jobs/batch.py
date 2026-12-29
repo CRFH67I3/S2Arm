@@ -16,8 +16,10 @@
 命令（每条打印一行 JSON = 改完后的批次，或 show 的结果）：
   show   [--private-root]                                 → {batch, next, summary}；没有批次 → {}
   create --private-root R --json <批次>                   → 新建（上一批出完了才覆盖；还没出完 / 暂停着拒收，走 retry / resume 或先 clear，审计 P2-270）
+  append --private-root R --json <批次>                   → 接在后面（正在出也能加；没有批次 / 上一批都结束了就新建）
   mark   --private-root R --game G --platform P --state S [--message M] [--code C] [--output O]
-  recover / cancel / resume / clear --private-root R
+  recover / resume / clear --private-root R
+  cancel --private-root R [--game G]
   retry  --private-root R [--game G]
 """
 import argparse
@@ -95,6 +97,25 @@ def save(private_root, batch):
     tmp.replace(path(private_root))
 
 
+def options(raw, platforms):
+    """一款自己的出法（都可以不带，旧批次文件和 Windows 启动器没有这几项）：
+    sgrade = false 不带社区补丁与金手指；update = 先只补变了的部分、补不齐才整款重出的平台（只有 iPhone 有这条路）；
+    androidPackage = keep 沿用现有的包 / rebuild 重出；androidSerial = 安卓包出好传到哪台（空 = 不传），不带就用计划顶层那台；
+    rebuild = 以前出过、这次重做的平台，只给任务清单写「重新出包」用，不影响怎么出"""
+    out = {"sgrade": False} if raw.get("sgrade") is False else {}
+    if "iphone" in platforms and "iphone" in (raw.get("update") or []):
+        out["update"] = ["iphone"]
+    if "android" in platforms:
+        if raw.get("androidPackage") in ("keep", "rebuild"):
+            out["androidPackage"] = raw["androidPackage"]
+        if isinstance(raw.get("androidSerial"), str):
+            out["androidSerial"] = raw["androidSerial"]
+    again = [p for p in platforms if p in (raw.get("rebuild") or [])]
+    if again:
+        out["rebuild"] = again
+    return out
+
+
 def create(items, location=None):
     """items: [{gameId, name, platforms, sgrade?}]（界面识别完、玩家勾好的；没勾平台的款不进批次）。
     sgrade = false：这款在出包页取消了「S 级优化（Beta）· 出包时打入」（按款记住），批量出也不带社区补丁与金手指（export_plan 转给子作业）"""
@@ -109,10 +130,37 @@ def create(items, location=None):
             continue
         seen.add(gid)
         out.append({"gameId": gid, "name": str(raw.get("name") or gid), "platforms": platforms,
-                    "results": {p: {"state": "pending"} for p in platforms}, **({"sgrade": False} if raw.get("sgrade") is False else {})})
+                    "results": {p: {"state": "pending"} for p in platforms}, **options(raw, platforms)})
     if not out:
         raise ValueError("这一批里没有勾了平台的游戏")
     return {"schema": 1, "created": int(time.time()), "location": location or None, "paused": None, "items": out}
+
+
+def append(batch, items, location=None):
+    """接着加：没出过的款排在最后；已经在这一批里的，还没出完就把新勾的平台并进去（正在出 / 排着的不重复），都结束了就整款挪到最后重新排。
+    暂停着的（磁盘满）跟着解除：玩家又点了开始"""
+    for new in create(items, location)["items"]:
+        if location and location != batch.get("location"):
+            new["location"] = location
+        old = next((i for i in batch["items"] if i["gameId"] == new["gameId"]), None)
+        live = old and any(r["state"] in ("pending", "running") for r in old["results"].values())
+        if not live:
+            batch["items"] = [i for i in batch["items"] if i is not old] + [new]
+            continue
+        added = [p for p in new["platforms"] if p not in old["results"] or old["results"][p]["state"] not in ("pending", "running")]
+        old["platforms"] = [p for p in PLATFORMS if p in old["platforms"] or p in added]
+        old["results"].update({p: new["results"][p] for p in added})
+        again = [p for p in old["platforms"] if p in (new if p in added else old).get("rebuild", [])]
+        old.pop("rebuild", None)
+        if again:
+            old["rebuild"] = again
+        for key, platform in (("update", "iphone"), ("androidPackage", "android"), ("androidSerial", "android")):   # 新排的平台按新选的出，已经排着的不改
+            if platform in added:
+                old.pop(key, None)
+                if key in new:
+                    old[key] = new[key]
+    batch["paused"] = None
+    return batch
 
 
 def find(batch, gid):
@@ -154,7 +202,13 @@ def mark(batch, gid, platform, state, message="", code=None, output=None):
     return batch
 
 
-def cancel(batch):
+def cancel(batch, gid=None):
+    """整批取消；给游戏号只取消这一款，并记下是单独取消的（dropped）：之后整批接着出（resume）时不把它接回来"""
+    if gid:
+        for result in find(batch, gid)["results"].values():
+            if result["state"] in ("pending", "running", "cancelled"):
+                result.clear(); result.update(state="cancelled", dropped=True)
+        return batch
     for item in batch["items"]:
         for result in item["results"].values():
             if result["state"] in ("pending", "running"):
@@ -163,10 +217,10 @@ def cancel(batch):
 
 
 def resume(batch):
-    """接着出：取消的接回来（失败的不动、暂停也不解除，都走 retry）"""
+    """接着出：取消的接回来（单独取消的那几款不接；失败的不动、暂停也不解除，都走 retry）"""
     for item in batch["items"]:
         for result in item["results"].values():
-            if result["state"] == "cancelled":
+            if result["state"] == "cancelled" and not result.get("dropped"):
                 result.clear(); result["state"] = "pending"
     return batch
 
@@ -213,7 +267,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="批量出包的批次（Mac / Windows 共用）")  # 非玩家句
-    ap.add_argument("command", choices=("show", "create", "mark", "recover", "cancel", "resume", "retry", "clear"))
+    ap.add_argument("command", choices=("show", "create", "append", "mark", "recover", "cancel", "resume", "retry", "clear"))
     ap.add_argument("--private-root", required=True)
     ap.add_argument("--json"); ap.add_argument("--game"); ap.add_argument("--platform", choices=PLATFORMS)
     ap.add_argument("--state", choices=STATES); ap.add_argument("--message", default=""); ap.add_argument("--code"); ap.add_argument("--output")
@@ -233,10 +287,15 @@ def run(a):
     if a.command == "clear":
         path(a.private_root).unlink(missing_ok=True)
         print("{}"); return 0
-    if a.command == "create":
+    if a.command in ("create", "append"):
         data = json.loads(a.json or sys.stdin.read())
         old = load(a.private_root)
-        if old and not summary(old)["done"]:
+        if a.command == "append" and old and any(r["state"] in ("pending", "running") for i in old["items"] for r in i["results"].values()):
+            batch = append(old, data.get("items") or [], data.get("location"))
+            save(a.private_root, batch)
+            print(json.dumps(show(batch), ensure_ascii=False))
+            return 0
+        if a.command == "create" and old and not summary(old)["done"]:
             raise ValueError("上一批还没出完：在 S2Arm 的批量出包页「重试」/「继续」，或点「完成」清掉再建")
         batch = create(data.get("items") or [], data.get("location"))
     else:
@@ -248,7 +307,7 @@ def run(a):
                 raise ValueError("mark 要 --game --platform --state")  # 非玩家句
             mark(batch, a.game, a.platform, a.state, a.message, a.code, a.output)
         elif a.command == "recover": recover(batch)
-        elif a.command == "cancel": cancel(batch)
+        elif a.command == "cancel": cancel(batch, a.game)
         elif a.command == "resume": resume(batch)
         elif a.command == "retry": retry(batch, a.game)
     save(a.private_root, batch)

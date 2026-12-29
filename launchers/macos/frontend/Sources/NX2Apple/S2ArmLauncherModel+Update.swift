@@ -14,7 +14,7 @@ enum UpdateState: Equatable {
     var popupActions: (secondary: String, primary: String, showsAutoRestart: Bool, primaryEnabled: Bool) {
         switch self {
         case .idle: return ("update.popup.later", "update.popup.updateNow", true, true)
-        case .working: return ("update.popup.close", "update.popup.downloadingBtn", true, false)
+        case .working: return ("update.popup.later", "update.popup.downloadingBtn", true, false)
         case .ready: return ("update.popup.later", "update.popup.restartNow", false, true)
         case .failed: return ("update.popup.later", "update.popup.retryNow", true, true)
         }
@@ -75,9 +75,42 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 启动 Sparkle 以完成上次换版的收尾；模拟模式只建立模拟驱动。
+    /// 启动 Sparkle 以完成上次换版的收尾；模拟模式只建立模拟驱动。再对一下上次交给 Sparkle 的换版到底换上没有。
     func finishPendingUpdate() {
         _ = updateDriver
+        settleUpdateHandoff()
+    }
+
+    /// 上次「现在更新并重启」交出去的换版，这次启动对账（UpdateHandoff）：换上了记一行；还是旧版 = 没换上——记下来、
+    /// 把那段时间 Sparkle 换版进程的系统日志抄进 update.log（诊断带走）。第一次没换上照旧自动重下重试（全库 18 份里 17 份第二轮装上了）；
+    /// 同一目标连着 UpdateHandoff.maxAttempts 次没换上，更新停在「替换文件失败」，不再自动重下同一版
+    func settleUpdateHandoff(current: String? = nil, systemLog: @escaping @Sendable ([String]) -> String? = UpdateHandoff.runLog) {
+        let root = provider.client.environment.privateRoot
+        guard let handoff = UpdateHandoff.pending(root) else { return }
+        let current = current ?? currentVersion
+        if handoff.landed(current: current) {
+            UpdateHandoff.clear(root)
+            logUpdate("[Sparkle] 已换上新版 \(current)（上次交给替换：\(handoff.from) → \(handoff.target)，第 \(handoff.attempt) 次）")
+            return
+        }
+        logUpdate("[Sparkle] 换版没生效：重启后仍是 \(current)，目标 \(handoff.target)（第 \(handoff.attempt) 次）；App 位置 \(handoff.app)")
+        if handoff.attempt >= UpdateHandoff.maxAttempts {
+            UpdateHandoff.clear(root)
+            updateFailure = nil
+            updateState = .failed("update_swap_failed")
+        } else {
+            var settled = handoff
+            settled.settled = true   // 留着只为数下一次是第几次
+            settled.save(root)
+        }
+        Task.detached {
+            let lines = UpdateHandoff.sparkleLines(systemLog(handoff.sparkleLogArguments()))
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if lines.isEmpty { self.logUpdate("[Sparkle 系统日志] 读不到（换版前后没有 Sparkle 记录，或本机不让读系统日志）") }
+                for line in lines { self.logUpdate("[Sparkle 系统日志] " + line) }
+            }
+        }
     }
 
     func loadInbox() {
@@ -97,6 +130,7 @@ extension S2ArmLauncherModel {
         let popup = result["popup"] as? [String: Any]
         let update = result["update"] as? [String: Any]
         if let kind = popup?["kind"] as? String, kind != "update" { updatePopup = popup }
+        if let update, update["available"] as? Bool == false, update["error"] == nil { upToDate = true }
         guard allowUpdateOffer, autoCheckUpdates, let update, update["available"] as? Bool == true,
               let version = update["version"] as? String else { return }
         availableUpdate = update
@@ -104,13 +138,15 @@ extension S2ArmLauncherModel {
         // 认得旧版「跳过此版本」留下的偏好；新弹窗统一记录 inboxSeen。
         guard simulatedUpdate != nil || updateDefaults.string(forKey: "S2ASkippedUpdateVersion") != version else { return }
         updatePopup = popup
-        if autoDownloadUpdates, simulatedUpdate == nil { downloadUpdate() }
+        // 上次换版没换上（settleUpdateHandoff）：不再自动重下同一版，弹窗里是「替换文件失败」+「重试」，由玩家决定
+        if autoDownloadUpdates, simulatedUpdate == nil, updateState != .failed("update_swap_failed") { downloadUpdate() }
     }
 
     func checkForUpdatesManually(activateWindow: (() -> Void)? = nil) {
         guard !isCheckingForUpdates else { return }
         didStartManualUpdateCheck = true
         checkError = nil
+        upToDate = false
         isCheckingForUpdates = true
         updateCheckTask = Task {
             let result = await updateDriver.check(current: currentVersion, fresh: true)
@@ -119,6 +155,7 @@ extension S2ArmLauncherModel {
             isCheckingForUpdates = false
             if let result, result["error"] == nil, let available = result["available"] as? Bool {
                 if !available {
+                    upToDate = true
                     let version = result["version"] as? String ?? currentVersion
                     activateWindow?()
                     updatePopup = ["kind": "upToDate", "version": version]
@@ -274,6 +311,14 @@ extension S2ArmLauncherModel {
         updateRestarting = true
         updateGate = nil
         updatePopup = nil
+        if simulatedUpdate == nil, updateDriver.readyToInstall {
+            let root = provider.client.environment.privateRoot
+            let handoff = UpdateHandoff(from: currentVersion, target: updateVersion,
+                                        app: (Bundle.main.bundlePath as NSString).abbreviatingWithTildeInPath, at: Date(),
+                                        attempt: UpdateHandoff.nextAttempt(root, target: updateVersion))
+            handoff.save(root)
+            logUpdate("交给替换：\(handoff.from) → \(handoff.target)（第 \(handoff.attempt) 次）；App 位置 \(handoff.app)")
+        }
         updateDriver.installNow()
     }
 
@@ -290,6 +335,81 @@ extension S2ArmLauncherModel {
         } else {
             try? line.write(to: file)
         }
+    }
+}
+
+/// 交给 Sparkle 换版的记录（私有目录 updates/handoff.json）。Sparkle 在 App 退出后由另一个进程换版，换不上时旧版被重新拉起，
+/// 启动器这边一个字都记不到：D-YJZH 同一版连下三次，每次「交给替换」后重启还是旧版，日志里只有又一次「发现新版」。
+/// 交出去之前记下从哪版换哪版、App 在哪；下次启动对一下：还是交出去时那一版 = 没换上。
+struct UpdateHandoff: Codable, Equatable {
+    var from: String, target: String, app: String, at: Date
+    /// 同一目标版本连着交了第几次（上一次没换上才累加）；settled = 已对过账、没换上，只留着数次数
+    var attempt = 1, settled = false
+    static let maxAttempts = 2
+
+    static func url(_ privateRoot: URL) -> URL { privateRoot.appendingPathComponent("updates/handoff.json") }
+
+    func save(_ privateRoot: URL) {
+        let url = Self.url(privateRoot)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try? encoder.encode(self).write(to: url, options: .atomic)
+    }
+
+    static func load(_ privateRoot: URL) -> UpdateHandoff? {
+        guard let data = try? Data(contentsOf: url(privateRoot)) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(UpdateHandoff.self, from: data)
+    }
+
+    /// 还没对过账的那条（每次换版只对一次账）；已对过的、读不懂的都不算
+    static func pending(_ privateRoot: URL) -> UpdateHandoff? {
+        guard let handoff = load(privateRoot) else { clear(privateRoot); return nil }
+        return handoff.settled ? nil : handoff
+    }
+
+    static func clear(_ privateRoot: URL) { try? FileManager.default.removeItem(at: url(privateRoot)) }
+
+    /// 这次交给替换算第几次：上一次是同一目标、已对过账且没换上 → 接着数；否则从 1 起
+    static func nextAttempt(_ privateRoot: URL, target: String) -> Int {
+        guard let last = load(privateRoot), last.settled, last.target == target else { return 1 }
+        return last.attempt + 1
+    }
+
+    /// 只认「还是旧版」为没换上：换成了别的版本（玩家自己从官网装了更新的）也算不再欠这次换版
+    func landed(current: String) -> Bool { current != from }
+
+    /// 换版前 1 分钟到后 15 分钟 Sparkle 的系统日志（含换版进程 Autoupdate；Sparkle 2.10.1 用 org.sparkle-project.Sparkle 子系统、正文标公开）
+    func sparkleLogArguments() -> [String] {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd HH:mm:ss"   // log show 按本机时区读
+        return ["show", "--style", "compact", "--start", format.string(from: at.addingTimeInterval(-60)),
+                "--end", format.string(from: at.addingTimeInterval(900)), "--predicate", "subsystem == \"org.sparkle-project.Sparkle\""]
+    }
+
+    /// log show 的输出 → 要抄进 update.log 的行：去掉表头和空行，最多留最后 200 行
+    static func sparkleLines(_ output: String?) -> [String] {
+        let lines = (output ?? "").split(separator: "\n").map(String.init)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("Timestamp ") && !$0.hasPrefix("Filtering the log data") }
+        return Array(lines.suffix(200))
+    }
+
+    /// 跑 /usr/bin/log，最多等 30 秒；起不来或超时返回 nil
+    @Sendable static func runLog(_ arguments: [String]) -> String? {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let deadline = DispatchTime.now() + 30
+        DispatchQueue.global().asyncAfter(deadline: deadline) { if process.isRunning { process.terminate() } }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

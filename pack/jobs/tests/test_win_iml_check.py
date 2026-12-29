@@ -60,10 +60,6 @@ class ImlCheck(unittest.TestCase):
         self.assertEqual([(k["code"], k["severity"], k["internal"].startswith("【IML 丢了】")) for _, k in diags], [("iml_missing", "warning", True)])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def der(tag, body):
     n = len(body)
     return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x82, n >> 8, n & 0xFF])) + body
@@ -106,3 +102,7 @@ class SignedExpiry(unittest.TestCase):
         self.assertEqual(got, dict(expires=ts(2026, 11, 27, 13, 25, 34), days=7))
         # 没有描述文件 → None
         self.assertIsNone(install_win.signed_expiry(ipa(self.t / "none.ipa")))
+
+
+if __name__ == "__main__":
+    unittest.main()

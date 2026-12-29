@@ -217,6 +217,75 @@ class ImportTests(JobCase):
         self.assertEqual([(g["id"], [p["path"] for p in g["packages"]]) for g in games], [("0100000000000000", [str(moved.resolve())])])
 
 
+class KeysAndGamesOrderTests(JobCase):
+    """先加游戏还是先放密钥都行：两条路最后进游戏库的一样，后面出包读的就是这份记录。"""
+    def setUp(self):
+        super().setUp()
+        self.install_reader_fixture()
+        self.game = self.root.resolve() / "game.nsp"
+        self.game.write_bytes(b"complete fixture")
+
+    def add(self, *paths):
+        result, done = self.worker("import", paths=[str(p) for p in paths], partialResults=True)
+        return done, [e for e in map(json.loads, result.stdout.splitlines()) if "importCurrent" in e]
+
+    def packages(self):
+        return [(g["id"], [(p["path"], p["titleId"], p["type"]) for p in g["packages"]]) for g in self.c.catalog()["games"]]
+
+    def test_games_first_then_keys(self):
+        done, steps = self.add(self.game)
+        self.assert_failure(done, "keys_missing")
+        self.assertEqual(steps, [], "没有密钥：不逐个读取")
+        self.assertEqual([(r["path"], r["status"]) for r in done["result"]["sources"]], [(str(self.game), "unprocessed")], "选好的留着等密钥，不算失败")
+        self.import_keys()
+        done, _ = self.add(self.game)
+        self.assertEqual((done["state"], done["result"]["sources"][0]["status"]), ("succeeded", "imported"))
+        self.assertEqual(self.packages(), [("0100000000000000", [(str(self.game), "0100000000000000", "base")])])
+
+    def test_keys_first_then_games(self):
+        self.import_keys()
+        self.assertEqual(self.c.catalog()["games"], [], "只放密钥：不碰游戏")
+        self.assertFalse(json.loads((self.c.private / "keys/status.json").read_text())["verified"], "还没有游戏可以验证")
+        done, steps = self.add(self.game)
+        self.assertEqual(len(steps), 1, "后加的游戏用已有的密钥检查")
+        self.assertEqual((done["state"], done["result"]["sources"][0]["status"]), ("succeeded", "imported"))
+        self.assertTrue(json.loads((self.c.private / "keys/status.json").read_text())["verified"])
+        self.assertEqual(self.packages(), [("0100000000000000", [(str(self.game), "0100000000000000", "base")])])
+
+    def test_folders_need_no_keys_and_do_not_wait_for_the_others(self):
+        # 混着添加、还没有密钥：不用密钥的照样检查、进库，要密钥的留着；放好密钥再送来就接上
+        folder = self.root.resolve() / "extracted"
+        (folder / "exefs").mkdir(parents=True)
+        for name in ("main", "main.npdm"):
+            (folder / "exefs" / name).write_bytes(b"synthetic")
+        (folder / "unpack.tsv").write_text("title_id\t0100000000010000\n")
+        done, steps = self.add(folder, self.game)
+        self.assert_failure(done, "keys_missing")
+        self.assertEqual([[r["path"] for r in e["importSources"]] for e in steps], [[str(folder)]], "只检查不用密钥的那一款")
+        self.assertEqual({r["path"]: r["status"] for r in done["result"]["sources"]}, {str(folder): "imported", str(self.game): "unprocessed"})
+        self.assertEqual(len(done["result"]["imports"]), 1)
+        self.assertEqual([p[0] for _, ps in self.packages() for p in ps], [str(folder)])
+        self.import_keys()
+        done, _ = self.add(self.game)
+        self.assertEqual(done["result"]["sources"][0]["status"], "imported")
+        self.assertEqual({p[0] for _, ps in self.packages() for p in ps}, {str(folder), str(self.game)})
+
+    def test_every_game_failing_adds_nothing_and_new_keys_can_retry(self):
+        broken = self.root / "broken.nsp"
+        broken.write_bytes(b"truncated fixture")
+        self.game.write_bytes(b"outdated fixture")
+        self.import_keys()
+        done, _ = self.add(self.game, broken)
+        self.assertEqual(sorted(r["code"] for r in done["result"]["sources"]), ["content_truncated", "keys_outdated"])
+        self.assertEqual(self.packages(), [])
+        self.assertFalse(json.loads((self.c.private / "keys/status.json").read_text())["verified"])
+        self.game.write_bytes(b"complete fixture")   # 替身：换了够新的密钥，同一个文件读得了了
+        self.import_keys()
+        done, _ = self.add(self.game)
+        self.assertEqual(done["result"]["sources"][0]["status"], "imported")
+        self.assertEqual(len(self.packages()), 1)
+
+
 class PartialImportTests(JobCase):
     def setUp(self):
         super().setUp()
@@ -248,6 +317,23 @@ class PartialImportTests(JobCase):
         self.assertEqual(second["path"], b)
         self.assertIn("Check keys", first["diagnostic"])
         self.assertNotIn("synthetic-bearer", first["diagnostic"])
+
+    def test_progress_says_which_file_and_what_became_of_the_ones_before(self):
+        # 前端的逐个文件清单：每换一个文件报一次；第一次给全部，之后只带刚有结果的那一行，不带诊断原文
+        a = self.source("a.nsp", b"unreadable fixture")
+        b = self.source("b.nsp", b"complete fixture")
+        for options, expected in ((dict(partialResults=True), 2), ({}, 0)):
+            result, _ = self.worker("import", paths=[a, b], **options)
+            steps = [e for e in map(json.loads, result.stdout.splitlines()) if "importCurrent" in e]
+            self.assertEqual(len(steps), expected)
+            if not expected:
+                continue
+            first, second = steps
+            self.assertEqual([(r["path"], r["status"]) for r in first["importSources"]], [(a, "unprocessed"), (b, "unprocessed")])
+            self.assertEqual((first["importAll"], first["importCurrent"]), (True, first["importSources"][0]["id"]))
+            self.assertEqual([(r["path"], r["status"], r["code"], r["diagnostic"]) for r in second["importSources"]],
+                             [(a, "failed", "content_unreadable", "")])
+            self.assertEqual((second["importAll"], second["importCurrent"]), (False, first["importSources"][1]["id"]))
 
     def test_scan_errors_are_per_source_and_all_failed_leaves_keys_unverified(self):
         a = self.source("a.nsp", b"truncated fixture")

@@ -26,6 +26,7 @@ binary="$out/test"; log="$out/run.log"
 if [ -n "$mode" ]; then
     python3 - "$repo/android/native/nvn" "$out" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 root, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = (root / 'backend_vulkan_wsi.inc').read_text()
 if mode == '--negative-size':
@@ -38,7 +39,7 @@ elif mode == '--negative-single-flip':
     before = '(float)(d->flip_y ? r.sy + r.sh : r.sy)'
     after = '(float)r.sy'
     step = '(float)(d->flip_y ? -r.sh : r.sh) / r.dh'
-    assert source.count(step) == 1
+    need(source, step, 'wsi-extent.sh')
     source = source.replace(step, '(float)r.sh / r.dh')
 elif mode == '--negative-revoke':
     before = 'int unavailable = s->gen ? NVN_GPU_E_OUTDATED : NVN_GPU_E_REVOKED;'
@@ -46,11 +47,11 @@ elif mode == '--negative-revoke':
 else:
     before = 'const uint32_t transform = (uint32_t)s->pretransform;'
     after = 'const uint32_t transform = s->pretransform == 2u ? 8u : s->pretransform == 8u ? 2u : 1u;'
-assert source.count(before) == 1, 'WSI mutation anchor changed'
+need(source, before, 'WSI mutation anchor changed')
 (out / 'wsi_mutant.inc').write_text(source.replace(before, after))
 backend = (root / 'backend_vulkan.c').read_text()
 anchor = '#include "backend_vulkan_wsi.inc"'
-assert backend.count(anchor) == 1
+need(backend, anchor, 'wsi-extent.sh')
 (out / 'backend_mutant.c').write_text(backend.replace(anchor, '#include "wsi_mutant.inc"'))
 PY
     src[1]="$out/backend_mutant.c"

@@ -83,11 +83,11 @@ if [ "$field" = 1 ] && [ "$failed" = 0 ]; then
         cp "$repo/android/native/nvn/"backend_vulkan*.{c,inc,h} "$dir/"
         python3 - "$dir/$file" "$old" "$new" <<'PYM'
 import sys
+from mutate import need
 from pathlib import Path
 p, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 data = p.read_text()
-if data.count(old) != 1:
-    sys.exit(f"mutation anchor must match once: {old}")
+need(data, old, f"mutation anchor must match once: {old}")
 p.write_text(data.replace(old, new))
 PYM
         build "mut-$name" "$dir"

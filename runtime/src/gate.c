@@ -299,7 +299,7 @@ void s2a_svc_count_report(const char *when) {
     LOG("系统调用计数 [%s]：%d 种%s", when, n, n ? b : " 无");
 }
 static _Thread_local int t_in_cs;   // 本线程正在 C# 里（收局可能就是从一次 C# 调用里发起的，如 am 退出：不等自己）
-// 停住前先放开虚拟核（S2A_CORES）：否则停住的持核线程永不放核，从 C# 回来等这个核的线程跟着卡死（10-23 真机 S2A_CORES=1 局 3/5 收局报「还有 1 个系统调用在 C# 里没回」）
+// 停住前先放开所在核（每核一条）：否则停住的持核线程永不放核，从 C# 回来等这个核的线程跟着卡死（10-23 真机全部参与档局 3/5 收局报「还有 1 个系统调用在 C# 里没回」）
 static void park_forever(void) {
 #if defined(__ANDROID__) || defined(__OHOS__)
     // Terminal park owns no VM/GPU lock and will never access guest memory again.
@@ -367,7 +367,7 @@ static uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig) {
         void s2a_core_leave(void), s2a_core_enter(void); int ipc = num == 0x21 || num == 0x22 || num == 0x23;
         void s2a_thread_ipc_now(uint32_t, int);
         if (num == 0x21 || num == 0x22) { const ipc_rec *now = &t_ipc[(t_ipc_n - 1) & 15]; s2a_thread_ipc_now(now->handle, now->cmd); }
-        if (ipc) s2a_core_leave();   // IPC 阻塞在服务线程上：放开虚拟核（S2A_CORES，thread.c）
+        if (ipc) s2a_core_leave();   // IPC 阻塞在服务线程上：放开所在核（每核一条，thread.c）
         if (num == 0x21 || num == 0x22) ipc_stall_inject(ipcname);
         t_in_cs = 1; int done = g_cs.svc(&c) == S2A_SVC_HANDLED;
         if (num == 0x21 || num == 0x22) s2a_thread_ipc_now(0, 0);

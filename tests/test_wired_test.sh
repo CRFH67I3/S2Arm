@@ -392,5 +392,35 @@ git -C "$H" show bfbd65c9e05881f8ca74f85c8bc344059e793c30:tools/test_wired_lint.
   ck "⑯ 负对照：改前的扫描器不报 t_orphan.c（说明新规则才拦得住）" '! grep -Fq "t_orphan.c" <<< "$o"'; } || echo "（取不到 bfbd65c9e 的旧扫描器（浅克隆），跳过负对照）"
 echo "【负对照结束】"
 
+# ⑰ 测试脚本的 --模式（12-26：vk/run.sh --descriptor-indexing 只有单独入口、没人调，红了 8 天）。期望手写：
+#   默认档两支判断行的 --def、门禁脚本同一行调的 --called、Python 经变量 RUN 调的 --pycall、自调用 "$0" 的前缀族 --neg-* → 不报；
+#   谁都没调的 --orphan、只出现在多支路由行（带 -z）里的 --orphan2 / --route1 → 报，退 1；补上调用方后 → 退 0
+M=$T/modes; mkdir -p "$M/tools" "$M/graphics/x/tests"; cp "$H/tools/test_wired_lint.py" "$H/tools/gate_decl.py" "$H/tools/gate_route.py" "$M/tools/"
+printf 'bash graphics/x/tests/run.sh\nbash graphics/x/tests/run.sh --called\npython3 graphics/x/tests/t_py.py\n' > $M/graphics/gate.sh
+cat > $M/graphics/x/tests/run.sh <<'X'
+mode=${1:-}
+if [ "$mode" = --route1 ] || [ "$mode" = --orphan2 ] || [ -z "$mode" ]; then :; fi
+if [ "$mode" = --def ] || [ -z "$mode" ]; then echo def; fi
+if [ "$mode" = --called ]; then echo called; fi
+if [ "$mode" = --pycall ]; then echo pycall; fi
+if [ "$mode" = --orphan ]; then echo orphan; fi
+if [[ "$mode" == --neg-* ]]; then echo neg; fi
+if [ -z "$mode" ]; then bash "$0" --neg-a; fi
+X
+printf 'import subprocess\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[3]\nRUN = ROOT / "graphics/x/tests/run.sh"\nsubprocess.run(["bash", str(RUN), "--pycall"])\n' > $M/graphics/x/tests/t_py.py
+o=$(fixture_lint "$M/tools/test_wired_lint.py" "$M" 2>&1); r=$?
+ck "⑰ 有没人调的模式 → 退出 1（rc=${r}）" '[ $r = 1 ]'
+for m in --orphan --orphan2 --route1; do ck "⑰ $m 报没人调" 'grep -Fq "graphics/x/tests/run.sh 的模式 $m 既不在默认档跑" <<< "$o"'; done
+for m in --def --called --pycall --neg-*; do ck "⑰ $m 不报（默认档 / 调用方 / 自调用前缀族）" '! grep -Fq "的模式 $m 既不在" <<< "$o"'; done
+printf 'bash graphics/x/tests/run.sh --orphan\nbash graphics/x/tests/run.sh --orphan2\nbash graphics/x/tests/run.sh --route1\n' >> $M/graphics/gate.sh
+o=$(fixture_lint "$M/tools/test_wired_lint.py" "$M" 2>&1); r=$?
+ck "⑰ 补上调用方后 → 退出 0（rc=${r}）" '[ $r = 0 ]'
+echo "【负对照开始】改前的扫描器（不看 --模式）跑有没人调模式的临时仓库：看不见 --orphan"
+sed -i.bak '$d' $M/graphics/gate.sh; sed -i.bak '$d' $M/graphics/gate.sh; sed -i.bak '$d' $M/graphics/gate.sh
+git -C "$H" show 210d9dde2d32fb51e2b84679de0583b68e897f47:tools/test_wired_lint.py > "$M/tools/test_wired_lint.py" 2> /dev/null && {
+  o=$(fixture_lint "$M/tools/test_wired_lint.py" "$M" 2>&1)
+  ck "⑰ 负对照：改前的扫描器不报 --orphan（说明新规则才拦得住）" '! grep -Fq -- "--orphan" <<< "$o"'; } || echo "（取不到改前的扫描器（浅克隆），跳过）"
+echo "【负对照结束】"
+
 [ $bad = 0 ] && echo "test_wired 单测全过" || { echo "$o" | head -20; echo "test_wired 单测有不通"; }
 exit $bad

@@ -67,11 +67,11 @@ cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 mutate() {   # mutate <改坏项名>：把「具名跳过 + return 0」这两行换掉，锚点不在就报错
     python3 - "$repo/android/native/nvn/backend_vulkan_feedback.inc" "$mut/backend_vulkan_feedback.inc" "$1" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 src, dst, kind = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 s = src.read_text()
 anchor = '                    nvn_unimpl("draw", "graphics_image_feedback_overlap", NULL);\n                    return 0;\n'
-if s.count(anchor) != 1:
-    raise SystemExit('feedback-image 改坏项锚点变了')
+need(s, anchor, 'feedback-image 改坏项锚点变了')
 new = {
     'sticky': '                    set_sticky(c, NVN_GPU_E_UNSUPPORTED, "feedback storage image writes cannot use a sampled snapshot");\n                    return 0;\n',
     'noskip': '                    nvn_unimpl("draw", "graphics_image_feedback_overlap", NULL);\n',

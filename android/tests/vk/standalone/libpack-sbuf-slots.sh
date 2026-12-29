@@ -40,6 +40,7 @@ binary="$out/test"; log="$out/run.log"
 if [ -n "$mode" ]; then
     python3 - "$repo" "$out" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 repo, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 if mode == '--negative-replay':
     path, name = repo / 'graphics/nvn/replay/rp_draw.c', 'rp_draw_mutant.c'
@@ -57,7 +58,7 @@ else:
     edits = [('sbu_stage_slots(stage_key_of(S, (unsigned)st), (unsigned)st, q->prim, &used)', 'sbu_stage_slots(stage_key_of(S, (unsigned)st), (unsigned)(st ^ 1), q->prim, &used)', 1)]
 s = path.read_text()
 for before, after, count in edits:
-    assert s.count(before) == count, 'mutation anchor changed: ' + mode + ' ' + before
+    need(s, before, 'mutation anchor changed: ' + mode + ' ' + before, count)
     s = s.replace(before, after)
 (out / name).write_text(s)
 PY

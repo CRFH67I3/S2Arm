@@ -28,17 +28,18 @@ binary="$out/test"; log="$out/run.log"
 if [ -n "$mode" ]; then
     python3 - "$repo/android/native/nvn" "$out" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 root, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = (root / 'backend_vulkan_wsi.inc').read_text()
 if mode == '--negative-done-nowait':
     before, after = 'if (fd < 0 && seq) {', 'if (0 && fd < 0 && seq) {'
 else:
     before, after = 'else ni_host_wait(xwfd);', 'else close(xwfd);'
-assert source.count(before) == 1, 'mutation anchor changed'
+need(source, before, 'mutation anchor changed')
 (out / 'wsi_mutant.inc').write_text(source.replace(before, after))
 backend = (root / 'backend_vulkan.c').read_text()
 anchor = '#include "backend_vulkan_wsi.inc"'
-assert backend.count(anchor) == 1
+need(backend, anchor, 'present-ext-sync.sh')
 (out / 'backend_mutant.c').write_text(backend.replace(anchor, '#include "wsi_mutant.inc"'))
 PY
     src[1]="$out/backend_mutant.c"

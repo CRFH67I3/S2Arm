@@ -6,7 +6,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 mode=${1:-}
-case "$mode" in ''|--baseline|--negative-timeline) ;; *) exit 64 ;; esac
+case "$mode" in ''|--negative-timeline) ;; *) exit 64 ;; esac
 out="$repo/build/vk-device-features"
 mkdir -p "$out"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}" "${S2A_VK_LAYER_DIR:?validation required}"
@@ -14,16 +14,13 @@ mkdir -p "$out"
 source_file="$repo/android/native/direct/vk_device.c"
 variant=${mode#--}; variant=${variant:-default}
 binary="$out/test-$variant"
-if [ "$mode" = --baseline ]; then
-    : "${2:?upstream main ref required}"
-    git -C "$repo" show "$2:android/native/direct/vk_device.c" > "$out/baseline.c"
-    source_file="$out/baseline.c"
-elif [ "$mode" = --negative-timeline ]; then
+if [ "$mode" = --negative-timeline ]; then
     python3 - "$source_file" "$out/negative-timeline.c" <<'PY'
 import pathlib, sys
+from mutate import need
 source = pathlib.Path(sys.argv[1]).read_text()
 before = 'draw_parameters.pNext = has_timeline ? (VkBaseInStructure *)&timeline'
-assert source.count(before) == 1, 'timeline mutation anchor changed'
+need(source, before, 'timeline mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(source.replace(before, 'draw_parameters.pNext = 1 ? (VkBaseInStructure *)&timeline'))
 PY
     source_file="$out/negative-timeline.c"

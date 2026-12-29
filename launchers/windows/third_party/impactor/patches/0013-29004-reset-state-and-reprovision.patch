@@ -1,0 +1,61 @@
+diff --git a/3rdparty/omnisette/src/lib.rs b/3rdparty/omnisette/src/lib.rs
+index 6a94a1e..6d20455 100755
+--- a/3rdparty/omnisette/src/lib.rs
++++ b/3rdparty/omnisette/src/lib.rs
+@@ -166,6 +166,25 @@ impl AnisetteConfiguration {
+         let _ = std::fs::write(self.configuration_path.join(V3_URL_FILE), FALLBACK_ANISETTE_URL_V3);
+     }
+ 
++    /// S2Arm: true if a provisioning state file exists for the v3 server currently in use for this data folder. A kept
++    /// state carries the machine identity provisioned earlier; Apple can later reject it with SRP -29004 ("possible
++    /// environment mismatch") when that identity no longer matches what the server now reports for this machine.
++    pub fn has_provisioning_state_v3(&self) -> bool {
++        self.configuration_path
++            .join(state_file_name(&self.effective_anisette_url_v3()))
++            .exists()
++    }
++
++    /// S2Arm: delete the provisioning state file for the v3 server currently in use, so the next login re-provisions from
++    /// scratch (RemoteAnisetteProviderV3 re-provisions when no state file is present). Only this server's state is removed;
++    /// any other server's state (e.g. the fallback's) is kept. -> true if a state file existed and was removed.
++    pub fn reset_provisioning_state_v3(&self) -> bool {
++        let p = self
++            .configuration_path
++            .join(state_file_name(&self.effective_anisette_url_v3()));
++        p.exists() && std::fs::remove_file(&p).is_ok()
++    }
++
+     /// S2Arm: use this v3 server for one login only, without writing V3_URL_FILE — so the choice is NOT remembered and the
+     /// next login starts from the default server again. (effective_anisette_url_v3 reads V3_URL_FILE first, so this takes
+     /// effect only when no file was written, i.e. the account was not permanently moved by persist_fallback_v3.) Used to
+diff --git a/crates/plume_core/src/auth/account/login.rs b/crates/plume_core/src/auth/account/login.rs
+index 3cda2e2..f704e05 100644
+--- a/crates/plume_core/src/auth/account/login.rs
++++ b/crates/plume_core/src/auth/account/login.rs
+@@ -257,6 +257,11 @@ fn anisette_server_unreachable(e: &Error) -> bool {
+ ///   - the anisette server itself is unreachable / answers 5xx (anisette_server_unreachable) — a transient outage, so the
+ ///     fallback is tried for THIS login only (with_anisette_url_v3, not written to V3_URL_FILE): once the default server
+ ///     recovers the next login starts from it again, and provisioning state is kept per server so neither try pollutes the other.
++///   - the account is rejected with SRP -29004 ("possible environment mismatch") on whichever server is in use while a
++///     provisioning state file is present — a kept provisioning state can carry a machine identity the server no longer
++///     matches; that server's state is cleared so the next attempt re-provisions, and the login is retried once on the SAME
++///     server (no server switch). If -29004 persists we stop after that one retry (no loop); with no state file present we
++///     do not retry, since there is nothing stale to clear.
+ /// We do NOT probe the fallback before trying it — our own network reaching a server says nothing about the player's, so each
+ /// server is simply tried in turn (the try IS the probe), with a short connect timeout set in omnisette (make_reqwest) so a
+ /// dead server fails fast. If the fallback also fails we return its error and log BOTH servers' own failure reasons, never a
+@@ -304,6 +309,14 @@ where
+                 }
+             }
+         }
++        Err(Error::AuthSrpWithMessage(-29004, msg)) if config.has_provisioning_state_v3() => {
++            log::warn!(
++                "S2Arm anisette -29004: Apple rejected the kept provisioning state on {} (possible environment mismatch: {}); clearing this server's provisioning state to re-provision and retrying this login once",
++                from, msg
++            );
++            config.reset_provisioning_state_v3();
++            attempt(config).await
++        }
+         r => r,
+     }
+ }

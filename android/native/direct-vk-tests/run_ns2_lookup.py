@@ -13,6 +13,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 wiring_only = "--wiring-only" in sys.argv[1:]
 if [a for a in sys.argv[1:] if a != "--wiring-only"]:
@@ -69,7 +72,7 @@ def lookup_tests():
         if text.count(marker) != 1:
             raise RuntimeError("ns2 接管调用点 marker 变了：" + marker)
         mutated = tmp / "direct_session_no_ns2.c"
-        mutated.write_text(text.replace(marker, "void *ns2 = NULL; (void)ns2_sdk_entry;   /* 负对照：不接管 */"))
+        mutated.write_text(text.replace(need(text, marker, 'run_ns2_lookup.py:72'), "void *ns2 = NULL; (void)ns2_sdk_entry;   /* 负对照：不接管 */"))
         mbin = tmp / "ns2-lookup-mutant"
         build(mutated, mbin)
         p = subprocess.run([str(mbin), "direct", "switch2"], timeout=20, capture_output=True, text=True)
@@ -82,7 +85,7 @@ def lookup_tests():
         if text.count(codec_marker) != 1:
             raise RuntimeError("codec 入口调用点 marker 变了：" + codec_marker.strip())
         mutated2 = tmp / "direct_session_no_codec.c"
-        mutated2.write_text(text.replace(codec_marker, "    (void)s2a_codec_entry;   /* 负对照：不问 codec 入口 */\n"))
+        mutated2.write_text(text.replace(need(text, codec_marker, 'run_ns2_lookup.py:85'), "    (void)s2a_codec_entry;   /* 负对照：不问 codec 入口 */\n"))
         cbin = tmp / "ns2-lookup-no-codec"
         build(mutated2, cbin)
         p = subprocess.run([str(cbin), "direct", "switch2"], timeout=20, capture_output=True, text=True)

@@ -23,7 +23,9 @@ javac -encoding UTF-8 -Xlint:all -Werror -d "$out" \
 java -ea -cp "$out" org.s2arm.android.DiagnosticBundlePolicyTest
 # 对拍语料：期望值由 tools/redact.py（共用的 Python 实现）算，不跑被测的 Java 类；不读任何密钥文件。
 python3 "$root/android/tests/diagnostics/redact_oracle.py" 20000 > "$out/oracle.tsv"
-java -ea -cp "$out" org.s2arm.android.DiagnosticRedactorTest "$root/tests/fixtures/redact_cases.tsv" "$out/oracle.tsv"
+# 宿主日志里改了名的非密钥键（tests/hostlog_names_test.py 从源码格式串生成）过安卓规则：整行原样保留
+python3 "$root/tests/hostlog_names_test.py" --emit > "$out/hostlog.txt"
+java -ea -cp "$out" org.s2arm.android.DiagnosticRedactorTest "$root/tests/fixtures/redact_cases.tsv" "$out/oracle.tsv" "$out/hostlog.txt"
 # 写包用例带一份真实设备档案（含 factsDigest）进包；包里那份再经导出工具取出、过 tools/devprofile_lint.py（#1749 M0：档案不走日志脱敏）
 java -ea -cp "$out" org.s2arm.android.DiagnosticBundleWriterTest "$root/android/tests/devprofiles/mali-g710-r32p1.json" "$out/with-profile.zip"
 python3 "$root/android/tools/device_profile.py" --bundle "$out/with-profile.zip" --out "$out/profile-out" --name exported

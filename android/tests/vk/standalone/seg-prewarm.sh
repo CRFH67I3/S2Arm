@@ -79,9 +79,10 @@ mut="$out/mut"
 mkdir -p "$mut"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 anchor = 'static void seg_prewarm(void) {\n'
-assert anchor in src, 'seg_prewarm mutation anchor missing'
+need(src, anchor, 'seg_prewarm mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(anchor, anchor + '    return;\n', 1))
 PY
 build_bin "$repo/android/native/nvn" "$mut/backend_vulkan.c" "$mut/test"

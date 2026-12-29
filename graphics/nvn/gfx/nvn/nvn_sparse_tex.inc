@@ -8,6 +8,7 @@
 //   映射变了（vgen）照旧整张重传：按新的已映射页重建堆与贴图（只花已映射的那些页）；增量映射以后再做。
 //   不走这里（照旧全尺寸）：设备没有稀疏贴图、不是 2D / 2D 数组、多重采样、要 CPU 改格式（fmt_unpack）、NVN 页不是 Metal 块的整数倍、
 //   标称不到 DM_NVN_SPARSE_METAL_MB（缺省 64 MB），或 DM_NVN_SPARSE_METAL=0
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 uint64_t nvn_sparse_map_bits(const void *pool, uint64_t a, uint64_t n, uint8_t *bits);
 static id<MTLCommandQueue> g_sp_q; static int g_sp_res; static id<MTLSharedEvent> g_sp_ev; static uint64_t g_sp_v;   // 映射与上传用的独立队列，同步等完（只在首传 / 映射变了的重传时走，按已映射页计）
 static _Atomic uint64_t g_sp_n, g_sp_nominal, g_sp_heap_bytes, g_sp_pages;   // 读数：建过几张、标称合计、堆合计、上传页数
@@ -39,7 +40,7 @@ static int sp_eligible(const tex_t *t, MTLTextureDescriptor *d) {
 typedef struct { uint32_t level, slice, x, y, w, h; int page; uint64_t addr, bytes; } sp_job;
 static id<MTLTexture> sp_upload(const tex_t *t, MTLTextureDescriptor *d0) {
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (!g_sp_q) { static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu); if (!g_sp_q) g_sp_q = [g_dev newCommandQueue]; pthread_mutex_unlock(&mu); }
+    if (!g_sp_q) { static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; hl_mutex_lock(&mu); if (!g_sp_q) g_sp_q = [g_dev newCommandQueue]; pthread_mutex_unlock(&mu); }
     MTLTextureDescriptor *d = [d0 copy]; d.storageMode = MTLStorageModePrivate; d.hazardTrackingMode = MTLHazardTrackingModeTracked;
     uint32_t tl[4]; nvn_tex_sparse_layout(&t->d, tl);
     int m4 = sp_m4(); uint64_t tile_b = 0;
@@ -91,7 +92,7 @@ static id<MTLTexture> sp_upload(const tex_t *t, MTLTextureDescriptor *d0) {
     if (!mt) { free(jobs); RED_ONCE(198, "Metal sparse texture: heap of %llu tiles or texture not made (ser=%llu %ux%ux%u format %#x); falling back to a full-size texture",
                                    (unsigned long long)tiles, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format); return nil; }
     objc_setAssociatedObject(mt, &g_sp_heap_key, heap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!m4) { pthread_mutex_lock(&g_sp_live_mu); if (!g_sp_live_heaps) g_sp_live_heaps = [NSHashTable weakObjectsHashTable]; [g_sp_live_heaps addObject:heap]; pthread_mutex_unlock(&g_sp_live_mu); atomic_store(&g_sp_live_any, 1); }   // Metal 3：编码器逐个 useHeaps（m3_use_sparse_heaps）
+    if (!m4) { hl_mutex_lock(&g_sp_live_mu); if (!g_sp_live_heaps) g_sp_live_heaps = [NSHashTable weakObjectsHashTable]; [g_sp_live_heaps addObject:heap]; pthread_mutex_unlock(&g_sp_live_mu); atomic_store(&g_sp_live_any, 1); }   // Metal 3：编码器逐个 useHeaps（m3_use_sparse_heaps）
     // 映射
     if (!g_sp_res) { [g_sp_q addResidencySet:g_res]; g_sp_res = 1; }   // 上传队列也要看到堆（驻留集收的是堆）
     id<MTLCommandBuffer> cb = [g_sp_q commandBuffer];
@@ -159,7 +160,7 @@ static id<MTLTexture> sp_upload(const tex_t *t, MTLTextureDescriptor *d0) {
             }
         }
         [be endEncoding];
-        [cb commit]; [cb waitUntilCompleted];
+        [cb commit]; hl_cb_wait(cb);
         if (cb.error) { RED_ONCE(201, "Metal sparse texture: map / upload command buffer failed: %s", cb.error.localizedDescription.UTF8String); free(jobs); free(pg); return nil; }
         if (do_chk) {   // 读回比对：本批前 8 个页活
             size_t o2 = 0; int nc = 0;
@@ -168,7 +169,7 @@ static id<MTLTexture> sp_upload(const tex_t *t, MTLTextureDescriptor *d0) {
                 if (j->page) { size_t cr = (j->h + bh - 1) / bh, cbytes = (size_t)((j->w + bw - 1) / bw) * bpb;
                     id<MTLBuffer> rb = [g_dev newBufferWithLength:pitch * rows options:MTLResourceStorageModeShared]; id<MTLCommandBuffer> c2 = [g_sp_q commandBuffer]; id<MTLBlitCommandEncoder> b2 = [c2 blitCommandEncoder];
                     [b2 copyFromTexture:mt sourceSlice:j->slice sourceLevel:j->level sourceOrigin:MTLOriginMake(j->x, j->y, 0) sourceSize:MTLSizeMake(j->w, j->h, 1) toBuffer:rb destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:pitch * rows];
-                    [b2 endEncoding]; [c2 commit]; [c2 waitUntilCompleted];
+                    [b2 endEncoding]; [c2 commit]; hl_cb_wait(c2);
                     const uint8_t *want = (const uint8_t *)stg.contents + o2, *got = rb.contents; int same = 1;
                     for (size_t r = 0; r < cr && same; r++) same = !memcmp(want + r * pitch, got + r * pitch, cbytes);
                     chk_pages++; chk_bad += !same; nc++;
@@ -178,7 +179,7 @@ static id<MTLTexture> sp_upload(const tex_t *t, MTLTextureDescriptor *d0) {
     }
     free(pg);
     if (i < njob) { free(jobs); return nil; }
-    if (cb) { [cb commit]; [cb waitUntilCompleted]; if (cb.error) { free(jobs); return nil; } }   // 没有上传活（只有映射）：映射也要等完再用
+    if (cb) { [cb commit]; hl_cb_wait(cb); if (cb.error) { free(jobs); return nil; } }   // 没有上传活（只有映射）：映射也要等完再用
     free(jobs);
     if (do_chk) MLOG("Metal sparse texture check ser=%llu: %llu pages read back, %llu differ", (unsigned long long)t->serial, (unsigned long long)chk_pages, (unsigned long long)chk_bad);
     atomic_fetch_add(&g_sp_n, 1); atomic_fetch_add(&g_sp_nominal, t->L.size); atomic_fetch_add(&g_sp_heap_bytes, hd.size); atomic_fetch_add(&g_sp_pages, up_pages);

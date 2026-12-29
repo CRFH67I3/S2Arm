@@ -46,9 +46,10 @@ done
 if [ "$mode" = --negative ]; then
     python3 - "$repo/android/native/nvn/backend_vulkan.c" "$out/backend_mutant.c" <<'PY'
 import pathlib, sys
+from mutate import need
 source = pathlib.Path(sys.argv[1]).read_text()
 before = 'if (s->stage == NVN_GPU_SH_CS) {   // 计算工作组预检：'
-assert source.count(before) == 1, 'workgroup mutation anchor changed'
+need(source, before, 'workgroup mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(source.replace(before, 'if (0 && s->stage == NVN_GPU_SH_CS) {   // 计算工作组预检：'))
 PY
     src[1]="$out/backend_mutant.c"

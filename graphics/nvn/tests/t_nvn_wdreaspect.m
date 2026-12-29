@@ -41,8 +41,23 @@ static uint32_t px_at(id<MTLTexture> t, NSUInteger x, NSUInteger y) {
     [e endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
     return *(uint32_t *)b.contents;
 }
+static uint64_t sizing_lookups;
+static unsigned last_clears;
+static NSUInteger cleared_x, cleared_y, cleared_w, cleared_h;
 static id<MTLTexture> open_pass(tex_t *t) {   // the production path that sizes a target as its pass opens
-    nvn_be_sub_begin(); memset(&R.rt, 0, sizeof R.rt); R.rt.n = 1; R.rt.color[0] = t; R.has_rt = 1; wd_widen_rts(); rp_end();
+    nvn_be_sub_begin(); memset(&R.rt, 0, sizeof R.rt); R.rt.n = 1; R.rt.color[0] = t; R.has_rt = 1;
+    uint64_t start = g_tex_mtl_n;
+    wd_widen_rts();
+    sizing_lookups = g_tex_mtl_n - start;
+    id<MTLTexture> target = tex_mtl(t);
+    last_clears = 0;
+    for (int i = 0; i < g_nup_blits; ++i) if (g_up_blits[i].dst == target) {
+        up_blit *u = &g_up_blits[i];
+        last_clears++;
+        cleared_x = u->x0; cleared_y = u->y0;
+        cleared_w = u->size.width; cleared_h = u->size.height;
+    }
+    rp_end();
     uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
     return tex_mtl(t);
 }
@@ -54,6 +69,81 @@ static id<MTLTexture> copy_whole(tex_t *s, tex_t *d) {   // the game copies the 
     uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
     return tex_mtl(d);
 }
+
+// A screen-space overlay has no projection change just because one binding
+// also contains a resized extent. Moving the viewport must not move the icon.
+static void check_panel_sprite(tex_t *canvas, tex_t *icon, unsigned grown, int wide) {
+    NvProg *pr = [NvProg new];
+    pr->sh[0] = [NvShader new]; pr->sh[1] = [NvShader new];
+    s2a_widen_tex sampled = {.id = (uint32_t)icon->serial, .w = 160, .h = 32};
+    float src[20] = {1280, 720, 1.f/1280, 1.f/720};
+    float dst[20] = {1280, (float)grown, 1.f/1280, 1.f/grown};
+    if (wide) {
+        dst[0] = grown; dst[1] = 720; dst[2] = 1.f/grown; dst[3] = 1.f/720;
+    }
+    uint8_t *prev = g_wd_cbv[0][0];
+    memset(&S, 0, sizeof S);
+    memset(&R.rt, 0, sizeof R.rt);
+    R.has_rt = 1; R.has_sc = 0; R.rt.n = 1; R.rt.color[0] = canvas;
+    S.has_vp = 1; S.vp[0][2] = 1280; S.vp[0][3] = 720;
+    S.color.blend_en = 1;
+    g_wd_inst = 1; g_wd_vc = 6;
+    g_panel = (wd_panel_frame){.target=canvas->serial, .verified=1, .composed=1};
+    g_wd_bound[0] = g_wd_viewm[0] = 1;
+    g_wd_cbv[0][0] = (uint8_t *)src;
+    g_wd_b[0][0].len = sizeof src; g_wd_b[0][0].ptr = (uintptr_t)src;
+    g_wd_last[0][0] = (typeof(g_wd_last[0][0])){
+        .sub=g_arena_gen, .ptr=(uintptr_t)src, .gpu=4096, .data=(const uint8_t *)dst, .len=sizeof dst};
+    g_wd_gpu[0][0] = 4096;
+    for (int pass = 0; pass < (wide ? 14 : 6); ++pass) {
+        g_wd_had[0] = pass ? 1 : 0;
+        g_wd_gpu[0][0] = pass ? 4096 : 0;
+        g_wd_mode = S2A_WIDEN_SCALEK;
+        dst[10] = pass == 2 ? 1 : 0;
+        g_wd_last[0][0].sub = pass == 3 ? ~0ull : g_arena_gen;
+        pr->sh[1]->fragc = pass == 4;
+        g_panel.composed = pass != 5;
+        if (wide) {
+            // Current columns prove the tiled backing. Lose each link separately.
+            g_panel.frame = g_wd_frame;
+            g_panel.target = pass == 6 ? 0 : canvas->serial;
+            g_panel.tiles = pass == 7 ? 1 : 4;
+            g_bezel.target = canvas->serial;
+            g_bezel.mask.corners = pass == 8 ? 7 : 15;
+            g_bezel.sampled = pass == 9;
+            g_columns = (wd_columns){.w=1280, .h=720, .actual=grown, .screen=g_wd_gen,
+                .frame=g_wd_frame, .target=canvas->serial};
+            if (pass == 10) g_columns.frame--;
+            if (pass == 11) g_columns.screen++;
+            if (pass == 12) g_columns.target = 0;
+            if (pass == 13) dst[2] = src[2];
+            panel_wide_draw(canvas, pr, 1, &sampled, icon);
+        } else {
+            panel_draw(canvas, pr, 1, &sampled, icon);
+        }
+        int want = pass < 2 ? S2A_WIDEN_CENTER : S2A_WIDEN_SCALEK;
+        VERIFY(g_wd_mode == want, "%ssprite %d: got %d, expected %d",
+               wide ? "wide " : "", pass, g_wd_mode, want);
+    }
+    if (wide) {
+        g_bezel = (wd_bezel){0}; g_columns = (wd_columns){0};
+    }
+    s2a_widen_tex base = {.id = (uint32_t)icon->serial, .w = 640, .h = 360};
+    g_panel.composed = 0;
+    g_wd_mode = S2A_WIDEN_SCALEK; g_wd_inst = 1; g_wd_had[0] = 1;
+    g_wd_push[3] = .1f;
+    VERIFY(panel_scaled_backing(canvas,1,&base),"full-canvas backing remains eligible under ScaleK");
+    VERIFY(!panel_scaled_backing(canvas,2,&base),"do not treat a filter stack as a simple backing");
+    g_panel.composed = 1;
+    VERIFY(!panel_scaled_backing(canvas,1,&base),"tiled composition owns its geometry");
+    g_panel.composed = 0; g_wd_had[0] = 0;
+    VERIFY(!panel_scaled_backing(canvas,1,&base),"no evidence without a vertex rewrite");
+    g_wd_push[3] = 0;
+    g_wd_cbv[0][0] = prev;
+    wd_reset_draw_state();
+    memset(&S, 0, sizeof S);
+}
+
 
 int main(void) {
     @autoreleasepool {
@@ -68,11 +158,26 @@ int main(void) {
         g_wd = s2a_widen_init(1920, 1814, S2A_WIDEN_FULL); REQUIRE(g_wd == S2A_WIDEN_ALL);
         id<MTLTexture> m = open_pass(&a);
         VERIFY(m.width == 1280 && m.height == 1210, "① 竖屏 1920×1814 开遍：A 存储 %lux%lu（期望 1280x1210）", (unsigned long)m.width, (unsigned long)m.height);
+        VERIFY(last_clears == 1 && !cleared_x && cleared_y == 720 && cleared_w == 1280 && cleared_h == 490,
+               "加高的初始化只写新增 490 行，实测 %u 次 (%lu,%lu) %lux%lu", last_clears,
+               (unsigned long)cleared_x, (unsigned long)cleared_y, (unsigned long)cleared_w, (unsigned long)cleared_h);
         fill(m, m.width, m.height, GREEN);
+        id<MTLTexture> same = open_pass(&a);
+        VERIFY(same == m && sizing_lookups == 1 && px_at(same, 1270, 1200) == GREEN,
+               "加高后再开遍，保留边带，尺寸检查解析 %llu 次（期望 1）", (unsigned long long)sizing_lookups);
+        check_panel_sprite(&a,&b,(unsigned)m.height,0);
 
         wd_reaspect_to(2346, 1080); m = open_pass(&a);
+        check_panel_sprite(&a,&b,(unsigned)m.width,1);
         VERIFY(m.width == 1564 && m.height == 720, "② 转横屏 2346×1080 开遍：A 存储 %lux%lu（期望 1564x720；只增容量时 1564x1210）", (unsigned long)m.width, (unsigned long)m.height);
+        VERIFY(last_clears == 1 && cleared_x == 1280 && !cleared_y && cleared_w == 284 && cleared_h == 720,
+               "横向扩展和纵向收缩同时发生，初始化仅覆盖右侧新列");
+        VERIFY(px_at(m, 1279, 719) == GREEN && px_at(m, 1280, 719) == (wd_poison() ? 0x3c3c3c3cu : 0) &&
+               px_at(m, 1563, 0) == (wd_poison() ? 0x3c3c3c3cu : 0), "左右边界精确分隔，重叠区仍是原来的绿色");
         fill(m, 1564, 720, RED);
+        same = open_pass(&a);
+        VERIFY(same == m && sizing_lookups == 1 && px_at(same, 1550, 700) == RED,
+               "换屏并放宽后再开遍，保留边带，尺寸检查解析 %llu 次（期望 1）", (unsigned long long)sizing_lookups);
         id<MTLTexture> dm = copy_whole(&a, &d);
         { uint32_t p0 = px_at(dm, 800, 100), p1 = px_at(dm, 800, 700);
           VERIFY(dm.width == 1564 && dm.height == 720 && p0 == RED && p1 == RED, "③ 横屏整张拷进 D：存储 %lux%lu（期望 1564x720），(800, 100) = %08x、(800, 700) = %08x（期望都红 %08x：没有竖屏旧行）",
@@ -93,7 +198,47 @@ int main(void) {
           uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull));
           REQUIRE(tex_mtl(&ci).width == 1280 && tex_mtl(&ci).height == 1210); }
 
-        wd_reaspect_to(1920, 1080); m = open_pass(&a);
+        // The top 245 rows are outside the 720-row native picture.
+        // A top-left copy would leave a green stripe after the revert.
+        m = tex_mtl(&a);
+        REQUIRE(m.width == 1280 && m.height == 1210);
+        fill(m, m.width, 245, GREEN);
+        REQUIRE(px_at(m, 0, 244) == GREEN && px_at(m, 0, 245) == RED);
+        // Reverting can enqueue a copy of the centre region. As in
+        // wd_widen_rts, keep a live command buffer during the transition.
+        nvn_be_sub_begin();
+        // The last draw may leave a sampler extension and unfinished panel work.
+        g_wd_taller = g_wd_row_on = g_wd_side_on = g_wd_uvx = 1;
+        g_wd_uvext = 1.25f; g_wd_fsc = 1.25f; g_wd_fsyc = 1.16f;
+        g_panel_shift = 19; g_panel_fit = 1; g_panel_clip = 38;
+        g_panel_caps_pending = 1; g_panel_plan.rows = 38; g_bezel.target = 77;
+        g_wd_cp[0][1] = 0x2000; g_wd_cn[0][1] = 64; g_wd_vsame[0] = 2;
+        g_wd_ug[0][1] = 67; g_wd_us[0][1] = 5; g_wd_gpu[0][1] = 0x4000;
+        wd_reaspect_to(1920, 1080);
+        VERIFY(!g_wd_side_on && !g_wd_row_on && !g_wd_uvx && !g_wd_uvext,
+              "切回 16:9 后不能残留加高时的清边和采样方式");
+        VERIFY(!g_panel_caps_pending && !g_panel_plan.rows && !g_bezel.target &&
+              !g_panel_shift && !g_panel_clip && !g_panel_fit,
+              "切回 16:9 后不沿用旧蒙版、投影位移或内框");
+        VERIFY(!g_wd_taller && g_wd_fsc == 1 && g_wd_fsyc == 1,
+              "切回 16:9 后恢复原始片元倍率");
+        VERIFY(!g_wd_gpu[0][1] && !g_wd_cp[0][1] && !g_wd_cn[0][1] &&
+              !g_wd_vsame[0] && !g_wd_ug[0][1] && !g_wd_us[0][1],
+              "加高时的常量副本及更新代号不再可用");
+        VERIFY(g_wd == 0 && g_wd_restore, "切回 16:9 仍需恢复之前放宽的纹理尺寸");
+        id<MTLTexture> restored = tex_mtl(&a);
+        unsigned restored_clears = 0;
+        for (int i = 0; i < g_nup_blits; ++i)
+            if (g_up_blits[i].dst == restored) ++restored_clears;
+        uint64_t transition = nvn_be_sub_commit();
+        REQUIRE(nvn_be_wait(transition, 10000000000ull) && !mtl_last_commit_error());
+        VERIFY(restored.width == 1280 && restored.height == 720 && !restored_clears &&
+               px_at(restored, 0, 0) == RED && px_at(restored, 1279, 719) == RED,
+               "重新绑定前已完成中央区域复制，未给恢复的纹理追加清零上传");
+
+        m = open_pass(&a);
+        VERIFY(last_clears == 0 && px_at(m, 1279, 719) == RED,
+               "两轴不增大时，重叠拷贝覆盖全部目标，不再发起清零上传");
         VERIFY(m.width == 1280 && m.height == 720, "⑥ 换到 16:9 开遍：A 存储 %lux%lu（期望 1280x720）", (unsigned long)m.width, (unsigned long)m.height);
 
         { uint32_t gx = 160, gy = 90; nvn_be_sub_begin(); wd_dispatch(cs, &gx, &gy, 0); rp_end();
@@ -105,6 +250,33 @@ int main(void) {
         { id<MTLTexture> bm = open_pass(&b);
           VERIFY(bm.width == 1280 && bm.height == 720, "⑧ 退回 16:9 后再次换屏（0→0）：尚未恢复的渲染目标 B 开遍后存储 %lux%lu（期望 1280x720；改前 g_wd_restore 被清零、仍留 1280x1210）", (unsigned long)bm.width, (unsigned long)bm.height); }
         S.img[5][0] = 0; nvn_be_reg_tex(1, NULL, NULL); memset(&S, 0, sizeof S);
+
+        // 两轴同时扩展不能漏掉右下角。这里用奇数尺寸覆盖紧密行跨度。
+        nvn_be_sub_begin();
+        REQUIRE(tex_resize(&a, 1301, 733, 1));
+        rp_end();
+        uint64_t corner = nvn_be_sub_commit();
+        REQUIRE(nvn_be_wait(corner, 10000000000ull) && !mtl_last_commit_error());
+        m = tex_mtl(&a);
+        uint32_t blank = wd_poison() ? 0x3c3c3c3cu : 0;
+        VERIFY(m.width == 1301 && m.height == 733 && px_at(m, 1279, 719) == RED &&
+               px_at(m, 1280, 719) == blank && px_at(m, 1279, 720) == blank && px_at(m, 1300, 732) == blank,
+               "两轴扩展的右边、下边和角落都已初始化，重叠区仍有内容");
+
+        // Community owns layout but still needs the base canvas. A change of orientation must
+        // not re-enable the generic panel/grid policy. A subsequent unpatched run must get it back.
+        for (int pass = 0; pass < 3; ++pass) {
+            int aspect_patch = pass == 1;
+            g_wd_community = aspect_patch;
+            wd_reaspect_to(1920, 1252);
+            VERIFY(g_wd == S2A_WIDEN_ALL && s2a_widen_ky() > 1.15f && !g_wd_wider && g_wd_taller == !aspect_patch,
+                   "窄屏画布照常加高，社区画幅不套通用界面规则（社区 %d，纵向适配 %d）", aspect_patch, g_wd_taller);
+            wd_reaspect_to(2346, 1080);
+            VERIFY(g_wd == S2A_WIDEN_ALL && s2a_widen_k() > 1.2f && !g_wd_taller && g_wd_wider == !aspect_patch,
+                   "切换横向画布仍按当前画幅来源选择界面规则（社区 %d，横向适配 %d）", aspect_patch, g_wd_wider);
+            wd_reaspect_to(1920, 1080);
+            VERIFY(!g_wd && !g_wd_taller && !g_wd_wider, "原生比例不启用界面改写（社区 %d）", aspect_patch);
+        }
 
         printf("%s t_nvn_wdreaspect：%u 项，%u 项失败（%s）\n", failures ? "✗" : "✓", checks, failures, g_m3 ? "Metal 3" : "Metal 4");
     }

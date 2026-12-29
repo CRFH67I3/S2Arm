@@ -11,10 +11,11 @@ source="$repo/android/native/nvn/nvn_vk_bcdec.c"
 if [ "${1:-}" = --negative ]; then
     python3 - "$source" "$out/bcdec-negative.c" <<'PY'
 import pathlib, sys
+from mutate import need
 source = pathlib.Path(sys.argv[1]).read_text()
 for fmt in ('41', '45'):
     anchor = f'[0x{fmt}] = {{{{SH_S3TC, 0, 1}}'
-    assert source.count(anchor) == 1, 'BC1 RGB route anchor changed'
+    need(source, anchor, 'BC1 RGB route anchor changed')
     source = source.replace(anchor, f'[0x{fmt}] = {{{{SH_S3TC, 1, 1}}')
 pathlib.Path(sys.argv[2]).write_text(source)
 PY

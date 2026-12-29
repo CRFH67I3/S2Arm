@@ -19,6 +19,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
@@ -177,14 +180,14 @@ class UiLanguageSettingsTest(unittest.TestCase):
         print('负对照一（PackActivity 漏套）：红在「PackActivity applies the interface language」')
         # 二：覆盖配置复制整份系统配置（会把转屏 / 尺寸也钉死）
         settings = (JAVA / 'UiLanguageSettings.java').read_text(encoding='utf-8')
-        broken = settings.replace('Configuration only = new Configuration();', 'Configuration only = new Configuration(base.getResources().getConfiguration());')
+        broken = settings.replace(need(settings, 'Configuration only = new Configuration();', 'ui_language_settings_test.py:180'), 'Configuration only = new Configuration(base.getResources().getConfiguration());')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'UiLanguageSettings.java': broken})
         self.assertNotEqual(rc, 0)
         self.assertIn('override carries only the locale', out)
         print('负对照二（复制整份配置）：红在「override carries only the locale」')
         # 三：不按进程只取一次（每次现读文件）
-        broken = settings.replace('if (startValue == null) startValue = UiLanguage.read(base.getFilesDir());', 'startValue = UiLanguage.read(base.getFilesDir());')
+        broken = settings.replace(need(settings, 'if (startValue == null) startValue = UiLanguage.read(base.getFilesDir());', 'ui_language_settings_test.py:187'), 'startValue = UiLanguage.read(base.getFilesDir());')
         self.assertNotEqual(broken, settings)
         rc, out = compile_and_run({'UiLanguageSettings.java': broken})
         self.assertNotEqual(rc, 0)

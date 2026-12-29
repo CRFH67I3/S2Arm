@@ -16,6 +16,9 @@ import pwd
 import subprocess
 import sys
 import tempfile
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[5]
 FAULT = Path('android/native/runtime/fault')
@@ -122,7 +125,7 @@ def main():
     try:
         exe=build(ROOT,'thread-test')
         for state in ('0','1'):
-            for mode in ('','cores','claimed-signal','deadline-scope'):
+            for mode in ('','claimed-signal','deadline-scope'):
                 run([exe,*([mode] if mode else [])],(mode or 'positive')+'-switch-'+state,
                     contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':state},guest=True)
         for mode in ('pause-waits','pause-vm-orders'):
@@ -165,7 +168,7 @@ def main():
             for p in files:(private/p).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/p,private/p)
             text=(private/path).read_text()
             if text.count(before)!=1:raise RuntimeError('mutation target '+name)
-            (private/path).write_text(text.replace(before,after));binary=build(private,name)
+            (private/path).write_text(text.replace(need(text, before, 'run_thread.py:168'),after));binary=build(private,name)
             run([binary,*modes],name,1,message,extra_env={'S2A_ANDROID_WAIT_PAUSE':'1' if modes else '0'},guest=True)
         result['source_unchanged']=hashes=={str(p):sha(ROOT/p) for p in sorted(files)}
         result['pass']=result['source_unchanged'] and all(c['pass'] for c in result['commands'])

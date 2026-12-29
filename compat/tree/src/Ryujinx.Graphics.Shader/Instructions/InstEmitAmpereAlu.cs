@@ -1,3 +1,4 @@
+// S2Arm: sm_86 bindless constant loads and full-width bounds for paired ALU sources.
 // Ported from the upstream reference port (MIT), dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
 // at 0a759de7 (Ampere frontend: d3995ca4, a7bd05f4, fdb3710d, 5251763d, c4b0618c, 4de40e62, c8521eeb, 0a759de7); S2Arm keeps it unchanged except where its patch says; synced with 777a5f6c (03d92a9f, 3fe755a2, 641d1480, c94ce657, 1d4b8e82)
 using System;
@@ -96,6 +97,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             x(0x3c2, InstName.Mov, AR2ur, N);
             x(0xab9, InstName.Ldc, AUldc, N, uniform: true);
             x(0xabb, InstName.Ldc, AUldc, N, uniform: true);
+            x(AmpereOpcodes.LdcCx, InstName.Ldc, ALdcCx, N);
             x(AmpereOpcodes.Ldc, InstName.Ldc, ALdc, N);
             x(0x822, InstName.Fswzadd, AFswzadd, N);
             x(0x804, InstName.R2p, AR2p, N, writesRd: false);
@@ -296,7 +298,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // The float source of a conversion in its own precision: FP32 for a half or a single, a packed double for a double; modifiers (neg 63, abs 62) applied
         private static (Operand Value, Instruction Type) AConvSrc(EmitterContext context, AmpereOp x, int size)
         {
-            ASrc s = AOne(context, x);
+            ASrc s = AOne(context, x, wide: size == 3);
             Operand v;
 
             if (size == 3)
@@ -402,7 +404,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 return;
             }
 
-            ASrc s = AOne(context, x);
+            ASrc s = AOne(context, x, wide: srcSize == 3);
             IDstFmt dst = (IDstFmt)((signed ? 4 : 0) | System.Math.Max(size, 1));
 
             Operand src = AGet(context, s);
@@ -464,7 +466,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     return;
                 }
 
-                ASrc p = AOne(context, x, neg: false, abs: false);
+                ASrc p = AOne(context, x, neg: false, abs: false, wide: true);
                 lo = AGet(context, p);
                 hi = AGetHigh(context, p);
 
@@ -579,7 +581,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 return;
             }
 
-            ASrc s = AOne(context, x);
+            ASrc s = AOne(context, x, wide: srcSize == 3);
             Operand src = AGet(context, s);
 
             if (srcSize == 1)
@@ -632,7 +634,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void ADadd(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (ASrc a, ASrc b) = ASecond(context, x);
+            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
 
             ASetDouble(context, x.Rd, context.FPAdd(ADouble(context, a), ADouble(context, b), Instruction.FP64));
         }
@@ -640,7 +642,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void ADmul(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (ASrc a, ASrc b) = ASecond(context, x);
+            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
 
             ASetDouble(context, x.Rd, context.FPMultiply(ADouble(context, a), ADouble(context, b), Instruction.FP64));
         }
@@ -648,7 +650,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void ADfma(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x);
+            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, wide: true);
 
             ASetDouble(context, x.Rd, context.FPFusedMultiplyAdd(ADouble(context, a), ADouble(context, b), ADouble(context, c), Instruction.FP64));
         }
@@ -657,7 +659,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void ADsetp(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (ASrc a, ASrc b) = ASecond(context, x);
+            (ASrc a, ASrc b) = ASecond(context, x, wide: true);
 
             Operand cmp = GetFPComparison(context, (FComp)x.Bits(76, 80), ADouble(context, a), ADouble(context, b), Instruction.FP64);
             Operand p = APred(context, x, 87, 90);
@@ -889,7 +891,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             if (x.Opcode == 0xab9 && x.Bit(91))
             {
-                throw AFail(context, "ULDC with its bank in a uniform register");
+                ALdcCx(context);
+                return;
             }
 
             if (x.Opcode == 0xabb)
@@ -901,6 +904,92 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 (int bank, int offset) = AMapC0(context, x.Bits(54, 59), (int)x.SignedField(38, 54));
                 ALoadConstant(context, x, bank, Const(0), offset, uniform: true);
             }
+        }
+
+        // sm_86 OpLdc (Mesa NAK): cx[URa][Rc + u16]. ULDC uses the same handle but has no Rc field.
+        public static void ALdcCx(EmitterContext context)
+        {
+            AmpereOp x = new(context.CurrOp);
+            bool uniform = x.Opcode == 0xab9;
+            LsSize size = (LsSize)x.Bits(73, 76);
+
+            if (!x.Bit(91) || x.Bits(30, 38) != 0 || x.Bits(54, 64) != 0 || x.Bit(72) ||
+                x.Bits(76, 91) != 0 || x.Bits(92, 96) != 0 || size > LsSize.B128 ||
+                (uniform && (x.Rc != 0 || x.Bits(22, 24) != 0)))
+            {
+                throw AFail(context, "unsupported bindless constant load encoding");
+            }
+
+            int imm = x.Bits(38, 54);
+            Operand rc = !uniform && x.Rc != RegisterConsts.RegisterZeroIndex ? Register(x.Rc, RegisterType.Gpr) : null;
+
+            // Finish the whole read before writing even the first destination (it may be Rc or URa).
+            Operand[] words = ALoadCx(context, x.Bits(24, 30), imm, size, rc);
+            int rd = ARd(x, uniform);
+            int zero = uniform ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
+
+            for (int k = 0; k < words.Length && rd + k < zero; k++)
+            {
+                context.Copy(ADestReg(rd + k, uniform), words[k]);
+            }
+        }
+
+        // nvnDeviceGetUniformBufferHandle packs 45 address bits and 19 size bits, both in 16-byte units.
+        // A cx load carries its whole-access guard through SSA to the raw pool helper (GlobalToStorage).
+        private static Operand[] ALoadCx(EmitterContext context, int ur, int imm, LsSize size, Operand rc = null)
+        {
+            Operand[] words = new Operand[GetVectorCount(size)];
+            if (ur == RegisterConsts.UniformZeroIndex)
+            {
+                Array.Fill(words, Const(0));
+                return words;
+            }
+
+            if ((ur & 1) != 0)
+            {
+                throw AFail(context, $"odd bindless constant buffer handle UR{ur}");
+            }
+
+            Operand hLo = Register(ur, RegisterType.Uniform);
+            Operand hHi = Register(ur + 1, RegisterType.Uniform);
+            // Preserve the SSA identities until GlobalToStorage can see the entire block. One
+            // guard covers the original instruction even if only some vector words survive DCE.
+            if (size >= LsSize.B32 && context.ResourceManager.GlobalMemoryTableRelative)
+            {
+                for (int k = 0; k < words.Length; k++)
+                {
+                    words[k] = context.Add(Instruction.Load, StorageKind.BindlessConstantBuffer, Local(),
+                        hLo, hHi, rc ?? Const(0), Const(imm), Const(words.Length * 4), Const(k));
+                }
+
+                return words;
+            }
+
+            Operand offset = rc == null ? Const(imm) : context.IAdd(rc, Const(imm));
+            Operand addrLo = context.ShiftLeft(hLo, Const(4));
+            Operand addrHi = context.BitwiseOr(context.ShiftRightU32(hLo, Const(28)),
+                context.ShiftLeft(context.BitwiseAnd(hHi, Const(0x1fff)), Const(4)));
+            Operand length = context.ShiftLeft(context.ShiftRightU32(hHi, Const(13)), Const(4));
+            int bytes = size < LsSize.U16 ? 1 : size < LsSize.B32 ? 2 : words.Length * 4;
+
+            // offset + bytes can wrap. Even an empty descriptor may point into a resident pool.
+            Operand valid = context.BitwiseAnd(context.ICompareGreaterOrEqualUnsigned(length, Const(bytes)),
+                context.ICompareLessOrEqualUnsigned(offset, context.ISubtract(length, Const(bytes))));
+            for (int k = 0; k < words.Length; k++)
+            {
+                Operand delta = k == 0 ? offset : context.IAdd(offset, Const(k * 4));
+                Operand lo = context.IAdd(addrLo, delta);
+                Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(lo, addrLo), Const(1), Const(0));
+                Operand hi = context.IAdd(addrHi, carry);
+                words[k] = context.Add(Instruction.Load, StorageKind.BindlessConstantBuffer, Local(), lo, hi, valid);
+            }
+
+            if (size < LsSize.B32)
+            {
+                words[0] = ExtractSmallInt(context, size, GetBitOffset(context, offset), words[0]);
+            }
+
+            return words;
         }
 
         // LDC Rd, c[bank][Ra + offset]
@@ -1195,7 +1284,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             AmpereOp x = new(context.CurrOp);
             bool u = AUniform(context);
-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false);
+            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false, wide: x.Form == 3);
 
             if (b.Neg || c.Neg)
             {
@@ -1257,7 +1346,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void AImadHi(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false);
+            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false, wide: x.Form == 3);
 
             if (c.Neg)
             {

@@ -11,6 +11,10 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 TESTS = Path(__file__).resolve().parent
 DIRECT = TESTS.parent / 'native/direct'
@@ -70,8 +74,8 @@ def test_suite(out, cli):
 
     vs_text = VS_ASM.read_text()
     # A helper before main plus a Function variable in main exercise the insertion point.
-    vs_text = vs_text.replace('%voidfn =', '%tmp_ptr = OpTypePointer Function %float\n%voidfn =')
-    vs_text = vs_text.replace('%bb = OpLabel', '%bb = OpLabel\n%tmp = OpVariable %tmp_ptr Function')
+    vs_text = vs_text.replace(need(vs_text, '%voidfn =', 'spirv_vs_link_pad_test.py:73'), '%tmp_ptr = OpTypePointer Function %float\n%voidfn =')
+    vs_text = vs_text.replace(need(vs_text, '%bb = OpLabel', 'spirv_vs_link_pad_test.py:74'), '%bb = OpLabel\n%tmp = OpVariable %tmp_ptr Function')
     vs = asm('vs', vs_text)
     run('spirv-val', *TARGET, vs)
     positives = [('f32', ''), ('vec2', 'NoPerspective'), ('vec3', 'Centroid'),
@@ -116,9 +120,9 @@ def test_suite(out, cli):
     good = asm('good', fs_input('vec4'))
     vs_bad = {
         'xfb-capability': 'OpCapability TransformFeedback\n' + vs_text,
-        'xfb-mode': vs_text.replace('OpDecorate %vertex', 'OpExecutionMode %main Xfb\nOpDecorate %vertex', 1),
-        'xfb-decoration': vs_text.replace('OpDecorate %vertex', 'OpDecorate %position XfbBuffer 0\nOpDecorate %vertex', 1),
-        'occupied-location': vs_text.replace('%position\n', '%position %overlap\n', 1)
+        'xfb-mode': vs_text.replace(need(vs_text, 'OpDecorate %vertex', 'spirv_vs_link_pad_test.py:119'), 'OpExecutionMode %main Xfb\nOpDecorate %vertex', 1),
+        'xfb-decoration': vs_text.replace(need(vs_text, 'OpDecorate %vertex', 'spirv_vs_link_pad_test.py:120'), 'OpDecorate %position XfbBuffer 0\nOpDecorate %vertex', 1),
+        'occupied-location': vs_text.replace(need(vs_text, '%position\n', 'spirv_vs_link_pad_test.py:121'), '%position %overlap\n', 1)
             .replace('OpDecorate %vertex', 'OpDecorate %overlap Location 9\nOpDecorate %vertex', 1)
             .replace('%helper = OpFunction', '%overlap = OpVariable %output_vec4 Output\n%helper = OpFunction', 1),
     }

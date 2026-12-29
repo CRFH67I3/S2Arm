@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[5]
 FAULT = Path('android/native/runtime/fault')
@@ -103,7 +106,7 @@ def main():
     content = old.read_text()
     marker = '#define XS_INTERNAL __attribute__((visibility("hidden")))'
     check('one_android_visibility_definition', content.count(marker) == 1)
-    old.write_text(content.replace(marker, '#define XS_INTERNAL'))
+    old.write_text(content.replace(need(content, marker, 'run_xstack_link.py:106'), '#define XS_INTERNAL'))
     old_obj = out / 'old-xstack.o'
     run(common + ['-c', old, '-o', old_obj], 'compile-old')
     failed = run(link + [old_obj] + objects[1:] + ['-ldl', '-o', out / 'libold.so'],

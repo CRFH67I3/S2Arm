@@ -19,6 +19,9 @@ sys.path.insert(0, str(ROOT / 'runtime/rewriter'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nro_to_nso  # noqa: E402
 import synth_nro  # noqa: E402
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HARNESS = r'''
 #include "nro_nso.h"
@@ -103,7 +106,7 @@ def main():
         print('【负对照开始】C 去掉「构建号拷进 NSO 头」重编，对拍必须比出不同', flush=True)
         text = source.read_text()
         anchor = 'memcpy(nso + 0x40, nro + 0x40, 0x20);'
-        assert text.count(anchor) == 1, '负对照锚点挪了'
+        need(text, anchor, '负对照锚点挪了')
         mutant_dir = work / 'mutant'; mutant_dir.mkdir()
         shutil.copy(ROOT / 'android/native/nro_nso.h', mutant_dir)
         (mutant_dir / 'nro_nso.c').write_text(text.replace(anchor, ''))

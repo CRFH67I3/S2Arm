@@ -69,7 +69,7 @@ namespace S2Arm.Gfx.Widen
 
     public sealed class SpirvPosSlice
     {
-        const int OpExtInstImport = 11, OpExtInst = 12, OpTypeVoid = 19, OpTypeVector = 23, OpTypeMatrix = 24, OpTypeArray = 28, OpTypeRuntimeArray = 29,
+        const int OpExtInstImport = 11, OpExtInst = 12, OpTypeVoid = 19, OpTypeInt = 21, OpTypeVector = 23, OpTypeMatrix = 24, OpTypeArray = 28, OpTypeRuntimeArray = 29,
             OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstantTrue = 41, OpConstantFalse = 42, OpConstant = 43, OpConstantComposite = 44, OpConstantNull = 46,
             OpFunction = 54, OpFunctionParameter = 55, OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65, OpInBoundsAccessChain = 66,
             OpDecorate = 71, OpMemberDecorate = 72, OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82, OpCopyObject = 83,
@@ -77,7 +77,7 @@ namespace S2Arm.Gfx.Widen
             OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135, OpFDiv = 136, OpVectorTimesScalar = 142, OpLogicalOr = 166, OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169,
             OpIEqual = 170, OpINotEqual = 171, OpUGreaterThan = 172, OpSGreaterThan = 173, OpUGreaterThanEqual = 174, OpSGreaterThanEqual = 175, OpULessThan = 176, OpSLessThan = 177,
             OpULessThanEqual = 178, OpSLessThanEqual = 179, OpFOrdEqual = 180, OpFOrdNotEqual = 182, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188,
-            OpFOrdGreaterThanEqual = 190, OpShiftRightLogical = 194, OpShiftRightArithmetic = 195, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseXor = 198, OpBitwiseAnd = 199, OpNot = 200,
+            OpFOrdGreaterThanEqual = 190, OpShiftRightLogical = 194, OpShiftRightArithmetic = 195, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseXor = 198, OpBitwiseAnd = 199, OpNot = 200, OpBitFieldSExtract = 202, OpBitFieldUExtract = 203,
             OpPhi = 245, OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251, OpKill = 252, OpReturn = 253, OpReturnValue = 254, OpUnreachable = 255;
         const uint DecBuiltIn = 11, DecLocation = 30, DecBinding = 33, DecArrayStride = 6, DecOffset = 35, BuiltInPosition = 0, ScInput = 1, ScUniform = 2, ScOutput = 3, ScPrivate = 6, ScFunction = 7;
         const int MaxSteps = 200000;
@@ -260,15 +260,18 @@ namespace S2Arm.Gfx.Widen
         }
 
         /// <summary>按输入算一个顶点的 gl_Position.x / w；判不出返回 false（原因在 LastFail）。</summary>
-        public bool Eval(IPosEnv env, out float x, out float w)
+        public bool Eval(IPosEnv env, out float x, out float w) => Eval(env, out x, out _, out w, needY: false);
+        /// <summary>按输入算一个顶点的 gl_Position.x / y / w；判不出返回 false（原因在 LastFail）。</summary>
+        public bool Eval(IPosEnv env, out float x, out float y, out float w) => Eval(env, out x, out y, out w, needY: true);
+        bool Eval(IPosEnv env, out float x, out float y, out float w, bool needY)
         {
-            x = 0; w = 1;
-            try { return EvalCore(env, out x, out w); }
+            x = 0; y = 0; w = 1;
+            try { return EvalCore(env, out x, out y, out w, needY); }
             finally { ReturnAll(); }
         }
-        bool EvalCore(IPosEnv env, out float x, out float w)
+        bool EvalCore(IPosEnv env, out float x, out float y, out float w, bool needY)
         {
-            x = 0; w = 1;
+            x = 0; y = 0; w = 1;
             St st = _st; st.Env = env; st.Mem.Clear(); st.Unk.Clear(); st.Steps = 0; st.Fail = null;
             foreach (var kv in _vars) if (kv.Value.Sc is ScPrivate or ScOutput) st.Mem[kv.Key] = RentZero(Flat(Pointee(kv.Value.Ptr)));
             Call(st, _fns[_entry], FrameAt(0), 0);
@@ -284,8 +287,8 @@ namespace S2Arm.Gfx.Widen
                 if (baseOff < 0) continue;
                 uint[] mem = st.Mem[kv.Key];
                 if (baseOff + 3 >= mem.Length) { LastFail = "位置输出越界"; return false; }
-                if (st.Unk.Contains((kv.Key, baseOff)) || st.Unk.Contains((kv.Key, baseOff + 3))) { LastFail = "位置依赖未知值"; return false; }
-                x = BitConverter.UInt32BitsToSingle(mem[baseOff]); w = BitConverter.UInt32BitsToSingle(mem[baseOff + 3]);
+                if (st.Unk.Contains((kv.Key, baseOff)) || needY && st.Unk.Contains((kv.Key, baseOff + 1)) || st.Unk.Contains((kv.Key, baseOff + 3))) { LastFail = "位置依赖未知值"; return false; }
+                x = BitConverter.UInt32BitsToSingle(mem[baseOff]); y = BitConverter.UInt32BitsToSingle(mem[baseOff + 1]); w = BitConverter.UInt32BitsToSingle(mem[baseOff + 3]);
                 return true;
             }
             LastFail = "没有位置输出"; return false;
@@ -422,6 +425,28 @@ namespace S2Arm.Gfx.Widen
             switch (o)
             {
                 case OpCopyObject: case OpBitcast: return V(i[3]) ?? Unknown;
+                case OpBitFieldSExtract: case OpBitFieldUExtract:
+                {
+                    // Offset and Count are scalar unsigned operands, including for
+                    // vector inputs. A CLR shift by 32 wraps to zero, so handle
+                    // zero-length and full-length fields without such a shift.
+                    if (i.Length != 6 || !_types.TryGetValue(t, out uint[] ty)) return Unknown;
+                    if ((ty[0] & 0xffff) == OpTypeVector &&
+                        (ty.Length < 4 || !_types.TryGetValue(ty[2], out ty))) return Unknown;
+                    if ((ty[0] & 0xffff) != OpTypeInt || ty.Length < 4 || ty[2] != 32) return Unknown;
+                    uint[] x = V(i[3]), off = V(i[4]), count = V(i[5]);
+                    if (U(x) || x.Length != n || off?.Length != 1 || count?.Length != 1 ||
+                        off[0] > 32 || count[0] > 32 - off[0]) return Unknown;
+                    if (count[0] == 0) return RentZero(n);
+                    int left = 32 - (int)(off[0] + count[0]), right = 32 - (int)count[0];
+                    var fields = Rent(n);
+                    for (int lane = 0; lane < n; lane++)
+                    {
+                        uint bits = x[lane] << left;
+                        fields[lane] = o == OpBitFieldUExtract ? bits >> right : (uint)((int)bits >> right);
+                    }
+                    return fields;
+                }
                 case OpCompositeExtract:
                 {
                     uint[] a = V(i[3]); if (U(a)) return Unknown;

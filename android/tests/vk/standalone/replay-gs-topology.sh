@@ -104,11 +104,12 @@ grep '^PASS no GS capability:' "$log"
 
 python3 - "$draw" "$out/rp_draw_quad_strip_order.c" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 source = Path(sys.argv[1]).read_text()
 before = "n = qstrip_expand(src, isz, count, rv, gs, dst)"
-assert source.count(before) == 1
+need(source, before, 'replay-gs-topology.sh')
 Path(sys.argv[2]).write_text(source.replace(before, "n = qstrip_expand(src, isz, count, rv, 0, dst)"))
 PY
 build_fixture "$out/test-order-control" "$out/rp_draw_quad_strip_order.c"

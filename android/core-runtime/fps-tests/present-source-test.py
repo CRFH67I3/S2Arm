@@ -13,6 +13,9 @@ import tempfile
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'tools'))
 import dotnet_timeout  # noqa: E402  # dotnet build-class time limits start once the same-tree C# lock is held
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -142,8 +145,7 @@ def main():
     parser.add_argument("--source-ref", "--source", dest="source_ref", type=Path, help="baseline AndroidGameRuntime.cs source file for an expected red proof (no Git required)")
     args = parser.parse_args()
     production = extract_method(RUNTIME.read_text(encoding="utf-8"), str(RUNTIME))
-    if production.count(NVN_BRANCH) != 1:
-        raise SystemExit("production GetPresentCount must contain exactly one NVN routing branch for the negative control")
+    need(production, NVN_BRANCH, "production GetPresentCount must contain exactly one NVN routing branch for the negative control")
     mutated = production.replace(NVN_BRANCH, "", 1)
     source_ref = None
     if args.source_ref is not None:

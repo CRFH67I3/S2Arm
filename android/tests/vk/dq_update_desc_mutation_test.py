@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools'))
+from mutate import need  # noqa: E402  全仓共用的变异锚点检查
 INC = ROOT / 'android/native/nvn/nvn_vk_dq.inc'
 RUN = ROOT / 'android/tests/vk/run.sh'
 ANCHOR = '''    VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -31,7 +33,7 @@ def main():
             sys.exit('正对照没过\n' + (pos.stdout + pos.stderr)[-1200:])
         print('正对照：绿', flush=True)
         print('【负对照开始】', flush=True)
-        assert src.count(ANCHOR) == 1, '变异锚点必须恰好出现一次'
+        need(src, ANCHOR, '变异锚点必须恰好出现一次')
         INC.write_text(src.replace(ANCHOR, MUT), encoding='utf-8')
         try:
             r = run()

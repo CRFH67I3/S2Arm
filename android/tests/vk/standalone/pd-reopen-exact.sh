@@ -49,9 +49,10 @@ build "$out"
 # 同位检查及开遍时的补交，仅在负臂撤销 gstore_cs_dirty 继承。
 python3 - "$out" <<'PY'
 import pathlib, sys
+from mutate import need
 src = pathlib.Path("android/native/nvn/backend_vulkan.c").read_text()
 def change(text, old, new):
-    assert text.count(old) == 1, old
+    need(text, old, old)
     return text.replace(old, new)
 def save(name, text):
     d = pathlib.Path(sys.argv[1]) / name

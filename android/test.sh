@@ -54,9 +54,11 @@ s2a_gate_keys_init "$android_dir/tools/gate_keys.tsv" || exit 1
 #   峰值 400 MB：12-12 门禁 Linux 机单进程逐个实测 36 步，最大 324 MB（present_tc / present_cpatch_mutation_test），留约两成余量；新子步更吃内存要同笔改这里
 export S2A_GATE_PAR_KEYS=replay
 S2A_GATE_PAR_N=$(s2a_gate_par_n "${GATE2_PAR:-1}" "${S2A_GATE_PAR_MAX:-8}" "${S2A_GATE_PAR_PEAK_MB:-400}")
-# 只跑 replay 键时（门禁拆的子步）：编译依赖采集包装进 PATH 最前、CC 指它（android/tools/ccdeps/cc），每次编译的 .d 写 build/ccdeps，
-#   门禁 step.sh 收进实读、补学进 replay 键（replay 的声明只有子步脚本与脚手架，见 android/tools/gate_keys.py DEPS_KEYS）。CC 是别的编译器路径就不换
-if [ "${GATE_ONLY:-}" = replay ]; then
+# 门禁拆的子步（只跑一个键）：编译依赖采集包装进 PATH 最前、CC 指它（android/tools/ccdeps/cc），每次编译的 .d 写 build/ccdeps，
+#   门禁 step.sh 收进实读：replay 键补学进键（replay 的声明只有子步脚本与脚手架，见 android/tools/gate_keys.py DEPS_KEYS）；
+#   其余键（12-28）由门禁按这些 .d 判「这支改到这个键真实编到的源 / 头就合入前跑」——测试里直接调 cc 编的头（nvk_shutdown_test 严格 POSIX 编
+#   graphics/nvn/host/dm_hl.h）原先不写 .d，门禁看不到这层 #include 依赖，改这类共用头的支合入前不跑对应键。CC 是别的编译器路径就不换
+if [ -n "${GATE_ONLY:-}" ] && [ "${GATE_ONLY#* }" = "$GATE_ONLY" ]; then
     export S2A_CCDEPS_DIR="$repo_dir/build/ccdeps"
     rm -rf "$S2A_CCDEPS_DIR"; mkdir -p "$S2A_CCDEPS_DIR"
     case ${CC:-cc} in cc|clang|gcc) export CC="$android_dir/tools/ccdeps/${CC:-cc}";; esac
@@ -102,6 +104,8 @@ s2a_gate_step bash "$android_dir/tests/cf_dictionary_test.sh"
 s2a_gate_step bash "$android_dir/tests/vk/sim_tree_test.sh"
 # 模拟机型档各片合起来恰好是「基线 + 全部档」×「主套件 + 全部独立夹具」（不要 Vulkan）
 s2a_gate_step bash "$android_dir/tests/vk/sim_shard_test.sh"
+# 模拟机型档建 profiles 层：查模块和建层用同一个解释器 /usr/bin/python3，不跟 PATH 走（不要 Vulkan）
+s2a_gate_step bash "$android_dir/tests/vk/sim_tiers_python_test.sh"
 # Linux 专项验证真实亲和、继承及音频路径；macOS 由 Linux 门禁执行。
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step bash "$android_dir/tests/capacity/run_linux.sh" "$out/capacity"
@@ -113,11 +117,18 @@ s2a_gate_step bash "$android_dir/core-link/runtime-tests/buffer-scratch/run.sh"
 s2a_gate_step bash "$android_dir/core-link/runtime-tests/buffer-read/run.sh"
 # 原生 provider 归属与可选导出（显式绑定 / 苹果老入口共 11 个隔离进程，含补时两导出同一查找口径；11-01 #894 接线）
 s2a_gate_step bash "$android_dir/core-link/provider-tests/run.sh"
+# 稀疏物理页分配、分段绑定 / 退休、预算与共享。无 GPU，原生与两档 sanitizer。
+s2a_gate_step bash "$android_dir/tests/nvn_vk_sparse_heap_test.sh"
 # 两级回放队列（nvk_dq；宿主，真队列 + 真录制线程 + 记录桩）：多生产者序列 / 环回绕 / 背压 / 跨线程清空 / 两条线程同时清空 / 运行时开关；
 # TSan 零报告；六种变异（没写完就发布、清空不等、不等环里有地方、环尾长度写错、先报已读、抹掉别人的「在等」标记）都必须红在预期阶段。
 # 队列用 pthread 自旋锁（苹果系统没有）：只在 Linux 上跑，macOS 由 Linux 门禁执行。
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"
+fi
+# 全线程现场 Linux 版（runtime/src/tdump_linux.c）：PC 采样取名字 / pc / 回溯、取完各线程照常跑、屏蔽信号的线程 1 秒内标「没应答」；
+#   两个负对照（不抄 pc、等采样不设上限）必须红。/proc/self/task 与 tgkill：只在 Linux 上跑
+if [ "$(uname -s)" = Linux ]; then
+    s2a_gate_step bash "$android_dir/../runtime/tests/tdump_linux_test.sh"
 fi
 # 游戏档（nvk_game_profile，plat_nvn.c 用 <link.h> 的 dl_iterate_phdr 认模块）：macOS 没有 <link.h>，只在 Linux 上跑
 if [ "$(uname -s)" = Linux ]; then
@@ -165,6 +176,8 @@ s2a_gate_step bash "$android_dir/tests/caps_shape/run.sh"
 s2a_gate_step bash "$android_dir/tests/devprofiles/lint_test.sh"
 # 调试开关读数的线程内缓存（宿主，确定性）：命中 / 过期 / 缺省 / 名字比较 / 名字上限，7 个负对照。
 s2a_gate_step bash "$android_dir/tests/nvk_flag_cache_test.sh"
+# 稀疏显存账（宿主，假 Vulkan 句柄）：名义大小、物理页去重、释放和分配失败。
+s2a_gate_step bash "$android_dir/tests/nvk_memacct_test.sh"
 # 自定义边框色就近取内置三档（宿主，确定性）：没有 VK_EXT_custom_border_color 时浮点 / 整数各取最近一档。
 s2a_gate_step bash "$android_dir/tests/nvk_border_nearest_test.sh"
 s2a_gate_step bash "$android_dir/tests/nvk_pass_dep_test.sh"
@@ -189,6 +202,8 @@ s2a_gate_step "$PY" "$android_dir/tests/run_game_tmp_cleanup_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/direct_game_mode_test.py"
 # 宽画布：TextureBuilder 的 Size1D / 2D / 3D 与 SetWidth 同口径（取真实 hle_nvn.c 函数体，宿主编译运行）
 s2a_gate_step "$PY" "$android_dir/tests/nvn_wide_builder_test.py"
+# Switch 2 短控制段：src_diag 按 nctl 守卫边界，不得对 NVN2 短控制段越界读 +0x700（保护页探针）
+s2a_gate_step "$PY" "$android_dir/tests/nvn_src_diag_bounds_test.py"
 # 程序创建信号接线（宿主，只预处理）：ProgramSetShaders 在安卓 / 鸿蒙 / 苹果都调 nvn_be_pair_prefetch（规范预热按程序创建提前建）。
 s2a_gate_step "$PY" "$android_dir/tests/pair_prefetch_signal_test.py"
 # 通用模式编译事件：原生文件生成、丢弃负控及读取器完整性校验。
@@ -430,6 +445,12 @@ s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror \
     -I "$android_dir/tests/vkhost" -I "$repo_dir/graphics/nvn/third_party/vulkan-headers/include" \
     "$android_dir/tests/nvn_vk_format_test.c" "$android_dir/native/nvn/nvn_vk_format.c" -o "$out/nvn-vk-format-test"
 s2a_gate_step "$out/nvn-vk-format-test"
+# 原生压缩贴图直拷 / 单端贴边中转，按整块核对行距、深度和越界拒绝。
+s2a_gate_step "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    -I "$android_dir/native/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn" \
+    -I "$android_dir/tests/vkhost" -I "$repo_dir/graphics/nvn/third_party/vulkan-headers/include" \
+    "$android_dir/tests/nvn_vk_copy_blocks_test.c" -o "$out/nvn-vk-copy-blocks-test"
+s2a_gate_step "$out/nvn-vk-copy-blocks-test"
 # GPL 4 段局部缓存统计与回收：lookup / hit / miss / build_ns / evict / temp_fallback 与收工摘要/归零。
 s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror \
     -I "$android_dir/native/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn" -I "$repo_dir/graphics/nvn/gfx/nvn/include" \
@@ -458,6 +479,8 @@ s2a_gate_step "$out/ts-queue-test"
 s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -I "$android_dir/native/gfx_plat" \
     "$android_dir/tests/spirv_lit_word_test.c" -o "$out/spirv-lit-word-test"
 s2a_gate_step "$out/spirv-lit-word-test"
+# NVN2 阶段内存改写、拉取顶点和两支内置计算核，逐模块校验 Vulkan 1.1。
+s2a_gate_step "$PY" "$android_dir/tests/spirv_mesh_stage_test.py"
 # #653：逐报告时间戳校准纯数学（不建 Vulkan device，不替代真机/VVL 验证）。
 s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -I "$android_dir/native/nvn" \
     "$android_dir/tests/report_ts_test.c" -o "$out/report-ts-test"
@@ -674,6 +697,8 @@ s2a_gate_step sh "$android_dir/tools/nvk_prog_warm_recency_test.sh" "$repo_dir"
 s2a_gate_step bash "$android_dir/tools/nvk_warm_modules_test.sh"
 # 复核 P1-1 / P1-2：程序借用（ASan 下读收尾释放后的记录）与配方级在途表（同配方合并 / 不同配方不排队）
 s2a_gate_step bash "$android_dir/tools/nvk_pipe_flight_test.sh"
+# 整份驱动缓存：局中取数离开建管线线程，Stop 追写同尺寸尾片、close 保活。
+s2a_gate_step "$PY" "$android_dir/tools/nvk_pipe_cache_async_test.py"
 # 首用待定表（纯逻辑）与 demand 后台建管线（fake Vulkan）：状态机 / 同键合并 / 有界等待 / late-stuck / P0 不串管线。
 s2a_gate_step bash "$android_dir/tools/nvk_pipe_pend_test.sh"
 s2a_gate_step bash "$android_dir/tools/nvn_vk_pipe_demand_test.sh"

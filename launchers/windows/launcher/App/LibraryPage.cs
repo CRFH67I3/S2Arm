@@ -429,7 +429,7 @@ public sealed partial class EnvironmentWindow
         // 未连接给具体路径（同出包页下拉框）：卷名会重名（系统盘都叫「系统盘」），看不出是哪个位置没连上
         else if (game.LocationState == "offline")
         {
-            text = T("library.location.offline").Replace("{0}", game.Location!.Path.Length > 0 ? game.Location.Path : game.Location.Volume); color = "#4A4A50";
+            text = T("library.location.offline").Replace("{0}", game.Location!.Path.Length > 0 ? game.Location.Path : game.Location.Volume); color = "#8C8A85";
         }
         else if (game.LocationState == "missing")
         {
@@ -450,7 +450,7 @@ public sealed partial class EnvironmentWindow
             }
             if (parts.Count == 0)
             {
-                text = T("s2arm.library.notPrepared"); color = "#4A4A50";
+                text = T("s2arm.library.notPrepared"); color = "#8C8A85";
                 goto render;
             }
             text = string.Join(" · ", parts);
@@ -691,7 +691,7 @@ public sealed partial class EnvironmentWindow
     private async Task RunGameJobAsync(string operation, LibraryGame game, Dictionary<string, object?>? extra = null)
     {
         if (BusyFor(game) || connectedFolder is null || libraryId is null) return;
-        var front = BeginJob(JobKind.Library, game.Id); librarySummary = "library.working"; libraryDiagnostics = ""; Render();
+        var front = BeginJob(JobKind.Library, game.Id); front.Operation = operation; librarySummary = "library.working"; libraryDiagnostics = ""; Render();
         var succeeded = false;
         try
         {
@@ -903,7 +903,7 @@ public sealed partial class EnvironmentWindow
         // 作业一律发给已连上的库（connectedFolder）；输入框里的路径只给「连接」按钮用（ConnectTypedFolder）。原先这里拿输入框草稿和已连的库比、
         //   不一样就断开：输入框只在游戏库页重建，别的页上读到的是空框，导入密钥 / 一键出包后游戏库被误断开（社区贡献者补丁 #6）
         if (operation != "setup" && (connectedFolder is null || libraryId is null)) return;
-        var front = BeginJob(JobKind.Library); librarySummary = operation == "catalog" ? "library.loading" : "library.working";
+        var front = BeginJob(JobKind.Library); front.Operation = operation; librarySummary = operation == "catalog" ? "library.loading" : "library.working";
         libraryDiagnostics = ""; Render();
         string? otherLibrary = null;   // 这个位置是另一个游戏库（library_id_mismatch）时的说明：作业收尾后问玩家要不要改用它
         try

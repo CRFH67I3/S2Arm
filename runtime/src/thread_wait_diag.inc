@@ -237,7 +237,7 @@ static void wait_diag_flush(int finish) {
         if (finish>1 || g_wd_reports < 8 || (dropped && !g_wd_cap_reported)) {
         if (g_wd_reports < 8) ++g_wd_reports;
         if (dropped) g_wd_cap_reported=1;
-        LOG("[等待诊断v1账] produced=%llu emitted=%llu dropped=%llu pending=%zu key_overflow=%llu cap=%d pause_condition_suppressed=%llu",
+        LOG("[等待诊断v1账] produced=%llu emitted=%llu dropped=%llu pending=%zu objtab_overflow=%llu cap=%d pause_condition_suppressed=%llu",
             (unsigned long long)produced,(unsigned long long)emitted,(unsigned long long)dropped,pending,(unsigned long long)keys,WD_CAP,(unsigned long long)suppressed);
         }
     }

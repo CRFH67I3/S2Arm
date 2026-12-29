@@ -1,3 +1,4 @@
+// S2Arm: route guarded cx reads directly through the raw memory pool table.
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using System;
 using System.Collections.Generic;
@@ -128,6 +129,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             public bool Ampere { get; init; }
 
             // S2Arm: the raw pool table search shared by the shader's raw access helpers (GetRawLookup), and the private words of their range cache
+            public int RawWindowId { get; set; } = -1;
+            public int[] WindowWords { get; set; }
             public int RawLookupId { get; set; } = -1;
             public int[] RawCache { get; set; }
 
@@ -300,6 +303,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             foreach (BasicBlock block in blocks)
             {
+                Dictionary<Operation, CxRead> reads = null;
                 for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
                 {
                     if (node.Value is not Operation operation)
@@ -307,7 +311,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                         continue;
                     }
 
-                    if (IsGlobalMemory(operation.StorageKind))
+                    if (operation.StorageKind == StorageKind.BindlessConstantBuffer && operation.SourcesCount == 6)
+                    {
+                        // Only ALoadCx on a table-relative host emits this form. Scan once, before
+                        // stores in the rest of this block are replaced by helper calls.
+                        reads ??= CollectCx(node);
+                        EmitCx(gtsContext, resourceManager, gpuAccessor, block, node, operation, reads[operation]);
+                    }
+                    else if (IsGlobalMemory(operation.StorageKind))
                     {
                         LinkedListNode<INode> nextNode = ReplaceGlobalMemoryWithStorage(
                             gtsContext,
@@ -370,7 +381,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
         private static bool IsGlobalMemory(StorageKind storageKind)
         {
-            return storageKind is StorageKind.GlobalMemory or
+            return storageKind is StorageKind.BindlessConstantBuffer or
+                   StorageKind.GlobalMemory or
                    StorageKind.GlobalMemoryS8 or
                    StorageKind.GlobalMemoryS16 or
                    StorageKind.GlobalMemoryU8 or
@@ -395,6 +407,16 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             LinkedListNode<INode> node)
         {
             Operation operation = node.Value as Operation;
+
+            // A cx descriptor already provides the base. Its offset may itself come from a cbuf:
+            // neither the single-target search nor the phi walk may treat it as a storage base.
+            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
+            {
+                return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out int rawId)
+                    ? GenerateCallStorageOp(node, operation, null, rawId)
+                    : null;
+            }
+
             Operand globalAddress = operation.GetSource(0);
             SearchResult result = FindUniqueBaseAddressCb(gtsContext, block, globalAddress, needsOffset: true);
 
@@ -723,8 +745,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             //   and the count ran past the record into the next one's arguments (a draw the GPU cannot finish). Addresses in no pool are still read as 0 and not written.
             if (targetCbs.Count == 0)
             {
-                gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
-
                 return TryGenerateRawStorageOp(gtsContext, resourceManager, gpuAccessor, block, operation, out functionId);
             }
 
@@ -903,11 +923,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operation operation,
             out int functionId)
         {
+            gpuAccessor.Log($"Global memory operation \"{operation.Inst}\" traced to no storage buffer: it goes through the memory pool table.");
             functionId = 0;
 
             // A later word of a vector access right after the access's earlier words (the same block, no other raw access in between): the cache holds the entry its first word chose,
-            // or says that word was skipped. A vector access is naturally aligned, so its words are in one 16-byte block, inside one page and so one entry (the host's entries are made of
-            // whole pages of pools, nvn_mtl.m gmem_map)
+            // or says that word was skipped. A naturally aligned vector fits in one 16-byte block.
+            // Both gmem_map and gm_plan keep entry boundaries aligned to at least 16 bytes.
             bool piece = resourceManager.RawVectorHeads.TryGetValue(operation, out Operation head) && gtsContext.RawGroupBlock == block && gtsContext.RawGroupHead == head;
 
             gtsContext.RawGroupBlock = block;
@@ -963,25 +984,21 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand addrLow = Argument(0);
             Operand addrHigh = Argument(1);
 
-            Operand MapWord(Operand entry, int word)
-            {
-                return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
-            }
-
-            Operand Cached(int word)
-            {
-                return context.Load(StorageKind.LocalMemory, cache[word]);
-            }
-
-            void Cache(int word, Operand value)
-            {
-                context.Store(StorageKind.LocalMemory, cache[word], value);
-            }
+            Operand Cached(int word) => context.Load(StorageKind.LocalMemory, cache[word]);
 
             Operand selected = Local();
             Operand deltaLow = Local();
             Operand deltaHigh = Local();
             Operand lblSkip = Label();
+
+            // Test the descriptor bound before even probing the cache or marking a pool resident.
+            // StorageKind is part of the helper cache key: ordinary LDG helpers still take two arguments.
+            if (operation.StorageKind == StorageKind.BindlessConstantBuffer)
+            {
+                inArgumentsCount = 3;
+                context.BranchIfTrue(lblSkip, context.ICompareEqual(Argument(2), Const(0)));
+                addrLow = context.BitwiseAnd(addrLow, Const(~3)); // As for LDC, extract byte / half from its word.
+            }
 
             context.Copy(deltaLow, Cached(RawCacheDeltaLow));
             context.Copy(deltaHigh, Cached(RawCacheDeltaHigh));
@@ -992,46 +1009,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
             else
             {
-                Operand lblChosen = Label();
-
-                // The cached range holds the address: the address minus its start, 64-bit, is below its size (the end minus the start, at most 2^32 - 1: an address 4 GiB or more past
-                // the start of a larger entry calls the search each time, which chooses the same entry). Integer arithmetic, not short-circuit tests: one branch an access.
-                // All zero at the start: the empty range
-                Operand startLow = Cached(RawCacheStartLow);
-                Operand offsetLow = context.ISubtract(addrLow, startLow);
-                Operand borrow = context.ConditionalSelect(context.ICompareLessUnsigned(addrLow, startLow), Const(1), Const(0));
-                Operand offsetHigh = context.ISubtract(context.ISubtract(addrHigh, Cached(RawCacheStartHigh)), borrow);
-                Operand outside = context.BitwiseOr(offsetHigh, context.ConditionalSelect(context.ICompareGreaterOrEqualUnsigned(offsetLow, Cached(RawCacheSize)), Const(1), Const(0)));
-                context.Copy(selected, Cached(RawCacheEntry));
-                Cache(RawCacheSkipped, Const(0));
-                context.BranchIfTrue(lblChosen, context.ICompareEqual(outside, Const(0)));
-
-                // Outside it: the search returns the entry holding the address (noted in the access bitmap when the host tracks its pool), or -1 to skip the access
-                // (no pool, or a pool that is not resident). Only an entry that holds the address is cached
-                Operand found = context.Call(lookupId, true, addrLow, addrHigh);
-                Operand lblFound = Label();
-                context.BranchIfFalse(lblFound, context.ICompareLess(found, Const(0)));
-                Cache(RawCacheSkipped, Const(1));
-                context.Branch(lblSkip);
-                context.MarkLabel(lblFound);
-
-                Operand entry = context.IMultiply(found, Const(GmemMapEntryWords));
-                Operand entryStartLow = MapWord(entry, 0);
-                Operand entryStartHigh = MapWord(entry, 1);
-                Operand entryEndLow = MapWord(entry, 2);
-                Operand entryBorrow = context.ConditionalSelect(context.ICompareLessUnsigned(entryEndLow, entryStartLow), Const(1), Const(0));
-                Operand sizeHigh = context.ISubtract(context.ISubtract(MapWord(entry, 3), entryStartHigh), entryBorrow);
-                context.Copy(selected, found);
-                context.Copy(deltaLow, MapWord(entry, 4));
-                context.Copy(deltaHigh, MapWord(entry, 5));
-                Cache(RawCacheEntry, found);
-                Cache(RawCacheStartLow, entryStartLow);
-                Cache(RawCacheStartHigh, entryStartHigh);
-                Cache(RawCacheSize, context.ConditionalSelect(context.ICompareEqual(sizeHigh, Const(0)), context.ISubtract(entryEndLow, entryStartLow), Const(-1)));
-                Cache(RawCacheDeltaLow, deltaLow);
-                Cache(RawCacheDeltaHigh, deltaHigh);
-
-                context.MarkLabel(lblChosen);
+                EmitCachedLookup(context, mapBinding, lookupId, cache, addrLow, addrHigh, selected, deltaLow, deltaHigh, lblSkip);
 
                 if (writes)
                 {
@@ -1136,6 +1114,354 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             return true;
         }
 
+        private const int CxPageBytes = 4096;
+
+        // ALoadCx leaves the SSA handle, index and the original instruction's extent on
+        // each live word. Constants (including RZ) need not be interned by the IR.
+        private readonly record struct CxSource(Operand Local, OperandType Type, int Value)
+        {
+            public CxSource(Operand op) : this(op.Type == OperandType.LocalVariable ? op : null, op.Type, op.Value) { }
+        }
+
+        private sealed class CxRead(Operation op)
+        {
+            public int Imm { get; } = op.GetSource(3).Value;
+            public int Bytes { get; } = op.GetSource(4).Value;
+            public int Word { get; } = op.GetSource(5).Value * 4;
+            public Operand Valid;
+            public Operand Offset;
+            public CxWindow Window;
+        }
+
+        private sealed class CxWindow
+        {
+            public List<CxRead> Reads { get; } = [];
+            public int Min = int.MaxValue;
+            public int End;
+            public Operand First, BaseA, BaseB, Split, StartB, LengthB;
+        }
+
+        private static Dictionary<Operation, CxRead> CollectCx(LinkedListNode<INode> first)
+        {
+            Dictionary<Operation, CxRead> reads = [];
+            Dictionary<(CxSource, CxSource, CxSource), CxWindow> open = [];
+
+            HashSet<Operand> inputs = [];
+            for (var node = first; node != null; node = node.Next)
+            {
+                // Also invalidate on a non-SSA overwrite of an input, should one survive.
+                for (int i = 0; i < node.Value.DestsCount; i++)
+                {
+                    if (inputs.Contains(node.Value.GetDest(i)))
+                    {
+                        open.Clear();
+                        inputs.Clear();
+                        break;
+                    }
+                }
+
+                if (node.Value is not Operation op)
+                {
+                    continue;
+                }
+
+                Instruction inst = op.Inst & Instruction.Mask;
+                if (inst.IsAtomic() || inst.IsImageStore() || inst is Instruction.Store or Instruction.Call or
+                    Instruction.Barrier or Instruction.MemoryBarrier or Instruction.GroupMemoryBarrier or Instruction.SubgroupBarrier)
+                {
+                    open.Clear();
+                    inputs.Clear();
+                    continue;
+                }
+
+                if (inst != Instruction.Load || op.StorageKind != StorageKind.BindlessConstantBuffer || op.SourcesCount != 6)
+                {
+                    continue;
+                }
+
+                CxRead read = new(op);
+                reads.Add(op, read);
+                // Only immutable inputs. A register assignment has a new SSA identity. Never
+                // carry an unconverted register or a mutable argument to another instruction.
+                static bool Stable(Operand o) => o.Type is OperandType.LocalVariable or OperandType.Constant or OperandType.ConstantBuffer;
+                Operand lo = op.GetSource(0), hi = op.GetSource(1), rc = op.GetSource(2);
+                if (!Stable(lo) || !Stable(hi) || !Stable(rc))
+                {
+                    continue;
+                }
+
+                inputs.Add(lo);
+                inputs.Add(hi);
+                inputs.Add(rc);
+                var key = (new CxSource(lo), new CxSource(hi), new CxSource(rc));
+                if (!open.TryGetValue(key, out CxWindow w) ||
+                    Math.Max(w.End, read.Imm + read.Bytes) - Math.Min(w.Min, read.Imm) > CxPageBytes)
+                {
+                    open[key] = w = new CxWindow();
+                }
+
+                w.Min = Math.Min(w.Min, read.Imm);
+                w.End = Math.Max(w.End, read.Imm + read.Bytes);
+                w.Reads.Add(read);
+                read.Window = w;
+            }
+
+            return reads;
+        }
+
+        private static void EmitCx(GtsContext gts, ResourceManager resources, IGpuAccessor gpu,
+            BasicBlock block, LinkedListNode<INode> node, Operation op, CxRead read)
+        {
+            EmitterContext c = new();
+            CxWindow w = read.Window;
+            bool grouped = w is { Reads.Count: >= 2 };
+            Operand result = null;
+            if (!grouped || w.First == null)
+            {
+                Operand hLo = op.GetSource(0), hHi = op.GetSource(1), rc = op.GetSource(2);
+                Operand baseLo = c.ShiftLeft(hLo, Const(4));
+                Operand baseHi = c.BitwiseOr(c.ShiftRightU32(hLo, Const(28)), c.ShiftLeft(c.BitwiseAnd(hHi, Const(0x1fff)), Const(4)));
+                Operand length = c.ShiftLeft(c.ShiftRightU32(hHi, Const(13)), Const(4));
+                Operand High(Operand lo) => c.IAdd(baseHi, c.ConditionalSelect(c.ICompareLessUnsigned(lo, baseLo), Const(1), Const(0)));
+
+                // Rc + u16 wraps at 32 bits before comparing with length. A negative Rc can
+                // invalidate the prefix but leave later words valid. The valid offsets are
+                // ordered by immediate even across wrap (length < 8 MiB, span <= one page).
+                Dictionary<int, (Operand Fits, Operand Limit)> limits = [];
+                Dictionary<(int, int), (Operand Offset, Operand Valid)> guards = [];
+                void Guard(CxRead r)
+                {
+                    if (!guards.TryGetValue((r.Imm, r.Bytes), out var guard))
+                    {
+                        if (!limits.TryGetValue(r.Bytes, out var limit))
+                        {
+                            limits[r.Bytes] = limit = (c.ICompareGreaterOrEqualUnsigned(length, Const(r.Bytes)), c.ISubtract(length, Const(r.Bytes)));
+                        }
+
+                        Operand offset = c.IAdd(rc, Const(r.Imm));
+                        guards[(r.Imm, r.Bytes)] = guard = (offset, c.BitwiseAnd(limit.Fits, c.ICompareLessOrEqualUnsigned(offset, limit.Limit)));
+                    }
+
+                    r.Valid = guard.Valid;
+                    r.Offset = c.BitwiseAnd(c.IAdd(guard.Offset, Const(r.Word)), Const(~3));
+                }
+
+                if (grouped)
+                {
+                    // Trim to actual live words, so an invalid prefix/suffix cannot mark a
+                    // second pool. No valid access leaves first == end == 0.
+                    CxRead[] sorted = w.Reads.OrderBy(r => r.Imm + r.Word).ToArray();
+                    Operand first = Const(0), end = Const(0);
+                    foreach (CxRead r in sorted)
+                    {
+                        Guard(r);
+                        end = c.ConditionalSelect(r.Valid, c.IAdd(r.Offset, Const(4)), end);
+                    }
+                    for (int i = sorted.Length - 1; i >= 0; i--)
+                    {
+                        first = c.ConditionalSelect(sorted[i].Valid, sorted[i].Offset, first);
+                    }
+
+                    int windowId = GetRawWindow(gts, resources);
+                    Operand start = c.IAdd(baseLo, first);
+                    c.Call(windowId, false, start, High(start), c.ISubtract(end, first));
+                    // Snapshot the private return slots before another window can reuse them.
+                    w.First = first;
+                    w.BaseA = c.Load(StorageKind.LocalMemory, gts.WindowWords[0]);
+                    w.BaseB = c.Load(StorageKind.LocalMemory, gts.WindowWords[1]);
+                    w.Split = c.Load(StorageKind.LocalMemory, gts.WindowWords[2]);
+                    w.StartB = c.Load(StorageKind.LocalMemory, gts.WindowWords[3]);
+                    w.LengthB = c.Load(StorageKind.LocalMemory, gts.WindowWords[4]);
+                    gts.RawGroupHead = null;
+                }
+                else
+                {
+                    Guard(read);
+                    if (!TryGenerateRawStorageOp(gts, resources, gpu, block, op, out int id))
+                    {
+                        throw new InvalidOperationException("Cannot bind the global memory pool for cx.");
+                    }
+
+                    Operand lo = c.IAdd(baseLo, read.Offset);
+                    result = c.Call(id, true, lo, High(lo), read.Valid);
+                }
+            }
+
+            if (grouped)
+            {
+                Operand rel = c.ISubtract(read.Offset, w.First);
+                // A gap before B and a short B both read zero. Unsigned subtraction rejects rel < StartB.
+                Operand inB = c.ICompareLessUnsigned(c.ISubtract(rel, w.StartB), w.LengthB);
+                Operand hb = c.ConditionalSelect(c.ICompareLessUnsigned(rel, w.Split), w.BaseA, c.ConditionalSelect(inB, w.BaseB, Const(0)));
+                Operand ok = c.BitwiseAnd(c.ICompareNotEqual(hb, Const(0)), read.Valid);
+                // Entry zero starts at zero. Keep the aligned physical pointer triple for
+                // spirv_gmem.h even for a miss, which reads that zero word.
+                result = c.Load(StorageKind.GlobalMemory, c.ConditionalSelect(ok, c.IAdd(hb, rel), Const(0)), Const(0));
+            }
+
+            foreach (Operation emitted in c.GetOperations())
+            {
+                node.List.AddBefore(node, emitted);
+            }
+            op.TurnIntoCopy(result);
+        }
+
+        private static int GetRawWindow(GtsContext gts, ResourceManager resources)
+        {
+            if (gts.RawWindowId >= 0)
+            {
+                return gts.RawWindowId;
+            }
+            if (!resources.TryGetStorageBufferBinding(GmemMapCbSlot, 0, write: false, out int binding))
+            {
+                throw new InvalidOperationException("Cannot bind the global memory pool for cx.");
+            }
+
+            resources.Properties.UsesPhysicalPointers = true;
+            int lookup = GetRawLookup(gts, resources, binding);
+            int[] slots = gts.WindowWords = Enumerable.Range(0, 5).Select(_ => resources.AddRawLastEntryMemory()).ToArray();
+            EmitterContext c = new();
+            Operand start = Argument(0), high = Argument(1), span = Argument(2);
+            Operand done = Label();
+            Operand page = c.ISubtract(Const(CxPageBytes), c.BitwiseAnd(start, Const(CxPageBytes - 1)));
+            Operand split = Local();
+            c.Copy(split, page);
+            foreach (int slot in slots)
+            {
+                c.Store(StorageKind.LocalMemory, slot, Const(0));
+            }
+            c.BranchIfTrue(done, c.ICompareEqual(span, Const(0)));
+
+            Operand Cached(int word) => c.Load(StorageKind.LocalMemory, gts.RawCache[word]);
+
+            // Saturate a 64-bit distance only after subtracting with borrow. Both a
+            // 4 GiB crossing and a distance of 4 GiB + a few bytes are possible here.
+            Operand Distance(Operand lo, Operand hi, Operand endLo, Operand endHi)
+            {
+                Operand borrow = c.ConditionalSelect(c.ICompareLessUnsigned(endLo, lo), Const(1), Const(0));
+                Operand remHigh = c.ISubtract(c.ISubtract(endHi, hi), borrow);
+                return c.ConditionalSelect(c.ICompareEqual(remHigh, Const(0)), c.ISubtract(endLo, lo), Const(-1));
+            }
+
+            void Probe(Operand lo, Operand hi, int piece)
+            {
+                Operand miss = Label();
+                Operand delta = Local();
+                c.Copy(delta, Cached(RawCacheDeltaLow));
+                EmitCachedLookup(c, binding, lookup, gts.RawCache, lo, hi, Local(), delta, Local(), miss);
+                // Normalize BOTH bases to rel=0. Even B's offset minus split is positive:
+                // gm_plan packs resident bytes after GM_HEADER (> one page).
+                c.Store(StorageKind.LocalMemory, slots[piece], c.IAdd(start, delta));
+                Operand remaining = Distance(lo, hi, Cached(RawCacheEndLow), Cached(RawCacheEndHigh));
+                if (piece == 0)
+                {
+                    // #3427: stop at the exact end inside a page. If A crosses the page
+                    // but ends within the window, skip the known continuation of A.
+                    Operand boundary = c.IMinimumU32(page, remaining);
+                    c.Copy(split, c.ConditionalSelect(c.ICompareLessUnsigned(remaining, span), remaining, boundary));
+                }
+                else
+                {
+                    c.Store(StorageKind.LocalMemory, slots[4], c.IMinimumU32(Const(CxPageBytes), remaining));
+                }
+                c.MarkLabel(miss);
+            }
+
+            Probe(start, high, 0);
+            // An adjacent clipped range can start before the page, even after a cold A.
+            // For a hole, use the actual successor start so B never covers the gap.
+            Operand probe = Local(), ready = Label();
+            c.Copy(probe, split);
+            Operand skipped = Cached(RawCacheSkipped);
+            Operand miss = c.ICompareNotEqual(skipped, Const(0));
+            Operand possibleGap = c.BitwiseAnd(c.ICompareLessUnsigned(split, page), c.ICompareLessUnsigned(page, span));
+            c.BranchIfFalse(ready, c.BitwiseOr(miss, possibleGap));
+            Operand current = c.ConditionalSelect(miss, c.BitwiseNot(skipped), Cached(RawCacheEntry));
+            Operand successor = c.IMinimumU32(c.IAdd(current, Const(1)), Const((1 << GmemMapLog2) - 1));
+            Operand row = c.IMultiply(successor, Const(GmemMapEntryWords));
+            Operand nextLo = c.Load(StorageKind.StorageBuffer, binding, Const(0), row);
+            Operand nextHi = c.Load(StorageKind.StorageBuffer, binding, Const(0), c.IAdd(row, Const(1)));
+            c.Copy(probe, Distance(start, high, nextLo, nextHi));
+            c.Copy(split, c.IMinimumU32(split, probe));
+            c.MarkLabel(ready);
+            c.Store(StorageKind.LocalMemory, slots[2], split);
+            c.BranchIfTrue(done, c.ICompareLessOrEqualUnsigned(span, probe));
+            c.Store(StorageKind.LocalMemory, slots[3], probe);
+            Operand next = c.IAdd(start, probe);
+            Operand carry = c.ConditionalSelect(c.ICompareLessUnsigned(next, start), Const(1), Const(0));
+            Probe(next, c.IAdd(high, carry), 1);
+            c.MarkLabel(done);
+            c.Return();
+            Function function = new(ControlFlowGraph.Create(c.GetOperations()).Blocks, "RawWindow", false, 3, 0);
+            return gts.RawWindowId = gts.AddRawLookup(function);
+        }
+
+        private static void EmitCachedLookup(EmitterContext context, int mapBinding, int lookupId, int[] cache,
+            Operand addrLow, Operand addrHigh, Operand selected, Operand deltaLow, Operand deltaHigh, Operand lblSkip)
+        {
+            Operand MapWord(Operand entry, int word)
+            {
+                return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
+            }
+
+            Operand Cached(int word)
+            {
+                return context.Load(StorageKind.LocalMemory, cache[word]);
+            }
+
+            void Cache(int word, Operand value)
+            {
+                context.Store(StorageKind.LocalMemory, cache[word], value);
+            }
+
+            Operand lblChosen = Label();
+
+            // The cached range holds the address: the address minus its start, 64-bit, is below its size (the end minus the start, at most 2^32 - 1: an address 4 GiB or more past
+            // the start of a larger entry calls the search each time, which chooses the same entry). Integer arithmetic, not short-circuit tests: one branch an access.
+            // All zero at the start: the empty range
+            Operand startLow = Cached(RawCacheStartLow);
+            Operand offsetLow = context.ISubtract(addrLow, startLow);
+            Operand borrow = context.ConditionalSelect(context.ICompareLessUnsigned(addrLow, startLow), Const(1), Const(0));
+            Operand offsetHigh = context.ISubtract(context.ISubtract(addrHigh, Cached(RawCacheStartHigh)), borrow);
+            Operand outside = context.BitwiseOr(offsetHigh, context.ConditionalSelect(context.ICompareGreaterOrEqualUnsigned(offsetLow, Cached(RawCacheSize)), Const(1), Const(0)));
+            context.Copy(selected, Cached(RawCacheEntry));
+            Cache(RawCacheSkipped, Const(0));
+            context.BranchIfTrue(lblChosen, context.ICompareEqual(outside, Const(0)));
+
+            // Outside it: the search returns the entry holding the address (noted in the access bitmap when the host tracks its pool), or a negative value to skip the access
+            // (no pool, or a pool that is not resident). Only an entry that holds the address is cached
+            Operand found = context.Call(lookupId, true, addrLow, addrHigh);
+            Operand lblFound = Label();
+            context.BranchIfFalse(lblFound, context.ICompareLess(found, Const(0)));
+            Cache(RawCacheSkipped, cache.Length == RawRelativeCacheWords ? found : Const(1));
+            context.Branch(lblSkip);
+            context.MarkLabel(lblFound);
+
+            Operand entry = context.IMultiply(found, Const(GmemMapEntryWords));
+            Operand entryStartLow = MapWord(entry, 0);
+            Operand entryStartHigh = MapWord(entry, 1);
+            Operand entryEndLow = MapWord(entry, 2);
+            Operand entryBorrow = context.ConditionalSelect(context.ICompareLessUnsigned(entryEndLow, entryStartLow), Const(1), Const(0));
+            Operand entryEndHigh = MapWord(entry, 3);
+            Operand sizeHigh = context.ISubtract(context.ISubtract(entryEndHigh, entryStartHigh), entryBorrow);
+            context.Copy(selected, found);
+            context.Copy(deltaLow, MapWord(entry, 4));
+            context.Copy(deltaHigh, MapWord(entry, 5));
+            Cache(RawCacheEntry, found);
+            Cache(RawCacheStartLow, entryStartLow);
+            Cache(RawCacheStartHigh, entryStartHigh);
+            Cache(RawCacheSize, context.ConditionalSelect(context.ICompareEqual(sizeHigh, Const(0)), context.ISubtract(entryEndLow, entryStartLow), Const(-1)));
+            Cache(RawCacheDeltaLow, deltaLow);
+            Cache(RawCacheDeltaHigh, deltaHigh);
+            if (cache.Length == RawRelativeCacheWords)
+            {
+                Cache(RawCacheEndLow, entryEndLow);
+                Cache(RawCacheEndHigh, entryEndHigh);
+            }
+
+            context.MarkLabel(lblChosen);
+        }
+
         // The private words of the range cache (TryGenerateRawStorageOp): the entry, its start, its size (at most 2^32 - 1), its delta, all zero at the start
         private const int RawCacheEntry = 0;
         private const int RawCacheStartLow = 1;
@@ -1143,12 +1469,15 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         private const int RawCacheSize = 3;
         private const int RawCacheDeltaLow = 4;
         private const int RawCacheDeltaHigh = 5;
-        private const int RawCacheSkipped = 6;   // the last full access was skipped (its later vector words are too)
+        private const int RawCacheSkipped = 6;   // nonzero skips later vector words; relative tables keep ~index for the successor
         private const int RawCacheWords = 7;
+        private const int RawCacheEndLow = RawCacheWords;
+        private const int RawCacheEndHigh = RawCacheWords + 1;
+        private const int RawRelativeCacheWords = RawCacheWords + 2;
 
         // S2Arm（11-07）：the search of the pool table, one function per shader shared by every raw access helper (Dsh.cs PoolNoInline makes it not inline: it touches no
         // private memory, so a call keeps nothing of the caller's on the stack but what is live across the call itself, and only an access outside the cached range calls it).
-        // (address low, address high) → the entry holding the address, or -1: an address in no pool, or in a pool that is not resident (its entry ends where it starts and keeps
+        // (address low, address high) → the entry holding the address, or a negative result for an address in no pool or a nonresident pool (its entry ends where it starts and keeps
         // its true end in the delta words). The access bitmap (word 7 = bit + 1, 0 = none; entry 0's delta words = the bitmap's GPU address) gets the entry's bit when the search
         // chooses a pool the host tracks, and when the address is in a pool that is not resident (the host makes it resident before its next submission and rebuilds the table)
         private static int GetRawLookup(GtsContext gtsContext, ResourceManager resourceManager, int mapBinding)
@@ -1158,9 +1487,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 return gtsContext.RawLookupId;
             }
 
-            gtsContext.RawCache = new int[RawCacheWords];
+            gtsContext.RawCache = new int[resourceManager.GlobalMemoryTableRelative ? RawRelativeCacheWords : RawCacheWords];
 
-            for (int word = 0; word < RawCacheWords; word++)
+            for (int word = 0; word < gtsContext.RawCache.Length; word++)
             {
                 gtsContext.RawCache[word] = resourceManager.AddRawLastEntryMemory();
             }
@@ -1204,13 +1533,36 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             context.BranchIfTrue(lblFound, hintFits);
 
             // The last entry whose start is at or below the address (entry 0 starts at 0, so there always is one)
-            Operand index = Const(0);
-
-            for (int step = 1 << (GmemMapLog2 - 1); step != 0; step >>= 1)
+            Operand Advance(Operand current, Operand step)
             {
-                Operand candidate = context.IAdd(index, Const(step));
+                Operand candidate = context.IAdd(current, step);
                 Operand entry = context.IMultiply(candidate, Const(GmemMapEntryWords));
-                index = context.ConditionalSelect(AtOrBelow(MapWord(entry, 1), MapWord(entry, 0)), candidate, index);
+                return context.ConditionalSelect(AtOrBelow(MapWord(entry, 1), MapWord(entry, 0)), candidate, current);
+            }
+
+            const int firstStep = 1 << (GmemMapLog2 - 1);
+            Operand index;
+            if (resourceManager.GlobalMemoryTableRelative)
+            {
+                // Entry zero starts at zero. Keep the trip count opaque even to drivers which
+                // ignore DontUnroll and inline the search at every raw access.
+                index = Local();
+                Operand step = Local();
+                Operand loop = Label();
+                context.Copy(index, Const(0));
+                context.Copy(step, context.BitwiseOr(MapWord(Const(0), 0), Const(firstStep)));
+                context.MarkLabel(loop);
+                context.Copy(index, Advance(index, step));
+                context.Copy(step, context.ShiftRightU32(step, Const(1)));
+                context.BranchIfTrue(loop, context.ICompareNotEqual(step, Const(0)));
+            }
+            else
+            {
+                index = Const(0);
+                for (int step = firstStep; step != 0; step >>= 1)
+                {
+                    index = Advance(index, Const(step));
+                }
             }
 
             context.Copy(selected, index);
@@ -1242,7 +1594,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             context.BranchIfFalse(lblSkip, cold);
             Note(MapWord(found, 7));
             context.MarkLabel(lblSkip);
-            context.Return(Const(-1));
+            context.Return(resourceManager.GlobalMemoryTableRelative ? context.BitwiseNot(selected) : Const(-1));
 
             // The hint's or the search's entry holds it: a pool the host tracks is noted when an invocation chooses it (later accesses in its range take the cached range)
             context.MarkLabel(lblHeld);
@@ -1254,7 +1606,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 "GlobalMemoryRawLookup",
                 true,
                 2,
-                0);
+                0) { DontUnroll = resourceManager.GlobalMemoryTableRelative };
 
             gtsContext.RawLookupId = gtsContext.AddRawLookup(function);
 
@@ -1278,6 +1630,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             nameBuilder.Append(baseOp.StorageKind switch
             {
+                StorageKind.BindlessConstantBuffer => "Cx",
                 StorageKind.GlobalMemoryS8 => "S8",
                 StorageKind.GlobalMemoryS16 => "S16",
                 StorageKind.GlobalMemoryU8 => "U8",

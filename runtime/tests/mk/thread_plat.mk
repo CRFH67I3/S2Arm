@@ -4,7 +4,7 @@ ifeq ($(S2A_UNAME),Darwin)
 .PHONY: native-test-thread_plat
 native-test-thread_plat:
 	@mkdir -p $(BUILD)/tests
-	$(CC) $(CFLAGS) $(NATIVE_INC) -DS2A_UNIT_TEST -DS2A_TEST_REAL_PLAT -DS2A_THREAD_PLAT_VARIANT -o $(BUILD)/tests/t_thread_plat runtime/tests/t_thread_plat.c runtime/tests/t_thread.c runtime/src/thread.c platform/apple/plat_apple.c
+	$(CC) $(CFLAGS) $(NATIVE_INC) -DS2A_UNIT_TEST -DS2A_TEST_REAL_PLAT -DS2A_THREAD_PLAT_VARIANT -o $(BUILD)/tests/t_thread_plat runtime/tests/t_thread_plat.c runtime/tests/t_thread.c runtime/src/thread.c platform/apple/plat_apple.c $(S2A_HOST_WEAK)
 	$(BUILD)/tests/t_thread_plat
 TEST_TARGETS += native-test-thread_plat
 endif

@@ -960,7 +960,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 {
                     bool plainFetch = opcode == 0xb66 && !isArray && lod == 1 && !offset && !ms;
                     bool wrap = plainFetch && context.TranslatorContext.GpuAccessor.QueryTexelFetch1DWrap();
-                    SamplerType asked = plainFetch ? context.TranslatorContext.GpuAccessor.QuerySamplerType(handle) : SamplerType.None;
+                    SamplerType asked = plainFetch && !bindless
+                        ? context.TranslatorContext.GpuAccessor.QuerySamplerType(handle, cbufSlot)
+                        : SamplerType.None;
 
                     tbuf = plainFetch && (asked == SamplerType.TextureBuffer || (!wrap && (asked & SamplerType.Mask) != SamplerType.Texture1D));
 
@@ -982,7 +984,12 @@ namespace Ryujinx.Graphics.Shader.Instructions
                             sources[^1] = context.ConditionalSelect(oneRow, fetchX, context.BitwiseAnd(fetchX, context.ISubtract(rowW, Const(1))));
                             sources.Add(context.ConditionalSelect(oneRow, Const(0), context.ShiftRightU32(fetchX, context.FindLSB(rowW))));
                             inBounds = context.ICompareLessUnsigned(fetchX, context.IMultiply(rowW, rowsH));
-                            context.TranslatorContext.GpuAccessor.RecordTexelFetch1D(handle);
+
+                            // RecordTexelFetch1D indexes the c[2] table by offset alone. A UBO can use the same offset.
+                            if (cbufSlot == TextureOperation.DefaultCbufSlot)
+                            {
+                                context.TranslatorContext.GpuAccessor.RecordTexelFetch1D(handle);
+                            }
                         }
                         else
                         {
@@ -1151,7 +1158,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             bool handleInUr = x.Opcode == 0xf6f;
             bool bindless = x.Opcode == 0x370 || handleInUr;
             (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
-            SamplerType type = bindless ? SamplerType.Texture2D : context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
+            SamplerType type = bindless ? SamplerType.Texture2D : context.TranslatorContext.GpuAccessor.QuerySamplerType(handle, cbufSlot);
             TextureFlags flags = bindless ? TextureFlags.Bindless : TextureFlags.None;
 
             int count = BitOperations.PopCount((uint)mask);

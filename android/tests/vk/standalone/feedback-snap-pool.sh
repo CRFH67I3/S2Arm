@@ -44,10 +44,11 @@ mutate() {   # $1 = 名，$2 = 文件（backend_vulkan.c / backend_vulkan_feedba
     cp "$repo/android/native/nvn/"backend_vulkan*.c "$repo/android/native/nvn/"backend_vulkan*.inc "$repo/android/native/nvn/"backend_vulkan*.h "$out/mut/$name/"
     python3 - "$out/mut/$name/$file" "$@" <<'PY'
 import sys
+from mutate import need
 p, pairs = sys.argv[1], sys.argv[2:]
 s = open(p).read()
 for old, new in zip(pairs[0::2], pairs[1::2]):
-    if s.count(old) != 1: sys.exit("mutation anchor count %d: %r" % (s.count(old), old))
+    need(s, old, "mutation anchor count %d: %r" % (s.count(old), old))
     s = s.replace(old, new)
 open(p, 'w').write(s)
 PY

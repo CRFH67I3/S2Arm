@@ -963,6 +963,7 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
             var w = new StringWriter();
             if (Publish == "ios") { Metal.RefDir = Metal.FinalDir(Path.GetFullPath(IosOut)); LibPack.OnPacked = Metal.Packed; }
             var err = LibPack.Publish(MAC.All, IOS?.All, NoMac, Publish, IosOut, Chain, w, sourcesDone, GuestIn);
+            if (err == null && Metal.RefDir != null) Metal.CommitRefs();   // 发布中途不动仓：同一仓键可能还要再读（见 Metal.Packed）
             if (Metal.RefDir != null) Say($"library refs: {Metal.RefsWritten} store entries now point at the published library");
             Say($"library store hits (iOS): {Metal.HitsLib} lib at original key, {Metal.HitsRef} via ref/ key, {Metal.HitsOldRef} old-format ref at original key");
             foreach (var l in w.ToString().Split('\n').Where(l => l.Length > 0)) Say(l);
@@ -1818,16 +1819,52 @@ static partial class Metal
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException) { return null; }
     }
-    /// <summary>发布打包写进 pak 的一段（LibPack.OnPacked）：是本次编 / 命中的 iOS 库就把仓里的条目换成引用</summary>
+    /// <summary>发布打包写进 pak 的一段（LibPack.OnPacked）：是本次编 / 命中的 iOS 库就记下「仓键 → 指向产物的引用」，整次发布成功后（CommitRefs）才换进仓。
+    ///   引用指向最终目录，这时分片还在 .stage 里：当场换的话，同一仓键在这次发布里再被读（两个库名字节相同）就读不到、整单失败
+    ///   （12-26 换链号首出 iOS「缓存仓里 mtl/ios/… 的库读不到」；同链号重出时最终目录里正好有布局相同的旧分片，读得到、不显）</summary>
     internal static void Packed(string name, int shard, long off, int len, string sha)
     {
         if (RefDir == null || SrcDir != null || !name.EndsWith(".metallib", StringComparison.Ordinal)) return;
         if (!IosKeys.TryGetValue(name[..^".metallib".Length], out var key)) return;
-        Store.Put(RefKey(key), new Dictionary<string, byte[]> { ["ref"] = Encoding.UTF8.GetBytes($"{RefDir}\t{shard}\t{off}\t{len}\t{sha}") });
-        Store.Delete(key);   // 先写引用再删原条：中间任何时刻按键都取得到
-        Interlocked.Increment(ref RefsWritten);
+        PendingRefs[key] = $"{RefDir}\t{shard}\t{off}\t{len}\t{sha}";
     }
+    static readonly ConcurrentDictionary<string, string> PendingRefs = new(StringComparer.Ordinal);
     internal static int RefsWritten;
+    /// <summary>整次发布打包成功后调（Build.PublishAll）：把发布中途记下的引用换进缓存仓。发布失败不调：仓保持发布前的样子，重跑照常命中</summary>
+    internal static void CommitRefs()
+    {
+        foreach (var (key, r) in PendingRefs)
+        {
+            Store.Put(RefKey(key), new Dictionary<string, byte[]> { ["ref"] = Encoding.UTF8.GetBytes(r) });
+            Store.Delete(key);   // 先写引用再删原条：中间任何时刻按键都取得到
+            RefsWritten++;
+        }
+        PendingRefs.Clear();
+    }
+    /// <summary>单测入口（graphics/tools/direct/tests/t_libref_publish.py）：--libref-sim &lt;空目录&gt;。发布打包中途同一个仓键被读两次
+    ///   （两个库名字节相同），一个原键上是库字节（本次编的），一个只剩指向上一链号产物的引用；本次链号的最终目录此刻还不存在（分片在 .stage 里）。
+    ///   打一行：首读 / 换引用后再读 / 旧引用的键再读是否取回原字节、提交后原键是否还在、引用是否都指向本次最终目录、写了几条引用</summary>
+    internal static int LibRefSimCli(string[] a)
+    {
+        string d = a[0]; Store.Open(Path.Combine(d, "store"));
+        byte[] b1 = Encoding.UTF8.GetBytes("ios lib compiled this run"), b2 = Encoding.UTF8.GetBytes("ios lib published by the last chain");
+        const string k1 = "mtl/ios/k1", k2 = "mtl/ios/k2";
+        static string Sha(byte[] b) => Convert.ToHexString(SHA256.HashData(b));
+        static bool Same(byte[] x, byte[] y) => x != null && x.AsSpan().SequenceEqual(y);
+        Store.Put(k1, new Dictionary<string, byte[]> { ["lib"] = b1 });
+        var old = Path.Combine(d, "out", "b-old"); Directory.CreateDirectory(old); File.WriteAllBytes(Path.Combine(old, "lib.000.pak"), b2);
+        Store.Put(RefKey(k2), new Dictionary<string, byte[]> { ["ref"] = Encoding.UTF8.GetBytes($"{old}\t0\t0\t{b2.Length}\t{Sha(b2)}") });
+        RefDir = Path.Combine(d, "out", "b-new");
+        IosKeys["n1"] = k1; IosKeys["n2"] = k1; IosKeys["m1"] = k2; IosKeys["m2"] = k2;
+        int first = Same(LoadLib(k1), b1) ? 1 : 0;
+        Packed("n1.metallib", 0, 0, b1.Length, Sha(b1)); int reLib = Same(LoadLib(k1), b1) ? 1 : 0;
+        Packed("m1.metallib", 0, 64, b2.Length, Sha(b2)); int reOld = Same(LoadLib(k2), b2) ? 1 : 0;
+        CommitRefs();
+        string R(string k) { var e = Store.Get(RefKey(k)); return e != null && e.TryGetValue("ref", out var r) ? Encoding.UTF8.GetString(r) : ""; }
+        int toNew = (R(k1) == $"{RefDir}\t0\t0\t{b1.Length}\t{Sha(b1)}" ? 1 : 0) + (R(k2) == $"{RefDir}\t0\t64\t{b2.Length}\t{Sha(b2)}" ? 1 : 0);
+        Console.WriteLine($"first={first} reread_lib={reLib} reread_oldref={reOld} orig_left={(Store.Exists(k1) ? 1 : 0)} ref_to_new={toNew} refs={RefsWritten}");
+        return 0;
+    }
     /// <summary>源码存件目录（手机出包管线段；null = 不存）：DshApi 每次出库开头从宿主取（ios/onphone_pack_shader.h s2a_onphone_shader_capture_dir）</summary>
     internal static string SrcDir;
     /// <summary>iOS 库的 MSL 源写成 SrcDir/&lt;sha256(库字节)&gt;.metal（已有不重写）。按库字节内容寻址：批库（库名是批名、各键 _b 只是别名）、

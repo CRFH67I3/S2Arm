@@ -35,6 +35,9 @@ sys.path.insert(0, str(REPO))
 from pack.orch import stages   # noqa: E402  先按包导入（cpatch 会把 pack/ 与 tools/ 插到最前，之后 pack 就成了 pack/pack.py）
 sys.path.append(str(REPO / 'pack'))
 import cpatch   # noqa: E402
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 class BuiltinCpatchTest(unittest.TestCase):
@@ -119,7 +122,7 @@ def mutant_red(old, new):
         raise AssertionError('负对照锚点不唯一：' + old)
     path = MAKE.with_name(f'.make_pack_builtin_mutant_{os.getpid()}.py')
     try:
-        path.write_text(source.replace(old, new), encoding='utf-8')
+        path.write_text(source.replace(need(source, old, 'builtin_cpatch_test.py:122'), new), encoding='utf-8')
         module = load(path)
         case = BuiltinCpatchTest('test_cases')
         case.setUp()

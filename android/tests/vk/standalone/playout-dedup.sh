@@ -152,18 +152,20 @@ for mutation in neg-disable-playout-dedup neg-disable-prefix-compat neg-disable-
         cp "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c"
         python3 - "$repo/android/native/nvn/backend_vulkan_easu.inc" "$dir/backend_vulkan_easu.inc" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst = sys.argv[1:]
 old = '    es_reset(c); memset(c->dsh_ok, 0, sizeof c->dsh_ok); cmd_desc_invalidate(c, 3); c->desc_point = 0;   // 绑定 / 推常量被这一核改过：下一笔绘制 / 派发全部重发'
 new = '    es_reset(c); memset(c->dsh_ok, 0, sizeof c->dsh_ok); c->desc_point = 0;   // 绑定 / 推常量被这一核改过：下一笔绘制 / 派发全部重发'
 s = Path(src).read_text(encoding="utf-8")
-assert s.count(old) == 1, f"neg-tensor-kernel-invalidate: anchor count={s.count(old)}"
+need(s, old, f"neg-tensor-kernel-invalidate: anchor count={s.count(old)}")
 Path(dst).write_text(s.replace(old, new, 1), encoding="utf-8")
 PYM
     else
         python3 - "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, mutation = sys.argv[1:]
@@ -182,7 +184,7 @@ old, new = {
     ),
 }[mutation]
 s = Path(src).read_text(encoding="utf-8")
-assert s.count(old) == 1, f"{mutation}: anchor count={s.count(old)}"
+need(s, old, f"{mutation}: anchor count={s.count(old)}")
 Path(dst).write_text(s.replace(old, new, 1), encoding="utf-8")
 PYM
     fi

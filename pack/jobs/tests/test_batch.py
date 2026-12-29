@@ -105,6 +105,17 @@ class BatchRules(unittest.TestCase):
         batch.resume(b)
         self.assertEqual(batch.next_step(b), {"gameId": A, "platform": "mac"})
 
+    def test_cancel_one_game_leaves_the_others(self):
+        b = self.make()
+        batch.mark(b, A, "mac", "running")
+        batch.cancel(b, B)
+        self.assertEqual(batch.next_step(b), None)   # 甲还在出
+        batch.mark(b, A, "mac", "completed")
+        self.assertEqual(batch.next_step(b), {"gameId": A, "platform": "iphone"})
+        batch.mark(b, A, "iphone", "completed")
+        self.assertIsNone(batch.next_step(b)); self.assertTrue(batch.summary(b)["done"])
+        self.assertEqual(batch.summary(b)["completed"], 1)
+
     def test_recover_requeues_what_was_running_when_the_launcher_closed(self):
         b = self.make()
         batch.mark(b, A, "iphone", "completed"); batch.mark(b, A, "mac", "running")
@@ -170,6 +181,39 @@ class BatchCli(unittest.TestCase):
         self.run_cli("retry"); self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "completed")
         rc, got = self.run_cli("create", "--json", two)
         self.assertEqual((rc, got["batch"]["items"][0]["gameId"]), (0, B))
+
+    def test_append_goes_last_and_keeps_what_is_queued(self):
+        add = lambda *items: self.run_cli("append", "--json", json.dumps({"items": list(items)}))
+        rc, got = add({"gameId": A, "platforms": ["iphone"]}, {"gameId": B, "platforms": ["mac"]})   # 没有批次：就是新建
+        self.assertEqual((rc, got["next"]), (0, {"gameId": A, "platform": "iphone"}))
+        self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "running")
+        # 正在出的那款再勾 iPhone 和安卓：iPhone 不重复、安卓排上；新的一款排最后
+        rc, got = add({"gameId": A, "platforms": ["iphone", "android"], "update": ["iphone"], "androidSerial": "S1"}, {"gameId": C, "platforms": ["iphone"], "update": ["iphone"]})
+        items = got["batch"]["items"]
+        self.assertEqual([(i["gameId"], i["platforms"]) for i in items], [(A, ["iphone", "android"]), (B, ["mac"]), (C, ["iphone"])])
+        self.assertEqual((items[0]["results"]["iphone"]["state"], items[0]["results"]["android"]["state"]), ("running", "pending"))
+        self.assertEqual((items[0].get("update"), items[0]["androidSerial"], items[2]["update"]), (None, "S1", ["iphone"]))
+        self.assertIsNone(got["next"])   # 还在出 A
+        # 出完的那款再加：挪到最后整款重新排
+        for p in ("iphone", "android"):
+            self.run_cli("mark", "--game", A, "--platform", p, "--state", "completed")
+        rc, got = add({"gameId": A, "platforms": ["mac"]})
+        self.assertEqual([i["gameId"] for i in got["batch"]["items"]], [B, C, A])
+        self.assertEqual(got["batch"]["items"][2]["results"], {"mac": {"state": "pending"}})
+
+    def test_rebuilt_platforms_are_remembered(self):   # 任务清单靠它写「重新出包」；只记这一款要出的平台，接着加时按平台并
+        add = lambda *items: self.run_cli("append", "--json", json.dumps({"items": list(items)}))[1]["batch"]["items"]
+        items = add({"gameId": A, "platforms": ["iphone"], "rebuild": ["iphone", "mac"]}, {"gameId": B, "platforms": ["mac"]})
+        self.assertEqual((items[0]["rebuild"], items[1].get("rebuild")), (["iphone"], None))
+        self.assertEqual(add({"gameId": A, "platforms": ["android"]})[0]["rebuild"], ["iphone"])
+        self.assertEqual(sorted(add({"gameId": A, "platforms": ["iphone", "mac"], "rebuild": ["mac"]})[0]["rebuild"]), ["iphone", "mac"])
+
+    def test_append_continues_a_paused_batch_and_keeps_own_location(self):
+        self.run_cli("create", "--json", json.dumps({"items": [{"gameId": A, "platforms": ["iphone"]}, {"gameId": B, "platforms": ["iphone"]}], "location": "/a"}))
+        self.run_cli("mark", "--game", A, "--platform", "iphone", "--state", "failed", "--code", "disk_full")
+        rc, got = self.run_cli("append", "--json", json.dumps({"items": [{"gameId": C, "platforms": ["iphone"]}], "location": "/b"}))
+        self.assertEqual((rc, got["batch"]["paused"], got["next"]), (0, None, {"gameId": B, "platform": "iphone"}))
+        self.assertEqual((got["batch"]["location"], got["batch"]["items"][2]["location"]), ("/a", "/b"))
 
     def test_held_lock_is_an_error_not_a_silent_write(self):   # 审计 P2-270：另一个进程正改着 batch.json → 等不到锁报错，不写
         self.run_cli("create", "--json", json.dumps({"items": [{"gameId": A, "platforms": ["iphone"]}]}))

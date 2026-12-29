@@ -21,6 +21,10 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location('game_library_import_test', HERE / 'game_library_import_test.py')
@@ -186,7 +190,7 @@ class LastSessionNoticeTest(unittest.TestCase):
                 text = LIBRARY_ACTIVITY.read_text(encoding='utf-8')
                 self.assertEqual(text.count(old), 1, old)
                 activity = base / 'LibraryActivity.java'
-                activity.write_text(text.replace(old, new), encoding='utf-8')
+                activity.write_text(text.replace(need(text, old, 'last_session_notice_test.py:189'), new), encoding='utf-8')
             compiled = subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(base / 'classes'), '-sourcepath', str(JAVA),
                                        str(activity), *sources], capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)

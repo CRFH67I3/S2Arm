@@ -78,6 +78,7 @@ for mutation in image-layers no-pending-attachments; do
     mkdir -p "$dir"
     python3 - "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, mutation = sys.argv[1:]
@@ -87,7 +88,7 @@ old, new = {
                               "        /* The deferred attachment handles were lost. */"),
 }[mutation]
 s = Path(src).read_text()
-assert s.count(old) == 1, f"{mutation}: anchor changed"
+need(s, old, f"{mutation}: anchor changed")
 Path(dst).write_text(s.replace(old, new))
 PYM
     build "$dir/test" "$dir/backend_vulkan.c"

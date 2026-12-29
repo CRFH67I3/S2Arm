@@ -6,6 +6,9 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 p = argparse.ArgumentParser()
 p.add_argument("--out", type=pathlib.Path, required=True)
@@ -96,7 +99,7 @@ if any(r["returncode"] for r in results):
 mutant = out / "runtime-missing-ready-check.c"
 old = "services.state != S2A_SERVICES_READY || services.error)"
 source = runtime.read_text()
-assert source.count(old) == 1
+need(source, old, 'run.py')
 mutant.write_text(source.replace(old, "services.error)"))
 bad = out / "runtime-missing-ready-check"
 print("【负对照开始】", flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
@@ -114,7 +117,7 @@ print(f"负对照·预期：negative control: PASS (mutant rejected, exit {r.ret
 
 # 负控：校正时不丢离线库，v2-closure-stale 必须变红。
 old = "descriptor.profile_count = 0;"
-assert source.count(old) == 1
+need(source, old, 'run.py')
 mutant = out / "runtime-keep-stale-library.c"
 mutant.write_text(source.replace(old, ""))
 bad = out / "runtime-keep-stale-library"

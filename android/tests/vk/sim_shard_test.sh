@@ -50,9 +50,17 @@ for k in 0 1 2 3 4 5 6 7; do
     ck "⑥ 夹具第 ${k} 份与主套件的「门禁只看」相同" '[ -n "$(only "$repo/tests/android_vk_test.sh")" ] && [ "$(only "$repo/tests/android_vk_test.sh")" = "$(only "$repo/tests/android_vk_fixtures'"${k}"'_test.sh")" ]'
 done
 # ⑦ fixtures 各份按用时表算的负载：最重一份 ≤ 平均 × 1.25（12-17 按序号分时一份占全部一半、撞 40 分钟）。
-#    期望只由用时表与份数定：负载 = 该份夹具在 fixture_times.tsv 里该列秒数之和（表里没有的按 0 计，只会让偏差显小）。
+#    期望只由用时表与份数定：负载 = 该份夹具在 fixture_times.tsv 里该列秒数之和（表里没有的另判红，见下）。
 #    两种条件各核一遍（12-22）：模拟档（设 S2A_SIM_TIER，第 2 列，≤ 125%）与门禁 / 基线（不设，第 3 列）；门禁按单步上限掐，
 #    门禁列要 ≤ 110%：一百多个夹具按最长先放装箱应近 100%，门禁误用模拟档列装箱时按基线算 123%（撤改负控：run.sh col 恒为 2 → 红）
+# ⑦ 仓里每个独立夹具都在用时表里（12-28：表停在 12-24，之后 5 个新夹具不在表里、几个重夹具变慢，fixtures-4of8 撞 40 分钟）。
+#    只核在不在，不核新旧：新旧由 sim_tiers.sh 在 CI 逐档比实测 / 表估、超 50% 打【黄】。负对照：表删掉一行 → 点名那一个
+missing() { awk -F '\t' 'NR==FNR { if ($0 !~ /^#/) t[$1] = 1; next } !($1 in t)' "$1" - < <(for f in "$here"/standalone/*.sh; do b=${f##*/}; echo "${b%.sh}"; done) | tr '\n' ' ' | sed 's/ $//'; }
+mis=$(missing "$here/fixture_times.tsv")
+ck "⑦ 独立夹具都在用时表里${mis:+（缺：${mis}。新加的夹具还没在 CI 跑过：在 android/tests/vk/fixture_times.tsv 加一行「名<Tab>模拟档秒<Tab>基线秒」，秒数用本机 bash android/tests/vk/run.sh --<名> 计时估，合入后从 CI 日志重生成时换成实测；整张表过时才跑 gh run view <run> --log | python3 android/tests/vk/fixture_times.py > android/tests/vk/fixture_times.tsv）}" '[ -z "$mis" ]'
+first=$(for f in "$here"/standalone/*.sh; do b=${f##*/}; echo "${b%.sh}"; break; done)
+awk -F '\t' -v f="$first" '$1 != f' "$here/fixture_times.tsv" > "$T/ft_neg.tsv"
+ck "⑦ 负对照：表删掉 ${first} 一行 → 点名它" 'case " $(missing "$T/ft_neg.tsv") " in *" $first "*) true ;; *) false ;; esac'
 nfx=$(sed -n 's/^ *shard: \[\(.*\)\]$/\1/p' "$repo/.github/workflows/android-vk.yml" | tr ',' '\n' | grep -c 'fixtures-')
 load() { awk -F '\t' -v c="$1" 'NR==FNR { if ($0 !~ /^#/) t[$1] = $c; next } { s += t[$1] } END { print s + 0 }' "$here/fixture_times.tsv" -; }
 skew() { awk '{ m = 0; s = 0; for (i = 1; i <= NF; i++) { s += $i; if ($i > m) m = $i } printf "%d", (s ? m * 100 * NF / s : 0) }' <<< "$1"; }   # 最重一份 / 平均 × 100

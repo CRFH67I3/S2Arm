@@ -9,9 +9,12 @@
 #   ⑥ 没有预热线程（开关关 / 线程起不来）：落盘归一次性 saver，Stop 同样有界；
 #   ⑦ 负对照：把持久化挪回 Stop 调用线程 → ⑤ 必须变红（复现复核的 900.1 毫秒）；
 #   ⑧ 宿主读的进度 s2a_warm_progress：phase / total / done / rate / pending_first 按闸逐段核对；
-#   ⑨ 读进度与预热并发，TSan 0 告警；负对照：done 漏数失败的程序行 → ⑧ 必须变红。
+#   ⑨ 读进度与预热并发，TSan 0 告警；负对照：done 漏数失败的程序行 → ⑧ 必须变红；
+#   ⑫ 首帧门（nvk_warm_gate_wait，宿主有加载页才生效）：门里（程序 + 计算配方 + 前排图形）了结即放行、不等门外；帮手并行建；到上限报红放行；加载页说不再等放行；
+#      停局放行；宿主没有加载页不等。负对照：门从不按了结放行 / 不起帮手 / 门里不算程序 / 门里算上全部管线 → front 各红在对应断言。
 # 蓝本：graphics/nvn/gfx/nvn/nvn_mtl.m warm_start / pso_pend（后台清单预热、首帧不等）；合同见 nvn_warm.h。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 android="$repo/android"
 tmp="$(mktemp -d)"
@@ -105,6 +108,7 @@ NVK_TEST_LIBPACK_GFX=nopool "$tmp/t"          # 配方没交进并行预热池�
 NVK_TEST_ALIAS_FIRST=bg "$tmp/t"              # Step 2D10-A：变体程序先于管线（0 丢单、0 5 秒空等）
 NVK_TEST_ALIAS_FIRST=legacy "$tmp/t"          # Step 2D10-A：nvk_warm_alias_first=0 回退验证失败与溢出如实上报
 NVK_TEST_GPL_WARM=1 "$tmp/t"                  # GPL 并行预热：非阻塞启动 + seal 时序 + stop 回收
+for m in front cap skip stop off; do NVK_TEST_GATE=$m "$tmp/t"; done   # ⑫ 首帧门
 "$cc_bin" "${CFLAGS[@]}" -g -fsanitize=address -o "$tmp/asan" "$android/tests/nvn_warm_test.c" "$android/native/nvn/nvn_warm.c"
 ASAN_OPTIONS=halt_on_error=1 NVK_TEST_ALIAS_FIRST=bg "$tmp/asan"
 "$cc_bin" "${CFLAGS[@]}" -g -fsanitize=thread -o "$tmp/tsan" "$android/tests/nvn_warm_test.c" "$android/native/nvn/nvn_warm.c"
@@ -113,14 +117,45 @@ tsan_run=(); [ "$(uname -s)" = Linux ] && tsan_run=(setarch "$(uname -m)" -R)
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_PROGRESS_RACE=1 ${tsan_run[@]+"${tsan_run[@]}"} "$tmp/tsan"   # ⑨ 读进度与预热并发：有告警就以 66 退出
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_ALIAS_FIRST=bg ${tsan_run[@]+"${tsan_run[@]}"} "$tmp/tsan"
 TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_GPL_WARM=1 ${tsan_run[@]+"${tsan_run[@]}"} "$tmp/tsan"
+for m in front stop; do TSAN_OPTIONS="halt_on_error=1 exitcode=66" NVK_TEST_GATE=$m ${tsan_run[@]+"${tsan_run[@]}"} "$tmp/tsan"; done   # ⑫ 帮手 / 上屏线程 / 停局并发
+
+# ---- 负对照：首帧门（⑫ front 各红在对应断言）----
+echo '【负对照开始】首帧门'
+python3 - "$android/native/nvn/nvn_warm.c" "$tmp" <<'PY'
+import pathlib, sys
+from mutate import need
+src, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+s = src.read_text()
+muts = {
+    'never': ('if (gate_armed() && gate_done() >= atomic_load(&g_gate_n)) gate_open("前排建完");', 'if (0) gate_open("前排建完");'),
+    'nohelp': ('{ helpers = 1; gate_helpers_start(); }', '{ helpers = 1; }'),
+    'noprog': ('const long total = (first_warm && progs > 0 ? progs : 0) + k;', 'const long total = k;'),
+    'all': ('k = cs + n < pipes ? cs + n : pipes;', 'k = pipes;'),
+}
+for name, (a, b) in muts.items():
+    need(s, a, f"负对照锚点失效：首帧门 {name}（改结构后要同步这里）")
+    (out / f'gate_{name}.c').write_text(s.replace(a, b, 1))
+PY
+set +e
+for pair in "never:dt < 6000" "nohelp:not built in parallel" "noprog:before the front pipelines resolved" "all:dt < 6000"; do
+  m=${pair%%:*} want=${pair#*:}
+  "$cc_bin" "${CFLAGS[@]}" -Wno-unused-function -o "$tmp/gate_$m" "$android/tests/nvn_warm_test.c" "$tmp/gate_$m.c" || { echo "【红】负对照 gate_$m 编不过"; exit 1; }
+  ( NVK_TEST_GATE=front "$tmp/gate_$m" > "$tmp/gate_$m.out" 2>&1 ) 2>/dev/null
+  rc=$?
+  if [ "$rc" -eq 0 ] || ! grep -q "$want" "$tmp/gate_$m.out"; then echo '【负对照结束】'; cat "$tmp/gate_$m.out"; echo "【红】负对照 gate_$m 没红在「${want}」"; exit 1; fi
+  echo "负对照·预期：PASS: gate_$m → ⑫ front 红在 ${want}"
+done
+set -e
+echo '【负对照结束】'
 
 # ---- 负对照：done 漏数失败的程序行（⑧ 第二批含固定失败的 3 号，done 停在 5 等不到 6，必须变红）----
 python3 - "$android/native/nvn/nvn_warm.c" "$tmp/nvn_warm_done_neg.c" <<'PY'
 import sys, pathlib
+from mutate import need
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 s = src.read_text()
 needle = "atomic_load(&g_prog_built) + atomic_load(&g_prog_failed) + "
-assert s.count(needle) == 1, "负对照锚点失效：warm_rows_done 的求和式不唯一（改结构后要同步这里）"
+need(s, needle, "负对照锚点失效：warm_rows_done 的求和式不唯一（改结构后要同步这里）")
 dst.write_text(s.replace(needle, "atomic_load(&g_prog_built) + ", 1))
 PY
 "$cc_bin" "${CFLAGS[@]}" -o "$tmp/neg_done" "$android/tests/nvn_warm_test.c" "$tmp/nvn_warm_done_neg.c"
@@ -144,15 +179,16 @@ echo '【负对照结束】'
 # 在 nvk_warm_stop 入口直接落盘并置完成标志：落盘就成了交互线程上的同步文件 IO，⑤ 必须变红。
 python3 - "$android/native/nvn/nvn_warm.c" "$tmp/nvn_warm_neg.c" <<'PY'
 import sys, pathlib
+from mutate import need
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 s = src.read_text()
 # 锚点一：在 Stop 入口做同步落盘（复核报的形态）。
 needle_stop = "int nvk_warm_stop(void) {\n"
-assert s.count(needle_stop) == 1, "负对照锚点失效：nvk_warm_stop 的定义行不唯一（改结构后要同步这里）"
+need(s, needle_stop, "负对照锚点失效：nvk_warm_stop 的定义行不唯一（改结构后要同步这里）")
 s = s.replace(needle_stop, needle_stop + '    { warm_persist(1, "负对照"); atomic_store(&g_saved, 1); }   /* 负对照：持久化挪回 Stop 线程 */\n', 1)
 # 锚点二：预热线程退出路径不再落盘（否则它还会在后台再写一遍，把耗时叠成两倍，读数对不上复核的 900 毫秒）。
 needle_exit = "    warm_progress(\"收工（Stop）\");\n    warm_persist_stop();\n"
-assert s.count(needle_exit) == 1, "负对照锚点失效：warm_exit_stop 里的落盘调用不唯一（改结构后要同步这里）"
+need(s, needle_exit, "负对照锚点失效：warm_exit_stop 里的落盘调用不唯一（改结构后要同步这里）")
 s = s.replace(needle_exit, "    warm_progress(\"收工（Stop）\");\n    atomic_store(&g_saved, 1);   /* 负对照：退出路径不落盘 */\n", 1)
 dst.write_text(s)
 PY
@@ -177,6 +213,7 @@ echo '【负对照结束】'
 echo '【负对照开始】变体先行、失败如实上报、整包配方排在上一局清单之后'
 python3 - "$android/native/nvn/nvn_warm.c" "$tmp" <<'PY'
 import pathlib, sys
+from mutate import need
 src, out = map(pathlib.Path, sys.argv[1:])
 s = src.read_text()
 edits = {
@@ -199,7 +236,7 @@ edits['recipes-first'] = (
     'int gfx_count = nvk_gfx_warm_begin(&gfx, warm_gfx_stopping, NULL), gfx_at = 0;',
 )
 for name, (before, after) in edits.items():
-    assert s.count(before) == 1, name
+    need(s, before, name)
     (out / f'{name}.c').write_text(s.replace(before, after, 1))
 PY
 for mutant in alias-after-pipe hide-sched-pipe-failed recipes-first pool-not-stopped; do

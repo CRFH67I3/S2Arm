@@ -31,13 +31,14 @@ fn main() {
     ok(plume_core::auth::anisette_data::apple_user_agent() == agent, "② 登录 User-Agent = 开通 User-Agent");
 
     // ③ 状态文件名
-    let d = state_file_name(DEFAULT_ANISETTE_URL_V3);
-    let f = state_file_name(FALLBACK_ANISETTE_URL_V3);
+    let src = source_tag(server.0, server.1);
+    let d = state_file_name(DEFAULT_ANISETTE_URL_V3, &src);
+    let f = state_file_name(FALLBACK_ANISETTE_URL_V3, &src);
     let tag = identity_tag();
-    ok(tag.len() == 8 && d == format!("state-{tag}.plist"), "③ 默认服务器的状态文件带身份指纹");
+    ok(tag.len() == 8 && d == format!("state-{tag}-{src}.plist"), "③ 默认服务器的状态文件带身份指纹");
     ok(f.contains(&tag) && f != d, "③ 备用服务器的状态文件也带身份指纹、与默认分开");
     ok(d != "state.plist" && f != "state-ani.sidestore.io.plist", "③ 旧版按服务器身份开通的状态文件不再沿用");
-    ok(state_file_name(DEFAULT_ANISETTE_URL_V3) == d, "③ 同一身份名字固定（不会每次重新开通）");
+    ok(state_file_name(DEFAULT_ANISETTE_URL_V3, &source_tag(server.0, server.1)) == d, "③ 同一身份名字固定（不会每次重新开通）");
 
     if !bad.is_empty() { eprintln!("✗ 身份一致性检查：{} 项不通", bad.len()); std::process::exit(1); }
     println!("✓ 身份一致性检查全部通过（8 项）");

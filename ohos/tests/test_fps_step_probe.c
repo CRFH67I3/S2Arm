@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#define S2A_OHOS_FPS_CORE_TEST 1
+#define S2A_FPS_CORE_TEST 1
 #include "../native/fps_ohos.c"
 
 static _Alignas(8) unsigned char memory[32768];

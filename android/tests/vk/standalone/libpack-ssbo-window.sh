@@ -49,6 +49,7 @@ if [ -n "$mode" ]; then
     mkdir -p "$mutant_dir"
     python3 - "$repo" "$mutant_dir" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 repo, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 if mode == '--negative-canon-generation':
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
@@ -94,7 +95,7 @@ else:
     before = 'w[constant + 3] = 0u - alignment;'
     after = 'w[constant + 3] = 0u - (alignment * 2u);' if mode == '--negative-mask-double' else 'w[constant + 3] = 0u - (alignment / 2u);'
 s = path.read_text()
-assert s.count(before) == 1, 'mutation anchor changed: ' + mode
+need(s, before, 'mutation anchor changed: ' + mode)
 (out / name).write_text(s.replace(before, after))
 PY
     case "$mode" in

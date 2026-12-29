@@ -24,6 +24,7 @@ JOBS = Path(__file__).resolve().parents[1]
 ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
 os.environ.setdefault("S2A_PATCH_BASE", "file:" + os.path.join(tempfile.gettempdir(), "s2a-jobtests-no-patch-site"))   # 出包用例不连补丁下载站，同 jobcase.py
+os.environ.setdefault("S2A_TRASH_BG", "0")   # 回收站在作业里删、删完即可断言（同 jobcase.py；门禁单独起这个文件，不先导入 jobcase）
 from core import Context, Failure, Cancelled, atomic, contained, digest
 import build
 import layout
@@ -2593,6 +2594,77 @@ class JobsTests(unittest.TestCase):
         self.assertEqual([f for f in gone if f.exists()], [])
         self.assertTrue(all(f.exists() for f in keep + other))
 
+    def _trash_dirs(self):
+        return [t for t in self.root.rglob(library.TRASH) if t.is_dir()]
+
+    def test_clean_and_delete_end_before_the_real_delete(self):
+        # 12-28 D-Z7AW：清缓存在锁内当场删 10 GB 级中间产物、删游戏在作业里删回收站，慢盘上好几分钟停在 0%、启动器一直「游戏库忙」，玩家以为卡死关掉。
+        #   期望（手写）：真删很慢（每删一棵目录 3 秒）时，clean / delete 两个作业都在 2 秒内结束（作业结束 = 启动器放掉「游戏库忙」）；
+        #   要删的已不在原处（挪进了回收站、回收站里有东西），真删交给后台（trash_background 收到所在托管根）。
+        #   反证：改前 clean 锁内 _rm → 慢删 3 秒起；没有 trash_background
+        import time as _time
+        slow = lambda p: (_time.sleep(3), shutil.rmtree(p))
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        keep, gone, other = self._build_leftovers(game["id"])
+        asked = []
+        self.c.r.update(gameId=game["id"], kind="cache")
+        with patch.object(library, "_rmtree", slow), patch.object(library, "trash_background", lambda c, roots: asked.append(list(roots)) or True):
+            t0 = _time.monotonic(); library.clean(self.c); took = _time.monotonic() - t0
+            self.assertLess(took, 2, f"清缓存作业 {took:.1f} 秒才结束")
+            self.assertEqual([f for f in gone if f.exists()], [])
+            self.assertTrue(all(f.exists() for f in keep + other))
+            self.assertTrue(asked and any(library._trash_items(r) for r in asked[-1]), "回收站里有挪进来的、交给后台删")
+            self._build_leftovers(game["id"])
+            self.c.r["gameId"] = game["id"]
+            t0 = _time.monotonic(); library.delete(self.c); took = _time.monotonic() - t0
+            self.assertLess(took, 2, f"删除作业 {took:.1f} 秒才结束")
+            self.assertNotIn(game["id"], [g["id"] for g in self.c.catalog()["games"]])
+            self.assertEqual(len(asked), 2)
+
+    def test_trash_deleted_in_job_with_progress_when_background_cannot_start(self):
+        # 后台进程起不来（系统拒绝）：作业里删，报进度。期望（手写）：clean 后回收站空、要删的都没了；最后一条进度 done == total
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        keep, gone, other = self._build_leftovers(game["id"])
+        self.c.r.update(gameId=game["id"], kind="cache")
+        with patch.object(library, "trash_background", lambda c, roots: False):
+            library.clean(self.c)
+        self.assertEqual([f for f in gone if f.exists()], [])
+        self.assertEqual([t for t in self._trash_dirs() if any(t.iterdir())], [])
+        last = [e for e in self.events_of("progress") if e.get("total")][-1]
+        self.assertEqual(last["done"], last["total"])
+
+    def test_background_process_empties_the_trash(self):
+        # 真起后台进程（trash_bg.py）。期望（手写）：删除作业结束后 30 秒内各回收站都空了；后台锁文件在私有目录
+        game = self.game(packages=[self.package()]); self.catalogue([game])
+        self._build_leftovers(game["id"])
+        self.c.r["gameId"] = game["id"]
+        with patch.dict(os.environ, {"S2A_TRASH_BG": "1"}):
+            library.delete(self.c)
+        import time as _time
+        end = _time.monotonic() + 30
+        while _time.monotonic() < end and any(any(t.iterdir()) for t in self._trash_dirs()):
+            _time.sleep(0.2)
+        self.assertEqual([t for t in self._trash_dirs() if any(t.iterdir())], [])
+        self.assertTrue((self.c.private / library.TRASH_LOCK).exists())
+
+    def test_startup_marks_killed_jobs_interrupted_but_resumable(self):
+        # 12-28 D-Z7AW：被杀的任务记录一直停在 running，诊断包当成「在跑」收进去。期望（手写）：进程已不在的 running → interrupted、不写 ended，
+        #   resume 仍认它没跑完（canResume）；本进程自己的 running、已结束的 completed 不动；→ 改了 1 份
+        import core
+        from core import read
+        jobs = self.c.jobpath.parent; jobs.mkdir(parents=True, exist_ok=True)
+        dead = dict(schema=1, id="dead", operation="clean", state="running", started=1.0, pid=2 ** 22 + 12345, pidStart="x")
+        live = dict(schema=1, id="live", operation="delete", state="running", started=1.0, pid=os.getpid(), pidBirth=core.pid_birth(os.getpid()))
+        done = dict(schema=1, id="done", operation="delete", state="completed", started=1.0, ended=2.0, pid=2 ** 22 + 12346)
+        for r in (dead, live, done):
+            atomic(jobs / (r["id"] + ".json"), r)
+        self.assertEqual(core.mark_interrupted(self.c.private, now=5.0), 1)
+        got = {k: read(jobs / (k + ".json")) for k in ("dead", "live", "done")}
+        self.assertEqual((got["dead"]["state"], got["dead"].get("interruptedAt"), "ended" in got["dead"]), ("interrupted", 5.0, False))
+        self.assertEqual(got["live"]["state"], "running")
+        self.assertEqual(got["done"]["state"], "completed")
+        self.assertTrue(core.describe(self.c.private, "dead")["canResume"])
+
     def test_shared_caches_skipped_at_delete_are_cleared_at_next_startup(self):
         # #2916：删 B 时 A 在出包，共用编译缓存这次不动。期望（手写）：记下欠清；下次启动 A 还在出包 → 仍不动、标记留着；
         #   没人在出包了 → 启动补清掉、标记去掉。原先跳过以后再没人清（只在磁盘剩不到 10 GiB 时按款修剪）
@@ -2625,8 +2697,8 @@ class JobsTests(unittest.TestCase):
         self.assertFalse((self.c.library / "temp" / game["id"]).exists())
         self.assertEqual(theirs.read_text(), "msl")
 
-    def test_delete_removes_outputs_caches_and_entry_keeps_saves_and_sources(self):
-        # 期望：删除这款游戏 = IPA / 资源包 / 中间产物 / Mac 构建缓存 / 本款缓存全删、清单里没有这一条；存档与托管原始文件保留，别的款不动
+    def test_delete_removes_outputs_caches_and_entry_keeps_saves(self):
+        # 期望：删除这款游戏 = IPA / 资源包 / 中间产物 / Mac 构建缓存 / 本款缓存全删、清单里没有这一条；存档保留，旧版复制进游戏库的原件副本跟着删（没有别的款在用），别的款不动
         package = self.package(); game = self.game(packages=[package]); self.catalogue([game])
         keep, gone, other = self._build_leftovers(game["id"])
         save = layout.path(self.c, game["id"], "saves") / "s.dat"; save.parent.mkdir(parents=True); save.write_text("keep")
@@ -2637,7 +2709,7 @@ class JobsTests(unittest.TestCase):
         self.assertFalse(mac.exists())
         self.assertEqual([g["id"] for g in self.c.catalog()["games"]], [])
         self.assertEqual(save.read_text(), "keep")
-        self.assertTrue((self.c.library / package["path"]).exists())
+        self.assertFalse((self.c.library / package["path"]).exists())
         self.assertTrue(all(f.exists() for f in other))
 
     def test_delete_keeps_every_kind_of_save(self):
@@ -3196,6 +3268,76 @@ class JobsTests(unittest.TestCase):
         run("completed", idle)
         self.assertEqual(path.read_text(encoding="utf-8").split("\t")[:2], ["phoneKeptPull", "1"])
 
+    def test_diagnostics_time_up_keeps_crash_login_and_session_logs(self):
+        """#3556 D-2ZYP：上传打包时限被 70 份任务记录先用完，impactor-gui.log、launcher-crash.log、16 份 -exception.log 全进了 timeSkipped。
+        造 60 个已结束任务（新的在前，各带记录 + <任务>.log）；5 号是一局游戏（带 -game.log）；50 号失败带 -exception.log；另有 launcher-crash.log、
+        impactor-gui.log，这几份都比任务记录旧。时钟每问一次走 1，时限 40（够收 40 份上下，远不够全收）。
+        期望（手写）：崩溃 / 异常 / 登录 / 那局的 game.log 都在包里；timeSkipped 里有任务记录、没有这几份"""
+        import zipfile, uuid, time as t
+        jobs = self.c.jobpath.parent; jobs.mkdir(parents=True, exist_ok=True)
+        now = t.time(); ids = [str(uuid.UUID(int=i + 1)) for i in range(60)]
+        for i, tid in enumerate(ids):
+            rec = dict(id=tid, operation="launch" if i == 5 else "catalog", state="failed" if i == 50 else "completed",
+                       started=now - i * 60, ended=now, gameId="0100CAF01DB36000" if i == 5 else None)
+            files = [jobs / f"{tid}.json", self.c.logs / f"{tid}.log"]
+            files[0].write_text(json.dumps(rec)); files[1].write_text("x\n" * 50)
+            if i == 5: files.append(self.c.logs / f"{tid}-game.log"); files[-1].write_text("host\n")
+            if i == 50: files.append(self.c.logs / f"{tid}-exception.log"); files[-1].write_text("Traceback\n")
+            for f in files: os.utime(f, (now - i * 60, now - i * 60))
+        key = {"launcher-crash.log": "crash\n", "impactor-gui.log": "S2A_LOGIN_FAILED two_factor=false -29004\n"}
+        for name, text in key.items():
+            (self.c.logs / name).write_text(text); os.utime(self.c.logs / name, (now - 99999, now - 99999))   # 比所有任务都旧
+        want = {f"logs/{n}" for n in key} | {f"logs/{ids[5]}-game.log", f"logs/{ids[50]}-exception.log"}
+
+        class Clock:   # 只换 library 里的 time：monotonic 每问一次走 1，别的照真
+            n = 0
+            def monotonic(self):
+                Clock.n += 1; return Clock.n
+            def __getattr__(self, a):
+                return getattr(t, a)
+        destination = self.root / "diag-timeup.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId", None)
+        self.c.diag_deadline = 40
+        try:
+            with patch.object(library, "time", Clock()):
+                library.diagnostics(self.c)
+        finally:
+            del self.c.diag_deadline
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); m = json.loads(archive.read("manifest.json"))
+        skipped = set(m["timeSkipped"]["skipped"])
+        self.assertTrue(any(s.startswith("jobs/") for s in skipped), sorted(skipped)[:5])   # 构造前提：时限确实不够全收
+        self.assertEqual(want - names, set(), sorted(skipped)[:12])
+        self.assertEqual(want & skipped, set())
+
+    def test_diagnostics_manifest_timing(self):
+        """下一份超时的诊断自己说清慢在哪：manifest.timing 记列目录 / 脱敏 / 写包三段累计毫秒、总毫秒、最慢 5 份文件（成员名 + 毫秒 + 原字节）。
+        造 7 份日志，大小各不同（1000·(i+1)+i 字节），其中一份文件名带邮箱。期望（手写）：三段与总数都是 ≥0 的整数、三段之和 ≤ 总数；
+        最慢正好 5 份、按毫秒从大到小；每份的成员名在包里、字节数是造的那 7 个大小之一且对得上那份；整段 timing 里没有原邮箱"""
+        import zipfile
+        sizes = {}
+        for i in range(7):
+            name = "me@example.com.log" if i == 3 else f"part{i}.log"
+            body = ("line %d\n" % i).encode() * ((1000 * (i + 1) + i) // 7)
+            body += b"x" * (1000 * (i + 1) + i - len(body)); (self.c.logs / name).write_bytes(body); sizes[name] = len(body)
+        destination = self.root / "diag-timing.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId", None)
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); t = json.loads(archive.read("manifest.json"))["timing"]
+        for k in ("totalMs", "listMs", "redactMs", "writeMs"):
+            self.assertIsInstance(t[k], int, k); self.assertGreaterEqual(t[k], 0, k)
+        self.assertLessEqual(t["listMs"] + t["redactMs"] + t["writeMs"], t["totalMs"])
+        slow = t["slowest"]
+        self.assertEqual(len(slow), 5)
+        self.assertEqual([x["ms"] for x in slow], sorted((x["ms"] for x in slow), reverse=True))
+        public = {"logs/" + n.replace("me@example.com", "[EMAIL]"): b for n, b in sizes.items()}
+        for x in slow:
+            self.assertGreaterEqual(x["ms"], 0)
+            self.assertIn(x["file"], names)
+            if x["file"] in public:
+                self.assertEqual(x["bytes"], public[x["file"]], x)
+        self.assertNotIn("me@example.com", json.dumps(t, ensure_ascii=False))
+        self.assertIn("logs/[EMAIL].log", names)
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。
@@ -3485,7 +3627,8 @@ class JobsTests(unittest.TestCase):
         library.diagnostics(self.c)
         self.assertNotEqual(destination.read_bytes(), previous)
         with zipfile.ZipFile(destination) as archive:
-            same = sorted(n for n in archive.namelist() if n.startswith("logs/") and n.endswith(".log") and "example.invalid" not in n)
+            same = sorted(n for n in archive.namelist() if n.startswith("logs/") and n.endswith(".log") and "example.invalid" not in n
+                          and n != "logs/impactor-login.log")   # 每个包都有的 Impactor 登录记录（test_diag_upload ⑫），不是这里的同名文件
             self.assertEqual(len(same), 2, archive.namelist())
             self.assertTrue(same[0].endswith(" (2).log") or same[1].endswith(" (2).log"), same)
             self.assertEqual({archive.read(n).decode() for n in same}, {"synthetic log"})
@@ -3939,17 +4082,20 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(cut, [dict(file="jobs/oversized.txt", bytes=(4 << 20) + 1, kept=4 << 20, omitted=1)])
             self.assertIn("jobs/oversized.txt", z.namelist())   # 收进来了（脱敏后的文本长度不等于原字节数，截多少看 manifest）
         oversized.unlink()
-        # #917：导出期间一直被替换的文件（查名字与打开时 inode 总不同）：重试三次后跳过、manifest changed 记一笔，其余照收
-        busy = self.c.logs / "jobs/busy.json"; busy.write_text("{}")
-        real_stat = os.stat
-        def flipping(path, *a, **k):
-            r = real_stat(path, *a, **k)
-            return os.stat_result((r[0], r[1] + 1, *tuple(r)[2:])) if path == "busy.json" else r
-        with um.patch.object(library.os, "stat", flipping):
+        # #917：导出期间一直被原子替换的任务记录（在跑的作业每次进度都整份换掉自己的记录）：先开句柄再判，开到哪份收哪份、都是完整的——
+        #   每次打开它之前都换成新的一份 → 包里有它、内容是换上去的那份完整 JSON，manifest changed 空，原先「查名字到打开之间换了」的跳过不再发生
+        busy = self.c.logs / "jobs/busy.json"; busy.write_text(json.dumps(dict(seq=0)))
+        real_open, swaps = os.open, []
+        def replacing(path, *a, **k):
+            if path == "busy.json":
+                swaps.append(1); tmp = busy.with_name(".busy.tmp"); tmp.write_text(json.dumps(dict(seq=len(swaps)))); os.replace(tmp, busy)
+            return real_open(path, *a, **k)
+        with um.patch.object(library.os, "open", replacing):
             library.diagnostics(self.c)
         with zipfile.ZipFile(destination) as z:
             m = json.loads(z.read("manifest.json"))
-            self.assertEqual(m["changed"], ["jobs/busy.txt"]); self.assertNotIn("jobs/busy.txt", z.namelist())
+            self.assertEqual(m["changed"], []); self.assertGreaterEqual(len(swaps), 1)
+            self.assertEqual(json.loads(z.read("jobs/busy.txt")), dict(seq=len(swaps)))
         busy.unlink()
         # #917：指定路径的上一级还不存在：建好照常写出
         nested = destination.parent / "还没建的" / "子目录" / "包.zip"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
-# 真 Vulkan 回放：变换反馈捕获（跨通道 / 换管线 / 跨段续写、Begin 从头写、End 后不捕获）与按捕获量画（DrawTransformFeedback）——lavapipe + Khronos validation（含同步校验）。
+# 真 Vulkan 回放：变换反馈捕获（跨通道 / 换管线 / 跨段续写、Begin 从头写、End 后不捕获）、按捕获量画（DrawTransformFeedback）与捕获重定向（#3545：偏移没 32 对齐的捕获槽改绑 32 对齐暂存再拷回，对齐的槽直接绑）——lavapipe + Khronos validation（含同步校验）。
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 if [ "$(uname -s)" = Darwin ]; then
@@ -41,4 +41,4 @@ set -e
 if [ "$rc" -ne 0 ] || ! grep -q 'device: llvmpipe' "$out/log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/log"; then
     echo "【红】变换反馈回放 Vulkan 验证失败 rc=$rc" >&2; exit 1
 fi
-echo '【绿】变换反馈回放：跨通道 / 换管线 / 跨段续写、Begin 从头写、End 后不捕获，9 项逐项对，按捕获量画出 6 个点，计数缓冲数组无空句柄，validation 0 条'
+echo '【绿】变换反馈回放：跨通道 / 换管线 / 跨段续写、Begin 从头写、End 后不捕获，9 项逐项对，按捕获量画出 6 个点，计数缓冲数组无空句柄，偏移没 32 对齐的槽改绑 32 对齐暂存（绑定偏移全 32 对齐、暂存区段不重叠、捕获内容落回游戏地址、未写字节保留、续写接续）逐项对，validation 0 条'

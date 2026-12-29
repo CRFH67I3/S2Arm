@@ -5,6 +5,10 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'app/src/main/java'
@@ -212,7 +216,7 @@ STUBS = {
  import_save=167, import_save_select_game=168, import_save_reading=169, import_save_summary=170,
  import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, import_save_pick_file=1001, import_save_pick_folder=1002, import_save_community_summary=1003, import_save_pending_done=1004, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189, cpatch_open=190, cpatch_load_failed=191, game_language=192,
  library_installed=193, library_updated=194, library_already_installed=195, library_registered_in_place=196, in_place_progress=197,
- mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203,
+ mods_err_io=198, mods_err_space=9701, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203,
  library_stale_text=9202,
  import_games=204, import_refresh=205, import_how=206, import_how_title=207, import_how_text=208, import_dismiss=209, import_running=210, import_opening=211,
  import_missing_img=212, import_missing_s2arm=213, import_pair_mismatch=214, import_format_unsupported=215, import_abi_mismatch=216, import_app_too_old=217,
@@ -677,7 +681,7 @@ class GameLibraryImportTest(unittest.TestCase):
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
                 self.assertEqual(text.count(original), 1)
                 library = base / 'GameLibrary.java'
-                library.write_text(text.replace(original, replacement), encoding='utf-8')
+                library.write_text(text.replace(need(text, original, 'game_library_import_test.py:680'), replacement), encoding='utf-8')
             if missing_receipt:
                 # Effective merge regression: retaining only the old callback loses main's receipt.
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
@@ -695,21 +699,21 @@ class GameLibraryImportTest(unittest.TestCase):
                 library = base / 'GameLibrary.java'
                 # 先上状态行、再打日志：探针等的正是这行日志，反过来就成了竞争——探针抢在清单盖住拒绝原因之前核对、第一条断言侥幸过，
                 #   清单晚到再撞上「下次回到页面要收起」那条，红在别处（门禁 12-11 main 96870f3e4 先红后绿）。测试替身的 runOnUiThread 同步执行
-                library.write_text(text.replace(original, '{ String listing = describe(); listener.onStatus(listing); tell(listing); }'), encoding='utf-8')
+                library.write_text(text.replace(need(text, original, 'game_library_import_test.py:698'), '{ String listing = describe(); listener.onStatus(listing); tell(listing); }'), encoding='utf-8')
             if report_dropped:
                 # Effective negative control: conclusions go only to logcat again (pre-fix behaviour).
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
                 original = 'if (r != null) r.line(text);'
                 self.assertEqual(text.count(original), 1)
                 library = base / 'GameLibrary.java'
-                library.write_text(text.replace(original, ''), encoding='utf-8')
+                library.write_text(text.replace(need(text, original, 'game_library_import_test.py:705'), ''), encoding='utf-8')
             if missing_fingerprint:
                 install = JAVA / 'org/s2arm/android/GameInstall.java'
                 text = install.read_text(encoding='utf-8')
                 original = 'fingerprint, managed);'
                 self.assertEqual(text.count(original), 1)
                 mutant = base / 'GameInstall.java'
-                mutant.write_text(text.replace(original, 'null, managed);'), encoding='utf-8')
+                mutant.write_text(text.replace(need(text, original, 'game_library_import_test.py:712'), 'null, managed);'), encoding='utf-8')
                 sources.append(str(mutant))
             if bypass_admission:
                 install = JAVA / 'org/s2arm/android/GameInstall.java'
@@ -717,7 +721,7 @@ class GameLibraryImportTest(unittest.TestCase):
                 original = 'sourceCheck.checked(directory(dir))'
                 self.assertEqual(text.count(original), 1)
                 mutant = base / 'GameInstall.java'
-                mutant.write_text(text.replace(original, 'directory(dir)'), encoding='utf-8')
+                mutant.write_text(text.replace(need(text, original, 'game_library_import_test.py:720'), 'directory(dir)'), encoding='utf-8')
                 sources.append(str(mutant))
             compiled = subprocess.run(
                 ['javac', '-encoding', 'UTF-8', '-d', str(base / 'classes'), '-sourcepath', str(JAVA),

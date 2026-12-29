@@ -25,7 +25,7 @@ tiers_json="$repo/android/tests/vk/profiles/s2a_sim_tiers.json"
 profiles_sha=b502e9b0d7508e06e6300af272548cf0ee32f380
 profiles_url=https://github.com/KhronosGroup/Vulkan-Profiles.git
 
-all=(no_bc no_d24 no_vertex_stores no_clip_distance no_int16 no_dual_src_blend no_calibrated_timestamps no_mirror_clamp no_exact16 no_depth_clamp no_vertex_divisor no_custom_border no_minmax ssbo_align_256 no_fmt_filter_blend)
+all=(no_bc no_d24 no_vertex_stores no_clip_distance no_int16 no_dual_src_blend no_calibrated_timestamps no_mirror_clamp no_exact16 no_depth_clamp no_vertex_divisor no_custom_border no_minmax ssbo_align_256 no_fmt_filter_blend no_sparse)
 list=; if [ "${1:-}" = --list ]; then list=1; shift; fi
 want=("$@"); [ ${#want[@]} -gt 0 ] || want=("${all[@]}")
 for t in "${want[@]}"; do
@@ -84,7 +84,12 @@ if [ -z "$layer_dir" ]; then
     for t in git cmake ninja c++; do
         command -v "${t}" >/dev/null || env_missing "构建 profiles 层缺 ${t}（apt: git cmake ninja-build build-essential）"
     done
-    python3 -c 'import jsonschema, pyparsing' 2>/dev/null || env_missing "构建 profiles 层缺 Python 模块（apt: python3-jsonschema python3-pyparsing）"
+    # 建层用发行版的 python（/usr/bin/python3，apt 装的模块在它下面），不跟 PATH 走：重活分流的远端 PATH 把一个不带系统包的 venv 排在前面，
+    #   查模块和建层若各自按 PATH 找 python，就会查的是一个、用的是另一个。查和建用同一个解释器（下面 cmake 的 Python3_EXECUTABLE 也是它）。
+    #   S2A_VK_LAYER_PYTHON 只给单测换解释器（sim_tiers_python_test.sh）
+    layer_py=${S2A_VK_LAYER_PYTHON:-/usr/bin/python3}
+    [ -x "$layer_py" ] || env_missing "构建 profiles 层缺 ${layer_py}（apt: python3）"
+    "$layer_py" -c 'import jsonschema, pyparsing' 2>/dev/null || env_missing "构建 profiles 层缺 Python 模块：${layer_py} 里 import 不到 jsonschema / pyparsing（apt: python3-jsonschema python3-pyparsing）"
     [ -f /usr/include/json/json.h ] || [ -f /usr/include/jsoncpp/json/json.h ] || env_missing "构建 profiles 层缺 jsoncpp（apt: libjsoncpp-dev）"
     src=${S2A_VK_PROFILES_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/s2arm/vk-profiles-${profiles_sha:0:12}}
     # 两份 sim_tiers 同时首次构建同一缓存目录会互相踩：持锁构建，拿到锁再看一次（别人可能刚建好）
@@ -98,7 +103,7 @@ if [ -z "$layer_dir" ]; then
             { [ -d .git ] || git init -q; } &&
             git fetch -q --depth 1 "$profiles_url" "$profiles_sha" &&
             git checkout -q FETCH_HEAD &&
-            cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D BUILD_TESTS=OFF -D UPDATE_DEPS=ON >build.log 2>&1 &&
+            cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D BUILD_TESTS=OFF -D UPDATE_DEPS=ON -D Python3_EXECUTABLE="$layer_py" >build.log 2>&1 &&
             cmake --build build -j"$(nproc)" >>build.log 2>&1
         } || { tail -20 "$src/build.log" >&2 2>/dev/null || true; env_missing "profiles 层构建失败（见上面的构建日志尾部；常见原因：没网拉不到依赖）"; }
         cd "$repo"
@@ -140,6 +145,29 @@ python3 "$repo/android/tests/vk/sim_profile.py" "$out/host.json" "$tiers_json" "
 
 fails=0
 red() { echo "【红】$1：$2" >&2; fails=$((fails + 1)); }
+# 12-28 本片实测比用时表估的超出 50% → 打一次【黄】点名（不判红）：表过时、装箱失衡时在撞 40 分钟之前就看得见
+#   （fe9d02080 的 fixtures-4of8：表估约 160 秒/档、实测 600 秒/档，一路涨到被掐都没有提示）。
+#   按模拟档用的第 2 列估，表里没有的按表内最大值（与 run.sh 一致）。基线不比：一档撞不到 40 分钟，又只有冷缓存一种读数
+#   （跨次缓存随被编的源改动整片失效：3c2ab2b15 那跑 0/1/3/5of8 基线实测是表估 1.6–2.2 倍，模拟档都在表估以内）。
+#   模拟档头一档不计（编译缓存是冷的：43a433a1d fixtures-2of8 no_bc 376 / 227 打了黄，后 15 档都在表估以内；
+#   计进累计也一样，fe9d02080 fixtures-7of8 头一档 440 / 162 把前两档累计拉到 199%，热档都在 111–127%），从第 2 档起每档拿累计比；
+#   不等全部档跑完，表过时的片会被 40 分钟掐掉、轮不到
+over_said= over_m=0 over_e=0 over_n=0
+over_check() {
+    [ -z "$over_said" ] && [ "$part" != main ] || return 0
+    [ "$1" != 基线 ] || return 0
+    local col=2 m e what
+    read -r m e < <(sed -n 's/^夹具用时 \([0-9][0-9]*\)s：\(.*\)\.sh$/\2\t\1/p' "$2" | awk -F '\t' -v c="$col" -v tbl="$repo/android/tests/vk/fixture_times.tsv" \
+        'BEGIN { while ((getline l < tbl) > 0) { if (l ~ /^#/ || l == "") continue; split(l, a, "\t"); t[a[1]] = a[c] + 0; if (a[c] + 0 > mx) mx = a[c] + 0 } }
+         { m += $2; e += ($1 in t) ? t[$1] : mx } END { print m + 0, e + 0 }')
+    over_n=$((over_n + 1)); [ "$over_n" -ge 2 ] || return 0
+    over_m=$((over_m + m)) over_e=$((over_e + e))
+    m=$over_m e=$over_e what="第 2–${over_n} 个模拟档累计（到 $1）"
+    [ "${e:-0}" -gt 0 ] && [ $((m * 2)) -gt $((e * 3)) ] || return 0
+    over_said=1
+    echo "【黄】${S2A_SIM_SHARD:-整跑} 档 ${what}：独立夹具实测合计 ${m} 秒，用时表估 ${e} 秒，超出 50%——用时表多半过时、装箱失衡，跑 android/tests/vk/fixture_times.py 重生成" >&2
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning title=android-vk 用时表过时::${S2A_SIM_SHARD:-整跑} 档 ${what} 实测 ${m} 秒 / 表估 ${e} 秒"
+}
 has() { grep -qF -- "$2" "$1"; }
 # 日志里各遍整套的检查数之和（t_backend_vk 汇总行「共 N 项检查」，一次 run.sh 跑好几遍整套）。绿要同时报射程：一项没判就是红
 checks() { sed -n 's/.*处不符，共 \([0-9][0-9]*\) 项检查.*/\1/p' "$1" | awk '{ s += $1 } END { print s + 0, NR }'; }
@@ -263,6 +291,9 @@ check_main() {
         no_fmt_filter_blend)
             [ "$rc" -eq 0 ] || red no_fmt_filter_blend "run.sh rc=$rc"
             has "$log" "sim fmt caps: RGBA16 filter=0 R32F blend=0" || red no_fmt_filter_blend "后端没如实报 RGBA16 不能过滤 / R32F 不能混合（核心据此退最近点 / 关混合）" ;;
+        no_sparse)
+            [ "$rc" -eq 0 ] || red no_sparse "run.sh rc=${rc}，缺稀疏驻留仍应建得了设备"
+            grep -qE "vk sparse: binding=.* image2D=0 .* enabled=0 alias_enabled=0" "$log" || red no_sparse "未观察到稀疏特性关闭" ;;
         no_depth_clamp)
             [ "$rc" -eq 0 ] || red no_depth_clamp "run.sh rc=${rc}，缺 depthClamp 仍应建得了设备、契约绿"
             has "$log" "vk depthClamp: 设备不支持深度夹取，要夹深度的绘制按不夹照画" || red no_depth_clamp "没看到设备对缺 depthClamp 的具名说明（D-BYB9 / D-7QBR）" ;;
@@ -283,6 +314,7 @@ report() {
     if [ "$part" != main ] && grep -q '^夹具用时 [0-9]*s：' "$log"; then   # 不分片整跑也含独立夹具，一样打
         echo "夹具用时表｜${tier}｜$(sed -n 's/^夹具用时 \([0-9][0-9]*\)s：\(.*\)$/\2=\1/p' "$log" | tr '\n' ' ' | sed 's/ $//')"
     fi
+    over_check "$tier" "$log"
     if [ "$fails" -ne "$before" ]; then show_fail "$log"
     elif [ -n "$fx" ]; then echo "【绿】${tier}（${t}s，独立夹具 ${fx} 个$(sed -n 's/^独立夹具 .*\(，不适用 [0-9][0-9]* 个\)$/\1/p' "$log")）"
     else echo "【绿】${tier}（${t}s，检查 ${n} 项 / 整套 ${p} 遍）"; fi

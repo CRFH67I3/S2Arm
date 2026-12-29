@@ -15,6 +15,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 // Security.framework 里有、iOS 公开头没声明（LiveContainer 同用法）。运行时取（UIKit 已把 Security 带进进程）：主程序链接行不另加框架
 #include <dlfcn.h>
+#include "prov_iml.h"   // s2a_prov_iml_info（ios/prov_expiry.m）：描述文件允不允许这项、有效几天、团队
 typedef struct __SecTask *SecTaskRef;
 // 进程自身是否带某项权限：1 带、0 不带、-1 读不到（API 出错）
 static int proc_ent_has(const char *key) {
@@ -51,7 +52,7 @@ int s2a_iml_lost(void) { return iml_ent() == 0; }
 //   上次异常退出后的诊断询问（diag.m）、游戏库顶上的提示条（s2a_shell_iml_notice）、游戏里的顶部提示条（s2a_iml_probe_check）。
 //   谁先真显示谁说（s2a_iml_claim 取到 1 才说，取到 0 说明别处已说过）；只在真要显示时取，取了没显示出来就两处都不说
 static int g_iml_told;
-int s2a_iml_claim(void) { return s2a_iml_lost() && !__atomic_exchange_n(&g_iml_told, 1, __ATOMIC_SEQ_CST); }
+int s2a_iml_claim(void) { return s2a_iml_notice_show(iml_ent(), 0) && !__atomic_exchange_n(&g_iml_told, 1, __ATOMIC_SEQ_CST); }
 // 诊断询问这次会问（diag.m，上次没正常退出；进游戏画面时定）：由它说，游戏里提示条让给它，免得提示条和询问框同时在屏幕上
 int s2a_diag_will_ask(void) __attribute__((weak_import));
 static int diag_will_ask(void) { return s2a_diag_will_ask && s2a_diag_will_ask(); }
@@ -60,7 +61,7 @@ static int diag_will_ask(void) { return s2a_diag_will_ask && s2a_diag_will_ask()
 void s2a_shell_iml_notice_seen(void) { __atomic_store_n(&g_iml_told, 1, __ATOMIC_SEQ_CST); }
 char *s2a_shell_iml_notice(void) {
     @autoreleasepool {
-        if (!s2a_iml_lost() || __atomic_load_n(&g_iml_told, __ATOMIC_SEQ_CST)) return NULL;
+        if (!s2a_iml_notice_show(iml_ent(), __atomic_load_n(&g_iml_told, __ATOMIC_SEQ_CST))) return NULL;
         NSData *d = [NSJSONSerialization dataWithJSONObject:(s2a_iml_third_party() ? @{@"title": S2AL(@"iml.lost.title.thirdParty"), @"body": S2AL(@"iml.lost.short.thirdParty")}
                                                                                    : @{@"title": S2AL(@"iml.lost.title"), @"body": S2AL(@"iml.lost.short")}) options:0 error:nil];
         if (!d) return NULL;
@@ -69,7 +70,13 @@ char *s2a_shell_iml_notice(void) {
     }
 }
 
-static void _write_result(int ent, uint64_t fit, uint64_t top, int jumbo) {
+// 描述文件这一侧（12-27 D-MGZV）：带不带都记，丢了的那组才能和带的那组按「描述文件给没给 / 免费还是付费 / 哪个团队」对比。读不到描述文件（ad-hoc / TrollStore）记 null
+static NSDictionary *prov_rec(const s2a_prov_iml_t *p, int got) {
+    if (!got) return nil;
+    return @{@"allows_iml": @(p->allows_iml != 0), @"allows_eva": @(p->allows_eva != 0), @"valid_days": @(p->valid_days), @"all_devices": @(p->all_devices != 0),
+             @"wildcard": @(p->wildcard != 0), @"team": @(p->team), @"team_name": @(p->team_name), @"app_id": @(p->app_id)};
+}
+static void _write_result(int ent, uint64_t fit, uint64_t top, int jumbo, NSDictionary *prov) {
     NSString *docs = ({ char _d[1024]; s2a_container_docs(_d, sizeof _d); @(_d); });
     NSString *dir = [docs stringByAppendingPathComponent:@"diag"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -82,6 +89,7 @@ static void _write_result(int ent, uint64_t fit, uint64_t top, int jumbo) {
         @"bundle_id":    NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"ios":          @((int)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion),
         @"ts":           @((long long)[[NSDate date] timeIntervalSince1970]),
+        @"prov":         prov ?: NSNull.null,
     };
     NSData *json = [NSJSONSerialization dataWithJSONObject:rec options:NSJSONWritingPrettyPrinted error:nil];
     [json writeToFile:[dir stringByAppendingPathComponent:@"iml_probe.json"] atomically:YES];
@@ -97,7 +105,13 @@ void s2a_iml_probe_check(void) {
         g_iml_ent = ent;
         uint64_t need = 0, fit = 0, top = s2a_va_top(); s2a_window_need(&need, &fit);
         int jumbo = s2a_va_jumbo(top);
-        _write_result(ent, fit, top, jumbo);
+        s2a_prov_iml_t pv; NSString *pp = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
+        const int got = s2a_prov_iml_info(pp.UTF8String, &pv) == 0;
+        _write_result(ent, fit, top, jumbo, prov_rec(&pv, got));
+        if (got)
+            LOG("[IML] 描述文件：允许提高内存上限 %d、扩展寻址 %d；有效 %d 天（免费 7、付费约 365）；全设备 %d、通配 %d；团队 %s（%s）、App ID %s",
+                pv.allows_iml, pv.allows_eva, pv.valid_days, pv.all_devices, pv.wildcard, pv.team, pv.team_name, pv.app_id);
+        else LOG("[IML] 描述文件：读不到（包里没有 embedded.mobileprovision：ad-hoc / TrollStore 等）");
         const char *va = jumbo < 0 ? "地址上限读不到" : jumbo ? "大地址档" : "小地址档";
         if (ent < 0)
             LOG("[IML] 首启复核：读不到自身签名里的权限（无签名段 / 无权限槽），不判；%s，上限 %.1f GB、最大一块 %.1f GB", va, top / GIB, fit / GIB);
@@ -110,7 +124,7 @@ void s2a_iml_probe_check(void) {
                 IML_KEY, va, top / GIB, fit / GIB);
         // 玩家也要知道（审计 P2-3：原先只写日志）：不挡操作（dprompt.m 顶部提示条，起局 3 秒后）。单款壳没有游戏库，每次打开都在游戏里提示（11-16 维护者：别永久静默）；
         //   到点再定：这次已有别处说过（库顶提示条 / 自检提示页 / 诊断询问）或诊断询问还要问，就不弹
-        if (ent == 0)
+        if (s2a_iml_notice_show(ent, 0))   // 到点再按「别处已说过」定（s2a_iml_claim）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                 if (diag_will_ask() || !s2a_iml_claim()) return;
                 void s2a_dprompt_notice(NSString *title, NSString *body, double delay, double seconds);

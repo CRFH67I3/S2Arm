@@ -5,6 +5,10 @@
 #include "nvn_unimpl.h"
 #include <string.h>
 
+int rp_xq_gate_active(void) __attribute__((weak));
+void rp_xq_gate_wait_early(void) __attribute__((weak));
+void rp_xq_gate_check_hdef(const void *src, size_t bytes) __attribute__((weak));
+
 struct rp_state rp_S;
 uint64_t rp_tex_sep_gen[6];
 struct rp_target rp_R;
@@ -125,6 +129,7 @@ static inline void state_bind_buf(struct rp_state *S, int live, uint8_t *chg, ui
 
 static __attribute__((noinline)) void state_bind_buf_deferred(struct rp_state *S, int live, uint8_t *chg,
                                                               uint32_t op, const p_bind_buf *b) {
+    if (live && rp_xq_gate_active && rp_xq_gate_active() && rp_xq_gate_wait_early) rp_xq_gate_wait_early();
     const NVNbufferRange *r = (const NVNbufferRange *)(uintptr_t)b->addr;
     const p_bind_buf resolved = {b->stage & ~BIND_BUF_DEFER, b->index, r ? nvn_ga2ca(r->address) : 0, r ? r->size : 0};
     state_bind_buf(S, live, chg, op, &resolved);
@@ -164,6 +169,8 @@ static inline void state_bind_handles(struct rp_state *S, int live, uint8_t *chg
 // 真回放更新录制里的句柄；推演在私有副本解包，留给真回放再读游戏内存。
 static __attribute__((noinline)) void state_bind_handles_deferred(struct rp_state *S, int live, uint8_t *chg,
                                                                   uint32_t op, const p_bind_handles *b) {
+    if (live && rp_xq_gate_active && rp_xq_gate_active() && rp_xq_gate_check_hdef)
+        rp_xq_gate_check_hdef((const void *)(uintptr_t)b->src, sizeof *b->h * (size_t)b->n);
     p_bind_handles tmp;
     p_bind_pool_bases bases; memcpy(&bases, b->h + b->n, sizeof bases);
     uint64_t *h = live ? (uint64_t *)b->h : tmp.h;
@@ -208,6 +215,7 @@ static int state_apply(struct rp_state *S, struct rp_target *R, int live, uint8_
             const p_push_const *pc = a; int c = pc->compute ? 1 : 0;
             const void *src = op == OP_PUSH_CONST ? (const void *)(pc + 1) : (const void *)(uintptr_t)((const p_push_const_ptr *)a)->data;
             if (pc->offset + pc->size > NVN2_PUSH_BYTES || !src) return 1;
+            if (op == OP_PUSH_CONST_PTR && rp_xq_gate_active && rp_xq_gate_active() && rp_xq_gate_wait_early) rp_xq_gate_wait_early();
             memcpy(S->push[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] + pc->offset, src, pc->size); S->push_ver[c][pc->slot & (NVN2_PUSH_SLOTS - 1)] = ++g_push_seq;
             if (c) ARGS(5); else LIVE(memset(rp_bind_dirty, 1, 5));   // 图形：推送常量不参与选程序，只要重发绑定
             return 1; }

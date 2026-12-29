@@ -63,6 +63,7 @@ if [ "$layout_mode" = --upload-layout ]; then
     echo "PASS BC upload layouts DQ0/1 × BC 批开/关, VVL+SyncVal=0"
     python3 - "${src[2]}" "$out" <<'PYMUT'
 from pathlib import Path
+from mutate import need
 import sys
 source = Path(sys.argv[1]).read_text()
 out = Path(sys.argv[2])
@@ -75,8 +76,7 @@ for name, anchor, replacement in (
     ("partial-coalesced", "if (!(whole_mip && packed_row == sh_rp))",
      "if (!((whole_mip || off.y != 0) && packed_row == sh_rp))"),
 ):
-    if source.count(anchor) != 1:
-        raise SystemExit(f"{name}: BC upload mutation anchor changed")
+    need(source, anchor, f"{name}: BC upload mutation anchor changed")
     (out / f"{name}.c").write_text(source.replace(anchor, replacement))
 PYMUT
     unset S2A_TEST_NVK_DQ
@@ -164,6 +164,7 @@ unset S2A_TEST_BC_BATCH
 # Mutate only copies of the decoder, with the same real driver and validation settings.
 python3 - "$bc_src" "$out" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 src = Path(sys.argv[1]).read_text()
@@ -176,8 +177,7 @@ for name, anchor, replacement in [
      "if (block->used == 0) block->alloc_failed = 0;"),
     ("no-destroy-log", "if (block->used)\n            fprintf", "if (0)\n            fprintf"),
 ]:
-    if src.count(anchor) != 1:
-        raise SystemExit(f"{name}: mutation anchor changed")
+    need(src, anchor, f"{name}: mutation anchor changed")
     (out / f"{name}.c").write_text(src.replace(anchor, replacement))
 PY
 

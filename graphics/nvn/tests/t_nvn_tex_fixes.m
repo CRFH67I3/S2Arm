@@ -7,6 +7,7 @@
 //   ⑩ 起点不同、部分重叠的新描述首用读到 GPU 早先渲染进同一段内存的内容（王国之泪草）
 //   ⑪ 游戏 CPU 直接读 GPU 渲染过的贴图存储（没有新描述从这段内存上传）：写它的提交做完、下一帧起头就落回游戏内存（0100F2C0115B6000 草 09:30 后）
 //   ⑰ 预排布贴图（NvPkg）升级出 PixelFormatView 后游戏改了内容、整张重传：新的一张仍带 PixelFormatView，再要同一视图不再升级（D-QKAF）
+//   ⑲ GPU 贴图升级出格式视图 + 原子用途后 CPU 写入、转成预排布贴图：新建的那张带上这些用途；之后整张重传也保住原子用途（D-6MW2）
 //   ⑱ 缓冲上建的 2D 行贴图（池表缓冲贴图 / 每行包装取的形状：8x1 RGBA32Uint、每行 128 字节，12-18 D-HG3B 现场同形）绑到 float 声明的图像 / 贴图槽：
 //      img_fit / tex_float_fit 当场回同缓冲、同偏移、同行距的 8x1 RGBA32Float 2D 贴图，不登记升级；登记过也不升级：img_fit_upgrade 连跑两遍、
 //      tex_upgrade_pfv 直调，格式视图升级计数都不涨（期望 +0；改前 img_fit 回 nil 并登记，每遍升级一次、升出的新图照样没格式视图用途，现场 22969 次）
@@ -440,6 +441,57 @@ static void test_x32_stencil_swizzle_and_override(void) {
           res[4] == 0u && res[5] == 0x37u && res[6] == 0u && res[7] == 1u,
           "⑧b 显式 SetSwizzle(0,R,0,1) 不被覆盖：GPU 读出 (%#x,%#x,%#x,%#x)", res[4], res[5], res[6], res[7]);
     API(nvnTextureFinalize)(&stex);
+    API(nvnTextureFinalize)(&dtex);
+}
+
+// ㉑ D-9EX6（iPhone17,2，0100DBF01000A000，每局第 2 帧 SIGABRT）：游戏给 Depth32Float 深度贴图配 R32Float 颜色视图来采样。Metal 不能把深度格式转成颜色视图，
+//   newTextureViewWithPixelFormat 当场 abort。期望（按 Metal 视图规则与 NVN 视图语义手写）：贴图 ID 解析得到能采样的贴图、格式是 Depth32Float 本身（同一份 IEEE 浮点），
+//   不崩；把深度清成 0.375 后以 texture2d<float> 读出 0.375（逐位）。改前：进程在 tex_by_id_ptr 里 abort（信号 6），这条单测整体红
+static void test_depth_r32f_view(void) {
+    size_t off = 10 << 20;
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+    API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&b, 4, 4);
+    API(nvnTextureBuilderSetLevels)(&b, 1);
+    API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_DEPTH32F);
+    API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)off);
+    NVNtexture dtex = {0}; REQUIRE(API(nvnTextureInitialize)(&dtex, &b));
+    NVNtextureView fview; API(nvnTextureViewSetDefaults)(&fview);
+    API(nvnTextureViewSetFormat)(&fview, NVN_FORMAT_R32F);
+    nvn_be_reg_tex(35, (const tex_t *)&dtex, (const view_t *)&fview);
+
+    begin_cmd();
+    API(nvnCommandBufferSetRenderTargets)(&commands, 0, NULL, NULL, &dtex, NULL);
+    API(nvnCommandBufferSetScissor)(&commands, 0, 0, 4, 4);
+    API(nvnCommandBufferClearDepthStencil)(&commands, 0.375f, 1, 0, 0);
+    submit_cmd();
+
+    nvn_be_sub_begin();
+    os_unfair_lock_lock(&g_rmu);
+    id<MTLTexture> v = (__bridge id<MTLTexture>)tex_by_id_ptr(35);
+    os_unfair_lock_unlock(&g_rmu);
+    uint64_t fe = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fe, 10000000000ull));
+    float got = -1;
+    if (v) {
+        NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void rd(texture2d<float, access::read> t [[texture(0)]], device float *out [[buffer(0)]]) { out[0] = t.read(uint2(1, 2)).r; }\n";
+        NSError *err = nil;
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&err]; REQUIRE(lib);
+        id<MTLComputePipelineState> cps = [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&err]; REQUIRE(cps);
+        id<MTLBuffer> ob = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared]; memset(ob.contents, 0xff, 16);
+        id<MTLCommandQueue> q = [g_dev newCommandQueue];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> c1 = [cb computeCommandEncoder];
+        [c1 setComputePipelineState:cps]; [c1 setTexture:v atIndex:0]; [c1 setBuffer:ob offset:0 atIndex:0];
+        [c1 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [c1 endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+        got = ((const float *)ob.contents)[0];
+    }
+    CHECK(v && v.pixelFormat == MTLPixelFormatDepth32Float,
+          "㉑a Depth32Float 贴图的 R32F 视图：期望 能采样、格式 %lu (Depth32Float) → 真结果 %s、格式 %lu",
+          (unsigned long)MTLPixelFormatDepth32Float, v ? "能采样" : "空槽", (unsigned long)(v ? v.pixelFormat : 0));
+    CHECK(got == 0.375f, "㉑b 深度清成 0.375 后经该视图读：期望 0.375 → 真结果 %.9g", got);
     API(nvnTextureFinalize)(&dtex);
 }
 
@@ -1086,6 +1138,36 @@ static void test_land_on_read(void) {
     game_code_on(0);
 }
 
+static void test_land_edge_pool_obj(void) {
+    // ⑳ 陷阱的整页伸出池存储（#3574）：Y 池存储 [0, 20 KB)（只按 4 KB 对齐），贴图 Y 占 [4 KB, 20 KB)，按 16 KB 整页设陷阱会罩到 [20 KB, 32 KB)；
+    //   Z 池的池对象正放在 20 KB + 64 处。有人读 Z → 落回线程落 Z 时先读 Z 的池对象（gpu_land_x 读 flags）→ 碰到 Y 的陷阱，算「自己碰到」摘掉、不落 Y。
+    //   之后游戏读 Y 必须是 GPU 写的 0x5A（修前读到旧的 0）。期望值手算：整张清成一个字节值，块线性只换顺序，存储里每个字节都是那个值
+    const uint64_t pg = nvn_dirty_page_size(); if (pg != 16384) { printf("⑳ 跳过：宿主页 %llu 不是 16 KB\n", (unsigned long long)pg); return; }
+    g_lazy_off = 0; g_eager_off = 0; game_code_on(1);
+    uint8_t *ar = NULL; REQUIRE(!posix_memalign((void **)&ar, 65536, 1u << 18)); memset(ar, 0, 1u << 18);
+    for (int arm = 0; arm < 2; arm++) {   // 臂 0：Z 的池对象在 Y 陷阱罩到的那页上（缺陷场景）；臂 1 负对照：池对象放在别处，修前修后都该对
+        uint8_t *a = ar + (size_t)arm * 0x20000; NVNmemoryPool *zp = arm ? (NVNmemoryPool *)(a + 0x10000 + 0x8000) : (NVNmemoryPool *)(a + 20480 + 64);
+        NVNmemoryPoolBuilder yb; API(nvnMemoryPoolBuilderSetDefaults)(&yb); API(nvnMemoryPoolBuilderSetDevice)(&yb, &device);
+        API(nvnMemoryPoolBuilderSetStorage)(&yb, a, 20480); API(nvnMemoryPoolBuilderSetFlags)(&yb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+        static NVNmemoryPool yps[2]; NVNmemoryPool *const ypp = &yps[arm]; memset(ypp, 0, sizeof *ypp); REQUIRE(API(nvnMemoryPoolInitialize)(ypp, &yb));   // 两臂各用一个池对象：
+        //   同地址重建的池会沿用上一臂的「读过 / 刚落过」记号（落回表按池指针 + 偏移 + 描述记，池收尾时不清），那是另一件事，不在这条测
+        NVNmemoryPoolBuilder zb = yb; API(nvnMemoryPoolBuilderSetStorage)(&zb, a + 0x10000, 16384); memset(zp, 0, sizeof *zp); REQUIRE(API(nvnMemoryPoolInitialize)(zp, &zb));
+        NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+        API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, 64, 64); API(nvnTextureBuilderSetLevels)(&b, 1);
+        API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8); API(nvnTextureBuilderSetStorage)(&b, ypp, 4096); REQUIRE(API(nvnTextureBuilderGetStorageSize)(&b) == 16384);
+        NVNtexture ty = {0}, tz = {0}; REQUIRE(API(nvnTextureInitialize)(&ty, &b)); API(nvnTextureBuilderSetStorage)(&b, zp, 0); REQUIRE(API(nvnTextureInitialize)(&tz, &b));
+        clear_rgba8(&ty, 64, 64, 0x5A, 6000 + 10 * (uint64_t)arm); clear_rgba8(&tz, 64, 64, 0x3C, 6001 + 10 * (uint64_t)arm); tick(6002 + 10 * (uint64_t)arm);
+        const int zheld = nvn_dirty_lw_hit(a + 0x10000, 16384);
+        const uint8_t gz = game_rd(a + 0x10000 + 100);   // 读 Z：落回线程落 Z，先读 Z 的池对象
+        const uint8_t gy = game_rd(a + 4096 + 100);       // 再读 Y
+        const size_t cy = count_of(a + 4096, 16384, 0x5A);
+        CHECK(zheld && gz == 0x3C && gy == 0x5A && cy == 16384, "⑳%s 臂 %d：Z 压着 %d（期望 1）、读 Z %#x（期望 0x3c）；之后读 Y %#x、Y 里 0x5A %zu 个（期望 0x5a / 16384）",
+              arm ? "b 负对照" : "a 池对象在伸出的那页上", arm, zheld, gz, gy, cy);
+        API(nvnTextureFinalize)(&ty); API(nvnTextureFinalize)(&tz); API(nvnMemoryPoolFinalize)(zp); API(nvnMemoryPoolFinalize)(ypp);
+    }
+    free(ar); g_lazy_off = 1; game_code_on(0);
+}
+
 void *flush_th(void *u) { (void)u; lazy_flush_all(); return NULL; }   // 即时存档在自己的线程上调
 static void test_alias_usage_remember(void) {
     // ⑭ 同一池+偏移+描述（alias_key）升级出 PixelFormatView 后即使被动态分辨率 / 同存储接管挤出 g_alias，
@@ -1247,6 +1329,53 @@ static void test_pkg_reupload_keeps_usage(void) {
     API(nvnTextureFinalize)(&tk);
 }
 
+static void test_pkg_promote_keeps_usage(void) {
+    // ⑲ D-6MW2：R32UI 128x1 图像贴图先当 GPU 贴图用、升级出 PixelFormatView 和原子用途；游戏随后用 CPU 写它，转成预排布贴图（NvPkg）新建一张。
+    //   期望（不跑被测实现，按升级时加过的用途写死）：新建的那张带 PixelFormatView 且认得原子用途，再要同样用途不再升级；
+    //   之后游戏又改内容、整张重传（⑰ 那条路），新的一张仍认得原子用途。改前：新建按描述来、两种用途都丢，第 3、4 次升级（红行「NvPkg 重传换了一张」）
+    enum { W = 128, OFF = (20 << 20) + 0x80000 };
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+    API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, W, 1);
+    API(nvnTextureBuilderSetLevels)(&b, 1); API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_R32UI); API(nvnTextureBuilderSetFlags)(&b, NVN_TEXTURE_FLAGS_IMAGE);
+    size_t sz = API(nvnTextureBuilderGetStorageSize)(&b); REQUIRE(OFF + sz <= (21u << 20));
+    memset(memory + OFF, 0, sz); API(nvnTextureBuilderSetStorage)(&b, &pool, OFF);
+    NVNtexture tk = {0}; REQUIRE(API(nvnTextureInitialize)(&tk, &b));
+    const tex_t *t = (const tex_t *)&tk;
+    const MTLTextureUsage atom = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageShaderAtomic;
+    nvn_be_sub_begin(); id<MTLTexture> m0 = tex_mtl(t); uint64_t f0 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f0, 10000000000ull));
+    REQUIRE(m0 != nil && ![tex_get(t->serial) isKindOfClass:[NvPkg class]]);   // 还没有 CPU 写：GPU 贴图
+    nvn_be_sub_begin();
+    id<MTLTexture> m1 = (m0.usage & MTLTextureUsagePixelFormatView) ? m0 : tex_upgrade_pfv(t, m0, MTLPixelFormatR32Uint);
+    id<MTLTexture> m2 = tex_atomic_usage(m1) ? m1 : tex_upgrade(t, m1, atom, MTLPixelFormatR32Uint);
+    uint64_t f1 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f1, 10000000000ull));
+    REQUIRE(m2 != nil && (m2.usage & MTLTextureUsagePixelFormatView) && tex_atomic_usage(m2));
+    for (int i = 0; i < ALIAS_IDLE + 2; i++) { nvn_be_sub_begin(); uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); }
+    memset(memory + OFF, 0x5a, sz); API(nvnMemoryPoolFlushMappedRange)(&pool, OFF, (ptrdiff_t)sz);   // 游戏用 CPU 写了它
+    uint64_t u0 = g_pfv_upgrades;
+    nvn_be_sub_begin(); id<MTLTexture> p0 = tex_mtl(t); uint64_t f2 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f2, 10000000000ull));
+    id h = tex_get(t->serial); int promoted = [h isKindOfClass:[NvPkg class]];
+    NvPkg *pk = promoted ? h : nil;
+    int pfv = p0 && (p0.usage & MTLTextureUsagePixelFormatView) != 0, at = p0 && tex_atomic_usage(p0);
+    nvn_be_sub_begin();
+    id<MTLTexture> p1 = pfv ? p0 : tex_upgrade_pfv(t, p0, MTLPixelFormatR32Uint);
+    id<MTLTexture> p2 = tex_atomic_usage(p1) ? p1 : tex_upgrade(t, p1, atom, MTLPixelFormatR32Uint);
+    uint64_t f3 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f3, 10000000000ull));
+    CHECK(promoted && pfv && at && p2 != nil && g_pfv_upgrades == u0,
+          "⑲ GPU 贴图转成预排布贴图带上升级过的用途：转成 NvPkg=%d、新建那张带 PixelFormatView=%d、认得原子用途=%d、再要同样用途升级次数 +%llu（期望 0）",
+          promoted, pfv, at, (unsigned long long)(g_pfv_upgrades - u0));
+    if (!pk) { API(nvnTextureFinalize)(&tk); return; }
+    for (int i = 0; i < 2000 && pk->ph && !ph_usable(pk->ph, pk->nph); i++) usleep(1000);
+    id<MTLTexture> before = pk->tex; uint64_t re0 = g_pkg_reuploads;
+    for (int i = 0; i < ALIAS_IDLE + 2; i++) { nvn_be_sub_begin(); uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); }
+    memset(memory + OFF, 0x3c, sz); API(nvnMemoryPoolFlushMappedRange)(&pool, OFF, (ptrdiff_t)sz);   // 游戏又改了整张内容
+    nvn_be_sub_begin(); id<MTLTexture> q0 = tex_mtl(t); uint64_t f4 = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f4, 10000000000ull));
+    int reup = g_pkg_reuploads > re0 && pk->tex != before;
+    CHECK(reup && q0 && (q0.usage & MTLTextureUsagePixelFormatView) && tex_atomic_usage(q0),
+          "⑲ 之后整张重传：换了一张=%d（重传 +%llu）、带 PixelFormatView=%d、认得原子用途=%d",
+          reup, (unsigned long long)(g_pkg_reuploads - re0), q0 && (q0.usage & MTLTextureUsagePixelFormatView) != 0, q0 && tex_atomic_usage(q0));
+    API(nvnTextureFinalize)(&tk);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -1272,6 +1401,7 @@ int main(void) { @autoreleasepool {
     test_storage_upload_gpw_and_nvpkg_ph();
     test_draw_img_prescan_int_as_float();
     test_x32_stencil_swizzle_and_override();
+    test_depth_r32f_view();
     test_tbuf_atomic_and_ghost_view_reuse();
     test_overlap_gpu_content();
     test_depth_fresh_storage();
@@ -1282,11 +1412,13 @@ int main(void) { @autoreleasepool {
     test_eager_row_padding(255, 17 << 20);
     test_eager_row_padding(256, 19 << 20);
     test_land_on_read();
+    test_land_edge_pool_obj();
     test_alias_usage_remember();
     test_pool_cover_neighbor_texture();
     test_volume_once_per_check();
     test_land_after_reuse();
     test_pkg_reupload_keeps_usage();
+    test_pkg_promote_keeps_usage();
 
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory);

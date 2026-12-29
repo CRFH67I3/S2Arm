@@ -87,7 +87,7 @@ namespace Ryujinx.Graphics.Nvdec.Apple
         }
 
         private void Report() => Logger.Info?.Print(LogClass.Nvdec,
-            $"vt-vp9 outcome: jobs={_jobs} decoded={_decoded} hidden={_nrHidden} shape={_nrShape} size/key={_nrSize} prev_mvs={_nrPrevMvs} error={_errors}{FallbackLedger()}");
+            $"vt-vp9 outcome: jobs={_jobs} decoded={_decoded} hidden={_nrHidden} shape={_nrShape} size/kf={_nrSize} prev_mvs={_nrPrevMvs} error={_errors}{FallbackLedger()}");
 
         // CVPixelBuffer 的样本值交不出 MV 字段 / 反向更新计数：Decoded 不写 mvsOut/countsOut，
         // 客体 MV 缓冲保持上游内容；调用方据此拦下会读陈旧 MV 的托管作业。

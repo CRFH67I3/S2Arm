@@ -562,6 +562,11 @@ static size_t s2a_android_fatal_scene(char *out, size_t cap, const void *context
 #define S2A_FATAL_CHAIN_MAX 16u   // 帧链层数上限（owner 定 16）
 static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintptr_t sp, int chained,
                                    uint64_t fp, const char *maps, size_t mlen) {
+#if defined(__ANDROID__) || defined(__OHOS__)
+    // 先于一切：本线程正在建图形管线就在安全阀标记里记下崩的槽（android/native/nvn/nvn_vk_fatal_mark.h；一次 pwrite，信号安全）。
+    //   下一局据此把这一对记进本驱动的名单、预热跳过。放最前：后面拼行 / 走帧链再出事也不丢。宿主单测不链后端：弱引用。
+    { void s2a_vk_fatal_mark(void) __attribute__((weak)); if (s2a_vk_fatal_mark) s2a_vk_fatal_mark(); }
+#endif
     char message[4096];   // 16 层帧 + 模块名最坏 ~2.3 KB；s2a_w_* 有界拼接兜底，超长只截断
     s2a_w_t w = {message, 0, sizeof message};
     s2a_w_raw(&w, "[s2a] Android fatal signal ");

@@ -41,11 +41,13 @@ def default_developer_dir():
     return p if p and os.path.isdir(p) else None
 
 
+_ENGINE_TOOLS = str(Path(__file__).resolve().parents[2] / "tools")   # 导入时解析一次：每次脱敏都要先调 engine_tools，Windows 上 resolve 每次一个系统调用
+
+
 def engine_tools():
     """引擎树的 tools/ 放进导入路径：作业层只在引擎树的 pack/jobs 里（源码树、两端发版的引擎快照同一布局），tools/ 在往上两级"""
-    tools = str(Path(__file__).resolve().parents[2] / "tools")
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
+    if _ENGINE_TOOLS not in sys.path:
+        sys.path.insert(0, _ENGINE_TOOLS)
 
 
 _PKG_SRCS = None
@@ -746,7 +748,7 @@ PROBES = ("catalog", "installCheck", "targetDevice", "locations", "patchMatch")
 IDLE_POLLS = {"phoneKeptPull": lambda r: not any(r.get(k) for k in ("new", "kept", "pushed", "shellUpdate", "stale"))}
 JOURNAL_PROGRESS_S = 5.0   # 进度事件最多隔这么久重写一次任务记录（剃刀 H5：原先每条事件都原子重写 + fsync）；阶段、诊断、终态每次都写并 fsync
 LOCK_WAIT_S = 30   # 短作业排队等游戏库锁的上限（秒）：出包这类长任务占着时，过了上限就如实报「在等谁」，不无限挂着
-OPERATION_NAMES = {"build": "出包", "ipa": "打 iPhone 包", "import": "导入游戏", "install": "推到 iPhone", "updateGame": "更新这款", "installUpdate": "更新 iPhone 上的 S2Arm", "installUpdatePrepare": "准备更新 iPhone 上的 S2Arm",
+OPERATION_NAMES = {"build": "出包", "ipa": "打 iPhone 包", "import": "导入游戏", "relink": "找回游戏原件", "install": "推到 iPhone", "updateGame": "更新这款", "installUpdate": "更新 iPhone 上的 S2Arm", "installUpdatePrepare": "准备更新 iPhone 上的 S2Arm",
                    "installRemove": "从 iPhone 删除", "installRestore": "恢复 iPhone 上的上一版", "catalog": "刷新游戏库", "customize": "改游戏名或封面",
                    "remove": "移出游戏库", "delete": "删除游戏", "clean": "清理空间", "spaceFree": "释放空间", "launch": "开始游戏",
                    "moveGame": "移动游戏", "relinkGame": "重新关联原件", "forgetGame": "忘掉游戏", "setup": "设置游戏库", "keys": "导入密钥",
@@ -799,6 +801,7 @@ class Context:
         self.stage_key, self.keychain_prompt = None, False   # 本阶段的机读标记（begin 设）：前端认这两个，不按中文阶段名 / 步骤号猜
         self.number = self.count = self.seq = 0
         self.cancelled = False
+        self.stop_held, self.stop_asked = False, False   # 正往手机上装的那一段：收到停止先记着（install.install_guard）
         self.children = set()
         self.guard = threading.RLock()
         self.last_progress = 0
@@ -1164,22 +1167,24 @@ class Context:
                 pass
         return dict(sources=sources, library=getattr(self, "library", None))
 
-    def describe_failure(self, error, severity="error", exit_code=None):
+    def describe_failure(self, error, severity="error", exit_code=None, log=None):
+        # log：这一条自己的日志（缺省本任务最近一份日志 last_log）。完成页「打开日志」开它、「复制错误摘要」带它的末尾
+        log = Path(log) if log else self.last_log
         failure = explain(error, **self.failure_roots())
         code = failure.code
         said = estimate_low(str(failure), getattr(self, "space_budget", None)) if code == "disk_full" else str(failure)   # 预检说够却写满：说清是预估偏低（#444）
         result = dict(code=code, severity=severity, summary=self.redact(said),
                       suggestion=getattr(failure, "advice", None) or recovery(code, packaged=bool(self.r.get("engineBundle")), tv=str(getattr(self, "operation", "")).startswith("tv"), device=device_of(self)), detail="", stage=self.stage,
-                      component="S2Arm", logPath=str(self.last_log) if self.last_log else None)
+                      component="S2Arm", logPath=str(log) if log else None)
         if exit_code is not None:
             result["exitCode"] = exit_code
         if failure.holder is not None:   # library_busy：占锁任务 {taskId, operation, gameId, pid, startedAt}，前端据此说「在等谁」
             result["holder"] = failure.holder
         if getattr(failure, "facts", None):   # 机读失败事实（errors.cause_facts）：改写失败的模块 / 缺口数 / 缺口类别
             result["facts"] = failure.facts
-        if self.last_log and self.last_log.is_file():
-            with self.last_log.open("rb") as f:
-                f.seek(max(0, self.last_log.stat().st_size - 16000))
+        if log and log.is_file():
+            with log.open("rb") as f:
+                f.seek(max(0, log.stat().st_size - 16000))
                 result["detail"] = self.redact(f.read().decode(errors="replace"))
         # 内部原文（阶段 / rc / 构建号 / 红行 / 归因依据）不上屏，放 detail 开头随「复制错误摘要」带走
         internal = getattr(failure, "internal", "")
@@ -1187,12 +1192,12 @@ class Context:
             result["detail"] = self.redact(internal) + ("\n\n" + result["detail"] if result["detail"] else "")
         # 失败事实随错误摘要带走（玩家 #5 #8：摘要里只有「工具退出」，看不出阶段、退出码和原文）
         rc = exit_code if exit_code is not None else (self.last_rc or None if hasattr(self, "last_rc") else None)
-        result["failureSummary"] = failure_summary(self.stage, rc, [self.redact(line, limit=None) for line in last_output_lines(self.last_log)])
+        result["failureSummary"] = failure_summary(self.stage, rc, [self.redact(line, limit=None) for line in last_output_lines(log)])
         return result
 
-    def diagnostic(self, message, code="job_failed", severity="error", exit_code=None, internal="", holder=None, facts=None, advice=None):
+    def diagnostic(self, message, code="job_failed", severity="error", exit_code=None, internal="", holder=None, facts=None, advice=None, log=None):
         # holder / facts 原样带进失败结果（原先这里只按原句 + 码 + internal 重建 Failure，library_busy 的占锁者、改写失败的机读事实走真作业路径时都丢了）
-        result = self.describe_failure(Failure(message, code=code, internal=internal, holder=holder, facts=facts, advice=advice), severity, exit_code)
+        result = self.describe_failure(Failure(message, code=code, internal=internal, holder=holder, facts=facts, advice=advice), severity, exit_code, log)
         self.job["diagnostics"].append(result)
         self.emit("diagnostic", result["summary"], diagnostic=result, error=result,
                   diagnostics=self.job["diagnostics"], logRef=result["logPath"])
@@ -1327,10 +1332,10 @@ class Context:
         if os.name == "nt" and (runtime / "s2arm_env.cmd").is_file():   # Windows 随包运行时（launchers/windows/bundle_runtime_win.py）
             env.update(win_runtime_env(runtime, self.engine, env.get("SystemRoot") or r"C:\Windows"))
             env["S2A_METAL_BIN"] = win_metal_dir(os.environ)
-            return env
+            return _hdd_env(self, env)
         if sys.platform.startswith("linux") and (runtime / "s2arm_env.sh").is_file():   # Linux 随包运行时（launchers/linux/bundle_runtime_linux.py）
             env.update(linux_runtime_env(runtime, self.engine))
-            return env
+            return _hdd_env(self, env)
         # 3、4、5 都是「作业 PATH 只有 Runtime + 系统目录」的便携运行环境。4 起不再带 oead / GNU timeout；5 起不再带 .NET 运行时；
         # 旧 schema 3 仍走这条 PATH（构建侧 build_app 会因 schema / runtimeDeps 不符而重打，不在这里改 PATH）。
         schema = read(runtime / "versions.json", {}).get("runtimeSchema")
@@ -1371,7 +1376,7 @@ class Context:
                 env["S2A_PREBUILT_TOOLS"] = str(prebuilt_tools)
             paths = [str(Path(os.sys.executable).parent), str(runtime / "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", env.get("PATH", "")]
         env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
-        return env
+        return _hdd_env(self, env)
 
     def reap(self, process, out):
         try:
@@ -1434,7 +1439,14 @@ class Context:
             raise Failure("无法停止本任务进程组：" + self.redact(result.stderr))  # 非玩家句
 
     def stop(self):
+        if getattr(self, "stop_held", False):   # 装到一半不能停：装完、记录写好再说
+            self.stop_asked = True
+            return
         self.cancelled = True
+        try:
+            _hdd_module(self).request_cancel(_hdd_cancel(self))
+        except (OSError, AttributeError, ImportError):
+            pass
 
     def _on_windows(self):
         return os.name == "nt"
@@ -1652,6 +1664,49 @@ class Context:
             pass
 
 
+def _hdd_module(ctx):
+    # 按文件加载，不把 pack/ 插到 sys.path 最前：插到最前会让 `import pack` 撞上 pack/pack.py
+    import importlib.util
+    engine = getattr(ctx, "engine", None)
+    path = Path(engine) / "pack" / "hdd_mode.py" if engine else None
+    if path is None or not path.is_file():
+        path = Path(__file__).resolve().parents[1] / "hdd_mode.py"
+    spec = importlib.util.spec_from_file_location("s2arm_hdd_mode", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _hdd_cancel(ctx):
+    return Path(ctx.private) / "hdd-mode" / (str(getattr(ctx, "task", "job")) + ".cancel")
+
+
+def _hdd_env(ctx, env):
+    # 机械盘限流（pack/hdd_mode.py）：本作业第一次要子进程环境时判一次库卷是不是转盘，是转盘就写入限流参数、作业日志写一行结论
+    # 单测常用 Context.env(假对象)。没有 library 就当不是转盘
+    library = getattr(ctx, "library", None)
+    private = getattr(ctx, "private", None)
+    if not library or not private:
+        return env
+    hdd_mode = _hdd_module(ctx)
+    cancel = _hdd_cancel(ctx)
+    if not getattr(ctx, "cancelled", False):
+        hdd_mode.clear_cancel(cancel)
+    verdict = getattr(ctx, "hdd_verdict", None)
+    first = verdict is None
+    if first:
+        try:
+            verdict = hdd_mode.rotational(library)
+        except Exception as error:   # 限流只是优化：判定出什么错都不能让作业失败，按不限流走、日志写原因
+            verdict = (False, f"判定出错：{type(error).__name__}")   # 非玩家句（作业日志）
+        ctx.hdd_verdict = verdict
+    env = hdd_mode.apply_env(library, cancel, env, verdict)
+    line = hdd_mode.verdict_line(verdict, env) if first else ""
+    if line:
+        print(line, file=sys.stderr)
+    return env
+
+
 # ---- Journal readers and the job control plane (J10 / #186) ---------------------------------------------------------------------------------
 # Everything below only reads the journal the worker already writes, or signals a worker it recorded. The Mac launcher and the CLI reach a job the
 # same way: a task id plus the private root. No daemon, no second state store, and a job that never wrote a terminal event is reported as such
@@ -1834,6 +1889,32 @@ def describe(private, task):
                 attemptNo=record.get("attemptNo") or 1, pid=pid, running=running,
                 terminal=terminal, interrupted=(not terminal and not running), events=len(events),
                 lastEvent=events[-1] if events else None, canResume=not terminal)
+
+
+def mark_interrupted(private, now=None):
+    """启动器起来时把上次被杀 / 断电、没写终态的任务记录标成 interrupted（12-28 D-Z7AW：记录一直停在 running，
+    诊断包按「在跑」收进去、读的人当成卡死的任务）。只改 state=running、没有 ended、进程确已不在（进程号不在，或在但已是别的进程）的；
+    不写 ended、也不进 TERMINAL_STATES：resume 照样认它是没跑完的、能接着跑。→ 改了几份"""
+    now = time.time() if now is None else now
+    import layout
+    n = 0
+    for d in (d for d in _job_dirs(private) if d.is_dir()):
+        for path in layout.entries(d, "*.json"):
+            if path.name.endswith(".request.json") or path.is_symlink():
+                continue
+            record, reason = _scan_job_record(path)
+            if reason or not isinstance(record, dict) or record.get("state") != "running" or record.get("ended"):
+                continue
+            pid = record.get("pid")
+            if pid_alive(pid) and process_identity(pid, record.get("pidStart"), record.get("pidBirth", "")) != "other":
+                continue
+            fresh = read(path, {})
+            if not isinstance(fresh, dict) or fresh.get("pid") != pid or fresh.get("state") != "running":   # 读到写之间换成了新一次运行：不动
+                continue
+            fresh.update(state="interrupted", interruptedAt=now)
+            atomic(path, fresh)
+            n += 1
+    return n
 
 
 def _scan_job_record(path):

@@ -62,6 +62,7 @@ done
 
 python3 - "$backend" "$out" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 backend, out = map(Path, sys.argv[1:])
@@ -72,8 +73,9 @@ for name, old, new in (
      "if (0) s2a_sub_free(&g_bufsub, block, b->sub_off, b->sub_len);"),
     ("unmap-borrowed", "if (b->sub_block1) {", "if (0 && b->sub_block1) {"),
 ):
-    assert pool.count(old) == 1
+    need(pool, old, 'buf-suballoc.sh')
     (out / f"{name}.inc").write_text(pool.replace(old, new, 1))
+    need(source, '"backend_vulkan_buf_suballoc.inc"', 'buf-suballoc.sh include')
     (out / f"{name}.c").write_text(source.replace('"backend_vulkan_buf_suballoc.inc"', f'"{name}.inc"', 1))
 PY
 unset S2A_TEST_NVK_DQ

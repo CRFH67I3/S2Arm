@@ -1,3 +1,4 @@
+// S2Arm: decode bindless constant operands and keep their loaded words across modifier changes.
 // Ported from the upstream reference port (MIT), dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
 // at 0a759de7 (Ampere frontend: d3995ca4, a7bd05f4, fdb3710d, 5251763d, c4b0618c, 4de40e62, c8521eeb, 0a759de7); S2Arm keeps it unchanged except where its patch says; synced with 777a5f6c (03d92a9f, 3fe755a2, 641d1480, c94ce657, 1d4b8e82)
 using Ryujinx.Graphics.Shader.Decoders;
@@ -25,6 +26,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public const int IpaIdx = 0x526;
         public const int Ald = 0x321;
         public const int Ast = 0x322;
+        public const int LdcCx = 0x582;
         public const int Ldc = 0xb82;
         public const int Ldl = 0x983;
     }
@@ -138,6 +140,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         UReg,
         Imm,
         Cbuf,
+        Cx,
     }
 
     readonly struct ASrc
@@ -147,17 +150,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public readonly int Bank;
         public readonly bool Neg;
         public readonly bool Abs;
+        public readonly Operand[] Words;
 
-        public ASrc(AKind kind, int value, int bank = 0, bool neg = false, bool abs = false)
+        public ASrc(AKind kind, int value, int bank = 0, bool neg = false, bool abs = false, Operand[] words = null)
         {
             Kind = kind;
             Value = value;
             Bank = bank;
             Neg = neg;
             Abs = abs;
+            Words = words;
         }
 
-        public ASrc WithMods(bool neg, bool abs) => new(Kind, Value, Bank, neg, abs);
+        public ASrc WithMods(bool neg, bool abs) => new(Kind, Value, Bank, neg, abs, Words);
 
         public bool IsZeroReg => (Kind == AKind.Reg && Value == RegisterConsts.RegisterZeroIndex) || (Kind == AKind.UReg && Value == RegisterConsts.UniformZeroIndex);
     }
@@ -185,8 +190,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // ---- operands ----
 
         // A, B, C of an ALU instruction by its form. Uniform instructions name uniform registers (6 bits) in the register fields and take no constant buffer.
+        // wide: the constant operand (slot 1) consumes two words, checked together against the descriptor size.
         // neg / abs: whether the operation has the float modifier bits (A 72 / 73, B 63 / 62, C 75 / 74); integer operations use some of them for other fields.
-        private static (ASrc A, ASrc B, ASrc C) AAluSrcs(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
+        private static (ASrc A, ASrc B, ASrc C) AAluSrcs(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
         {
             AKind rk = uniform ? AKind.UReg : AKind.Reg;
             int rbits = uniform ? 6 : 8;
@@ -202,7 +208,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 {
                     AKind.Reg => Reg(32, 63, 62),
                     AKind.Imm => new ASrc(AKind.Imm, (int)x.Imm32),
-                    AKind.Cbuf => ACbufOperand(context, x, neg && x.Bit(63), abs && x.Bit(62)),
+                    AKind.Cbuf => ACbufOperand(context, x, neg && x.Bit(63), abs && x.Bit(62), wide),
                     _ => new ASrc(AKind.UReg, x.Bits(32, 38), 0, neg && x.Bit(63), abs && x.Bit(62)),
                 };
             }
@@ -234,24 +240,32 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // The second source of a two-source ALU operation: B in forms 1, 4, 5, 6; C in forms 2, 3, 7.
-        private static (ASrc A, ASrc B) ASecond(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
+        private static (ASrc A, ASrc B) ASecond(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
         {
-            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, uniform, neg, abs);
+            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, uniform, neg, abs, wide);
 
             return (a, x.Form is 1 or 4 or 5 or 6 ? b : c);
         }
 
         // The only source of a one-source operation (MOV, MUFU, F2I, ...): the B slot.
-        private static ASrc AOne(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true)
+        private static ASrc AOne(EmitterContext context, AmpereOp x, bool uniform = false, bool neg = true, bool abs = true, bool wide = false)
         {
-            return AAluSrcs(context, x, uniform, neg, abs).B;
+            return AAluSrcs(context, x, uniform, neg, abs, wide).B;
         }
 
-        private static ASrc ACbufOperand(EmitterContext context, AmpereOp x, bool neg, bool abs)
+        private static ASrc ACbufOperand(EmitterContext context, AmpereOp x, bool neg, bool abs, bool wide)
         {
             if (x.Bit(91))
             {
-                throw AFail(context, "constant buffer operand with its bank in a uniform register");
+                // The handle is in the constant operand slot, not Ra or the ALU control word.
+                int imm = x.Bits(38, 54);
+                if ((imm & 3) != 0)
+                {
+                    throw AFail(context, "unaligned bindless constant buffer operand");
+                }
+
+                Operand[] words = ALoadCx(context, x.Bits(32, 38), imm, wide ? LsSize.B64 : LsSize.B32);
+                return new ASrc(AKind.Cx, imm, neg: neg, abs: abs, words: words);
             }
 
             (int bank, int offset) = AMapC0(context, x.Bits(54, 59), x.Bits(38, 54));
@@ -350,6 +364,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     return Register(s.Value, RegisterType.Uniform);
                 case AKind.Imm:
                     return Const(s.Value);
+                case AKind.Cx:
+                    return s.Words[0];
                 default:
                     if ((s.Value & 3) != 0)
                     {
@@ -368,6 +384,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 AKind.Reg => s.Value == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Gpr),
                 AKind.UReg => s.Value == RegisterConsts.UniformZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Uniform),
                 AKind.Imm => Const(s.Value < 0 ? -1 : 0),
+                AKind.Cx => s.Words[1],
                 _ => Cbuf(s.Bank, (s.Value >> 2) + 1),
             };
         }

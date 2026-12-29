@@ -93,6 +93,7 @@ static class RomfsImageList {
                         i => { Copy(files[i], handle, at[i]); Interlocked.Increment(ref s_doneFiles); });
             }
             File.Move(stage, destination);
+            OutputSpace.Published();
         } finally {
             if (File.Exists(stage)) File.Delete(stage);
         }

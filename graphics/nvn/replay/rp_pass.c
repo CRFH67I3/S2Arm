@@ -422,6 +422,7 @@ static int shadow_cvt(nvn_gpu_cmd c, int i, int back) {
     { static int said; if (!said) { said = 1; char m[200]; snprintf(m, sizeof m, "转换影子：颜色目标的视图格式在本设备上不能渲染，经半精度影子画（%u 分量 %ux%u，本局首次）", ch, w, h); nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", m); } }
     return 1;
 }
+#include "rp_gm_mix.inc"
 // 回影子的视图（当附件用）；开不了回 NULL（已记账）。cleared：这个槽开通道时整屏清除，不用先拷基底的内容。
 // kind 2 = 转换影子：影子是视图格式的半精度版本，基底与影子之间走 shadow_cvt
 static nvn_gpu_view shadow_attach(nvn_gpu_cmd c, int i, const tex_t *t, uint32_t bytes, int cleared, int kind) {
@@ -1272,6 +1273,7 @@ static void pass_land_full(nvn_gpu_cmd c, nvn_gpu_pass_desc *d, int color,
     else { d->depth.load = NVN_GPU_LOAD_LOAD; d->stencil.load = NVN_GPU_LOAD_LOAD; }
     rp_dirty_all();
 }
+static int g_pass_fail_noext;   // 最近一次 rp_pass_begin 因「无附件、拿不到尺寸」开不了（#3545 首帧黑屏：要那一笔的着色器与状态）
 // RM-24：开通道失败（rp_draw 报 pass_begin_failed）时是哪个附件的视图没取到。前 6 次各打一行红字，只在失败路径上走。
 static void pass_fail_note(const char *what, int slot, int kind, const tex_t *t) {
     static int said; if (said >= 6) return; said++;
@@ -1469,6 +1471,11 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
     if (P.open && P.colors == colors && P.layered == layered && P.slice1 == slice1) return 1;
     if (P.open) { g_rl_why = 'M'; rp_pass_end(c); }
     if (!c || !P.has_rt) { if (c) nvn_unimpl("pass", "draw_without_target", NULL); return 0; }
+    // 必须先于缩放、格式影子建图和待折清除。不能卸掉故障附件后继续画剩余槽。
+    int blocked = rp_sparse_rt_blocked(P.rt.depth);
+    for (int i = 0; i < P.rt.n && i < 8; i++)
+        if ((colors >> i) & 1) blocked |= rp_sparse_rt_blocked(P.rt.color[i]);
+    if (blocked) { nvn_unimpl_count_only("sparse", "attachment"); return 0; }
     P.colors = colors;
     // 内部分辨率：开通道之前给这组目标定比例（缩放模式下可能换存储、退回原尺寸，所以在取附件视图之前）。两个开关都关时 rp_rs_on() 为 0
     const tex_t *rs_ts[9]; const char *rs_why[9]; int rs_n = 0;
@@ -1535,6 +1542,7 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
             P.na_from_rt = 1;
         } else if (!noatt_extent(&d.w, &d.h)) {   // 会话里还没开过任何目标、也没视口 / 裁剪：拿不到「整张目标」。红行带计数（首次之后每到 2 的幂再报一次）
             rp_view_pin_end();
+            g_pass_fail_noext = 1;   // rp_draw 据此把这一笔的着色器与状态交给后端记下（rp_pass_last_fail_noext）
             const uint64_t n = nvn_unimpl("pass", "no_attachment_no_extent", NULL);
             if (n > 1 && !(n & (n - 1))) { char b[200]; snprintf(b, sizeof b, "无附件绘制没有视口 / 裁剪、会话里也没开过目标，拿不到尺寸：累计丢了 %llu 笔", (unsigned long long)n); nvn_plat_log(NVN_PLAT_LOG_RED, "pass", b); }
             return 0;
@@ -1735,7 +1743,8 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
     if (!(mf ? g_fl_state_keep : nvn_plat_flag("nvk_state_keep", 1))) rp_dirty_all();   // 旧行为：通道边界 = 状态边界，已发给后端的管线 / 动态状态 / 绑定全部重发
     return 1;
 }
-int rp_pass_begin(nvn_gpu_cmd c) { P.ds_draw_open = 1; const int r = pass_begin_colors(c, P.want_colors, P.want_layered, 0); P.ds_draw_open = 0; return r; }
+int rp_pass_last_fail_noext(void) { return g_pass_fail_noext; }
+int rp_pass_begin(nvn_gpu_cmd c) { g_pass_fail_noext = 0; P.ds_draw_open = 1; const int r = pass_begin_colors(c, P.want_colors, P.want_layered, 0); P.ds_draw_open = 0; return r; }
 // 绘制前调（rp_pass_prepare_draw 之前）：这一笔的程序写不写层号。开着的通道分层与否和它不同就收掉重开
 // （同 iOS nvn_mtl.m draw：g_pass.layered != g_rp_layered 时 rp_end）。不写层号的绘制不进分层通道：
 // 分层通道里没写层号的图元一律落第 0 层，结果相同，但只为写层号的程序付多层帧缓冲的代价。
@@ -1970,6 +1979,7 @@ void rp_pass_clear_color(nvn_gpu_cmd c, const p_clear_color *cc, const void *rec
     if (!P.has_rt || cc->index < 0 || cc->index >= P.rt.n || cc->index >= 8 || !P.rt.color[cc->index]) { nvn_unimpl("pass", "clear_color_no_target", rec); return; }
     if (!(cc->mask & 0xf)) return;
     int i = cc->index;
+    if (rp_sparse_rt_blocked(P.rt.color[i])) { nvn_unimpl_count_only("sparse", "clear"); return; }
     if (rp_tex_clear_active) tex_clear_land_target(c, P.rt.color[i], RP_TF_FALL_CLEAR);
     if ((cc->mask & 0xf) != 0xf || !scissor_full(P.rt.color[i], &P.rt.cview[i], P.rt.has_cview[i])) {
         nvn_gpu_clear cl; memset(&cl, 0, sizeof cl); cl.color = i; cl.color_mask = (uint8_t)(cc->mask & 0xf); cl.stencil_mask = 0xff;
@@ -1991,6 +2001,7 @@ void rp_pass_clear_ds(nvn_gpu_cmd c, const p_clear_ds *cd, const void *rec) {
     if (!P.has_rt || !P.rt.depth) { nvn_unimpl("pass", "clear_ds_no_target", rec); return; }
     int sm = cd->stencil_mask & 0xff;
     if (!cd->depth_mask && !sm) return;
+    if (rp_sparse_rt_blocked(P.rt.depth)) { nvn_unimpl_count_only("sparse", "clear"); return; }
     // 目标实际有哪些面：没有的面这次清除对它无事可做（同 rp_pass_begin 的附件判定）
     nvn_fmt_info fi = {0}; int ok = nvn_fmt_info_of((uint32_t)P.rt.depth->d.format, &fi);
     int do_d = cd->depth_mask && (!ok || fi.depth), do_s = sm && ok && fi.stencil;
@@ -2104,7 +2115,28 @@ void rp_pass_reset(void) {
     memset(&P, 0, sizeof P); memset(g_shu, 0, sizeof g_shu); park_drop_all(); sel_drop(); g_fl_park = g_fl_area = g_fl_misc = g_fl_byres = -1;
     P.want_colors = 0xff; P.rs = 1.0f; P.ds_next_use = 1; g_rs_bound = 1.0f;   // 同 P 的初值：清零会把「下一笔用深度模板」变成「不用」
     for (int i = 0; i < 8; i++) { if (g_sh[i].v) nvn_gpu_view_release(g_sh[i].v); if (g_sh[i].g) nvn_gpu_tex_release(g_sh[i].g); }
-    memset(g_sh, 0, sizeof g_sh); memset(&g_cvt, 0, sizeof g_cvt);
+    memset(g_sh, 0, sizeof g_sh); memset(&g_cvt, 0, sizeof g_cvt); memset(&g_mix, 0, sizeof g_mix);
+}
+// P.rt 中的指针已经由 rp_pass_set_rt 改指向 P.kept。保存其值及整份 kept，
+// 还原到同一地址，不持有别的提交的命令内存。只在两段之间（通道已收）调用。
+void rp_pass_binding_save(struct rp_pass_binding *out) {
+    out->rt = P.rt;
+    memcpy(out->kept, P.kept, sizeof P.kept);
+    out->has_rt = P.has_rt;
+    out->tgt_w = P.tgt_w;
+    out->tgt_h = P.tgt_h;
+    out->barrier_bits = P.barrier_bits;
+    out->tex_bar_pend = P.tex_bar_pend;
+}
+void rp_pass_binding_load(const struct rp_pass_binding *in) {
+    P.rt = in->rt;
+    memcpy(P.kept, in->kept, sizeof P.kept);
+    P.has_rt = in->has_rt;
+    P.tgt_w = in->tgt_w;
+    P.tgt_h = in->tgt_h;
+    P.barrier_bits = in->barrier_bits;
+    P.tex_bar_pend = in->tex_bar_pend;
+    sel_drop();
 }
 int rp_pass_is_open(void) { return P.open; }
 int rp_pass_draws(void) { return P.open ? P.ndraw : 0; }

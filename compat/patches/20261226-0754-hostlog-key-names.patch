@@ -1,0 +1,75 @@
+diff --git a/src/ARMeilleure/Translation/PTC/Ptc.cs b/src/ARMeilleure/Translation/PTC/Ptc.cs
+index 32aab305485391d3e9a6decbe0cdb81f9c237de6..8281843e6333274247ea4daaadeb6426ff574ead 100644
+--- a/src/ARMeilleure/Translation/PTC/Ptc.cs
++++ b/src/ARMeilleure/Translation/PTC/Ptc.cs
+@@ -117,7 +117,7 @@ namespace ARMeilleure.Translation.PTC
+                 $"Initializing Profiled Persistent Translation Cache v{InternalVersion}\n\t\t " +
+                 $"(pid: {cacheInfo.ProcessId}, title: {cacheInfo.TitleIdText}, application: {cacheInfo.ApplicationIdText}, " +
+                 $"programIndex: {cacheInfo.ProgramIndex}, version: '{cacheInfo.DisplayVersion}', kind: {cacheInfo.ProcessKind}, " +
+-                $"selector: '{cacheInfo.CacheSelector}', key: '{cacheInfo.CacheKey}', enabled: {enabled}).");
++                $"selector: '{cacheInfo.CacheSelector}', hash: '{cacheInfo.CacheKey}', enabled: {enabled}).");
+ 
+             if (!enabled || cacheInfo.TitleIdText == PtcCacheInfo.TitleIdTextDefault)
+             {
+@@ -151,7 +151,7 @@ namespace ARMeilleure.Translation.PTC
+                 LogClass.Ptc,
+                 $"PPTC cache owner selected (pid: {CacheInfo.ProcessId}, title: {CacheInfo.TitleIdText}, application: {CacheInfo.ApplicationIdText}, " +
+                 $"version: '{CacheInfo.DisplayVersion}', kind: {CacheInfo.ProcessKind}, selector: '{CacheInfo.CacheSelector}', " +
+-                $"key: '{CacheInfo.CacheKey}', path: '{CachePathActual}').");
++                $"hash: '{CacheInfo.CacheKey}', path: '{CachePathActual}').");
+ 
+             PreLoad();
+             Profiler.PreLoad();
+@@ -434,7 +434,7 @@ namespace ARMeilleure.Translation.PTC
+                 LogClass.Ptc,
+                 $"{(isBackup ? "Loaded Backup Translation Cache" : "Loaded Translation Cache")} " +
+                 $"(pid: {CacheInfo.ProcessId}, title: {CacheInfo.TitleIdText}, version: '{CacheInfo.DisplayVersion}', kind: {CacheInfo.ProcessKind}, " +
+-                $"selector: '{CacheInfo.CacheSelector}', key: '{CacheInfo.CacheKey}', path: '{fileName}', " +
++                $"selector: '{CacheInfo.CacheSelector}', hash: '{CacheInfo.CacheKey}', path: '{fileName}', " +
+                 $"size: {fileSize} bytes, translated functions: {GetEntriesCount()}).");
+ 
+             return true;
+diff --git a/src/ARMeilleure/Translation/PTC/PtcProfiler.cs b/src/ARMeilleure/Translation/PTC/PtcProfiler.cs
+index 668d36f3d86740fed65ef55c2e17eea2c3764851..76b645c00a114a075492772e636e6efcfd5e2fe1 100644
+--- a/src/ARMeilleure/Translation/PTC/PtcProfiler.cs
++++ b/src/ARMeilleure/Translation/PTC/PtcProfiler.cs
+@@ -279,7 +279,7 @@ namespace ARMeilleure.Translation.PTC
+                 LogClass.Ptc,
+                 $"{(isBackup ? "Loaded Backup Profiling Info" : "Loaded Profiling Info")} " +
+                 $"(pid: {_ptc.CacheInfo.ProcessId}, title: {_ptc.CacheInfo.TitleIdText}, version: '{_ptc.CacheInfo.DisplayVersion}', " +
+-                $"kind: {_ptc.CacheInfo.ProcessKind}, selector: '{_ptc.CacheInfo.CacheSelector}', key: '{_ptc.CacheInfo.CacheKey}', " +
++                $"kind: {_ptc.CacheInfo.ProcessKind}, selector: '{_ptc.CacheInfo.CacheSelector}', hash: '{_ptc.CacheInfo.CacheKey}', " +
+                 $"path: '{fileName}', size: {fileSize} bytes, profiled functions: {ProfiledFuncs.Count}).");
+ 
+             return true;
+@@ -404,7 +404,7 @@ namespace ARMeilleure.Translation.PTC
+                 Logger.Info?.Print(
+                     LogClass.Ptc,
+                     $"Saved Profiling Info (pid: {_ptc.CacheInfo.ProcessId}, title: {_ptc.CacheInfo.TitleIdText}, version: '{_ptc.CacheInfo.DisplayVersion}', " +
+-                    $"kind: {_ptc.CacheInfo.ProcessKind}, selector: '{_ptc.CacheInfo.CacheSelector}', key: '{_ptc.CacheInfo.CacheKey}', " +
++                    $"kind: {_ptc.CacheInfo.ProcessKind}, selector: '{_ptc.CacheInfo.CacheSelector}', hash: '{_ptc.CacheInfo.CacheKey}', " +
+                     $"path: '{fileName}', size: {fileSize} bytes, profiled functions: {profiledFuncsCount}).");
+             }
+         }
+diff --git a/src/Ryujinx.Graphics.Vulkan/S2APipelineDiagnostics.cs b/src/Ryujinx.Graphics.Vulkan/S2APipelineDiagnostics.cs
+index 71e7b8878f66882e2a0e2eaa793026b288932c5c..f4d32a82d93828697f42f7024d642bf77d010daa 100644
+--- a/src/Ryujinx.Graphics.Vulkan/S2APipelineDiagnostics.cs
++++ b/src/Ryujinx.Graphics.Vulkan/S2APipelineDiagnostics.cs
+@@ -46,7 +46,7 @@ namespace Ryujinx.Graphics.Vulkan
+             if (n <= MaxExamples)
+             {
+                 Console.Error.WriteLine(
+-                    $"[vkpb] 【红】建图形管线失败 #{n}：VkResult={result}、管线 key={pipelineKey}、shader={shaderHashes}");
++                    $"[vkpb] 【红】建图形管线失败 #{n}：VkResult={result}、管线 pipe={pipelineKey}、shader={shaderHashes}");
+             }
+             else if ((n & (n - 1)) == 0)
+             {
+@@ -71,7 +71,7 @@ namespace Ryujinx.Graphics.Vulkan
+             if (n <= MaxExamples)
+             {
+                 Console.Error.WriteLine(
+-                    $"[vkpb] 【红】程序未链接跳过 #{n}：{where}（{bindPoint}）、管线 key={pipelineKey}、shader={shaderHashes}");
++                    $"[vkpb] 【红】程序未链接跳过 #{n}：{where}（{bindPoint}）、管线 pipe={pipelineKey}、shader={shaderHashes}");
+             }
+             else if ((n & (n - 1)) == 0)
+             {

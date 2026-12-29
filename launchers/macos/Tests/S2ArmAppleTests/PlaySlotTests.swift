@@ -33,9 +33,19 @@ import S2ArmAppleAdapter
     //   11-28：只关执行器还不够——搬家搬完模型会接着重读存放位置（loadLocations），高负载下这一单排到 close 之后，按空结果结束，
     //   模型报「读不到存放位置」走到模态提示框（门禁日志里的【红】行）。先等本用例已起的作业都回了结局（30 秒兜底）、断言没有在途，再关、再删；
     //   搬家类用例自己等到那次重读真发出去（waitOp("locations:")），不让它落到收尾之后
+    //   12-23：只看执行器的在途数会漏掉「模型已发起、还没到执行器」的作业——启动读完游戏库后另起 Task 读建议更新 / 安卓手机，
+    //   经非主线程的 provider 才调到执行器；用例跑得快时这两单正在路上，等待循环看到 0 就过，断言那一刻它们到了（在途 1、列出 2）。
+    //   所以等「模型这边全落地」：游戏库不在读（loading）、附带只读刷新都处理完（backgroundReads，发起时同步加一），且执行器没有在途
+    /// 模型这边没有没落地的作业：tearDown 与 testReadInTransitIsNotQuiet 共用同一个判据
+    private func quiet() -> Bool { !model.loading && model.backgroundReads == 0 && runner.inflight == 0 }
+
     override func tearDown() async throws {
-        for _ in 0..<1500 where runner.inflight > 0 { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(runner.inflight, 0, "tearDown 时本用例不该还有在途作业（在途：\(runner.openOps)；收到的：\(runner.ops)）")
+        runner.openGate()   // 只有回归用例会拦；它中途失败也别把那一单扣死在路上
+        for _ in 0..<1500 {
+            if quiet() { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(quiet(), "tearDown 时本用例不该还有在途作业（读游戏库中：\(model.loading)；附带刷新未落地：\(model.backgroundReads)；执行器在途：\(runner.openOps)；收到的：\(runner.ops)）")
         runner.close(); try? FileManager.default.removeItem(at: root)
     }
 
@@ -141,6 +151,21 @@ import S2ArmAppleAdapter
         XCTAssertEqual(model.queuedDeletes.count, 0)
     }
 
+    // 回归（12-23 收尾偶发红）：把「模型已发起、执行器还没收到」这段窗口撑住不放——假执行器在读到建议更新这单之后、记进在途之前停住，
+    //   确定性复现当时的时序（不靠延时碰运气）。窗口里执行器在途是 0，判据必须仍判「不安静」；放行后这单照常到达、落地，判据回到安静
+    func testReadInTransitIsNotQuiet() async throws {
+        runner.gate(["updateHints"])
+        model.refreshUpdateHints()
+        for _ in 0..<1500 where runner.atGate == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertGreaterThan(runner.atGate, 0, "建议更新这单没走到假执行器门口")
+        XCTAssertFalse(runner.openOps.contains("updateHints:"), "窗口里：执行器还没把这单记进在途")
+        XCTAssertFalse(quiet(), "已发起、还没到执行器的作业也算在途：此刻不能判安静（附带刷新未落地：\(model.backgroundReads)；执行器在途：\(runner.openOps)）")
+        runner.openGate()
+        for _ in 0..<1500 { if quiet() { break }; try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(quiet(), "放行后这单落地，判据回到安静")
+        XCTAssertTrue(runner.ops.contains("updateHints:"), "放行后这单到了执行器（收到的：\(runner.ops)）")
+    }
+
     func testCancelledQueuedDeleteNeverRuns() async throws {   // 排队 ③
         exportingA()
         model.deleteGame(a)
@@ -165,14 +190,79 @@ import S2ArmAppleAdapter
         try await waitOp("delete:" + a.id)
     }
 
-    func testDeleteRefusedWhilePhoneBusy() async throws {   // 排队 ⑤：手机槽忙时删 A 照旧拒绝
+    func testDeleteQueuesWhilePhoneBusy() async throws {   // 排队 ⑤：手机槽忙时删 A 排队，不拒绝
         model.phoneSession = JobSession(kind: .install, gameID: b.id, name: b.name)
         model.deleteGame(a)
-        XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.waitBusy", "手机槽在装 B：删 A 不排队、当场说在等谁")
-        XCTAssertEqual(model.queuedDeletes.count, 0)
+        XCTAssertEqual(model.libraryNotice?.kind, .queued, "手机槽在装 B：删 A 排在后面，不当场拒绝")
+        XCTAssertEqual(Array(model.queuedDeletes.keys), [a.id])
         try await drainMainQueue(inflight: { runner.inflight })
         XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id))
+    }
+
+    // ---- 任务清单 ----
+
+    /// 出 A 中、排着出 B、手机上一批更新：清单一款一列，状态和能做的事各是各的
+    private func fillTasks() {
+        exportingA()
+        XCTAssertNil(model.export(b, platforms: [.ios]))
+        var push = JobSession(kind: .pushSelected, gameID: nil, name: ""); push.device = TaskDevice(id: "P1", name: "甲", kind: "iPhone")
+        push.pushes = [PushItem(id: a.id, name: a.name, state: .done), PushItem(id: b.id, name: b.name, state: .running), PushItem(id: "0100C", name: "Gamma")]
+        model.phoneSession = push
+    }
+    private func row(_ kind: JobSession.Kind, _ id: String) -> LauncherTask? { model.tasks.first { $0.kind == kind && $0.gameID == id } }
+
+    func testTaskListShowsEveryJobOnce() {
+        fillTasks()
+        XCTAssertEqual(model.tasks.count, 5); XCTAssertEqual(Set(model.tasks.map(\.id)).count, 5)
+        XCTAssertEqual(model.liveTaskCount, 4, "已经推完的那款不算")
+        XCTAssertEqual(row(.export, a.id)?.action, .stop); XCTAssertEqual(row(.export, b.id)?.action, .cancel)
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, .cancel, "还没写进手机：取消"); XCTAssertEqual(row(.pushSelected, "0100C")?.action, .cancel)
+        model.phoneSession?.wrote = true
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, .stop, "写进去了一部分：停止")
+        model.phoneSession?.installing = true
+        XCTAssertEqual(row(.pushSelected, b.id)?.action, LauncherTask.Action.none, "正在装进手机：停不了")
+    }
+
+    func testCancellingAQueuedTaskLeavesTheRunningOnes() throws {
+        fillTasks()
+        model.endTask(try XCTUnwrap(row(.export, b.id)).id)
+        XCTAssertTrue(model.exportQueue.isEmpty); XCTAssertEqual(model.session?.phase, .running); XCTAssertEqual(model.phoneSession?.phase, .running)
+        XCTAssertEqual(row(.export, b.id)?.state, .cancelled)
+        model.clearFinishedTasks()
+        XCTAssertNil(row(.export, b.id)); XCTAssertNotNil(row(.export, a.id), "清除已结束不动正在做的")
+    }
+
+    /// 确认窗开着时它开始装进手机：再按也不停
+    func testConfirmedStopDoesNothingOnceInstalling() throws {
+        fillTasks()
+        let id = try XCTUnwrap(row(.pushSelected, b.id)).id
+        model.phoneSession?.installing = true
+        model.endTask(id)
+        XCTAssertEqual(model.phoneSession?.phase, .running)
+    }
+
+    /// 完成后再删除：这款的事做完才删，中间不接新的事
+    func testDeleteWaitsForItsOwnTasksAndBlocksNewOnes() async throws {
+        exportingA()
+        XCTAssertEqual(model.gameTasks(a.id).count, 1); XCTAssertTrue(model.gameTasks(b.id).isEmpty)
+        model.deleteGame(a)
+        XCTAssertTrue(model.deleting(a.id)); XCTAssertFalse(runner.ops.contains("delete:" + a.id))
+        XCTAssertEqual(row(.delete, a.id)?.note, "task.delete.after")
+        XCTAssertEqual(model.exportBlocker(a, platforms: [.mac]), .busy, "排着删的不能再出"); XCTAssertNotEqual(model.exportBlocker(b, platforms: [.mac]), .busy)
+        model.finish(.completed, message: "", slot: .main)
+        try await waitOp("delete:" + a.id)
+    }
+
+    /// 停止任务并删除：先停正在出的、丢掉排着的，停干净了才删
+    func testStopAndDelete() async throws {
+        exportingA()
+        XCTAssertNil(model.export(b, platforms: [.ios]))
+        model.deleteGame(a, stopping: true)
+        XCTAssertNotEqual(model.session?.phase, .running); XCTAssertFalse(runner.ops.contains("delete:" + a.id), "还没停干净")
+        XCTAssertEqual(model.exportQueue.map(\.game.id), [b.id], "别款照旧排着")
+        model.finish(.cancelled, message: "", slot: .main)
+        try await waitOp("delete:" + a.id)
     }
 
     func testConcurrentJobsFinishOnTheirOwn() async throws {   // ⑤
@@ -300,11 +390,23 @@ private final class PlaySlotRunner: JobProcessRunner {
     /// 用例收尾：之后再起的作业不读请求文件（目录要删了），当场按空结果结束
     func close() { lock.withLock { closed = true } }
 
+    /// 回归用例用：这些操作读到请求后、记进在途前停住，直到 openGate（模拟「已发起、还没到执行器」的窗口；30 秒兜底自己放行）
+    private var gated: Set<String> = []
+    private var waiting = 0
+    private let gateSem = DispatchSemaphore(value: 0)
+    var atGate: Int { lock.withLock { waiting } }
+    func gate(_ ops: Set<String>) { lock.withLock { gated = ops } }
+    func openGate() { let n = lock.withLock { () -> Int in gated = []; return waiting }; for _ in 0..<n { gateSem.signal() } }
+
     func endLaunch() { let f = lock.withLock { () -> (() -> Void)? in let f = held; held = nil; return f }; f?() }
 
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void, onExit: @escaping (Int32) -> Void) throws -> JobProcessHandle {
         let path = try XCTUnwrap(arguments.last)
+        if let i = arguments.firstIndex(where: { $0.hasSuffix("batch.py") }) {   // 批次脚本：没有请求文件，参数就是命令
+            lock.withLock { seen.append("batch:" + arguments[(i + 1)...].joined(separator: " ")) }
+            DispatchQueue.main.async { onExit(0) }; return Handle()
+        }
         let read = try lock.withLock { () -> [String: Any]? in
             if closed { return nil }
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])
@@ -314,6 +416,10 @@ private final class PlaySlotRunner: JobProcessRunner {
         func line(_ e: [String: Any]) { onLine(try! JSONSerialization.data(withJSONObject: e)) }
         let op = request["operation"] as? String ?? ""
         let key = op + ":" + (request["gameId"] as? String ?? "")
+        if lock.withLock({ () -> Bool in guard gated.contains(op) else { return false }; waiting += 1; return true }) {
+            _ = gateSem.wait(timeout: .now() + 30)
+            lock.withLock { waiting -= 1 }
+        }
         lock.withLock { running.append(key); seen.append(key) }
         if hold.contains(op) {
             DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "stage", "state": "running", "stage": "搬到新位置", "message": "搬到新位置"]) }

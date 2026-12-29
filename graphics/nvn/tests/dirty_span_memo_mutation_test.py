@@ -47,6 +47,13 @@ REMOVE_END_EDIT = ('    table_write_end();\n' + REMOVE_TAIL, REMOVE_TAIL)
 INDEX_BAD = '索引与槽位表对不上'
 WRONG_ANSWER = '答案与线性扫不一致'
 dirty_mutations = [
+    # 写入是求交，不是包含。接壤、嵌套和复查之前表变动都要覆盖。
+    ('写入止点当作命中', [('if (span_base(r) >= e) { hi = mid; continue; }',
+                        'if (span_base(r) > e) { hi = mid; continue; }')], '交集逐项核对'),
+    ('写前漏查左子树', [('if (lo < mid && atomic_load_explicit(&span_at((lo + mid) >> 1)->sm, memory_order_relaxed) > a)',
+                     'if (0)')], '交集逐项核对'),
+    ('写入空档不复查代际', [('if (slot == SPAN_NONE && atomic_load(&g_table_epoch) == epoch) {',
+                        'if (slot == SPAN_NONE) {')], '不把空档结果交给下一次写入'),
     # 读者：复查与退路
     ('查询时不复查代际', [(VALIDATE, 'if (1) {   // 变异：不复查')], '不能返回已注销的范围'),
     ('奇数代际也信索引', [(HIT_GUARD, 'if (!atomic_load_explicit(&g_span_off, memory_order_relaxed)) {')], '奇数代际：不用索引'),

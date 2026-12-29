@@ -14,6 +14,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'android/core-link'))
 import link_symbols
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 NATIVE = ROOT / 'android/native'
 
 def main():
@@ -68,7 +71,7 @@ def main():
             ('narrow-cbuf-mask','(s->ubo_use[5] & ~0x7FFFFu)','(s->ubo_use[5] & ~31u)','cbuf 5 accepted'),
             ('compute-ins-offset','cs_off = 0x100;','cs_off = 0x30;','0x12345679 compute header strips 0x100 bytes (instructions at +0x100)'),
         ]:
-            assert text.count(old)==1,(label,'anchor')
+            need(text, old, (label,'anchor'))
             negative=run(label,text.replace(old,new))
             assert negative.returncode!=0 and failure in negative.stderr,(label,negative.stderr)
             print(label+': expected assertion failure')

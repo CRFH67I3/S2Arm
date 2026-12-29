@@ -16,6 +16,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
 
         public HashSet<AstOperand> Locals { get; }
 
+        public bool DontUnroll { get; init; }
         public int? HmmaVectorScratch { get; init; }
         public bool S2AWorkgroupBarrier { get; init; }
 

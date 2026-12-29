@@ -79,6 +79,7 @@ echo '跨遍 ClearTex 撤回负控命中目标 LOAD 断言，整面像素正确'
 # 编译同一份源码的撤回版本，逐局只撤一条守卫。有两层保护的用例，两处一起撤。
 python3 - "$rp" "$vk" "$out" <<'PY'
 import sys
+from mutate import need
 from pathlib import Path
 
 rp, vk, out = map(Path, sys.argv[1:])
@@ -89,8 +90,7 @@ static int omit_area_guard(const char *guard) {
 }
 '''
 def replace_once(src, old, new):
-    if src.count(old) != 1:
-        raise SystemExit(f"pass-area mutation anchor changed: {old}")
+    need(src, old, f"pass-area mutation anchor changed: {old}")
     return src.replace(old, new)
 
 core = rp.read_text()

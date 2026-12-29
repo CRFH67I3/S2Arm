@@ -5,6 +5,7 @@
 //   精确管线照旧后台编（pso_pend_kick），编好后下一笔起换回精确的。拉取基础管线还没建好就照旧走跳过 / 现编等待，并在后台建它，下一次首遇就用上。
 //   只在 Metal 4 后端（Metal 4 编译器的特化）；片元只用 main0 本身（带透明测试 / 输出类型 / 采样模拟常量的变体先不走）；合并遍、可读瓦片、顶点补齐变体、
 //   写层顶点、曲面细分、变换反馈不走。DM_PSO_HYBRID=0 关
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 enum { PULL_SLOT = 16 };   // = Pull.cs SLOT：顶点缓冲槽 VB_SLOT(0)，没有顶点描述的管线不用它
 _Static_assert(PULL_SLOT == VB_SLOT(0), "Pull.cs SLOT is the first vertex buffer slot (pull_refl_ok)");
 typedef struct { uint64_t base; uint32_t stride, divisor; } pull_stream;
@@ -26,22 +27,24 @@ static _Atomic uint64_t g_pull_loaded, g_pull_failed;
 static NSString *pull_entry(NvShader *vs) { return vs->pull_rt ? @"main0_d" : vs->ventry; }
 static id<MTLFunction> pull_fn(NvShader *vs) {   // 拉取入口（pull_entry），第一次要时载入；不可用是定局（这对的首遇照旧等）
     if (!vs || !vs->has_pull || vs->layer_out) return nil;
-    os_unfair_lock_lock(&g_pull_lock);
-    if (!vs->pfn_state) {
-        vs->pfn_state = 2;
-        size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bp", (int)(kl > 2 ? kl - 2 : kl), vs->key];
-        // _bp 按批合编（12-09 起，Build.cs PullFinish → VarBatches，同 _se / _vp）：批库里入口是 s<键>_main0_d；一批编不过退回逐键、旧包逐键编的入口就叫 main0_d（旧包 main0 / main0_z）。
-        //   按库里有没有带前缀的那个名字认（同 nvn_mtl.m se_packed）
-        NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e);
-        NSString *pe = pull_entry(vs), *pb = [NSString stringWithFormat:@"s%.16s_%@", vs->key, pe];
-        id<MTLFunction> f = lib_entry(lib, lib && [lib.functionNames containsObject:pb] ? pb : pe);
-        const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
-        if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }
-        if (f) { vs->pfn = f; vs->pull_lib = lib; vs->pfn_state = 1; g_pull_loaded++; }
-        else if (g_pull_failed++ < 8) MLOG("【红】 pulling library of %s not usable (%s%s%s): its first uses wait for their pipelines", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
-    }
-    id<MTLFunction> f = vs->pfn_state == 1 ? vs->pfn : nil;
+    hl_unfair_lock(&g_pull_lock); int st = vs->pfn_state; id<MTLFunction> f = vs->pfn; os_unfair_lock_unlock(&g_pull_lock);
+    if (st) return st == 1 ? f : nil;
+    // 读包、特化在锁外（同 nvn_mtl.m vin_fn）：g_pull_lock 是全局的，持着它等编译服务会把要别的着色器的提交线程一起卡住（D-MRKW 12-28）；同时首遇各建一份，先放回的算数
+    size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bp", (int)(kl > 2 ? kl - 2 : kl), vs->key];
+    // _bp 按批合编（12-09 起，Build.cs PullFinish → VarBatches，同 _se / _vp）：批库里入口是 s<键>_main0_d；一批编不过退回逐键、旧包逐键编的入口就叫 main0_d（旧包 main0 / main0_z）。
+    //   按库里有没有带前缀的那个名字认（同 nvn_mtl.m se_packed）
+    NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e);
+    NSString *pe = pull_entry(vs), *pb = [NSString stringWithFormat:@"s%.16s_%@", vs->key, pe];
+    f = lib_entry(lib, lib && [lib.functionNames containsObject:pb] ? pb : pe);
+    const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+    if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }
+    hl_unfair_lock(&g_pull_lock);
+    const int fresh = !vs->pfn_state;
+    if (fresh) { if (f) { vs->pfn = f; vs->pull_lib = lib; vs->pfn_state = 1; g_pull_loaded++; } else vs->pfn_state = 2; }
+    f = vs->pfn_state == 1 ? vs->pfn : nil;
+    const int say = fresh && !f && g_pull_failed++ < 8;
     os_unfair_lock_unlock(&g_pull_lock);
+    if (say) MLOG("【红】 pulling library of %s not usable (%s%s%s): its first uses wait for their pipelines", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
     return f;
 }
 
@@ -148,7 +151,7 @@ static id<MTLRenderPipelineState> hybrid_pkg_base(id bd, NvShader *vs, NvShader 
     id<MTLRenderPipelineState> ps = a ? [a newRenderPipelineStateWithDescriptor:bd error:&e] : nil;
     atomic_fetch_add(&g_hy_q_n, 1); atomic_fetch_add(&g_hy_q_open_ns, w1 - w0); atomic_fetch_add(&g_hy_q_open_cpu, c1 - c0);
     atomic_fetch_add(&g_hy_q_get_ns, bp_now() - w1); atomic_fetch_add(&g_hy_q_get_cpu, hy_cpu_ns() - c1);
-    if (a) { os_unfair_lock_lock(&g_pbase_lock); if (!g_hy_pkg_open) g_hy_pkg_open = [NSMutableArray array]; [g_hy_pkg_open addObject:a]; os_unfair_lock_unlock(&g_pbase_lock); }
+    if (a) { hl_unfair_lock(&g_pbase_lock); if (!g_hy_pkg_open) g_hy_pkg_open = [NSMutableArray array]; [g_hy_pkg_open addObject:a]; os_unfair_lock_unlock(&g_pbase_lock); }
     if (ps) { g_hy_pkg_hit++; return ps; }
     uint64_t n = ++g_hy_pkg_miss;
     if (n <= 4) MLOG("【黄】 hybrid pipelines: the package's pulling base of vertex %s fragment %s did not serve (%s): built in the background", vs->key, fs->key, e ? [e.localizedDescription componentsSeparatedByString:@"\n"].firstObject.UTF8String : "no error");
@@ -189,7 +192,7 @@ static int hybrid_prefetch(const pso_key *k, NvShader *vs, NvShader *fs) {   // 
         if (!hybrid_fits(d, vs, fs)) return -1;
         pbase_key bk = pbase_key_of(d, vs, fs);
         NSData *tk = [NSData dataWithBytes:&bk length:sizeof bk];
-        os_unfair_lock_lock(&g_pbase_lock);
+        hl_unfair_lock(&g_pbase_lock);
         int skip = hm_get_id(&g_pbase, &bk) != nil || [g_hy_pre_tried containsObject:tk];
         if (!skip) { if (!g_hy_pre_tried) g_hy_pre_tried = [NSMutableSet set]; [g_hy_pre_tried addObject:tk]; }
         os_unfair_lock_unlock(&g_pbase_lock);
@@ -198,7 +201,7 @@ static int hybrid_prefetch(const pso_key *k, NvShader *vs, NvShader *fs) {   // 
         atomic_fetch_add(&g_hy_pre_n, 1); atomic_fetch_add(&g_hy_pre_ns, bp_now() - t0);
         if (!pb) return 0;
         atomic_fetch_add(&g_hy_pre_hit, 1);
-        os_unfair_lock_lock(&g_pbase_lock); if (!hm_get_id(&g_pbase, &bk)) pb_base_put_locked(&bk, pb); os_unfair_lock_unlock(&g_pbase_lock);
+        hl_unfair_lock(&g_pbase_lock); if (!hm_get_id(&g_pbase, &bk)) pb_base_put_locked(&bk, pb); os_unfair_lock_unlock(&g_pbase_lock);
         return 1;
     }
     return -1;
@@ -217,7 +220,7 @@ static int hybrid_prebuild(const pso_key *k, NvShader *vs, NvShader *fs) {
         if (!hybrid_fits(d, vs, fs)) return -1;
         pbase_key bk = pbase_key_of(d, vs, fs);
         NSData *tk = [NSData dataWithBytes:&bk length:sizeof bk];
-        os_unfair_lock_lock(&g_pbase_lock);
+        hl_unfair_lock(&g_pbase_lock);
         int skip = hm_get_id(&g_pbase, &bk) != nil || [g_hy_pre_tried containsObject:tk];   // 已有、hybrid_get 在后台建（NSNull 占位）、查 / 建过
         if (!skip) { if (!g_hy_pre_tried) g_hy_pre_tried = [NSMutableSet set]; [g_hy_pre_tried addObject:tk]; hm_put_id(&g_pbase, &bk, NSNull.null); }   // 占位：首遇不重复踢后台建
         os_unfair_lock_unlock(&g_pbase_lock);
@@ -228,7 +231,7 @@ static int hybrid_prebuild(const pso_key *k, NvShader *vs, NvShader *fs) {
         if (!pkg) atomic_fetch_add(&g_hy_pb_ns, bp_now() - t0);
         if (!ps) { uint64_t n = atomic_fetch_add(&g_hy_pb_fail, 1) + 1; if (n <= 8) MLOG("【红】 hybrid pipelines: building the pulling base ahead for vertex %s fragment %s failed: %s (that pair's first uses wait)", vs->key, fs->key, e.localizedDescription.UTF8String); return 0; }   // 占位留着：同 hybrid_get 建不出的那对
         atomic_fetch_add(pkg ? &g_hy_pb_pkg : &g_hy_pb_built, 1);
-        os_unfair_lock_lock(&g_pbase_lock); pb_base_put_locked(&bk, ps); os_unfair_lock_unlock(&g_pbase_lock);
+        hl_unfair_lock(&g_pbase_lock); pb_base_put_locked(&bk, ps); os_unfair_lock_unlock(&g_pbase_lock);
         return 1;
     }
     return -1;
@@ -265,7 +268,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> hybrid_get(const pso_key *
         // 基底键认着色器对象（D-92BW）：原先认函数指针，预热后放掉的着色器补回后函数是新对象，旧键不再命中；放掉的旧函数地址还可能被别的新函数占去、撞出错的基底。
         //   着色器对象常驻：同一对着色器 → 同一拉取入口（pull_fn 按 vs 的键与入口名载）与同一片元主入口
         pbase_key bk = pbase_key_of(d, vs, fs);
-        os_unfair_lock_lock(&g_pbase_lock); id base = hm_get_id(&g_pbase, &bk); if (!base) hm_put_id(&g_pbase, &bk, NSNull.null); else if (base != NSNull.null) pb_base_touch_locked(&bk); os_unfair_lock_unlock(&g_pbase_lock);
+        hl_unfair_lock(&g_pbase_lock); id base = hm_get_id(&g_pbase, &bk); if (!base) hm_put_id(&g_pbase, &bk, NSNull.null); else if (base != NSNull.null) pb_base_touch_locked(&bk); os_unfair_lock_unlock(&g_pbase_lock);
         id bd = base ? nil : pull_desc4(d, vs, fs, 1);
         // 第一次：查随包归档、查不中就现建，都在后台队列（hybrid_q）做，这一笔照旧给 nil（首遇跳过 / 等精确管线）；占位 NSNull 防重复踢，好了换成管线。
         //   查随包归档也不放提交线程：查中了 Metal 4 归档建管线仍要经编译服务特化一次函数（AGX Metal4To3 转换 createFunction → MTLCompilerScheduler 同步请求），
@@ -274,7 +277,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> hybrid_get(const pso_key *
             g_hy_kicked++;
             dispatch_async(hybrid_q(), ^{ @autoreleasepool { NSError *e = nil; id<MTLRenderPipelineState> ps = hybrid_pkg_base(bd, vs, fs);
                 if (!ps) ps = PAR_INFLIGHT([g_hy_comp newRenderPipelineStateWithDescriptor:bd compilerTaskOptions:nil error:&e]);
-                if (ps) { os_unfair_lock_lock(&g_pbase_lock); pb_base_put_locked(&bk, ps); os_unfair_lock_unlock(&g_pbase_lock); g_hy_bases++; }
+                if (ps) { hl_unfair_lock(&g_pbase_lock); pb_base_put_locked(&bk, ps); os_unfair_lock_unlock(&g_pbase_lock); g_hy_bases++; }
                 else { uint64_t n = ++g_hy_base_fail; if (n <= 8) MLOG("【红】 hybrid pipelines: pulling base for vertex %s fragment %s failed: %s (that pair's first uses wait)", vs->key, fs->key, e.localizedDescription.UTF8String); } } });
             g_hy_none++; g_hy_last = HYW_FIRST; return nil;
         }

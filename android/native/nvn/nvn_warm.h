@@ -31,6 +31,10 @@ void nvk_warm_start(void);     // 幂等；会话 open 之后调用
 //   返回 0 = 已静默且落盘完成；1 = 预算内没完成（后台线程继续收尾，旧文件保留，迟到结果由各 owner 丢弃）。
 int  nvk_warm_stop(void);
 int  nvk_warm_active(void);    // 1 = 预热线程还活着
+// 首帧门（按宿主能力：宿主有加载页 = 起局调过 s2a_load_begin 才生效，没有开关）：回放核心每次上屏前调（rp_present，不持锁）。放行前等本局预热集的程序、
+//   全部计算配方与其后前 nvk_warm_gate_n 条图形配方了结，或到上限 nvk_warm_gate_ms、或加载页说不再等（s2a_front_warm_tick 回 1）、或停局；
+//   放行后只读一个标志就返回。宿主没有加载页、预热线程没在跑时立即返回。线程：[上屏]
+void nvk_warm_gate_wait(void);
 
 // 验收读数：预热线程这一局做了多少、为什么退出。
 struct nvk_warm_totals {

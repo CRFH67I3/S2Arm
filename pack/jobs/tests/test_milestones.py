@@ -282,10 +282,6 @@ class WatcherLifecycle(unittest.TestCase):
         self.assertEqual(roots.glob.call_count, 3)
         self.assertEqual(c.milestone, "direct")
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExportModeLabelTests(unittest.TestCase):
     def test_last_step_follows_export_request(self):
         """出包页起分两路（维护者 11-13）；11-15 起看这次出包请求带不带 mode = export（游戏库「导出自签包」点在没出过包的款上）。
@@ -310,3 +306,7 @@ class ExportModeLabelTests(unittest.TestCase):
         self.assertEqual(m.label_of(c, "unpack")[0], "解包")
         c.milestone_kind = "ipa_dual"
         self.assertIn("苹果", m.label_of(c, "direct")[1], "打 iPhone 包照旧")
+
+
+if __name__ == "__main__":
+    unittest.main()

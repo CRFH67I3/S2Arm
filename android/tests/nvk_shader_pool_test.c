@@ -170,7 +170,9 @@ static int link_map_lines; static char last_link_map[700];   // 配对接口表�
 static int lp_missing_lines, lp_open_lines, lp_unref_lines, lp_stale_lines;   // 出包预编库「不在」（黄）/「已打开」/计算对齐闸拒查 /「旧版」（黄）四种行各打了几次
 static char last_unref[256], last_unref_sum[256]; static int lp_unref_sums;   // 计算对齐闸拒查的「累计」汇总行（每 64 次一行）
 static char last_fupar[640];   // 「首遇并行」读数行（--peek-live）
+static int numeric_why_lines; static char last_numeric_why[400];   // 出库程序数值类不符的具名原因行（lib_numeric_why）
 void nvn_plat_log(int level, const char *cls, const char *text) {
+    if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && strstr(text, "数值类不符（身份 ")) { numeric_why_lines++; snprintf(last_numeric_why, sizeof last_numeric_why, "%s", text); }
     if (!strcmp(cls, "shader") && strstr(text, "首遇并行：")) snprintf(last_fupar, sizeof last_fupar, "%s", text);
     if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && !strncmp(text, "nvk_lp_prep ", 12)) {
         prep_diag_lines++;
@@ -198,7 +200,7 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
     if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && strstr(text, "常量缓冲句柄指向没登记的贴图")) {
         ubo_default_lines++; snprintf(last_ubo_default_line, sizeof last_ubo_default_line, "%s", text);
     }
-    if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && (strstr(text, "texture_pool_reject_program") || strstr(text, "image_fact_reject"))) {
+    if (level == NVN_PLAT_LOG_INFO && !strcmp(cls, "shader") && (strstr(text, "texture_pool_reject_program") || strstr(text, "image_fact_reject") || strstr(text, "sep_fact_reject") || strstr(text, "combo_fact_reject"))) {
         size_t n = strlen(reject_lines);
         snprintf(reject_lines + n, sizeof reject_lines - n, "%s\n", text);
     }
@@ -248,6 +250,8 @@ static int fake_ubo_missing;   // 1：请求里没有 (fs, 92, c3) 的事实就�
 #define SEP_HANDLE ((1u << 28) | (93u << 14) | 92u)
 #define SEP_CBUF (3 | ((4 + 1) << 16))
 static int fake_ubo_sep_missing;   // 1：请求里没有这份打包坐标的事实就报 MISSING_FACT
+static int fake_sep_word_missing;   // 1：请求里没有 (fs, 126, c2) 这条分离贴图事实就报 MISSING_FACT（空分离槽场景：分离槽 18 = 字 126 整局为空）
+static int fake_cs_sep_missing;    // 1：计算请求里没有 (cs, 126, c2) 这条分离贴图事实就报 MISSING_FACT
 static char fake_len_missing[16];   // "阶段:槽"（如 "cs:6"）：请求里没有这个槽的句柄数组长度就报 QueryTextureArrayLengthFromBuffer 缺事实（同编译器原文）
 static int fake_cs_ubo_missing;   // 1：计算请求里没有 (cs, 40, c6) 的事实就照真机那条报 MISSING_FACT（#1594 片 9）
 static int fake_cs_ubo_many;      // N > 0：计算请求要 (cs, 40 .. 40+N−1, c6) 全部 N 个事实，缺哪个先报哪个（真机编译器一次只报第一个缺的）
@@ -319,6 +323,20 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
         s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
         (void)emit(sink, payload); return -1;
     }
+    if (fake_sep_word_missing && !strstr(captured, "\"stage\":\"fs\",\"handle\":126,\"cbufSlot\":2,")) {
+        // 典型空分离槽报错原文：QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=2)；
+        //   fake_sep_word_missing = 2 时按立即句柄查询的原文报（cbufSlot=-1，NeedTexture 回落到同字 c2 事实）
+        static const char err_c2[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=2)\"}";
+        static const char err_imm[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=126,cbufSlot=-1)\"}";
+        const char *err = fake_sep_word_missing == 2 ? err_imm : err_c2;
+        s2a_direct_bytes payload = {(const uint8_t *)err, strlen(err)};
+        (void)emit(sink, payload); return -1;
+    }
+    if (fake_cs_sep_missing && strstr(captured, "\"program\":{\"kind\":\"compute\"") && !strstr(captured, "\"stage\":\"cs\",\"handle\":126,\"cbufSlot\":2,")) {
+        static const char err[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=cs,handle=126,cbufSlot=2)\"}";
+        s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
+        (void)emit(sink, payload); return -1;
+    }
     if (fake_cs_ubo_missing && strstr(captured, "\"program\":{\"kind\":\"compute\"") && !strstr(captured, "\"stage\":\"cs\",\"handle\":40,\"cbufSlot\":6,")) {
         // 真机原文（0100559011740000 标题 3D 的计算着色器）：QueryS2ASampledTextureFormat has no source (stage=cs,handle=40,cbufSlot=6)
         static const char err[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=cs,handle=40,cbufSlot=6)\"}";
@@ -353,13 +371,34 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
     }
     if (fake_cs_success > 1) {
         const char *code = fake_cs_success == 2 ? S2A_SAMPLER_QUERY_SPV : S2A_SAMPLER_SAMPLE_SPV;
+        // 手搭 3:0 的 R32ui 存储图像数组 [64 + 表尾]，只把 Dim 从 2D 换成 Buffer 做负对照。
+        if (fake_cs_success >= 12 && fake_cs_success <= 17)
+            code = fake_cs_success == 14 ? "AwIjBwADAQAAAAAABwAAAAAAAABHAAQABgAAACIAAAADAAAARwAEAAYAAAAhAAAAAAAAABUABAABAAAAIAAAAAAAAAAZAAkAAgAAAAEAAAAFAAAAAAAAAAAAAAAAAAAAAgAAACEAAAArAAQAAQAAAAMAAABBAAAAHAAEAAQAAAACAAAAAwAAACAABAAFAAAAAAAAAAQAAAA7AAQABQAAAAYAAAAAAAAA" :
+                                         "AwIjBwADAQAAAAAABwAAAAAAAABHAAQABgAAACIAAAADAAAARwAEAAYAAAAhAAAAAAAAABUABAABAAAAIAAAAAAAAAAZAAkAAgAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAgAAACEAAAArAAQAAQAAAAMAAABBAAAAHAAEAAQAAAACAAAAAwAAACAABAAFAAAAAAAAAAQAAAA7AAQABQAAAAYAAAAAAAAA";
+        // glslangValidator -V -g0（GLSL 450）：layout(local_size_x=64) in; layout(set=2,binding=0) uniform samplerBuffer a[64];
+        // shared float f[64]; void main(){ f[gl_LocalInvocationIndex] = texelFetch(a[gl_LocalInvocationIndex],0).r; }
+        if (fake_cs_success == 18) code =
+            "AwIjBwAAAQALAAgAJAAAAAAAAAARAAIAAQAAABEAAgAuAAAAEQACALgUAAAKAAgAU1BWX0VYVF9kZXNjcmlwdG9yX2luZGV4aW5n"
+            "AAsABgABAAAAR0xTTC5zdGQuNDUwAAAAAA4AAwAAAAAAAQAAAA8ABgAFAAAABAAAAG1haW4AAAAADQAAABAABgAEAAAAEQAAAEAA"
+            "AAABAAAAAQAAAEcABAANAAAACwAAAB0AAABHAAQAEwAAACEAAAAAAAAARwAEABMAAAAiAAAAAgAAAEcABAAjAAAACwAAABkAAAAT"
+            "AAIAAgAAACEAAwADAAAAAgAAABYAAwAGAAAAIAAAABUABAAHAAAAIAAAAAAAAAArAAQABwAAAAgAAABAAAAAHAAEAAkAAAAGAAAA"
+            "CAAAACAABAAKAAAABAAAAAkAAAA7AAQACgAAAAsAAAAEAAAAIAAEAAwAAAABAAAABwAAADsABAAMAAAADQAAAAEAAAAZAAkADwAA"
+            "AAYAAAAFAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAbAAMAEAAAAA8AAAAcAAQAEQAAABAAAAAIAAAAIAAEABIAAAAAAAAAEQAAADsA"
+            "BAASAAAAEwAAAAAAAAAgAAQAFQAAAAAAAAAQAAAAFQAEABgAAAAgAAAAAQAAACsABAAYAAAAGQAAAAAAAAAXAAQAGwAAAAYAAAAE"
+            "AAAAKwAEAAcAAAAdAAAAAAAAACAABAAfAAAABAAAAAYAAAAXAAQAIQAAAAcAAAADAAAAKwAEAAcAAAAiAAAAAQAAACwABgAhAAAA"
+            "IwAAAAgAAAAiAAAAIgAAADYABQACAAAABAAAAAAAAAADAAAA+AACAAUAAAA9AAQABwAAAA4AAAANAAAAPQAEAAcAAAAUAAAADQAA"
+            "AEEABQAVAAAAFgAAABMAAAAUAAAAPQAEABAAAAAXAAAAFgAAAGQABAAPAAAAGgAAABcAAABfAAUAGwAAABwAAAAaAAAAGQAAAFEA"
+            "BQAGAAAAHgAAABwAAAAAAAAAQQAFAB8AAAAgAAAACwAAAA4AAAA+AAMAIAAAAB4AAAD9AAEAOAABAA==";
         // 4：整池数组（v2 结果：贴图池 8448 项 + 采样器池 1280 项，#1594 片 8）；5：同样 8448 项但不带 pool 的普通数组（计算侧仍不接，ARRAY_UNSUPPORTED）；
         // 6：带 pool 但池长只有 1（形状不对，整份拒，走 compute_program_parse_failed 而不是 ARRAY_UNSUPPORTED）
         // 7：贴图字在游戏常量缓冲里的常量采样器（uboSlot 2 / uboOffset 160 / 池下标 260，#1594 片 10）；
         // 8：同一个计算程序三项（两个 UBO 形态 + 一个 c2 形态 slot 100 / 池下标 259）；9：UBO 形态但没有 constSampler（平铺组合句柄：TEXU + SAMPU 读同一字）；
         // 10：同 9 的 uboHandle 对象 + sampler{source:"ubo"} 写法（分离句柄的 D-H78E 结果，真机计算着色器给这一种）；
         // 11：poolMark（编译器插的整池已读标记，无客体来源，按 PMARK 自持缓冲）
-        const char *bindings = fake_cs_success == 4 ?
+        // 12：整池纹素缓冲；13：反射声称同一形状，SPIR-V 实际是普通二维图。
+        const char *bindings = fake_cs_success == 18 || fake_cs_success == 19 ?
+            "[{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"buffer-texture\",\"set\":2,\"binding\":0,\"count\":64,\"pool\":\"buffer-texture\"}]" :
+            fake_cs_success == 4 ?
             "[{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":0,\"count\":8448,\"pool\":\"texture\"},"
             "{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":1,\"count\":1280,\"pool\":\"sampler\"}]" :
             fake_cs_success == 5 ?
@@ -378,11 +417,21 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
             "[{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":0,\"count\":1,"
             "\"uboHandle\":{\"slot\":2,\"offset\":160,\"pair\":{\"slot\":3,\"offset\":164,\"sid\":false}},"
             "\"sampler\":{\"source\":\"ubo\",\"handle\":{\"slot\":2,\"offset\":160,\"pair\":{\"slot\":3,\"offset\":164,\"sid\":false}}}}]" :
+            fake_cs_success == 17 ?   // SPIR-V 也是 65 项：没有第 66 项兜住越界索引
+            "[{\"stage\":\"cs\",\"kind\":\"image\",\"source\":\"image\",\"set\":3,\"binding\":0,\"count\":65,\"pool\":\"image\"}]" :
+            fake_cs_success == 16 ?
+            "[{\"stage\":\"cs\",\"kind\":\"image\",\"source\":\"image\",\"set\":3,\"binding\":0,\"count\":63,\"pool\":\"image\"}]" :
+            fake_cs_success == 12 || fake_cs_success == 14 ?
+            "[{\"stage\":\"cs\",\"kind\":\"image\",\"source\":\"image\",\"set\":3,\"binding\":0,\"count\":64,\"pool\":\"image\",\"rw\":true}]" :
+            fake_cs_success == 13 ?
+            "[{\"stage\":\"cs\",\"kind\":\"image\",\"source\":\"image\",\"set\":3,\"binding\":0,\"count\":64,\"pool\":\"image\",\"rw\":false}]" :
+            fake_cs_success == 15 ?
+            "[{\"stage\":\"cs\",\"kind\":\"image\",\"source\":\"buffer-image\",\"set\":3,\"binding\":0,\"count\":64,\"pool\":\"image\"}]" :
             fake_cs_success == 11 ?
             "[{\"stage\":\"cs\",\"kind\":\"poolMark\",\"set\":1,\"binding\":0,\"count\":1}]" :
             "[{\"stage\":\"cs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,\"rw\":true,\"cbSlot\":0,\"cbOffset\":784,\"nvnSlot\":0},"
             "{\"stage\":\"cs\",\"kind\":\"texture\",\"source\":\"texture\",\"set\":2,\"binding\":0,\"slot\":72,\"count\":1}]";
-        const int ver = fake_cs_success >= 4 ? 2 : 1;   // 4..11 是 v2 结果（pool / constSampler / 分离句柄字段只在 v2 里有合同）
+        const int ver = fake_cs_success >= 4 ? 2 : 1;   // 4..19 是 v2 结果（pool / constSampler / 分离句柄字段只在 v2 里有合同）
         char result[8192];
         int n = snprintf(result, sizeof result, "{\"schema\":\"s2a-direct-program-v%d\",\"content\":{\"contract\":\"s2a-direct-program-content-v%d\",\"kind\":\"compute\",\"hasUnalignedStorageBuffer\":false,\"c0Reads\":[],\"supportReads\":[],\"supportLayout\":{\"requiredSize\":16},\"stages\":[{\"stage\":\"cs\",\"spirv\":\"%s\"}],\"bindings\":%s}}", ver, ver, code, bindings);
         CHECK(n > 0 && (size_t)n < sizeof result, "compute result fixture fits");
@@ -790,6 +839,12 @@ static int fact_matches_at(const char *stage, int handle, int cb, const char *sa
 static int fact_matches(const char *stage, int handle, const char *sampler, int normalized) {
     return fact_matches_at(stage, handle, 2, sampler, normalized);
 }
+// 分离贴图事实对象里的格式（对象按 (阶段, 句柄, cbufSlot 2) 定位）：默认事实是 Unknown、登记事实带真实格式名
+static int sep_fact_format(const char *stage, int handle, const char *fmt) {
+    char key[96]; snprintf(key, sizeof key, "\"stage\":\"%s\",\"handle\":%d,\"cbufSlot\":2,", stage, handle);
+    const char *p = strstr(captured, key), *end = p ? strchr(p, '}') : NULL, *f = p ? strstr(p, fmt) : NULL;
+    return end && f && f < end;
+}
 static void run_case(int compute, int pool, int want_called, const char *expected_account) {
     const struct rp_prog *prog = NULL; struct rp_shader_req q = {0}; q.prim = 4;
     rp_shader_reset(); nvn_unimpl_reset(); captured[0] = last_red[0] = 0; compiler_calls = 0;
@@ -1077,6 +1132,31 @@ static void compute_ubo_handle_fact_test(void) {
           "a missing fact for another stage is not learned by a compute dispatch (calls=%d)", compiler_calls);
     fake_compile_error = NULL; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1; fake_cs_ubo_missing = 0;
     memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]); memset(rp_S.ssbo[5], 0, sizeof rp_S.ssbo[5]); memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
+    rp_shader_reset();
+}
+// 计算阶段分离贴图表的空槽（同一方案A，图形那条是上面的 sep_empty_slot_learn_test）：编译器按 (cs, 126, c2) 报缺
+//   事实 → 宿主学这个 c2 分离贴图字 → cs_request_build 的分离表循环只对这一槽按默认描述符补事实，当场重编。
+static void compute_sep_empty_slot_learn_test(void) {
+    const struct rp_prog *a = NULL, *b = NULL;
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset(); source();
+    fake_cs_success = 1; separate_fixture = 1; fake_reg_changes = 0; fake_cs_sep_missing = 1; fake_compile_error = NULL;
+    compiler_calls = cs_loads = 0; captured[0] = last_red[0] = 0; reject_lines[0] = 0;
+    bind_pools(100);
+    bind_separate(5, 18, 1, 0);   // 计算阶段分离槽 18（字 126）：句柄 0 → 池第 0 项没登记
+    CHECK(rp_shader_resolve_compute(&a) == 0 && a && a->is_compute && compiler_calls == 2 && cs_loads == 1,
+          "cs empty separate slot learns its word and compiles in the same dispatch: calls=%d loads=%d", compiler_calls, cs_loads);
+    CHECK(!reject_lines[0] && nvn_unimpl_count("shader", "compute_compile_failed") == 0,
+          "the learning rejection is not a compute_compile_failed red: %s", reject_lines);
+    CHECK(fact_matches_at("cs", 126, 2, "1d", 0) && sep_fact_format("cs", 126, "Unknown"),
+          "cs retry carries the in-pool default {1d, unnormalized, Unknown} at word 126");
+    const int calls = compiler_calls;
+    CHECK(rp_shader_resolve_compute(&b) == 0 && b == a && compiler_calls == calls, "same empty cs table reuses the program (calls=%d)", compiler_calls - calls);
+    bind_separate(5, 18, 1, 78);
+    CHECK(rp_shader_resolve_compute(&b) == 0 && b && b != a && compiler_calls == calls + 1 &&
+          fact_matches_at("cs", 126, 2, "2d", 1) && sep_fact_format("cs", 126, "R8G8B8A8Unorm"),
+          "registered slot at word 126 recompiles with the real fact (calls=%d)", compiler_calls - calls);
+    fake_cs_sep_missing = 0; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1;
+    memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
     rp_shader_reset();
 }
 // 一份着色器读的常量缓冲句柄多于 8 个（真机：01006FE013472000 的片元着色器在 c8 / c9 各读一串，旧表每份只学 8 个，学满后其余永远缺事实、
@@ -2235,16 +2315,175 @@ static int request_id_in_captured(char *out, size_t n) {
     memcpy(out, p, (size_t)(e - p)); out[e - p] = 0;
     return 1;
 }
-// 与真机日志同形的拒收消息：「<阶段>: texture handle from cbuf slot <槽> is not implemented (handle=<字>, …) [kind=image word=<字> key=…]」
+// 与真机日志同形的拒收消息：「<阶段>: texture handle from cbuf slot <槽> is not implemented (handle=<字>, …) [kind=image word=<字> req=…]」
 static const char *img_reject_error_cbuf(const char *stage, unsigned cbuf, unsigned word) {
     static char b[640];
     snprintf(b, sizeof b, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"%s: texture handle from cbuf slot %u is not implemented"
-             " (handle=%u, arrayLength=1, count=1, request=%064d) [kind=image word=%u key=0123456789abcdef0123456789abcdef]\"}", stage, cbuf, word, 0, word);
+             " (handle=%u, arrayLength=1, count=1, request=%064d) [kind=image word=%u req=0123456789abcdef0123456789abcdef]\"}", stage, cbuf, word, 0, word);
     return b;
 }
 static const char *img_reject_error(const char *stage, unsigned word) { return img_reject_error_cbuf(stage, 2, word); }   // c2：驱动句柄表
 static const char *const img_counters[] = {"image_fact_unbound", "image_fact_no_texture", "image_fact_no_fact", "image_fact_given", "image_fact_word_unexpected",
                                            "image_fact_cbuf_other"};
+static void reject_log_reset(void);
+// #3457 真机（一款大型 3D 游戏，fs）：采样贴图事实缺在 c2 分离表——编译器报 MISSING_FACT QueryS2ASampledTextureFormat (stage=fs,handle=126,cbufSlot=-1)，
+//   宿主分离槽循环（字 90 + 2×槽，槽 18 = 字 126）三种静默跳过要能说清是哪一种：sep_fact_reject reason=… 带字 / 槽 / 句柄 / 贴图号（见 nvk_shader.c sep_reject_context）。
+//   期望手算：字 126 → 槽 (126-90)/2 = 18、读 rp_S.tex[阶段][128+18]；cbufSlot 只认 -1 / 2，字只认 90..344 偶数，别的坐标不出这一行、不记计数。
+static const char *sep_missing_error(const char *stage, long word, long cbuf) {
+    static char b[256];
+    snprintf(b, sizeof b, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=%s,handle=%ld,cbufSlot=%ld)\"}", stage, word, cbuf);
+    return b;
+}
+static const char *const sep_counters[] = {"sep_fact_unbound", "sep_fact_no_texture", "sep_fact_no_fact", "sep_fact_given", "sep_fact_stage_unexpected"};
+static void graphics_sep_reject_context_test(void) {
+    const int sf0 = separate_fixture, gs0 = fake_gs_success; const char *fe0 = fake_compile_error;   // 跑完还原：后面的用例接着上一个用例留下的夹具
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
+    uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
+    memset(&gs_program, 0, sizeof gs_program); gs_program.magic = MAGIC('P','R','O','G');
+    gs_program.serial = 961; gs_program.nstage = 2;
+    memset(gs_stages, 0xff, sizeof gs_stages); memset(gs_keys, 0, sizeof gs_keys);
+    for (unsigned st = 0; st < 2; st++) { gs_stages[st] = (uint8_t)st; memcpy(gs_keys[st], keys[st], 8); }
+    gs_keys_ok = 3; p_bind_program_id bind = {&gs_program, gs_program.serial, 0x1f, 0};
+    CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "sep-reject program binds");
+    bind_pools(100); fake_reg_changes = 0;
+    struct rp_shader_req q = {0}; q.prim = 4; const struct rp_prog *p = NULL;
+    struct { const char *label; int st, slot; uint64_t tex; int fixture; const char *stage; long word, cbuf; int want; const char *at, *tail; } cases[] = {
+        {"constant handle 126, slot 18 handle names an unregistered texture", 1, 18, 99, 1, "fs", 126, -1, 1, "reason=no_texture stage=fs word=126 cbuf=-1 slot=18", "handle=0x63 texture=99"},
+        {"slot 18 unbound, pool entry 0 not registered", 1, 18, 0, 1, "fs", 126, -1, 0, "reason=unbound stage=fs word=126 cbuf=-1 slot=18", "handle=0x0 texture=0"},
+        {"slot 18 registered texture whose format has no fact", 1, 18, 78, 4, "fs", 126, -1, 2, "reason=no_fact stage=fs word=126 cbuf=-1 slot=18", "handle=0x4e texture=78 format=0x63"},
+        {"slot 18 registered, fact given, compiler still asks", 1, 18, 78, 1, "fs", 126, -1, 3, "reason=given stage=fs word=126 cbuf=-1 slot=18", "handle=0x4e texture=78 format="},
+        {"cbuf 2 coordinate, first slot (word 90)", 1, 0, 99, 1, "fs", 90, 2, 1, "reason=no_texture stage=fs word=90 cbuf=2 slot=0", "handle=0x63 texture=99"},
+        {"last slot 127 (word 344), vertex stage", 0, 127, 99, 1, "vs", 344, -1, 1, "reason=no_texture stage=vs word=344 cbuf=-1 slot=127", "handle=0x63 texture=99"},
+        {"stage the program does not have", 1, 18, 99, 1, "gs", 126, -1, 4, "reason=stage_unexpected stage=gs word=126 cbuf=-1 slot=18", ""},
+    };
+    fake_gs_success = 0;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char *L = cases[i].label;
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); memset(rp_S.img, 0, sizeof rp_S.img);
+        rp_S.tex[cases[i].st][128 + cases[i].slot] = cases[i].tex;
+        separate_fixture = cases[i].fixture; fake_compile_error = sep_missing_error(cases[i].stage, cases[i].word, cases[i].cbuf); reject_log_reset();
+        // 空槽、未登记贴图先学坐标，编译器仍报缺才记一次拒绝。此时请求已带缺省事实。
+        const int learn = cases[i].want == 0 || cases[i].want == 1;
+        char dir[] = "/tmp/s2a-sep-reject-XXXXXX", path[128];
+        if (learn) {
+            CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 2, "%s: learn then reject (calls=%d)", L, compiler_calls);
+            CHECK(nvn_unimpl_count("shader", "sep_fact_given") == 1 &&
+                  count_substr(reject_lines, "sep_fact_reject") == 1 && strstr(reject_lines, "reason=given "),
+                  "%s: retry rejects the supplied default exactly once: %s", L, reject_lines);
+            // 再用真实 v2 缓存填满该阶段的 64 个坐标（槽 32..95，不含被测的 0/18/127）。
+            // 无法再学时第一次拒绝就要报告原始槽状态，保留对 unbound 和 no_texture 的独立断言。
+            if (!mkdtemp(dir)) { CHECK(0, "%s: temporary cache directory", L); continue; }
+            snprintf(path, sizeof path, "%s/ubo-handles-v2.bin", dir);
+            FILE *fp = fopen(path, "wb");
+            if (!fp) { CHECK(0, "%s: create cache", L); rmdir(dir); continue; }
+            CHECK(fwrite("S2AUBO2\n", 1, 8, fp) == 8, "%s: cache header", L);
+            for (unsigned slot = 32; slot < 96; slot++) {
+                unsigned word = 90 + 2 * slot;
+                uint8_t rec[20] = {[0] = (uint8_t)cases[i].st, [4] = (uint8_t)word, [5] = (uint8_t)(word >> 8), [8] = 2};
+                memcpy(rec + 12, keys[cases[i].st], 8);
+                CHECK(fwrite(rec, 1, sizeof rec, fp) == sizeof rec, "%s: cache record", L);
+            }
+            CHECK(fclose(fp) == 0, "%s: close cache", L);
+            rp_shader_reset();
+            setenv("S2A_DIRECT_CACHE_DIR", dir, 1);
+            reject_log_reset();
+        }
+        CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 1, "%s: the compiler rejection reaches the host once (calls=%d)", L, compiler_calls);
+        if (learn) {
+            CHECK(nvn_unimpl_count("shader", "ubo_handle_need_coords_full") == 1, "%s: no coordinate left", L);
+            unsetenv("S2A_DIRECT_CACHE_DIR"); unlink(path); rmdir(dir);
+        }
+        for (unsigned k = 0; k < sizeof sep_counters / sizeof sep_counters[0]; k++)
+            CHECK(nvn_unimpl_count("shader", sep_counters[k]) == (k == (unsigned)cases[i].want ? 1u : 0u), "%s: counter %s = %llu", L, sep_counters[k],
+                  (unsigned long long)nvn_unimpl_count("shader", sep_counters[k]));
+        CHECK(count_substr(reject_lines, "sep_fact_reject") == 1 && strstr(reject_lines, cases[i].at) && strstr(reject_lines, cases[i].tail),
+              "%s: one separate-fact line that says why: %s", L, reject_lines);
+        if (cases[i].want == 0 || cases[i].want == 1) CHECK(!strstr(reject_lines, "format="), "%s: nothing registered, no format printed: %s", L, reject_lines);
+    }
+    // 不是 c2 分离表的坐标：不出这一行、不记计数（odd 字、表外字、别的常量缓冲槽、别的 MISSING_FACT）
+    struct { const char *label; const char *err; } other[] = {
+        {"odd word 127", NULL}, {"word 88 below the table", NULL}, {"word 346 above the table", NULL}, {"cbuf slot 1", NULL},
+        {"other missing fact", "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"control section for stage fs is missing\"}"},
+    };
+    char e0[256], e1[256], e2[256], e3[256];
+    snprintf(e0, sizeof e0, "%s", sep_missing_error("fs", 127, -1)); snprintf(e1, sizeof e1, "%s", sep_missing_error("fs", 88, -1));
+    snprintf(e2, sizeof e2, "%s", sep_missing_error("fs", 346, 2)); snprintf(e3, sizeof e3, "%s", sep_missing_error("fs", 126, 1));   // 槽 1：不是 c2，也不是会被 ubo_need_learn 学走的 c3..c18（c3 会先被学走、根本到不了这里）
+    other[0].err = e0; other[1].err = e1; other[2].err = e2; other[3].err = e3;
+    for (unsigned i = 0; i < sizeof other / sizeof other[0]; i++) {
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); rp_S.tex[1][128 + 18] = 99; separate_fixture = 1;
+        fake_compile_error = other[i].err; reject_log_reset();
+        CHECK(rp_shader_resolve(&q, &p) != 0, "%s: rejected", other[i].label);
+        unsigned long long sum = 0; for (unsigned k = 0; k < sizeof sep_counters / sizeof sep_counters[0]; k++) sum += nvn_unimpl_count("shader", sep_counters[k]);
+        CHECK(!strstr(reject_lines, "sep_fact_reject") && sum == 0, "%s: no separate-fact line or counter (sum=%llu): %s", other[i].label, sum, reject_lines);
+    }
+    fake_compile_error = fe0; separate_fixture = sf0; fake_gs_success = gs0; rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex);
+}
+// #3515 真机（一款游戏，fs）：组合贴图槽缺事实——编译器报 MISSING_FACT QueryTextureIsBuffer (stage=fs,handle=44,cbufSlot=-1)，
+//   宿主组合槽循环（字 8 + 2×槽，槽 18 = 字 44）对「登记了但出不了事实」静默跳过，诊断里看不出是哪种格式：combo_fact_reject 要说清原因（见 nvk_shader.c combo_reject_context）。
+//   期望手算：字 44 → 槽 (44-8)/2 = 18、读 rp_S.tex[阶段][18]；夹具 4 = 贴图 78 登记成 RGBA8_UI2F（0x63），texture_facts 的原因是「UI2F / I2F 格式不出事实（整数按浮点读）」，
+//   宿主先按这个号查过一次（结果进缓存），拒收时再查要拿回同一句原因，不是笼统的「已缓存」。号没登记（99）时组合槽给池缺省事实：given_default，不打格式。
+static const char *combo_missing_error(const char *stage, long word, long cbuf) {
+    static char b[256];
+    snprintf(b, sizeof b, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryTextureIsBuffer has no source (stage=%s,handle=%ld,cbufSlot=%ld)\"}", stage, word, cbuf);
+    return b;
+}
+static const char *const combo_counters[] = {"combo_fact_no_fact", "combo_fact_given", "combo_fact_given_default", "combo_fact_stage_unexpected"};
+static void graphics_combo_reject_context_test(void) {
+    const int sf0 = separate_fixture, gs0 = fake_gs_success; const char *fe0 = fake_compile_error;
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
+    uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
+    memset(&gs_program, 0, sizeof gs_program); gs_program.magic = MAGIC('P','R','O','G');
+    gs_program.serial = 962; gs_program.nstage = 2;
+    memset(gs_stages, 0xff, sizeof gs_stages); memset(gs_keys, 0, sizeof gs_keys);
+    for (unsigned st = 0; st < 2; st++) { gs_stages[st] = (uint8_t)st; memcpy(gs_keys[st], keys[st], 8); }
+    gs_keys_ok = 3; p_bind_program_id bind = {&gs_program, gs_program.serial, 0x1f, 0};
+    CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "combo-reject program binds");
+    bind_pools(100); fake_reg_changes = 0;
+    struct rp_shader_req q = {0}; q.prim = 4; const struct rp_prog *p = NULL;
+    static const char ui2f_why[] = "why=UI2F / I2F 格式不出事实（整数按浮点读）";
+    struct { const char *label; int st, slot; uint64_t tex; int fixture; const char *stage; long word, cbuf; int want; const char *at, *tail; } cases[] = {
+        {"handle 44 = slot 18, registered UI2F texture has no fact", 1, 18, 78, 4, "fs", 44, -1, 0, "reason=no_fact stage=fs word=44 cbuf=-1 slot=18", "handle=0x4e texture=78 format=0x63"},
+        {"slot 18 registered, fact given, compiler still asks", 1, 18, 78, 1, "fs", 44, -1, 1, "reason=given stage=fs word=44 cbuf=-1 slot=18", "handle=0x4e texture=78 format="},
+        {"slot 18 texture not registered: pool default fact", 1, 18, 99, 1, "fs", 44, -1, 2, "reason=given_default stage=fs word=44 cbuf=-1 slot=18", "handle=0x63 texture=99"},
+        {"cbuf 2 coordinate, first slot (word 8)", 1, 0, 78, 4, "fs", 8, 2, 0, "reason=no_fact stage=fs word=8 cbuf=2 slot=0", "texture=78 format=0x63"},
+        {"last slot 31 (word 70), vertex stage", 0, 31, 78, 4, "vs", 70, -1, 0, "reason=no_fact stage=vs word=70 cbuf=-1 slot=31", "texture=78 format=0x63"},
+        {"stage the program does not have", 1, 18, 78, 4, "gs", 44, -1, 3, "reason=stage_unexpected stage=gs word=44 cbuf=-1 slot=18", ""},
+    };
+    fake_gs_success = 0;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char *L = cases[i].label;
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); memset(rp_S.img, 0, sizeof rp_S.img);
+        rp_S.tex[cases[i].st][cases[i].slot] = cases[i].tex;
+        separate_fixture = cases[i].fixture; fake_compile_error = combo_missing_error(cases[i].stage, cases[i].word, cases[i].cbuf); reject_log_reset();
+        CHECK(rp_shader_resolve(&q, &p) != 0 && compiler_calls == 1, "%s: the compiler rejection reaches the host once (calls=%d)", L, compiler_calls);
+        for (unsigned k = 0; k < sizeof combo_counters / sizeof combo_counters[0]; k++)
+            CHECK(nvn_unimpl_count("shader", combo_counters[k]) == (k == (unsigned)cases[i].want ? 1u : 0u), "%s: counter %s = %llu", L, combo_counters[k],
+                  (unsigned long long)nvn_unimpl_count("shader", combo_counters[k]));
+        CHECK(count_substr(reject_lines, "combo_fact_reject") == 1 && strstr(reject_lines, cases[i].at) && strstr(reject_lines, cases[i].tail),
+              "%s: one combined-fact line that says why: %s", L, reject_lines);
+        CHECK(!strstr(reject_lines, "sep_fact_reject"), "%s: not a separate-table line: %s", L, reject_lines);
+        if (cases[i].want == 0) CHECK(strstr(reject_lines, ui2f_why) != NULL, "%s: the line carries the texture-facts reason, not the cached placeholder: %s", L, reject_lines);
+        else CHECK(!strstr(reject_lines, "why="), "%s: fact was given, no reason printed: %s", L, reject_lines);
+        if (cases[i].want == 2) CHECK(!strstr(reject_lines, "format="), "%s: default fact, no format printed: %s", L, reject_lines);
+    }
+    // 不是组合槽的坐标：不出这一行、不记计数（奇数字、表下 / 表上、别的常量缓冲槽、别的 MISSING_FACT）
+    struct { const char *label; const char *err; } other[] = {
+        {"odd word 45", NULL}, {"word 6 below the table", NULL}, {"word 72 above the table", NULL}, {"cbuf slot 1", NULL},
+        {"other missing fact", "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"control section for stage fs is missing\"}"},
+    };
+    char e0[256], e1[256], e2[256], e3[256];
+    snprintf(e0, sizeof e0, "%s", combo_missing_error("fs", 45, -1)); snprintf(e1, sizeof e1, "%s", combo_missing_error("fs", 6, -1));
+    snprintf(e2, sizeof e2, "%s", combo_missing_error("fs", 72, -1)); snprintf(e3, sizeof e3, "%s", combo_missing_error("fs", 44, 1));
+    other[0].err = e0; other[1].err = e1; other[2].err = e2; other[3].err = e3;
+    for (unsigned i = 0; i < sizeof other / sizeof other[0]; i++) {
+        rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex); rp_S.tex[1][18] = 78; separate_fixture = 4;
+        fake_compile_error = other[i].err; reject_log_reset();
+        CHECK(rp_shader_resolve(&q, &p) != 0, "%s: rejected", other[i].label);
+        unsigned long long sum = 0; for (unsigned k = 0; k < sizeof combo_counters / sizeof combo_counters[0]; k++) sum += nvn_unimpl_count("shader", combo_counters[k]);
+        CHECK(!strstr(reject_lines, "combo_fact_reject") && sum == 0, "%s: no combined-fact line or counter (sum=%llu): %s", other[i].label, sum, reject_lines);
+    }
+    fake_compile_error = fe0; separate_fixture = sf0; fake_gs_success = gs0; rp_shader_reset(); memset(rp_S.tex, 0, sizeof rp_S.tex);
+}
 static void reject_log_reset(void) { reject_lines[0] = 0; nvn_unimpl_reset(); compiler_calls = 0; }
 static void graphics_reject_context_test(void) {
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
@@ -2284,7 +2523,7 @@ static void graphics_reject_context_test(void) {
                   (unsigned long long)nvn_unimpl_count("shader", img_counters[k]));
         char rid[64] = "", keyeq[96];
         CHECK(request_id_in_captured(rid, sizeof rid) && !strcmp(rid, want_key), "%s: requestId is the stage keys in hex (%s vs %s)", L, rid, want_key);
-        snprintf(keyeq, sizeof keyeq, "key=%s", want_key);
+        snprintf(keyeq, sizeof keyeq, "shader=%s", want_key);
         CHECK(count_substr(reject_lines, "texture_pool_reject_program reason=cbuf_handle_unsupported stages=2") == 1 && count_substr(reject_lines, "image_fact_reject") == 1 &&
               count_substr(reject_lines, keyeq) == 2, "%s: one program line and one image line, both with the program key: %s", L, reject_lines);
         CHECK(strstr(reject_lines, cases[i].reason) && strstr(reject_lines, cases[i].at) && strstr(reject_lines, cases[i].tail), "%s: image line says why: %s", L, reject_lines);
@@ -2305,7 +2544,7 @@ static void graphics_reject_context_test(void) {
             for (unsigned k = 0; k < sizeof img_counters / sizeof img_counters[0]; k++)
                 CHECK(nvn_unimpl_count("shader", img_counters[k]) == (k == 5 ? 1u : 0u), "%s: counter %s = %llu", L, img_counters[k],
                       (unsigned long long)nvn_unimpl_count("shader", img_counters[k]));
-            char at[128]; snprintf(at, sizeof at, "reason=cbuf_other stage=fs cbuf=%u slot=-1 word=%u key=%s", other[i].cbuf, other[i].word, want_key);
+            char at[128]; snprintf(at, sizeof at, "reason=cbuf_other stage=fs cbuf=%u slot=-1 word=%u shader=%s", other[i].cbuf, other[i].word, want_key);
             CHECK(count_substr(reject_lines, "image_fact_reject") == 1 && strstr(reject_lines, at) && !strstr(reject_lines, "handle=") &&
                   !strstr(reject_lines, "texture=") && !strstr(reject_lines, "format="),
                   "%s: the image line names the cbuf slot and reads no c2 record: %s", L, reject_lines);
@@ -2317,7 +2556,7 @@ static void graphics_reject_context_test(void) {
     CHECK(rp_shader_resolve(&q, &p) != 0 && !strstr(reject_lines, "format="), "an unregistered texture has no format to print: %s", reject_lines);
     // 反例：拒收不是 image 句柄 → 只有程序键那行，没有 image 行、没有 image 计数
     rp_shader_reset(); fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"fs: texture handle from cbuf slot 2 is not implemented"
-                                       " (handle=90, arrayLength=1, count=1, request=0) [kind=texture word=90 word2=257 type=3 cbuf=2/0 key=0123456789abcdef0123456789abcdef]\"}";
+                                       " (handle=90, arrayLength=1, count=1, request=0) [kind=texture word=90 word2=257 type=3 cbuf=2/0 req=0123456789abcdef0123456789abcdef]\"}";
     reject_log_reset();
     CHECK(rp_shader_resolve(&q, &p) != 0 && count_substr(reject_lines, "texture_pool_reject_program reason=cbuf_handle_unsupported") == 1 && !strstr(reject_lines, "image_fact_reject"),
           "a texture-kind rejection prints only the program line: %s", reject_lines);
@@ -2326,7 +2565,7 @@ static void graphics_reject_context_test(void) {
     // 拒收消息里没有程序键的类别（译码器未接的指令）：照样补出程序键，对得上请求
     rp_shader_reset(); fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"TRANSLATION_DIAGNOSTIC\",\"message\":\"Shader instruction Sam is not implemented. (stage fs)\"}";
     reject_log_reset();
-    { char key2[96]; snprintf(key2, sizeof key2, "reason=TRANSLATION_DIAGNOSTIC stages=2 key=%s", want_key);
+    { char key2[96]; snprintf(key2, sizeof key2, "reason=TRANSLATION_DIAGNOSTIC stages=2 shader=%s", want_key);
       CHECK(rp_shader_resolve(&q, &p) != 0 && strstr(reject_lines, key2) && !strstr(reject_lines, "image_fact_reject"), "a rejection whose message carries no key still prints the program key: %s", reject_lines); }
     // 没被拒：不打这两类日志、不记这五个计数
     fake_compile_error = NULL; fake_gs_success = 1; fake_gs_result_mode = 1; rp_shader_reset(); reject_log_reset();
@@ -2456,6 +2695,62 @@ static void graphics_ubo_sep_cache_test(void) {
     memset(&rp_S.ubo[1][0], 0, sizeof rp_S.ubo[1][0]); memset(&rp_S.ubo[1][1], 0, sizeof rp_S.ubo[1][1]);
     rp_shader_reset(); rp_state_reset();
 }
+// 分离贴图表的空槽（方案A；空分离槽采样场景：fs 分离槽 18 = 字 126 整局为空，着色器照样采样）：
+//   编译器按 (fs, 126, c2) 报缺事实 → 宿主学这个 c2 分离贴图字 → 分离表循环只对这一槽按默认描述符补事实，当场重编。
+//   main（先红）上既不学也不补：同一份着色器每次解析都 MISSING_FACT、整笔 program_unresolved 跳过。
+//   负对照：--withdraw 的 sep-learn-c2-word-ignored（学习判据撤掉）/ sep-learned-fact-dropped（分离表补事实撤掉）各必红。
+static void sep_empty_slot_learn_test(void) {
+    char dir[] = "/tmp/s2a-sep-cache-XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "sep cache: temp dir"); return; }
+    setenv("S2A_DIRECT_CACHE_DIR", dir, 1);
+    fixture_no_disk_cache = 1;   // 只关程序盘缓存（句柄坐标缓存不看这个开关）：第二局的 calls=1 必须来自种回的坐标，不是读盘取到程序
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
+    uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
+    memset(&gs_program, 0, sizeof gs_program); gs_program.magic = MAGIC('P','R','O','G');
+    gs_program.serial = 953; gs_program.nstage = 2;
+    memset(gs_stages, 0xff, sizeof gs_stages); memset(gs_keys, 0, sizeof gs_keys);
+    for (unsigned st = 0; st < 2; st++) { gs_stages[st] = (uint8_t)st; memcpy(gs_keys[st], keys[st], 8); }
+    gs_keys_ok = 3; p_bind_program_id bind = {&gs_program, gs_program.serial, 0x1f, 0};
+    CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "separate empty slot fixture binds");
+    bind_pools(100); separate_fixture = 1; fake_reg_changes = 0;
+    fake_gs_success = 1; fake_gs_result_mode = 1; fake_sep_word_missing = 1;
+    bind_separate(1, 18, 1, 0);   // 片元分离槽 18（字 126）：句柄 0 → 池第 0 项，池里没登记（容量 100，只登记 77 / 78 / 79）
+    struct rp_shader_req q = {0}; q.prim = 4; const struct rp_prog *p = NULL, *empty = NULL;
+    compiler_calls = 0; nvn_unimpl_reset(); reject_lines[0] = 0; captured[0] = 0;
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 2,
+          "empty separate slot learns its word and compiles in the same draw: calls=%d", compiler_calls);
+    CHECK(fact_matches("fs", 126, "1d", 0) && sep_fact_format("fs", 126, "Unknown"),
+          "retry carries the in-pool default {1d, unnormalized, Unknown} at word 126");
+    CHECK(nvn_unimpl_count("shader", "compile_failed") == 0 && !reject_lines[0],
+          "the learning rejection is not a red line and prints no program-key line: %s", reject_lines);
+    empty = p;
+    CHECK(!rp_shader_resolve(&q, &p) && p == empty && compiler_calls == 2, "same empty table takes the fast path");
+    char path[256]; snprintf(path, sizeof path, "%s/ubo-handles-v2.bin", dir);
+    struct stat sb = {0};
+    CHECK(!stat(path, &sb) && sb.st_size == 8 + 20, "learned separate word is persisted as one v2 record (size=%lld, want 28)", (long long)sb.st_size);
+    rp_shader_reset(); compiler_calls = 0; captured[0] = 0;   // 换局：内存表清空、落盘的坐标下一次种回来
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 1 && fact_matches("fs", 126, "1d", 0),
+          "session 2 carries the learned separate word from disk in its first request (calls=%d)", compiler_calls);
+    empty = p;   // 换局后这份默认事实程序（上一局的指针已随 reset 释放，重新落点再比较）
+    bind_separate(1, 18, 1, 78);   // 槽 18 登记了真贴图：登记事实顶掉默认事实，事实值变化 → 重编
+    CHECK(!rp_shader_resolve(&q, &p) && p && p != empty && compiler_calls == 2 &&
+          fact_matches("fs", 126, "2d", 1) && sep_fact_format("fs", 126, "R8G8B8A8Unorm"),
+          "registered texture 78 at word 126 compiles with its own fact (calls=%d)", compiler_calls);
+    bind_separate(1, 18, 1, 5000);   // 池外号（≥ 容量 100）：默认事实换 {2d, 归一化} 那一种 → 重编
+    CHECK(!rp_shader_resolve(&q, &p) && p && p != empty && compiler_calls == 3 &&
+          fact_matches("fs", 126, "2d", 1) && sep_fact_format("fs", 126, "Unknown"),
+          "out-of-pool id compiles with the other default {2d, normalized, Unknown} (calls=%d)", compiler_calls);
+    bind_separate(1, 18, 1, 0);   // 回到空槽：回到第一份默认事实程序
+    CHECK(!rp_shader_resolve(&q, &p) && p == empty && compiler_calls == 3,
+          "back to the empty slot reuses the default-fact program without recompiling (calls=%d)", compiler_calls);
+    // 立即句柄查询（cbufSlot=-1）报缺：同一坐标归一成 c2 字再学（换局重学，不靠落盘种子）
+    fake_sep_word_missing = 2; unlink(path); rp_shader_reset(); compiler_calls = 0; captured[0] = 0; reject_lines[0] = 0;
+    CHECK(!rp_shader_resolve(&q, &p) && p && compiler_calls == 2 && fact_matches("fs", 126, "1d", 0),
+          "an immediate-handle (cbufSlot=-1) rejection is learned as the same word and compiles (calls=%d)", compiler_calls);
+    unsetenv("S2A_DIRECT_CACHE_DIR"); unlink(path); rmdir(dir); fixture_no_disk_cache = 0;
+    fake_sep_word_missing = 0; fake_gs_success = 0; fake_gs_result_mode = 0; separate_fixture = 0; fake_reg_changes = 1;
+    rp_shader_reset(); rp_state_reset();
+}
 static void graphics_ubo_handle_fact_test(void) {
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
     uint8_t keys[2][8]; for (unsigned st = 0; st < 2; st++) gs_source(st, 0, keys[st]);
@@ -2534,11 +2829,12 @@ static void graphics_ubo_handle_fact_test(void) {
         CHECK(!rp_shader_resolve(&q, &p) && p && ubo_default_lines == 1 && rp_shader_ubo_default_fact_count() >= 1, "next session prints its own first line (lines=%d)", ubo_default_lines);
         ubo_mem[92] = 78; rp_shader_reset(); rp_S.ubo[1][0].size = sizeof ubo_mem; compiler_calls = 0;
     }
-    // 反例：c2 / 组合槽坐标的缺事实不进这张表（不当成用户常量缓冲去读）
+    // 反例：c2 里不是分离贴图字的坐标（字 88 在贴图表 90..344 之外）不进这张表（不当成用户常量缓冲去读）；
+    //   分离贴图字（90..344 偶）的学习与补事实见 sep_empty_slot_learn_test（方案A，空分离槽场景）
     rp_shader_reset(); fake_ubo_missing = 0; fake_gs_success = 0; compiler_calls = 0;
-    fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=92,cbufSlot=2)\"}";
+    fake_compile_error = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=88,cbufSlot=2)\"}";
     nvn_unimpl_reset(); reject_lines[0] = 0;
-    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 1, "c2 missing fact is not retried as a user UBO handle (calls=%d)", compiler_calls);
+    CHECK(rp_shader_resolve(&q, &p) == -1 && compiler_calls == 1, "a c2 word outside the separate texture table is not retried as a user UBO handle (calls=%d)", compiler_calls);
     { char rid[64] = "";
       CHECK(request_id_in_captured(rid, sizeof rid) && count_substr(reject_lines, "texture_pool_reject_program reason=MISSING_FACT.QuerySamplerType") == 1 && strstr(reject_lines, rid),
             "a rejection nothing can be learned from prints its program key (requestId %s): %s", rid, reject_lines); }
@@ -2712,8 +3008,32 @@ static void query_sampler_test(void) {
 //   同样 8448 项但不带 pool 的普通数组：仍拒（装载 0 次）、记 texture_pool_array_unsupported 一次，原因带 stage / 长度与这份代码的 8 字节程序键
 //   （rp_S.skey[5] 按字节十六进制，同现编日志里的键），多个身份 / 多份代码的同类拒绝才能逐个对上
 static void compute_pool_test(void) {
-    for (int mode = 4; mode <= 6; ++mode) {
-        rp_state_reset(); rp_shader_reset(); nvn_unimpl_reset(); source(); bind_pools(100); separate_fixture = 1; last_red[0] = 0;
+    for (int mode = 12; mode <= 17; mode++) {
+        rp_state_reset(); rp_shader_reset(); nvn_unimpl_reset(); source(); bind_pools(mode == 17 ? 65 : 64);
+        separate_fixture = 1; last_red[0] = 0; fake_cs_success = mode; cs_loads = 0;
+        const struct rp_prog *p = NULL;
+        const int rc = rp_shader_resolve_compute(&p);
+        if (mode == 16 || mode == 17) {
+            CHECK(rc && !p && !cs_loads && strstr(last_red, "image pool array length"),
+                  "SPIR-V image pool length 65 with guest count %d must fail before load: %s", mode == 17 ? 65 : 63, last_red);
+            continue;
+        }
+        if (mode >= 14) {
+            CHECK(rc && !p && !cs_loads && strstr(last_red, "buffer storage image pool"), "buffer storage image pool rejected: %s", last_red);
+            continue;
+        }
+        CHECK(!rc && p && p->nent[0] == 1 && cs_loads == 1, "compute image pool loads (mode=%d): %s", mode, last_red);
+        if (rc || !p) continue;
+        const nvn_gpu_layout_ent *e = &p->ent[0][0];
+        CHECK(e->src_kind == NVN_RB_IMGP && e->cls == NVN_GPU_RES_IMAGE && e->count == 65 && e->set == 3 &&
+              e->access == (NVN_GPU_ACC_R | (mode == 12 ? NVN_GPU_ACC_W : 0)) && e->stages == (1u << NVN_GPU_SH_CS) &&
+              p->dtt[0][0] == NVN_TEXTURE_TARGET_2D + 1 && p->dcls[0][0] == 1 && p->difmt[0][0] == 33,
+              "compute storage array retains layout, declaration and access (mode=%d)", mode);
+    }
+    const int modes[] = {4, 5, 6, 18, 19};
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        const int mode = modes[i];
+        rp_state_reset(); rp_shader_reset(); nvn_unimpl_reset(); source(); bind_pools(mode >= 18 ? 64 : 100); separate_fixture = 1; last_red[0] = 0;
         rp_S.skey[0][0] ^= 0xff;   // source() 把图形 VS 阶段的键也设成同一个值；错开它，日志里取错阶段的键才会被抓到（计算只认 skey[5]）
         char needle[48];   // 键是 source() 登记的那份快照的哈希前 8 字节（计算阶段键 rp_S.skey[5]，与固定来源一一对应，不能随意改）
         snprintf(needle, sizeof needle, "程序键 %02x%02x%02x%02x%02x%02x%02x%02x", rp_S.skey[5][0], rp_S.skey[5][1], rp_S.skey[5][2], rp_S.skey[5][3],
@@ -2737,6 +3057,18 @@ static void compute_pool_test(void) {
                   "plain 8448-element compute array is still rejected as array_unsupported (rc=%d loads=%d)", rc, cs_loads);
             CHECK(strstr(last_red, "stage cs descriptor array length=8448 exceeds 256") && strstr(last_red, needle),
                   "rejection line carries stage, length and the 8-byte program key (%s): %s", needle, last_red);
+        } else if (mode == 18) {
+            CHECK(!rc && cs_loads == 1 && p && p->is_compute && p->nent[0] == 1,
+                  "compute buffer-texture pool loads once (rc=%d red=%s)", rc, last_red);
+            if (!rc && p && p->nent[0] == 1) {
+                const nvn_gpu_layout_ent *t = &p->ent[0][0];
+                CHECK(t->src_kind == NVN_RB_TEXP && t->cls == NVN_GPU_RES_TBUF && t->count == 65 && t->set == 2 && t->binding == 0 &&
+                      t->stages == (1u << NVN_GPU_SH_CS) && p->dtt[0][0] == NVN_TEXTURE_TARGET_BUFFER + 1 && p->dcls[0][0] == 0,
+                      "compute buffer-texture pool: CS only, float BUFFER, TEXP, 64 + 1 dummy");
+            }
+        } else if (mode == 19) {
+            CHECK(rc == -1 && !p && !cs_loads && nvn_unimpl_count("shader", "compute_program_parse_failed") == 1 &&
+                  strstr(last_red, "Buffer-dim"), "compute buffer-texture rejects a non-buffer declaration (%s)", last_red);
         } else {   // 6：形状不对的池数组走「解析失败」的具名行，原因 + 程序键同样齐全，不记成数组未接
             CHECK(rc == -1 && !p && cs_loads == 0 && nvn_unimpl_count("shader", "compute_program_parse_failed") == 1 &&
                   nvn_unimpl_count("shader", "texture_pool_array_unsupported") == 0,
@@ -3065,11 +3397,18 @@ static void test_libpack_outputs(const uint8_t keys[3][8]) {
     rc = rp_shader_resolve(&q, &p);
     CHECK(!rc && p && p->lib_sourced, "masked MRT locations allow either module");
     rp_S.chmask.mask = 0xffffffffu;
+    const int why_before = numeric_why_lines;
     for (int repeat = 0; repeat < 2; repeat++) {
         rc = rp_shader_resolve(&q, &p);
         CHECK(!rc && p && p->lib_sourced == (output_fixture_class == 1),
               "integer MRT resolves matching output class after float pass (repeat=%d)", repeat);
     }
+    // Float 库件被 Uint 附件拒收时带一行具名原因：哪一道核对（输出）、图形、哪个 location、库里声明 Float、附件要 Uint
+    if (output_fixture_class == 0)
+        CHECK(numeric_why_lines > why_before && strstr(last_numeric_why, "出库程序输出数值类不符（身份 ") &&
+              strstr(last_numeric_why, "，图形，") && strstr(last_numeric_why, "颜色输出 location ") &&
+              strstr(last_numeric_why, "：库里声明 Float，附件要 Uint"),
+              "integer MRT output reject logs a named reason line: %s", numeric_why_lines > why_before ? last_numeric_why : "(none)");
     q.rt_format[1] = q.rt_format[2] = NVN_FORMAT_RGBA8I;
     q.rt_format[3] = NVN_FORMAT_RG16I;
     rc = rp_shader_resolve(&q, &p);
@@ -3262,6 +3601,49 @@ static void test_prepared_fragment(const uint8_t alternate_vs[8]) {
     CHECK(shader_load_count == 2 && compiler_calls == 0 && first->c1[0] &&
           first->c1[0] == second->c1[0] && first->c1[0][0] == 0x31,
           "%s reuses stage load across Float masks and identities, loads=%d", prepare_shape, shader_load_count);
+    if (!strcmp(prepare_shape, "fetch")) {
+        // One shader key, three numeric variants, two identities per variant.
+        const uint32_t formats[] = {NVN_FORMAT_RGBA8UI, NVN_FORMAT_RGBA8I, NVN_FORMAT_RGBA8};
+        const uint8_t classes[] = {1, 2, 0};
+        const struct rp_prog *variant[3] = {NULL, NULL, first};
+        for (unsigned pass = 0; pass < 2; pass++) for (unsigned i = 0; i < 3; i++) {
+            sampled_fixture_format = formats[i];
+            bind_pools(120 + pass);
+            int rc = rp_shader_resolve(&q, &p);
+            CHECK(!rc && p && p->lib_sourced && p->dcls[1][0] == classes[i] && !compiler_calls,
+                  "fetch variant %u pass %u must use typed LibPack, translations=%d", i, pass, compiler_calls);
+            if (rc || !p) continue;
+            if (variant[i]) {
+                CHECK(memcmp(variant[i]->identity, p->identity, 32) && variant[i]->sh[1] == p->sh[1],
+                      "fetch variant %u reuses only its prepared module", i);
+            } else variant[i] = p;
+        }
+        CHECK(shader_load_count == 6, "three typed VS/FS pairs loaded once, got %d", shader_load_count);
+        if (variant[0] && variant[1]) {
+            CHECK(memcmp(variant[0]->identity, variant[1]->identity, 32) &&
+                  memcmp(variant[0]->identity, variant[2]->identity, 32), "integer formats have distinct identities");
+            struct nvk_prog_rec rec = {.stage_mask=3, .lp_ok=2};
+            memcpy(rec.keys, gs_keys, 16);
+            // A fresh identity not present in the refusal table even on the red baseline.
+            bind_pools(122);
+            sampled_fixture_format = formats[0];
+            fixture_no_libpack = 1;
+            int rc = rp_shader_resolve(&q, &p);
+            fixture_no_libpack = 0;
+            CHECK(!rc && p && !p->lib_sourced, "obtain isolated warm identity");
+            if (rc || !p) goto done;
+            memcpy(rec.identity, p->identity, 32);
+            compiler_calls = 0;
+            rp_shader_reset();
+            CHECK(!nvk_prog_warm_build(&rec), "warm fetch without texture facts");
+            bind_pools(122);
+            CHECK(!rp_shader_resolve(&q, &p) && p && p->lib_sourced && p->dcls[1][0] == 1 &&
+                  !memcmp(p->identity, rec.identity, 32) && !compiler_calls,
+                  "warm Float candidate retired before Uint re-fetch, translations=%d", compiler_calls);
+        }
+        sampled_fixture_format = 0;
+        goto done;
+    }
     if (!scalar) goto done;
 #ifdef S2A_TEST_LP_PREPARED
     const uint32_t float_formats[] = {
@@ -3523,6 +3905,23 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
         {lp_key(k[2]), 112, (const uint8_t *)jg0, strlen(jg0)}, {lp_key(k[2]), 115, (const uint8_t *)jg3, strlen(jg3)},
         {lp_key(k[2]), 120, (const uint8_t *)spv_vg0, sizeof spv_vg0}, {lp_key(k[2]), 123, (const uint8_t *)spv_vg3, sizeof spv_vg3},
     };
+    // The original fixture is now a safe fetch. Keep a strict cold/warm refusal
+    // control by routing the very same image through a legal OpCopyObject.
+    uint32_t copied[sizeof libpack_frag_spv / 4 + 4];
+    if (numeric == 1) {
+        memcpy(copied, libpack_frag_spv, sizeof libpack_frag_spv);
+        const size_t n = sizeof libpack_frag_spv / 4;
+        size_t i = 5;
+        while (i < n && copied[i] != (4u << 16 | 100u)) i += copied[i] >> 16; // OpImage
+        if (i + 9 > n || (copied[i+4] & 65535) != 95 || copied[i+7] != copied[i+2]) return 1;
+        memmove(copied+i+8, copied+i+4, (n-i-4)*4);
+        copied[i+4] = 4u << 16 | 83u;
+        copied[i+5] = copied[i+1];
+        copied[i+6] = copied[i+11] = copied[3]++;
+        copied[i+7] = copied[i+2];
+        rec[3].d = (const uint8_t *)copied;
+        rec[3].n = sizeof copied;
+    }
     // The fragment consumes input location 37; neither synthetic producer exports a user location.
     static const uint32_t fragment_input[] = {
         0x07230203, 0x00010300, 0, 8, 0, 0x00040047, 4, 30, 37, 0x00030016, 1, 32,
@@ -3620,9 +4019,22 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
             setenv("S2A_SHADER_REVISION_ROOT", root, 1);
             struct rp_shader_req q = {0}; q.prim = 4;
             const struct rp_prog *pg = NULL;
+            int why_before = numeric_why_lines;
             int rc = rp_shader_resolve(&q, &pg);
-            CHECK(!rc && pg && pg->lib_sourced == (i == 0) && compiler_calls == (i != 0),
+            const int accept = numeric == 2 || i == 0;
+            CHECK(!rc && pg && pg->lib_sourced == accept && compiler_calls == !accept &&
+                  (!accept || pg->dcls[1][1] == i),
                   "cold sampled numeric admission format %u, rc=%d translations=%d", formats[i], rc, compiler_calls);
+            // 拒收带一行具名原因：身份前 8 字节、图形、取库建成、事实数值类（RGBA8UI → Uint、RGBA8I → Sint）、库里声明 Float；接收不打
+            if (!rc && pg) {
+                char id[32]; for (int b = 0; b < 8; b++) snprintf(id + 2 * b, 3, "%02x", pg->identity[b]);
+                char head[192]; snprintf(head, sizeof head, "出库程序采样数值类不符（身份 %s，图形，取库建成）：", id);
+                const char *tail = i == 1 ? "（Uint），库里声明 Float" : "（Sint），库里声明 Float";
+                CHECK(accept ? numeric_why_lines == why_before :
+                      numeric_why_lines == why_before + 1 && strstr(last_numeric_why, head) &&
+                      strstr(last_numeric_why, " 槽 ") && strstr(last_numeric_why, "事实格式 ") && strstr(last_numeric_why, tail),
+                      "cold sampled numeric reject reason line format %u: %s", formats[i], numeric_why_lines == why_before ? "(none)" : last_numeric_why);
+            }
             // 旧清单从一次普通编译取得；独立池长让它不会命中上面冷路径刚写的拒收表。
             bind_pools(101); rp_shader_reset(); fixture_no_libpack = 1;
             rc = rp_shader_resolve(&q, &pg); fixture_no_libpack = 0;
@@ -3632,9 +4044,17 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
             rec.stage_mask = 3; rec.lp_ok = 2; memcpy(rec.keys, k, 16);
             rp_shader_reset(); compiler_calls = 0;
             CHECK(!nvk_prog_warm_build(&rec), "warm candidate built before request facts");
+            why_before = numeric_why_lines;
             pg = NULL; rc = rp_shader_resolve(&q, &pg);
-            CHECK(!rc && pg && pg->lib_sourced == (i == 0) && compiler_calls == (i != 0),
+            CHECK(!rc && pg && pg->lib_sourced == accept && compiler_calls == !accept &&
+                  (!accept || pg->dcls[1][1] == i),
                   "warm sampled numeric admission format %u, rc=%d translations=%d", formats[i], rc, compiler_calls);
+            // 预热件（事实到之前按 Float 建）被拒后还会重取库再核一次，可能两条；改写开着时重取能接收，但预热件那一条照打。
+            //   所以只在最终拒收时要求：至少一条、最后一条字段齐
+            if (!accept) CHECK(numeric_why_lines > why_before && strstr(last_numeric_why, "出库程序采样数值类不符（身份 ") &&
+                  (strstr(last_numeric_why, "，图形，预热建成）：") || strstr(last_numeric_why, "，图形，取库建成）：")) &&
+                  strstr(last_numeric_why, i == 1 ? "（Uint），库里声明 Float" : "（Sint），库里声明 Float"),
+                  "warm sampled numeric reject reason line format %u: %s", formats[i], numeric_why_lines == why_before ? "(none)" : last_numeric_why);
         }
         goto cleanup_gs;
     }
@@ -4533,7 +4953,39 @@ int fill_facts_case(int phase, FILE *bytes, int bench);
 void shader_input_sig_advance_registry(void) { fake_reg_generation++; }
 #endif
 
+#ifdef S2A_TEST_MARK_BAD
+// 「不可用」计数按程序身份：8 条线程同时标同一份程序只算 1 个，再标不再算，另一份程序算第 2 个；坏表照旧两份都在。
+void nvk_test_libpack_mark_bad(const uint8_t identity[32]);
+uint64_t nvk_test_libpack_bad_count(void);
+int nvk_test_libpack_is_bad(const uint8_t identity[32]);
+static void *mark_bad_thread(void *identity) {
+    nvk_test_libpack_mark_bad(identity);
+    return NULL;
+}
+static int mark_bad_dedup_test(void) {
+    uint8_t a[32], b[32];
+    memset(a, 0xa5, sizeof a);
+    memset(b, 0x5a, sizeof b);
+    const uint64_t before = nvk_test_libpack_bad_count();
+    pthread_t th[8];
+    for (int i = 0; i < 8; i++) CHECK(pthread_create(&th[i], NULL, mark_bad_thread, a) == 0, "start marking thread %d", i);
+    for (int i = 0; i < 8; i++) pthread_join(th[i], NULL);
+    CHECK(nvk_test_libpack_bad_count() - before == 1, "8 threads marking one program count once (got %llu)",
+          (unsigned long long)(nvk_test_libpack_bad_count() - before));
+    nvk_test_libpack_mark_bad(a);
+    CHECK(nvk_test_libpack_bad_count() - before == 1, "marking a known bad program again does not count");
+    nvk_test_libpack_mark_bad(b);
+    CHECK(nvk_test_libpack_bad_count() - before == 2, "a second program counts once");
+    CHECK(nvk_test_libpack_is_bad(a) && nvk_test_libpack_is_bad(b), "both programs stay marked bad");
+    printf("libpack mark_bad dedup: checks=%d failures=%d\n", checks, failures);
+    return failures != 0;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef S2A_TEST_MARK_BAD
+    if (argc == 2 && !strcmp(argv[1], "--mark-bad-dedup")) return mark_bad_dedup_test();
+#endif
 #ifdef S2A_TEST_PEEK_QUEUE
     if (argc == 2 && !strcmp(argv[1], "--peek-queue")) {
         extern int shader_peek_queue_test(void);
@@ -4601,6 +5053,7 @@ int main(int argc, char **argv) {
         output_fixture_class = atoi(argv[3]);
         return gs_libpack_test(0, 0);
     }
+    if (argc == 2 && !strcmp(argv[1], "--lp-numeric-fetch")) return gs_libpack_test(0, 2);
     if (argc == 2 && !strcmp(argv[1], "--lp-numeric")) return gs_libpack_test(0, 1);
     if (argc == 2 && !strcmp(argv[1], "--lp-ubo-peek")) { fixture_ubo_peek = 1; return gs_libpack_test(0, 0); }
 #ifdef S2A_TEST_LP_PREPARED
@@ -4724,8 +5177,11 @@ int main(int argc, char **argv) {
     graphics_alias_fact_bg_test(1);
     graphics_ubo_handle_fact_test();
     graphics_ubo_sep_cache_test();
+    sep_empty_slot_learn_test();
     graphics_ubo_len_learn_test();
     graphics_reject_context_test();
+    graphics_sep_reject_context_test();
+    graphics_combo_reject_context_test();
     query_sampler_test();
     compute_pool_test();
     compute_ubo_const_sampler_test();
@@ -4813,7 +5269,7 @@ int main(int argc, char **argv) {
         {
             size_t n = (size_t)snprintf(edge_msg, sizeof edge_msg,
                 "fs: texture handle from cbuf slot 65538 is not implemented (handle=809517146, arrayLength=1, count=1, request=%064d)"
-                " [kind=texture word=90 word2=257 type=3 cbuf=2/0 key=", 0);
+                " [kind=texture word=90 word2=257 type=3 cbuf=2/0 req=", 0);
             memset(edge_msg + n, 'k', 244 - n); edge_msg[244] = ']'; edge_msg[245] = 0;
             CHECK(strlen(edge_msg) == 245, "boundary message is exactly 245 characters: %zu", strlen(edge_msg));
             snprintf(edge, sizeof edge, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"%s\"}", edge_msg);
@@ -4831,7 +5287,7 @@ int main(int argc, char **argv) {
                 " (handle=809517146, arrayLength=1, count=1, request=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)"
                 " [kind=texture word=90 word2=257 type=3 cbuf=2/0]\"}",
             "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"UNSUPPORTED_PROGRAM\",\"message\":\"fs: texture handle from cbuf slot 4 is not implemented (offset outside 64 KiB)"
-                " [kind=texture handle=-2147483648 word=0 word2=0 type=8 count=1 array=1 key=0123456789abcdef0123456789abcdef0123456789abcdef]\"}",
+                " [kind=texture handle=-2147483648 word=0 word2=0 type=8 count=1 array=1 req=0123456789abcdef0123456789abcdef0123456789abcdef]\"}",
             edge,
             long_gs, long_fact, long_u,
             "invalid error"};
@@ -4922,6 +5378,7 @@ int main(int argc, char **argv) {
     compute_default_fact_test();
     compute_fact_reuse_test();
     compute_ubo_handle_fact_test();
+    compute_sep_empty_slot_learn_test();
     compute_ubo_len_learn_test();
     compute_ubo_many_coords_test();
     last_table_test();

@@ -27,9 +27,10 @@ if [ "$rc" -ne 0 ] || ! grep -q 'RESULT: PASS' "$out/run.log"; then echo "【红
 mkdir -p "$out/mut"
 python3 - "$repo/android/native/nvn/nvn_vk_dref_arr.h" "$out/mut/nvn_vk_dref_arr.h" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'NVK_DA_FMIX, top, bot, fy'
-assert s.count(a) == 1, 'dref-arr mutation anchor changed'
+need(s, a, 'dref-arr mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, 'NVK_DA_FMIX, bot, top, fy'))
 PY
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -Wall -Wextra -Werror -I "$out/mut" \

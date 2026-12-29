@@ -67,9 +67,10 @@ run_mut() {
     cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mdir/backend_vulkan_tex_pool.inc"
     python3 - "$mdir/$file" "$old" "$new" <<'PY'
 import sys
+from mutate import need
 p, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
 src = open(p, 'r', encoding='utf-8').read()
-assert src.count(old) == 1, f'anchor count={src.count(old)} in {p}'
+need(src, old, f'anchor count={src.count(old)} in {p}')
 open(p, 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
     build_bin "$mdir" "$mdir/backend_vulkan.c" "$mdir/test"

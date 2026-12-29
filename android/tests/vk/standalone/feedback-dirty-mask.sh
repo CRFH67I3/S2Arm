@@ -57,12 +57,12 @@ mut="$out/mut"
 mkdir -p "$mut"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c" <<'PYMUT'
 from pathlib import Path
+from mutate import need
 import sys
 
 source = Path(sys.argv[1]).read_text()
 anchor = 'if (!next) dirty |= old->sets;'
-if source.count(anchor) != 1:
-    raise SystemExit('feedback dirty-mask mutation anchor changed')
+need(source, anchor, 'feedback dirty-mask mutation anchor changed')
 Path(sys.argv[2]).write_text(source.replace(anchor, 'if (!next) dirty |= old->sets & ~1u;'))
 PYMUT
 build "$out/test-mut" "$mut"

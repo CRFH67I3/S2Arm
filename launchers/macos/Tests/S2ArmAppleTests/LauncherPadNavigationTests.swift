@@ -68,6 +68,10 @@ final class LauncherPadInputTests: XCTestCase {
         // 玩家 2（两只 Joy-Con 2 拆开的第二只）也收，poll 再跟玩家 1 合起来；别组的玩家（≥ 2）不收
         bytes[103] = 1
         XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.player, 1); XCTAssertEqual(sample.buttons, 1)
+        XCTAssertEqual(sample.sideways, 0, "Pro 不是单只横握")
+        bytes[100] = 3; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 1, "单只 Joy-Con 2 横握，提示用位置")
+        bytes[100] = 4; XCTAssertEqual(decode(), 1); XCTAssertEqual(sample.sideways, 0, "左右拼成一对")
+        bytes[100] = 1
         bytes[103] = 2
         XCTAssertEqual(decode(), 0); XCTAssertEqual(sample.buttons, 0)
         bytes[103] = 0; bytes[4] = 2
@@ -164,15 +168,17 @@ final class LauncherPadInputTests: XCTestCase {
         disabled.frame = NSRect(x: 150, y: 120, width: 100, height: 40); disabled.isEnabled = false; disabled.setAccessibilityIdentifier("disabled")
         let next = NSButton(title: "Next", target: nil, action: nil)
         next.frame = NSRect(x: 280, y: 120, width: 100, height: 40); next.setAccessibilityIdentifier("next")
-        for button in [first, disabled, next] { content.addSubview(button) }
+        // 带下拉选单的原生窗口照样用方向键走；只有按钮的提示框每颗按钮各对应一个键，不走方向键
+        let menu = NSPopUpButton(frame: NSRect(x: 20, y: 30, width: 160, height: 30)); menu.addItem(withTitle: "Option")
+        for button in [first, disabled, next, menu] { content.addSubview(button) }
         window.contentView = content
         let navigation = LauncherPadNavigation()
         navigation.attach(window)
         defer { navigation.detach(); window.close() }
         let targets = navigation.targets(in: window)
-        XCTAssertEqual(targets.count, 2, "禁用的原生控件不能接收焦点")
-        let firstTarget = targets.first { $0.frame.minX < 200 }!
-        let nextTarget = targets.first { $0.frame.minX > 200 }!
+        XCTAssertEqual(targets.count, 3, "禁用的原生控件不能接收焦点")
+        let firstTarget = targets.first { $0.frame.minX < 200 && $0.role == "AXButton" }!
+        let nextTarget = targets.first { $0.frame.minX > 200 && $0.role == "AXButton" }!
         navigation.focus(firstTarget.id); navigation.handle(.right)
         XCTAssertEqual(navigation.focusedID, nextTarget.id)
     }

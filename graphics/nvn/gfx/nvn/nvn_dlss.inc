@@ -9,6 +9,7 @@
 //   （Metal 4 不带时校验层断言，同上屏放大 nvn_present_fx.inc；Metal 3 用 g_fence3，与回放各编码器同一个栅栏）。
 // 编码线程（DM_NVN_ENC_THREAD，iOS 缺省开）：放大器与四张图、参数录成一条 RO_FX，在编码线程上设属性、编码进真的命令缓冲（nvn_rec.h）。
 // 不链 MetalFX 框架：类按名字取（首次 dlopen 系统框架，同 nvn_present_fx.inc）；没有 MetalFX 的设备报红一次、这一遍不做。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 @interface NvDlss : NSObject {
 @public
     id scaler; BOOL spatial, m4;
@@ -125,7 +126,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
     if (ts) { dp = dlss_usage(td, dp, ts.depthTextureUsage); mv = dlss_usage(tm, mv, ts.motionTextureUsage); }
     zskip_del(to->serial);
     pkg_gpu_wrote(to, 0, 0, 1, 0, 0, (uint32_t)to->d.width, (uint32_t)to->d.height);
-    if (g_wd > 0) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
+    if (g_wd > 0) { hl_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
     // 前一侧的全屏障：一个空的拷贝编码器（开时等此前全部工作、关时让此后全部等它），MetalFX 的编码器排在它之后
     rp_flush(); (void)blit(); enc_close_blit();
     uint64_t a[15] = {0};

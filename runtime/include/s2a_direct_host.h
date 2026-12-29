@@ -28,7 +28,7 @@ void s2a_res_report_register(void (*fn)(void));
 // 回调只读成功/失败/跳过原子计数并打印，不等工作线程。
 void s2a_direct_summary_register(void (*fn)(int normal));
 void s2a_direct_summary(int normal);
-// 阻塞放核：直连层里游戏线程要等 GPU / 上屏 / 管线前调 begin、等完调 end（runtime/src/thread.c），放开 / 取回虚拟核（S2A_CORES）；可嵌套，非游戏线程空操作
+// 阻塞放核：直连层里游戏线程要等 GPU / 上屏 / 管线前调 begin、等完调 end（runtime/src/thread.c），放开 / 取回所在 Switch 核（每核一条）；可嵌套，非游戏线程空操作
 void s2a_core_block_begin(void);
 void s2a_core_block_end(void);
 // 回客体代码前（entry.S xs_entry 里 blr 之后调，只有切过栈那条路径）：惰性取核时点，S2A_LAZY_CORE 关时空转。

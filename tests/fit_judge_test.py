@@ -140,6 +140,41 @@ class FitJudge(unittest.TestCase):
             n, line = self.judge(q, g)
             self.assertNotIn("中间第", line, f"g={g}: {line}")
 
+    def black_pages(self):   # 12-26 读盘提示页（真机 2868×1320 截图两张，按截图量出的几何复刻，不含游戏画面）：黑底，16:9 内顶部一条横幅占第 [0, 505) 行，
+        #   左下转圈、右下标题字样；16:9 外侧整列纯黑。full = 横幅铺满 16:9 [259, 2609)；slide = 横幅滑入中途，只从左内沿画到第 427 → 357 列（斜边），末 60 列渐暗
+        W, Hh = 2868, 1320
+        def base():
+            a = np.zeros((Hh, W, 3), np.uint8)
+            a[1222:1260, 364:402] = (110, 110, 100)      # 转圈
+            a[1095:1253, 2049:2484] = (119, 32, 10)      # 右下标题字样
+            return a
+        full = base(); full[0:505, 259:2609] = (244, 63, 0); full[540:600, 340:1180] = (200, 200, 200)   # 横幅 + 下方两行提示文字
+        slide = base()
+        for y in range(505):
+            r = 427 - (427 - 357) * y // 504
+            ramp = np.clip((r - np.arange(259, r)) / 60.0, 0, 1)[:, None]
+            slide[y, 259:r] = (np.array((210, 52, 0)) * ramp).astype(np.uint8)
+        out = {}
+        for name, a in (("page_full", full), ("page_slide", slide)):
+            out[name] = self.d / f"{name}.raw"; raw(Image.fromarray(a), out[name])
+        return out
+
+    def test_black_bg_page_not_band(self):   # 12-26 读盘提示页误报「16:9 外侧 260 像素黑带、带内有内容」（第 2099 / 2119 次出图各一次）：内沿列有内容的行只 38%，
+        #   外侧的黑与页里的黑底连成一片，是游戏自己的黑底页，不是放宽区没画到。期望按构造写死；负对照 bars（16:9 场景居中、内沿每行都有内容）g=0 照报黑带
+        r = self.black_pages()
+        for name in ("page_full", "page_slide"):
+            with self.subTest(name):
+                with open(r[name], "rb") as f:
+                    head = len(f.readline())
+                px = np.fromfile(r[name], np.uint8, offset=head).reshape(1320, 2868, 4)[:, :, :3].astype(int).sum(2)
+                self.assertTrue(px[:, :259].max() == 0 and px[:, 2609:].max() == 0, "构造前提：16:9 外侧整列纯黑")
+                self.assertEqual(int((px[:, 261] > 0).sum()), 505, "构造前提：左内沿列 505 / 1320 行有内容（38%）")
+                n, line = self.judge(r[name], 0)
+                self.assertEqual(n, 0, line)
+        n, line = self.judge(self.raw["bars"], 0)
+        self.assertEqual(n, 1, line)
+        self.assertIn("黑带", line)
+
     def test_game_wide_2d_exempt(self):
         n, line = self.judge(self.raw["stale"], 4)
         self.assertEqual(n, 0, line)

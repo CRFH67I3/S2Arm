@@ -26,7 +26,7 @@ RECOVERY = {
     "ios_import_img_failed": "检查文件是否拷完整，再打开 S2Arm。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
     "ios_install_unknown": "导出诊断包发给我们。",   # iOS 端装机 / 导入失败：手机上的 S2Arm 报码、按码显示（11-11 维护者「补上说人话的原因」）
     "rewrite_gap": "之前已经装到 iPhone 上的这款可以照常接着玩。点「故障报修」发给我们，修好后更新 S2Arm 再出一次包。",
-    "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
+    "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新游戏」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
     "device_offline_local": "连上设备、解锁并信任这台电脑后，再点一次「更新所选」：只推这次更新过的部分。",   # 设备没连上时「更新所选」只在电脑上更新（#2875）
     "update_failed": "检查网络后重试；还是不行就到下载页下载新版覆盖安装，当前版本和存档不受影响。",
     "glslc_windows_unavailable": "这款游戏的着色器编译目前只能在 Mac 上完成，Windows 版暂不支持；请改用 Mac 版 S2Arm 出包。",
@@ -49,7 +49,7 @@ RECOVERY = {
     "tool_exit": "查看本任务日志和失败阶段，按提示修复后重试；还不行就点「故障报修」发给我们。",
     "game_crashed": "再启动一次试试；还是这样，就在「环境检查」导出诊断包，到 GitHub 发帖附上，我们按崩溃现场修。",   # Mac 起局：游戏进程中途非 0 退出（build.launch）
     "game_heap_learned": "再点一次「开始」就能进：这一局已记下这款要的内存，下次起局按它给。",   # Mac 起局：普通堆超出堆区、已记下（runtime svc_mem.c heap_need，build.launch）
-    "game_gpu_stopped": "点「再启动一次」一般能接着玩，存档停在游戏上次保存的地方。",   # Mac 起局：显卡挂死、运行时安全停（退出码 86，build.launch）
+    "game_gpu_stopped": "点「再玩一次」一般能接着玩，存档停在游戏上次保存的地方。",   # Mac 起局：显卡挂死、运行时安全停（退出码 86，build.launch）
     "keys_missing": "在「设置 → 玩家密钥」导入自行导出的 prod.keys，然后重新导入游戏。",
     "keys_invalid": "重新选择完整的 prod.keys 文本文件，不要手工补写密钥值；原有密钥保持不变。",
     "content_unreadable": "检查文件和票据是否完整；若另行确认 Switch 密钥版本不足，可重新导出并到「设置 → 玩家密钥」重新导入。",
@@ -100,10 +100,10 @@ RECOVERY = {
     "android_disabled": "安卓出包还没开放：等新版本开放后再出。",
     "adb_download_failed": "检查网络后重试；也可以自己装 Android SDK Platform-Tools（含 adb），装好后再试。",
     "adb_failed": "重新插好数据线，在手机上允许 USB 调试，然后点「刷新」再试。",
-    "android_install_failed": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
+    "android_install_failed": "推到手机没成功：按原因处理后点「重新发送」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
                               "空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；"
                               "其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或点「故障报修」发给我们）。",
-    "android_signature_conflict": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新推到手机」。"
+    "android_signature_conflict": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新发送」。"
                                   "同一个包名、不同签名不能覆盖安装，卸载会把 App 里的存档一起删掉，所以这一步不替你点。",
     "reader_unavailable": "重新安装完整的 S2Arm，然后重新导入游戏。",
     "engine_incomplete": "重新安装完整的 S2Arm，然后点「重新检查」。",
@@ -119,6 +119,7 @@ RECOVERY = {
     "xcode_account_missing": "打开 Xcode →「设置」→「账户」，点「+」登录你的 Apple ID（免费的就可以），再点一次「推到 iPhone」；不想登录 Xcode 也可以改用 AltStore 安装。",
     "device_not_ready": "按上面的提示做完，再点一次安装。",
     "device_not_connected": "让你选的那台 iPhone / iPad 连上这台电脑：插上数据线，或解锁后和电脑连同一个 Wi-Fi；第一次连要在设备上点「信任」，并在「设置 → 隐私与安全性 → 开发者模式」打开开发者模式，然后再试。",
+    "device_disconnected": "把同一台设备重新连上这台电脑并解锁，再点「重试」：会从断开的那一步接着做。",
     "device_required": "在导出确认页勾上要装到的那台 iPhone / iPad，再点「开始」。",
     "signing_failed": "查看本任务日志里签名那一步的报错；确认 Xcode 能用你的账号给这台 {0} 签名，或改用 AltStore 安装。",
     "device_tunnel_unavailable": "电脑连不上这台 {0} 的开发者通道（通过 Wi-Fi 连着时最常见，不是没解锁）：用数据线把它直接插到这台电脑（别经过扩展坞或集线器），解锁停在主屏幕，再点一次；还不行就把它重启一次，插上后在设备上重新点「信任」。",
@@ -138,7 +139,7 @@ RECOVERY = {
     "app_other_signer": "手机上已经有一个用别的签名装的 S2Arm（包名相同、签名不同），系统不让覆盖。二选一：继续用你原来的签名工具更新它；或者在 iPhone 上长按 S2Arm 删掉它（里面的存档会一起删，先在 S2Arm 里导出存档），再点「推到 iPhone」。",   # 玩家先自签装过同包名的 S2Arm（11-11 反馈）：installation_proxy MismatchedApplicationIdentifierEntitlement
     "bundle_id_switched": "这个包名之前被别的签名用过（多半是你自己签名装 S2Arm 时用了同一个包名），这次已自动换成新包名装好。手机上可能有两个 S2Arm：新装的这个里有这台电脑装的游戏；旧的那个不再需要的话可以删掉（先导出存档）。",   # 包名被占（9401）时 Mac 自动换 <包名>.s2 装好（install.MacPhone.install），黄字说明
     "team_changed": "想接着用原来那个：先不继续，用当初装它的 Apple ID 登录再装。要换到新的：趁原来那个还能打开，先在它的存档管理里导出存档，再点「仍然继续」，装好后在新的里导入。",
-    "image_exec_cert": "现在用的证书是分发（发布）证书，缺「调试权限（get-task-allow）」：通用 S2Arm 里的游戏用它签了打不开。在设置里把出法改成「独立 App」（一个 App 一款游戏）就能玩；或改用 Apple ID 登录签名、换成开发证书。",   # 通用壳 + 分发证书（install.phone_signing 黄字；手机端初启失败页同码）
+    "image_exec_cert": "现在用的证书是分发（发布）证书，缺「调试权限（get-task-allow）」：通用 S2Arm 里的游戏用它签了打不开。在设置里把安装方式改成「独立 App」（一个 App 一款游戏）就能玩；或改用 Apple ID 登录签名、换成开发证书。",   # 通用壳 + 分发证书（install.phone_signing 黄字；手机端初启失败页同码）
     "app_bundle_fixed": "你的描述文件是显式 App ID，只有一个包名：每款独立 App 和通用 S2Arm 都只能装成它，装一个会顶掉另一个（存档跟着那个 App 走）。想同时装多款，请让证书发放人给通配（*）的描述文件。",   # devcert.bundle_id 显式描述文件（install.put_app 黄字）
     "app_kept_bundle_rejected": "请让证书发放人给通配（*）的描述文件（App ID 形如「团队号.*」），在出包页重新导入后再推：每款独立 App 各起包名，可以同时装。也可以一次只推一款：只用描述文件那一个包名，装一个会顶掉另一个。",   # #2714 显式描述文件一次推多款保留原包名，设备验签拒（install.kept_bundle_rejected）
     "free_app_limit_note": "免费 Apple ID 有苹果的限制：同时最多装 3 个自己签的 App（AltStore / SideStore 也算），每 7 天最多注册 10 个 App ID；独立 App 每款占一个。装满了就在 iPhone 上删掉不玩的那个再装。",   # install.put_app 免费账号装独立 App 时的提示（只提示不拦）
@@ -147,6 +148,9 @@ RECOVERY = {
     "save_carry_incomplete": "那个 App 里这款的存档没动：先别删它。在它里面进一次这款游戏、回到主界面后，再从启动器导出到这台手机一次。",   # install.carry_saves：另一个 App 里有这款存档，但索引 / 用户档案拉不全，没复制（黄字）
     "save_carry_skipped": "旧进度还在原来那个 App 里，一个字节没动：先别删它。",   # install.carry_saves / saves_elsewhere（黄字）
     "save_carry_failed": "手机连稳（数据线插好、解锁）后，对这款再导出到这台手机一次，会重新复制。",   # install.carry_saves / saves_elsewhere（黄字）
+    "save_no_index": "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。",   # 把备份恢复到设备（install.py / save_shelf.py）
+    "save_restore_half": "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。",   # 把备份恢复到设备（install.py / save_shelf.py）
+    "save_restore_undone": "设备上的存档没有变：重新连上、保持解锁，再恢复一次。",   # 把备份恢复到设备（install.py / save_shelf.py）
     "signing_server_unreachable": "这台电脑连不上 Impactor 签名要用的登录辅助服务器（mac-ani.jkcoxson.com，Impactor 内置、改不了），已自动重试过一次。检查这台电脑的网络：浏览器能打开这个地址就再点一次「推到 iPhone」；打不开就换个 DNS（如 223.5.5.5 或 1.1.1.1）或开 / 关代理后再装。手机、已装的 App 和存档都不受影响。",   # #3fc02b：plumesign 取 anisette（mac-ani.jkcoxson.com，Impactor v2.7.3 omnisette 写死）时 DNS / 连接失败（impactor.explain）
     "signing_server_down": "Impactor 签名要用的第三方登录辅助服务器现在出故障了：S2Arm 刚探过，这台电脑能连上苹果的服务器，那台服务器却回错误或不回应。不是你的网络或设置的问题，换网络、换 DNS、开关代理都没用。等它恢复后再点一次「推到 iPhone」。手机、已装的 App 和存档都没动。",   # D-BA48：签名辅助服务器回 5xx / 不是 JSON / 不回应而苹果可达（impactor.refine_server 探过），不叫玩家查网络
     "apple_session_expired": "Apple ID 登录已过期：你点的「续签」用的是旧的登录状态，苹果已经不认（会提示 session expired），续签多少次都不会成。请做一次完整的重新登录——点「登录 Apple ID」，已登录的账号那一行写的是「换一个 Apple ID」（导出页、设置 →「签名身份」下面、失败这一行都有），用同一个 Apple ID 重新填邮箱和密码，并完成你苹果设备上弹出的双重认证验证码，再点这台的「重试」。密码只用于这次向 Apple 登录，S2Arm 不保存。",   # Mac 通用壳：随包 plumesign 恢复保存的会话时 Apple 1100（impactor.explain，#3374 D-AY2J）；指向 launchers/macos 自己的登录面板（按钮名与界面逐字一致），不提 Impactor。Windows 的 Impactor 说法在 WINDOWS_RECOVERY
@@ -154,7 +158,7 @@ RECOVERY = {
     "apple_no_team": "苹果那边没有给这个 Apple ID 建签名团队，签不了。重新登录没有用。在浏览器打开 developer.apple.com/account，用这个 Apple ID 登录一次，同意开发者协议（免费，不用付费加入），再点「重试」；还不行就换一个 Apple ID，或点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 账号没有团队
     "signing_tool_prompted": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # plumesign 在别处要终端
     "apple_not_signed_in": "还没用 Apple ID 登录：点「登录 Apple ID」（导出页和失败那一行都有，也可以在设置 →「签名身份」下面点），在弹出的「用 Apple ID 签名」里填邮箱和密码（你的苹果设备上会弹出验证码），再点这台的「重试」。密码只用于这次向 Apple 登录，S2Arm 不保存。",   # Mac 通用壳：随包 plumesign 自己的登录面板（launchers/macos AppleLoginViews，按钮名 / 面板名与界面逐字一致；Windows 的 Impactor 说法在 WINDOWS_RECOVERY）
-    "apple_login_refused": "苹果的登录服务器拒收了这次登录请求（回了「服务暂不可用」，还没到核对账号密码那一步），不是这台电脑的网络、Apple ID 或密码的问题，换网络、换 DNS 也没用。多半是苹果又调整了对第三方签名工具的规则：把 S2Arm 更新到最新版后再登录；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",   # 苹果 GSA 回 5xx（11-20 起拒收系统名写 macOS; 的请求：随包 plumesign 补丁 0002 曾这样拼，D-6NB2 / D-KRNJ / #1798）：不是网络问题
+    "apple_login_refused": "不用改密码，也别反复重输。隔 10 分钟以上再登录。手机、已装的 App 和存档都没动；隔一段时间仍这样，点「故障报修」发给我们。",   # 苹果 GSA 回 5xx 或 SRP -29004（impactor.py 都归这个码）：都不是苹果对密码的判定（-29004 出在 SRP init；5xx 也会出在 complete，12-26 查 10 天诊断 21 次里 9 次），所以只说和密码对不对无关；10 天玩家诊断里 90 秒内重登 96/96 仍同错，所以叫隔 10 分钟以上，不叫改密码 / 更新
     "devcert_reclaimed": "用过自己的开发者证书的，在设置里重新导入一次证书；以后不用管理员身份打开 S2Arm。没用过开发者证书可以不管这条。",   # 开发者证书文件夹本人进不去（D-FNC6 / D-QDTV：旧版管理员身份建的受保护目录），已挪开重建
     "devcert_unreadable": "要用自己的开发者证书：检查杀毒软件或 Windows 安全中心的「受控文件夹访问」有没有拦 S2Arm（把 S2Arm 加进允许的应用），然后在设置里重新导入证书。没启用过开发者证书可以不管这条。",   # 开发者证书设置读不了（D-BW75 Windows 拒绝访问）：照常按 Apple ID 签名，只说清楚
     "apple_server_unreachable": "这台电脑连不上苹果的服务器（Impactor 登录和签名都要连），不是 Apple ID 或密码的问题。检查这台电脑的网络：浏览器能打开 appleid.apple.com 就再点一次「推到 iPhone」；打不开就换个 DNS（如 223.5.5.5 或 1.1.1.1）或开 / 关代理后再装。手机、已装的 App 和存档都没动。",   # 连不上 *.apple.com（#edc5f5 拆分：网络问题，不让玩家去重登 Apple ID）
@@ -180,7 +184,7 @@ RECOVERY = {
     "devcert_invalid": "选导出的 .p12 证书和开发者网站下载的 .mobileprovision 描述文件，再导入一次。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
     "diag_code_invalid": "从帖子里完整复制那一整串诊断码（以 S2A-DIAG1- 开头）再粘一次；还不行就在帖子里回复，请维护者重发一条。",   # 诊断码（pack/jobs/diagcode.py，#1449）
     "devcert_mismatch": "在开发者网站重新生成描述文件并勾上这张证书，下载后和证书一起重新导入。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
-    "devcert_distribution": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID 登录」用 Apple ID 签名，或点「复制给证书发放人的话」发给对方，换成开发证书和开发描述文件后重新导入。",   # 分发描述文件没有 get-task-allow：通用 S2Arm 里游戏打不开，独立 App 能用（pack/jobs/devcert.py inspect）
+    "devcert_distribution": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID」用 Apple ID 签名，或点「复制申请信息」发给对方，换成开发证书和开发描述文件后重新导入。",   # 分发描述文件没有 get-task-allow：通用 S2Arm 里游戏打不开，独立 App 能用（pack/jobs/devcert.py inspect）
     "devcert_missing": "在出包页「我的开发者证书」里重新导入证书和描述文件，或切回「Apple ID 签名」。",   # 开发者证书签名（pack/jobs/devcert.py，v0.2.4）
     "identity_unavailable": "在 AltStore 或 SideStore 的设置里导出签名证书，打开手机上的 S2Arm →「签名证书」→「导入 .p12…」导入；想让启动器新建证书就点「安装 S2Arm」（会先说明会让哪张证书失效）。",   # 交签名身份（install.deliver_identity，11-19）：Apple ID 方式、本机没有可交的证书；不为此新建（会顶掉 AltStore / SideStore 的证书）
     "identity_team_mismatch": "在启动器里登录装 S2Arm 用的那个 Apple ID（或选用和装 S2Arm 同一团队的证书），再点一次「把签名身份交给手机」。",   # 交签名身份（install.identity_target，11-19）：手机上的 S2Arm 是别的团队签的（AltStore 等用了另一个 Apple ID），交过去手机也签不了游戏
@@ -787,6 +791,10 @@ _SHELL_BYTES = re.compile(r"依据：main 导入 0 个、[^\n]*?本体解出共 
 BASE_SHELL_REASON = "所选本体文件不完整（只有 {0} MB，缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
 BASE_SHELL_REASON_NOSIZE = "所选本体文件不完整（缺游戏主程序）：出包读不到游戏程序，不是这款不支持。"
 BASE_SHELL_ADVICE = "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。"
+# 自带图形驱动的完整程序（D-5MAY #2796 / #3274）：ExeFS 只有 main（没有官方 SDK 的 rtld / sdk）、main 一个不导入，图形驱动静态链进 main、直接推 GPU 命令，
+#   不经 NVN / Vulkan / OpenGL。外壳那类（带「：只剩外壳」）上面先归 content_invalid，到不了这里。码照旧 graphics_api_unsupported，只把原因说准
+_BUILTIN_DRIVER = re.compile(r"unsupported graphics API: unknown（[^\n]*?依据：main 导入 0 个、[^\n]*?ExeFS 模块 main main\.npdm(?:）|、)")  # 非玩家句
+BUILTIN_DRIVER_REASON = "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。"
 
 
 def player_words(code, log=None, texts=()):
@@ -806,6 +814,10 @@ def player_words(code, log=None, texts=()):
             if _SHELL_ONLY.search(text):
                 m = _SHELL_BYTES.search(text)
                 return (BASE_SHELL_REASON.format(m["mb"]) if m else BASE_SHELL_REASON_NOSIZE), BASE_SHELL_ADVICE
+    if code == "graphics_api_unsupported":
+        for _, text in gather_evidence(log, texts):
+            if _BUILTIN_DRIVER.search(text):
+                return BUILTIN_DRIVER_REASON, None
     said = player_reason(code)
     if code in VAGUE:   # 只说得出「哪一步没成」的码：把这一单自己的失败原因接在后面上屏（12-15 维护者：失败页要显示真实原因，#3235 原先只有「出包未完成。」）
         why = said_cause(log, texts)

@@ -10,6 +10,8 @@
 //   ⑨ InvalidArgument（Apple 自己的错误页，omnisette 已对 Apple 重试）不算服务器挂、不换。
 //   ⑩ 默认 -23782 拒、备用也登不上（如 sidestore 死源）→ 不持久化、下次仍从默认开始（修 sidestore 死源陷阱：一次 -23782
 //      不再把账号永久钉死在一个无法完成登录的备用源上）。
+//   ⑪ -29004 + 当前源有开通状态 → 删该状态、同源重试一次成功（修 #3416 旧开通状态被 Apple 判环境不匹配）
+//   ⑫ -29004 但无开通状态 → 不重试（没有旧状态可清）  ⑬ 删状态重试后仍 -29004 → 只试两次、不死循环
 use omnisette::*;
 use plume_core::Error;
 use plume_core::auth::account::login_with_anisette_fallback;
@@ -177,5 +179,68 @@ async fn run() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    println!("登录回退 10 项全过（含仅成功才持久化、修 sidestore 死源陷阱）");
+    // ⑪ -29004 + 数据目录存有当前源的开通状态 → 删该状态、同源重试一次、重试成功；不切源
+    //    （修 #3416：旧开通状态里的机器身份被 Apple 判环境不匹配，清掉后同源重新开通即可过）
+    {
+        let dir = base.with_extension("i");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join(state_file_name(DEFAULT_ANISETTE_URL_V3, "0badc0de"));
+        std::fs::write(&state, b"stale-provisioning-state").unwrap();
+        let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+        let seen = Mutex::new(Vec::<String>::new());
+        let n = Mutex::new(0);
+        let attempt = |c: AnisetteConfiguration| {
+            seen.lock().unwrap().push(c.effective_anisette_url_v3());
+            let k = { let mut g = n.lock().unwrap(); *g += 1; *g };
+            async move {
+                if k == 1 {
+                    Err(Error::AuthSrpWithMessage(-29004, "possible environment mismatch".into()))
+                } else {
+                    Ok::<String, Error>("signed-in".into())
+                }
+            }
+        };
+        let r = login_with_anisette_fallback(config.clone(), || "a@b.c".into(), &attempt).await;
+        assert_eq!(r.unwrap(), "signed-in");
+        assert_eq!(*n.lock().unwrap(), 2, "-29004 后删开通状态、同源重试一次");
+        assert!(!state.exists(), "重试前删掉了当前源的开通状态文件");
+        assert_eq!(*seen.lock().unwrap(), vec![DEFAULT_ANISETTE_URL_V3.to_string(), DEFAULT_ANISETTE_URL_V3.to_string()], "同源重试、不切服务器");
+        assert_eq!(config.effective_anisette_url_v3(), DEFAULT_ANISETTE_URL_V3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ⑫ -29004 但数据目录没有开通状态（空目录）→ 不重试、直接返回错误（没有旧状态可清，避免空转）
+    {
+        let dir = base.with_extension("j");
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+        let n = Mutex::new(0);
+        let attempt = |_c: AnisetteConfiguration| {
+            *n.lock().unwrap() += 1;
+            async { Err::<String, _>(Error::AuthSrpWithMessage(-29004, "x".into())) }
+        };
+        assert!(login_with_anisette_fallback(config.clone(), || "a@b.c".into(), &attempt).await.is_err());
+        assert_eq!(*n.lock().unwrap(), 1, "无开通状态时 -29004 不重试");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ⑬ 删开通状态重试后仍 -29004 → 只试两次就停（不死循环）
+    {
+        let dir = base.with_extension("k");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(state_file_name(DEFAULT_ANISETTE_URL_V3, "0badc0de")), b"stale").unwrap();
+        let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+        let n = Mutex::new(0);
+        let always = |_c: AnisetteConfiguration| {
+            *n.lock().unwrap() += 1;
+            async { Err::<String, _>(Error::AuthSrpWithMessage(-29004, "still mismatch".into())) }
+        };
+        assert!(login_with_anisette_fallback(config.clone(), || "a@b.c".into(), &always).await.is_err());
+        assert_eq!(*n.lock().unwrap(), 2, "-29004 最多删开通状态重试一次");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    println!("登录回退 13 项全过（含 -29004 删开通状态重开通重试、仅成功才持久化、修 sidestore 死源陷阱）");
 }

@@ -25,6 +25,7 @@ timeout 30 "$out/test"
 if [ "${1:-}" != --mutations ]; then exit 0; fi
 python3 - "$source_file" "$out" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 source = Path(sys.argv[1]).read_text()
@@ -38,8 +39,7 @@ for name, old, new, first, last in (
     ("bounds", "di >= p->ndyn[e->set]", "0", 0, start),
 ):
     region = source[first:last]
-    if region.count(old) != 1:
-        raise SystemExit(f"{name}: mutation anchor changed")
+    need(region, old, f"{name}: mutation anchor changed")
     (out / f"{name}.c").write_text(source[:first] + region.replace(old, new) + source[last:])
 PY
 for mutant in offset stage texel bounds; do

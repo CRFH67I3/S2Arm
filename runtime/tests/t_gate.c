@@ -3,7 +3,7 @@
 //    每次调用后「系统调用收尾」（s2a_svc_ctx_done）各调一次
 // ② C# 处理期间在途为 1（收局等得到它）
 // ③ C# 未处理：回 0xF201 并报红，在途照样归 0
-// ④ 虚拟核（S2A_CORES）：IPC 从 C# 回来后卡在等核的线程不算在途（10-23 真机 CORES 局 3/5 收局「还有 1 个系统调用在 C# 里没回」：C# 已回、人在等核）
+// ④ 每核一条（thread.c）：IPC 从 C# 回来后卡在等核的线程不算在途（10-23 真机 CORES 局 3/5 收局「还有 1 个系统调用在 C# 里没回」：C# 已回、人在等核）
 // ⑤ 收局后进门的线程停住前放开虚拟核（否则从 C# 回来等这个核的线程永远等不到）
 // 等事件的上限只当兜底（11-19：原先 1～5 秒，负载高时线程没跑到就判红 → 一律 30 秒，正常时一到就返回）
 #include "../src/native.h"
@@ -20,7 +20,7 @@ void s2a_backtrace(uint64_t fp) { (void)fp; }
 int s2a_det_out_regs(int num) { (void)num; return 1; }
 static _Atomic int n_leave, block_core, at_core;
 void s2a_core_leave(void) { atomic_fetch_add(&n_leave, 1); }
-void s2a_core_enter(void) { atomic_store(&at_core, 1); while (atomic_load(&block_core)) pause(); }   // thread.c 虚拟核（S2A_CORES）：IPC 前后放 / 取核；block_core 模拟核永远被占
+void s2a_core_enter(void) { atomic_store(&at_core, 1); while (atomic_load(&block_core)) pause(); }   // thread.c 每核一条：IPC 前后放 / 取核；block_core 模拟核永远被占
 void s2a_det_svc_done(int num, uint64_t *regs, void *msg) { (void)num; (void)regs; (void)msg; }
 uint64_t s2a_det_tick(uint64_t v) { return v; }
 void s2a_det_yield(void) {}

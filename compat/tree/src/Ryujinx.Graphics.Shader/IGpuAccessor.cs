@@ -17,6 +17,8 @@ namespace Ryujinx.Graphics.Shader
 
     public interface IGpuAccessor : ILogger
     {
+        // Android replay maps guest memory to byte offsets in one SSBO. Pool ends may fall inside a page.
+        bool QueryHostGlobalMemoryTableRelative() => false;
         bool QueryHostSupportsSpirv15() => false;
         bool QueryHostSpirvLayerExt() => false;
         bool QueryHostSpirvLayerNv() => false;

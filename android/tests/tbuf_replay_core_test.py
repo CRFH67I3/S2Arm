@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 root = Path(__file__).resolve().parents[2]
 out = root/'build/tbuf-replay-core'
@@ -52,8 +55,7 @@ elif sys.argv[1:] == ['--withdraw']:
         ('g_lb[pi].ok = !has_tbuf && !g_ind_drv_ok[st];', 'g_lb[pi].ok = !g_ind_drv_ok[st] + 0 * has_tbuf;'),
         ('const int same = keep && !has_tbuf &&', 'const int same = keep &&'),
     ]:
-        if mutant.count(old) != 1:
-            raise SystemExit('mutation anchor changed: fast-cache')
+        need(mutant, old, 'mutation anchor changed: fast-cache')
         mutant = mutant.replace(old, new)
     path = out/'fast-cache.c'; path.write_text(mutant)
     mutated = run('fast-cache', path)
@@ -62,8 +64,7 @@ elif sys.argv[1:] == ['--withdraw']:
         raise SystemExit('fast-cache: wrong failure\n'+mutated.stdout+mutated.stderr)
     print('NEGATIVE CONTROL PASS: fast-cache ->', expected, flush=True)
     for name, old, new, expected in changes:
-        if code.count(old) != 1:
-            raise SystemExit('mutation anchor changed: '+name)
+        need(code, old, 'mutation anchor changed: '+name)
         path = out/(name+'.c'); path.write_text(code.replace(old, new))
         mutated = run(name, path)
         if mutated.returncode != 1 or expected not in mutated.stdout:

@@ -10,6 +10,7 @@ trap 'rm -rf "$out"' EXIT
 tier=${1:-candidate}
 python3 - "$out" "$tier" <<'PY'
 from pathlib import Path
+from mutate import need
 import os
 import sys
 
@@ -17,8 +18,7 @@ out, tier = Path(sys.argv[1]), sys.argv[2]
 base = Path(os.environ.get("S2A_TEST_BIND_SOURCE", "android/native/nvn/backend_vulkan.c")).read_text()
 
 def replace(code, old, new):
-    if code.count(old) != 1:
-        raise SystemExit(f"绑定测试锚点缺失或重复：{old}")
+    need(code, old, f"绑定测试锚点缺失或重复：{old}")
     return code.replace(old, new)
 
 def instrument(code):

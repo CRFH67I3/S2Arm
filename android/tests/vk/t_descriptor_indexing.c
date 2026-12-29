@@ -7,10 +7,13 @@
 #include "vk_device.h"
 #include "device_caps.h"
 
-enum scenario { FULL, NO_EXTENSION, NO_RUNTIME, NO_PARTIAL, NO_NONUNIFORM, NO_STORAGE, CREATE_FAIL };
+enum scenario { FULL, NO_EXTENSION, NO_RUNTIME, NO_PARTIAL, NO_NONUNIFORM, NO_STORAGE, NO_TBUF, CREATE_FAIL };
 static enum scenario scenario;
 static int seen_create, seen_query, enabled_extension, enabled_runtime, enabled_partial, enabled_nonuniform, enabled_storage, enabled_extra;
-static int supported_runtime, supported_partial, supported_nonuniform, supported_storage;
+// 纹素缓冲数组两位（shaderUniformTexelBufferArrayDynamicIndexing / NonUniformIndexing）：设备两位都支持时随描述符索引整组开
+//   （整池纹素缓冲按非一致索引读 UNIFORM_TEXEL_BUFFER 数组要它，42657aca0d），不支持时必须两位都不开、核心四位照开
+static int enabled_tbuf_dynamic, enabled_tbuf_nonuniform;
+static int supported_runtime, supported_partial, supported_nonuniform, supported_storage, supported_tbuf;
 
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkEnumerateDeviceExtensionProperties(
     VkPhysicalDevice, const char *, uint32_t *, VkExtensionProperties *);
@@ -50,6 +53,7 @@ VKAPI_ATTR void VKAPI_CALL __wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice 
         if (scenario == NO_PARTIAL) f->descriptorBindingPartiallyBound = VK_FALSE;
         if (scenario == NO_NONUNIFORM) f->shaderSampledImageArrayNonUniformIndexing = VK_FALSE;
         if (scenario == NO_STORAGE) f->shaderStorageImageArrayNonUniformIndexing = VK_FALSE;
+        if (scenario == NO_TBUF) f->shaderUniformTexelBufferArrayNonUniformIndexing = VK_FALSE;
     }
 }
 
@@ -65,6 +69,8 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateDevice(VkPhysicalDevice physical, 
     supported_partial = supported.descriptorBindingPartiallyBound == VK_TRUE;
     supported_nonuniform = supported.shaderSampledImageArrayNonUniformIndexing == VK_TRUE;
     supported_storage = supported.shaderStorageImageArrayNonUniformIndexing == VK_TRUE;
+    supported_tbuf = supported.shaderUniformTexelBufferArrayDynamicIndexing == VK_TRUE &&
+                     supported.shaderUniformTexelBufferArrayNonUniformIndexing == VK_TRUE;
     seen_create = 1;
     for (uint32_t i = 0; i < info->enabledExtensionCount; ++i)
         if (!strcmp(info->ppEnabledExtensionNames[i], VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) enabled_extension = 1;
@@ -75,10 +81,12 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateDevice(VkPhysicalDevice physical, 
         enabled_partial = f->descriptorBindingPartiallyBound == VK_TRUE;
         enabled_nonuniform = f->shaderSampledImageArrayNonUniformIndexing == VK_TRUE;
         enabled_storage = f->shaderStorageImageArrayNonUniformIndexing == VK_TRUE;
-        enabled_extra = f->shaderInputAttachmentArrayDynamicIndexing || f->shaderUniformTexelBufferArrayDynamicIndexing ||
+        enabled_tbuf_dynamic = f->shaderUniformTexelBufferArrayDynamicIndexing == VK_TRUE;
+        enabled_tbuf_nonuniform = f->shaderUniformTexelBufferArrayNonUniformIndexing == VK_TRUE;
+        enabled_extra = f->shaderInputAttachmentArrayDynamicIndexing ||
             f->shaderStorageTexelBufferArrayDynamicIndexing || f->shaderUniformBufferArrayNonUniformIndexing ||
             f->shaderStorageBufferArrayNonUniformIndexing ||
-            f->shaderInputAttachmentArrayNonUniformIndexing || f->shaderUniformTexelBufferArrayNonUniformIndexing ||
+            f->shaderInputAttachmentArrayNonUniformIndexing ||
             f->shaderStorageTexelBufferArrayNonUniformIndexing || f->descriptorBindingUniformBufferUpdateAfterBind ||
             f->descriptorBindingSampledImageUpdateAfterBind || f->descriptorBindingStorageImageUpdateAfterBind ||
             f->descriptorBindingStorageBufferUpdateAfterBind || f->descriptorBindingUniformTexelBufferUpdateAfterBind ||
@@ -92,12 +100,14 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateDevice(VkPhysicalDevice physical, 
 static int run_case(enum scenario which, const char *name) {
     scenario = which;
     seen_create = seen_query = enabled_extension = enabled_runtime = enabled_partial = enabled_nonuniform = enabled_storage = enabled_extra = 0;
+    enabled_tbuf_dynamic = enabled_tbuf_nonuniform = 0;
     struct s2a_vk_device d;
     char why[256] = "", json[16384];
     int rc = s2a_vk_device_create(&d, why, sizeof why);
     if (which == CREATE_FAIL) {
         int failed = !rc || !seen_create || !enabled_extension || !enabled_runtime || !enabled_partial ||
-                     !enabled_nonuniform || !enabled_storage || enabled_extra || d.descriptor_indexing_enabled;
+                     !enabled_nonuniform || !enabled_storage || enabled_extra || d.descriptor_indexing_enabled ||
+                     !enabled_tbuf_dynamic || !enabled_tbuf_nonuniform || d.tbuf_array_indexing_enabled;
         if (s2a_vk_device_destroy(&d, 0)) failed = 1;
         if (failed) fprintf(stderr, "FAIL %s: failed vkCreateDevice must not record enabled capability\n", name);
         else printf("PASS %s\n", name);
@@ -109,17 +119,26 @@ static int run_case(enum scenario which, const char *name) {
         return 1;
     }
     int failed = 0;
-    if (!seen_create || !supported_runtime || !supported_partial || !supported_nonuniform || !supported_storage) {
+    if (!seen_create || !supported_runtime || !supported_partial || !supported_nonuniform || !supported_storage || !supported_tbuf) {
         fprintf(stderr, "FAIL %s: reference driver lacks required test features\n", name);
         failed = 1;
     }
-    int expected = which == FULL;
+    int expected = which == FULL || which == NO_TBUF;   // 纹素缓冲两位可选：缺它们不挡描述符索引整组
+    int expected_tbuf = which == FULL;
     if (seen_query != (which != NO_EXTENSION)) {
         fprintf(stderr, "FAIL %s: capability query presence is wrong (%d)\n", name, seen_query);
         failed = 1;
     }
     if (enabled_extra) {
         fprintf(stderr, "FAIL %s: unrelated descriptor indexing feature was enabled\n", name);
+        failed = 1;
+    }
+    if (enabled_tbuf_dynamic != expected_tbuf || enabled_tbuf_nonuniform != expected_tbuf ||
+        d.tbuf_array_indexing_enabled != expected_tbuf ||
+        d.descriptor_indexing_tbuf_nonuniform != (which != NO_EXTENSION && which != NO_TBUF)) {
+        fprintf(stderr, "FAIL %s: expected texel-buffer array bits enabled=%d, got dynamic/nonuniform/recorded-enabled/recorded-support %d/%d/%d/%d\n",
+                name, expected_tbuf, enabled_tbuf_dynamic, enabled_tbuf_nonuniform, d.tbuf_array_indexing_enabled,
+                d.descriptor_indexing_tbuf_nonuniform);
         failed = 1;
     }
     if (enabled_extension != expected || enabled_runtime != expected || enabled_partial != expected ||
@@ -172,6 +191,7 @@ int main(void) {
     failures += run_case(NO_PARTIAL, "descriptorBindingPartiallyBound absent");
     failures += run_case(NO_NONUNIFORM, "shaderSampledImageArrayNonUniformIndexing absent");
     failures += run_case(NO_STORAGE, "shaderStorageImageArrayNonUniformIndexing absent");
+    failures += run_case(NO_TBUF, "shaderUniformTexelBufferArrayNonUniformIndexing absent");
     failures += run_case(CREATE_FAIL, "vkCreateDevice failure");
     return failures ? 1 : 0;
 }

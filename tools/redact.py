@@ -15,8 +15,11 @@ ASSIGNMENT_KEY = re.compile(r"""["']?(?<![A-Za-z0-9_.-])[0-9.-]*(?P<name>[A-Za-z
 
 # 按确切名字放行（维护者 11-19 定：不放宽上面的密钥名规则）：key=（着色器 / 管线缓存键，代码内容的哈希，nvn_mtl.m「K … key=%s」、
 #   selection.c「direct attempt … key=%.64s」；诊断里原先 17 万行全成 key=[REDACTED]）和 binaryUUID（我们自己二进制的构建号，崩溃符号化要用）。
+#   源头已改名（shader= / impl= / pipe= …，见 tests/hostlog_names_test.py；安卓脱敏器没有这张放行表）：key 放行只剩改名前版本的日志用得上
 #   放行的是名字不是值：真密钥原值照样按值先抹（redact_text 开头），prod.keys / title.keys 整行照样按 KEY_LINE 抹，64 位以上十六进制照样当密钥材料
 ALLOWED_NAMES = frozenset({'key', 'binaryUUID'})
+# 收尾换控制字符（小于 32 的除 \n \t、以及 127 → U+FFFD）：原先逐字符的 Python 生成式，大日志上占整个脱敏约三成时间（诊断导出同体量实测）
+_CONTROL = re.compile('[\x00-\x08\x0b-\x1f\x7f]')
 _BINARY_UUID_BEFORE = re.compile(r'binaryUUID["\']?[^\S\r\n]*[:=][^\S\r\n]*["\']?\Z')
 
 
@@ -215,5 +218,5 @@ def redact_text(text, *, key_values=None, preserve_identity=False, people=True) 
                lambda m: m[0] if _BINARY_UUID_BEFORE.search(s, max(0, m.start() - 40), m.start()) else '[DEVICE_ID]', s)
     if not preserve_identity:
         s = re.sub(r'(?i)\b[0-9a-f]{64,}\b', '[KEY_MATERIAL]', s)
-    return ''.join(c if c in '\n\t' or ord(c) >= 32 and ord(c) != 127 else '\ufffd' for c in s)
+    return _CONTROL.sub('\ufffd', s)
 

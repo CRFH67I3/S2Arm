@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools'))
+from mutate import need  # noqa: E402  全仓共用的变异锚点检查
 BACKEND = ROOT / 'android/native/nvn/backend_vulkan.c'
 RUN = ROOT / 'android/tests/vk/run.sh'
 MUTATIONS = [
@@ -43,8 +45,7 @@ def main():
     src = BACKEND.read_text(encoding='utf-8')
     print('【负对照开始】', flush=True)
     for name, old, new, want in MUTATIONS:
-        if src.count(old) != 1:
-            sys.exit('%s：变异锚点数量不对（%d）' % (name, src.count(old)))
+        need(src, old, '%s：变异锚点数量不对（%d）' % (name, src.count(old)))
         build = ROOT / 'build'
         build.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='s2a-fbpool-neg-', dir=build) as td:

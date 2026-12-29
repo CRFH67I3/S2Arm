@@ -1,6 +1,6 @@
 # 上屏设置矩阵的链接清单：由 graphics/nvn/tests/t_present_settings_closure.py 按链接器实算生成，不要手改（改了也会被构建核对拦住）。
 # 构建（t_present_settings.sh）只编、只链 src 行；门禁按本清单的路径算 present_settings_test / present_settings_env_test 的输入。
-# 候选 114 个源文件，闭包 102 个。
+# 候选 115 个源文件，闭包 102 个。
 src graphics/track/glue.c
 src graphics/track/track.c
 src ios/cheats_parse.m
@@ -176,10 +176,12 @@ hdr runtime/include/s2a_ui_text.h
 hdr runtime/include/s2a_unattended.h
 hdr runtime/include/s2a_web_page.h
 hdr runtime/include/s2a_wg_guard.h
+hdr runtime/include/s2a_wg_objc.h
 hdr runtime/include/s2a_widen_remember.h
 hdr runtime/include/s2a_window.h
 hdr runtime/ns2pro/include/NS2Transport.h
 hdr runtime/src/as_type.h
+hdr runtime/src/cmd_arena_cut.inc
 hdr runtime/src/det_mring.h
 hdr runtime/src/dev_facilities.h
 hdr runtime/src/far_slow.h
@@ -303,6 +305,8 @@ lib graphics/nvn/gfx/nvn/nvn_mtl.m
 lib graphics/nvn/gfx/nvn/nvn_nvx.h
 lib graphics/nvn/gfx/nvn/nvn_obj.h
 lib graphics/nvn/gfx/nvn/nvn_pace.h
+lib graphics/nvn/gfx/nvn/nvn_panel_layers.inc
+lib graphics/nvn/gfx/nvn/nvn_panel_math.h
 lib graphics/nvn/gfx/nvn/nvn_pass_clears.h
 lib graphics/nvn/gfx/nvn/nvn_pfkind.h
 lib graphics/nvn/gfx/nvn/nvn_pfview.h
@@ -314,6 +318,7 @@ lib graphics/nvn/gfx/nvn/nvn_present_pso.h
 lib graphics/nvn/gfx/nvn/nvn_pso_budget.inc
 lib graphics/nvn/gfx/nvn/nvn_pso_retry.h
 lib graphics/nvn/gfx/nvn/nvn_pso_skey.h
+lib graphics/nvn/gfx/nvn/nvn_px_split.inc
 lib graphics/nvn/gfx/nvn/nvn_rec.h
 lib graphics/nvn/gfx/nvn/nvn_red.h
 lib graphics/nvn/gfx/nvn/nvn_refl.h
@@ -339,6 +344,8 @@ lib graphics/nvn/gfx/nvn/nvn_unnorm.inc
 lib graphics/nvn/gfx/nvn/nvn_vbuf_read.h
 lib graphics/nvn/gfx/nvn/nvn_vpace.h
 lib graphics/nvn/gfx/nvn/nvn_warm.h
+lib graphics/nvn/gfx/nvn/nvn_wide_grid.h
+lib graphics/nvn/gfx/nvn/nvn_wide_grid.inc
 lib graphics/nvn/gfx/nvn/nvn_xqueue.inc
 lib graphics/nvn/gfx/nvn/pso_archive.h
 lib graphics/nvn/gfx/nvn/rt_demote.h
@@ -367,6 +374,7 @@ lib graphics/nvn/gfx/vk/vk_vin.inc
 lib graphics/nvn/gfx/vk/vk_widen.inc
 lib graphics/nvn/host/addr_wait.h
 lib graphics/nvn/host/dm.h
+lib graphics/nvn/host/dm_hl.h
 lib graphics/nvn/host/dsh_cold.inc
 lib graphics/nvn/host/dsh_miss.inc
 lib graphics/nvn/host/dsh_salvage.inc
@@ -397,6 +405,7 @@ lib graphics/third_party/spirv_cross/spirv_glsl.cpp
 lib graphics/third_party/spirv_cross/spirv_msl.cpp
 lib graphics/third_party/spirv_cross/spirv_parser.cpp
 lib graphics/widen/export/s2a_widen.h
+lib runtime/include/s2a_hlock.h
 dyn _S2A_LdnSetServer
 dyn _S2A_SnapAudioFp
 dyn _S2A_SnapAudioRestore
@@ -426,3 +435,8 @@ dyn _s2a_vp9_close
 dyn _s2a_vp9_decode
 dyn _s2a_vp9_open
 dyn _s2a_vpx_linked
+dyn _s2a_wg_interval_finish
+dyn _s2a_wg_interval_start
+dyn _s2a_wg_join
+dyn _s2a_wg_leave
+dyn _s2a_wg_make

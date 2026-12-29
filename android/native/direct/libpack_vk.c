@@ -7,6 +7,7 @@
 //   或 0x5A + (reg-128)×2；img 句柄在 0x120 区 → slot = 0x48 + reg×2。
 #include "libpack_vk.h"
 #include "spirv_storage.h"   // s2a_spirv_storage_need：顶点段写存储闸（同后端 spv_vertex_missing 一份判据）
+#include "libpack_vin.h"   // 经 spirv_result.h 在生成头首次引入时启用指令结果布局
 #include "spirv_gmem.h"
 #include "jv.h"   // 跨度式 JSON：_b.json 有长串字段（pos_slice 表 base64），s2a_json 短串上限吃不下
 #include "spirv_workgroup.h"   // s2a_spv_workgroup_bytes：计算出库的设备共享内存上限闸
@@ -432,6 +433,22 @@ static uint32_t lp_texture_handle(const char *name) {
     return digits && digits <= 8 && !hex[digits] ? (uint32_t)strtoul(hex, NULL, 16) : 0;
 }
 
+// 与 DirectGpuAccessor.TrySeparateC2Ubo 同口径（#3457）：类型 1 / 2 句柄，贴图字在 c2 分离贴图表（= tex_word）、采样器半在游戏 UBO。
+//   名字里的 cb<slots>：贴图缓冲 = 2、采样器缓冲 = (slots >> 16) − 1 落在 c3..c16（UBO 槽 0..13）；采样器半边成员（samp_ubo）的 reg / off / sid
+//   必须与名字解出的一致（采样器槽、第二个字 × 4、类型 2 才是采样器号），任何一处对不上就不认，贴图照旧不挂槽（消费端如实拒）。
+static int lp_c2_ubo_sampler(const char *name, uint32_t handle, uint32_t tex_word, const struct lp_uword *sw) {
+    const uint32_t ty = handle >> 28;
+    if ((ty != 1 && ty != 2) || (handle & 0x3fff) != tex_word || sw->pair) return 0;
+    const char *end = strrchr(name, '_');
+    if (!end) return 0;
+    const char *start = end;
+    while (start > name && start[-1] != '_') start--;
+    if (end - start < 3 || memcmp(start, "cb", 2) || start + 2 + strspn(start + 2, "0123456789") != end) return 0;
+    const unsigned long slots = strtoul(start + 2, NULL, 10), hi = slots >> 16;
+    if ((slots & 0xffff) != 2 || hi < 4 || hi > 17) return 0;   // 采样器缓冲 hi − 1 在 3..16
+    return sw->reg == hi - 4 && sw->off == ((handle >> 14) & 0x3fff) * 4 && sw->sid == (ty == 2);
+}
+
 // 与 DirectGpuAccessor.TrySeparateC2 同口径：两个操作数字可以互换，来源必须各落在 c2 的两张表。
 static int lp_separate_c2(const char *name, uint32_t handle, uint32_t tex_word, uint32_t sampler_slot) {
     if (handle >> 28 != 1 || sampler_slot >= 128) return 0;
@@ -501,7 +518,7 @@ int s2a_libpack_single_combined(const uint8_t *spv, size_t n, uint32_t set, uint
 
 enum { LP_STAGE_BINDINGS = 64 };
 enum lp_binding_owner { LP_BINDING_ABSENT, LP_BINDING_GUEST, LP_BINDING_SUPPORT };
-struct lp_emitted_binding { uint32_t number; enum lp_binding_owner owner; };
+struct lp_emitted_binding { uint32_t number; enum lp_binding_owner owner; uint8_t sampled_cls; };
 struct lp_emitted_bindings {
     struct lp_emitted_binding entry[LP_STAGE_BINDINGS];
     int count, uses_v2;
@@ -525,7 +542,7 @@ _Static_assert(LP_NVN_STAGES == 6, "keys[6][8] in s2a_libpack_program_v1 is inde
 
 static void lp_record_binding(struct lp_emitted_bindings *bindings, uint32_t number, enum lp_binding_owner owner) {
     if (bindings->count < LP_STAGE_BINDINGS)
-        bindings->entry[bindings->count] = (struct lp_emitted_binding){number, owner};
+        bindings->entry[bindings->count] = (struct lp_emitted_binding){number, owner, 0};
     bindings->count++;
 }
 
@@ -551,11 +568,13 @@ static int lp_kind_metal_only(const char *kind) {
 }
 
 #include "libpack_texture_pool.h"
+#include "libpack_snum.h"
 
 static int lp_emit_bindings(struct jw *j, struct s2a_jv top, const char *lib_stage,
-                            int stage_no, const char *v1_stage, int compute, const uint8_t *spv, size_t spv_size,
+                            int stage_no, const char *v1_stage, unsigned nvn, const uint8_t *spv, size_t spv_size,
                             int reflect_only, int pool_binding, const struct s2a_libpack_gfx *gfx, struct lp_tex_pool pools[LP_POOLS],
                             int *sep, struct lp_emitted_bindings *emitted, char *why, size_t why_size) {
+    const int compute = nvn == 5;
     struct s2a_jv arr;
     if (s2a_jv_obj_find(top, "bindings", &arr) || !s2a_jv_is_array(arr))
         return lp_fail(why, why_size, "%s: no bindings array", lib_stage);
@@ -607,11 +626,13 @@ static int lp_emit_bindings(struct jw *j, struct s2a_jv top, const char *lib_sta
         const char *v1kind = NULL; uint32_t slot = 0; int has_slot = 0;
         uint32_t sampler_slot = 0; int has_sampler_slot = 0;
         char provenance[320] = "";   // storage 三元出处（nvnSlot / uboSlot+uboOffset / uboPtr）；texture 的 uboHandle / sampler
+        uint8_t sampled_cls = 0;
         if (sampler_half) continue;
         if (!strcmp(kind, "tex") || !strcmp(kind, "tbuf") || !strcmp(kind, "tex_pool")) {
             uint32_t reg = 0; int has_reg = !jf_u32(b, "reg", &reg);
             v1kind = "texture";
             if (has_reg && strcmp(kind, "tex_pool")) { slot = lp_tex_slot_word(reg); has_slot = slot != 0; }
+            if (has_slot) sampled_cls = lp_snum_class(gfx, nvn, reg >= 128 ? 2 : -1, slot);
             // 只有经 c2 两张表读到类型 1 的来源才写 v2 samp_slot。仍是一条组合图像描述符，采样器半边不另出行。
             if (has_slot && reg >= 128 && !strcmp(kind, "tex")) {
                 char sn[72]; struct s2a_jv sb; char sk[24] = "";
@@ -624,6 +645,15 @@ static int lp_emit_bindings(struct jw *j, struct s2a_jv top, const char *lib_sta
                     if (arg_id > (UINT32_MAX - (uint32_t)stage_no) / 6 || !s2a_libpack_single_combined(spv, spv_size, 0, binding))
                         return lp_fail_reflect(why, why_size, "%s %s: expected a single combined image sampler at set 0 binding %u", lib_stage, msl, binding);
                     emitted->uses_v2 = has_sampler_slot = 1;
+                } else if (!half && !strcmp(sk, "samp_ubo")) {
+                    // #3457：贴图在 c2 分离贴图表、采样器半在游戏 UBO：slot 照出，另带 sampler {source: ubo, handle}（同 tex_ubo 的采样器写法）
+                    struct lp_uword sw; struct jw u = {0};
+                    if (lp_uword_read(sb, sn, 1, &sw) || !lp_c2_ubo_sampler(msl, handle, slot, &sw)) has_slot = 0;
+                    else {
+                        jw_str(&u, ",\"sampler\":{\"source\":\"ubo\",\"handle\":"); lp_uword_emit(&u, &sw); jw_str(&u, "}");
+                        if (u.oom || !u.b || u.n >= sizeof provenance) { free(u.b); return lp_fail(why, why_size, "%s %s: sampler source too long", lib_stage, msl); }
+                        memcpy(provenance, u.b, u.n + 1); free(u.b);
+                    }
                 } else if (handle >> 28 || (!half && strcmp(sk, "samp_tex"))) has_slot = 0;
             }
         } else if (!strcmp(kind, "tex_ubo") || !strcmp(kind, "tbuf_ubo")) {
@@ -635,6 +665,8 @@ static int lp_emit_bindings(struct jw *j, struct s2a_jv top, const char *lib_sta
             if (jf_str(b, "msl_type", ty, sizeof ty) || strncmp(ty, "array<", 6)) {
                 struct lp_uword w;
                 if (lp_uword_read(b, msl, 0, &w)) return lp_fail(why, why_size, "%s bindings[%u] %s: %s without reg 0..15 / off", lib_stage, i, msl, kind);
+                if (!w.pair && !w.sid && !(w.off % 4))
+                    sampled_cls = lp_snum_class(gfx, nvn, w.reg + 3, w.off / 4);
                 struct jw u = {0};
                 jw_str(&u, ",\"uboHandle\":"); lp_uword_emit(&u, &w);
                 char sn[72]; struct s2a_jv sb;
@@ -754,6 +786,7 @@ static int lp_emit_bindings(struct jw *j, struct s2a_jv top, const char *lib_sta
         if (!mappable)
             return lp_fail(why, why_size, "%s bindings[%u] %s kind '%s' has no consumable guest source", lib_stage, i, msl, kind);
         lp_record_binding(emitted, binding, is_support ? LP_BINDING_SUPPORT : LP_BINDING_GUEST);
+        if (emitted->count <= LP_STAGE_BINDINGS) emitted->entry[emitted->count-1].sampled_cls = sampled_cls;
         jw_fmt(j, "%s{\"kind\":\"%s\",\"stage\":\"%s\",\"set\":0,\"binding\":%u", *sep ? "," : "", v1kind, is_support ? "program" : v1_stage, binding);
         *sep = 1;
         if (compute || is_pmark) jw_str(j, ",\"count\":1");   // 已读标记：消费端按单个描述符认（nvk_shader.c kind 5 count 1）   // 计算合同必填；.spv 里每个成员是单个描述符（数组形的 tex_c2a 等无槽，解析器另拒）
@@ -1348,6 +1381,7 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
         const int refl = gfx && gfx->reflect_only;   // 只要绑定表（s2a_libpack_gfx.reflect_only）：下面三道「能不能在本设备上跑」的闸不核
         if (!refl && nvn == 0 && !compute && gfx && gfx->attr_types_valid) {
             char iw[160] = "";
+            lp_adapt_vertex_inputs(&spv, &sn, gfx->attr_types);
             if (lp_vs_input_types_ok(spv, sn, gfx->attr_types, iw, sizeof iw) != 1) {
                 lp_fail_reflect(why, why_size, "vertex_input_type: %s %s %s", khex, sname, iw[0] ? iw : "input type unreadable");
                 goto done;
@@ -1443,7 +1477,7 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
         struct lp_emitted_bindings *emitted = &contract->emitted;
         struct lp_spv_bindings *declared = &contract->declared;
         struct lp_tex_pool pools[LP_POOLS] = {0};
-        if (lp_emit_bindings(binds, top, st, stage_no, v1_stage, compute, spv, sn, refl, pool_binding, gfx, pools,
+        if (lp_emit_bindings(binds, top, st, stage_no, v1_stage, nvn, spv, sn, refl, pool_binding, gfx, pools,
                              bind_sep, emitted, why, why_size)) goto done;
         int any_pool = 0;
         for (int k = 0; k < LP_POOLS; k++) any_pool |= pools[k].count != 0;
@@ -1458,6 +1492,7 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
             lp_fail_reflect(why, why_size, "%s %s decorations unreadable", khex, sname);
             goto done;
         }
+        if (gfx && gfx->sampled_numeric) lp_adapt_sampled_numeric(contract, &spv, &sn);
         if (!emitted->uses_v2) {
             // v1 沿用按反射核对和补写。若另一段选了 v2，整份合成时会重新核对实际发出记录。
             for (int i = 0; i < declared->count; i++) {

@@ -205,3 +205,31 @@ class Bundled(unittest.TestCase):
             (d / impactor.PLUMESIGN_LINUX).write_bytes(b"x")
             (d / impactor.IMPACTOR_LINUX).write_bytes(b"x")
             self.assertEqual(set(impactor.bundled(t)), {"impactor", "plumesign"})
+
+
+class BuiltPatchesRegistered(unittest.TestCase):
+    """防「改了 patches/ 却没重编随包二进制」：BUILT_PATCHES / BUILT_PATCHES_SHA256 登记本 OWN_BUILD 产物编入的补丁集，
+    与实际 patches/ 不符即红（s2a9 的产物只含 0001~0009，patches/ 却多出 0010/0012/0013 没重编，三端随包二进制都不含）。"""
+    def _patches_dir(self):
+        return Path(J).parent.parent / 'launchers/windows/third_party/impactor/patches'
+
+    def test_registered_set_matches_tree(self):
+        actual = sorted(p.name for p in self._patches_dir().glob('*.patch'))
+        self.assertEqual(actual, sorted(impactor.BUILT_PATCHES),
+                         'patches/ 与 OWN_BUILD 登记的补丁集不一致：改了补丁要三平台重编、更新 BUNDLED，并登记到 impactor.BUILT_PATCHES')
+
+    def test_registered_content_digest(self):
+        import hashlib
+        h = hashlib.sha256()
+        for name in sorted(impactor.BUILT_PATCHES):
+            h.update((self._patches_dir() / name).read_bytes())
+        self.assertEqual(h.hexdigest(), impactor.BUILT_PATCHES_SHA256,
+                         '补丁内容变了但随包二进制未重编：更新内容后要三平台重编、更新 BUNDLED 与 BUILT_PATCHES_SHA256')
+
+    def test_negative_control_s2a9_subset(self):
+        """负对照：把登记退回 s2a9（只到 0009）时，核对必须判红——证明机制能抓住「加了补丁没重编」"""
+        s2a9 = tuple(p for p in impactor.BUILT_PATCHES if p < '0010')
+        self.assertEqual(len(s2a9), 9)
+        with mock.patch.object(impactor, 'BUILT_PATCHES', s2a9):
+            with self.assertRaises(AssertionError):
+                self.test_registered_set_matches_tree()

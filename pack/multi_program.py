@@ -101,6 +101,23 @@ def _tail(log):
     return next((line for line in reversed(lines) if line.strip()), "空日志")
 
 
+def _cause(log):
+    """失败步给玩家 / 诊断看的那一句：最后一条红行（🔴 / 【红】），后跟分类码行（【原因 …】）。
+    读取器失败时先打红行、末行才是「【原因 internal】」——只取末行会把真因丢掉（D-ZJ8R：出包日志里只剩分类码，
+    红行在没进诊断包的 unpack_p1.log 里）。没有红行就取最后一个非空行。"""
+    try:
+        lines = [line for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return "无日志"
+    if not lines:
+        return "空日志"
+    red = next((line for line in reversed(lines) if "🔴" in line or "【红】" in line), None)
+    if red is None:
+        return lines[-1]
+    reason = next((line.strip() for line in reversed(lines) if line.lstrip().startswith("【原因 ")), "")
+    return red.strip() + (reason if reason and reason not in red else "")
+
+
 def run_logged(command, log, env, label):
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +126,7 @@ def run_logged(command, log, env, label):
             [str(arg) for arg in command], stdout=output, stderr=subprocess.STDOUT, env=env
         )
     if result.returncode:
-        raise BuildError(f"{label}失败（退出 {result.returncode}）：{_tail(log)}（{log}）")
+        raise BuildError(f"{label}失败（退出 {result.returncode}）：{_cause(log)}（{log}）")
     return result
 
 

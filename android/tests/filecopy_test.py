@@ -7,6 +7,9 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 from filecopy import copy_file
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 def main():
@@ -153,7 +156,7 @@ def static_game_rows_outlive_shader_changes():
         for item in cache.glob('*.json'):
             receipt = item.read_text()
             if digest in receipt:
-                item.write_text(receipt.replace(digest, '0' * 64))
+                item.write_text(receipt.replace(need(receipt, digest, 'filecopy_test.py:156'), '0' * 64))
         try:
             make_pack.write_pack(root / 'changed', entries, static_cache=(cache, static))
         except ValueError as error:

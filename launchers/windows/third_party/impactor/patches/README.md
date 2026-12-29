@@ -230,3 +230,56 @@ Mac 用固定编译目录），没有重做可重复性核对。
 已移入 `withdrawn/` 保留记录，补丁序列（plumesign_build.py 的 `*.patch` glob）不再应用它；Mac/Windows/Linux 三平台回到 0011 前的钉死本机身份。
 其中与身份跟随无关的 -23782 死源处理（登录成功才持久化 fallback v3）拆成 `0012-anisette-fallback-dead-source.patch` 保留并应用。
 `check/identity_check.rs` 回退到 0011 前版本；`check/login_fallback_check.rs` 保留（覆盖 0012）。
+
+## 0013-29004-reset-state-and-reprovision.patch
+
+- 现象（#3416，SRP -29004「possible environment mismatch」）：Apple ID 登录在开通（provisioning）之后、账号验证这一步被苹果以 -29004 拒。
+  真账号隔离实测（住宅 IP）：数据目录留着旧 `state-*.plist` + mac-ani → -29004；清空数据目录 + mac-ani → -20970（账号信息错、已过 provisioning = 成功标志）；
+  把 state 移走重新登 → 真账号登录成功。
+- 真因：开通状态文件（`state.plist` / `state-<host>.plist`）里存着上一次开通时的机器身份；远端源近期改了自报机型后，旧状态里的身份与源现在报的对不上，
+  苹果判环境不匹配回 -29004。上游 `remote_anisette_v3` 一旦 `is_provisioned()` 就无条件复用旧状态，没有任何地方在 -29004 时清掉重开通。
+  （与 0011 撤回时记的「Apple 一侧随 IP/时间翻的临时拒绝」相容：旧状态是易被拒的底色，IP/时间是单次扰动，两条独立、都真实。）
+- 改法（纯 Rust，不碰苹果库、不需要特定出口 IP）：
+  1. `3rdparty/omnisette/src/lib.rs`：`AnisetteConfiguration` 加 `has_provisioning_state_v3()`（当前源的状态文件在不在）/
+     `reset_provisioning_state_v3()`（删当前源的状态文件，只删这一个源的、不动别的源；删后 `RemoteAnisetteProviderV3` 下次重新开通）。
+  2. `crates/plume_core/src/auth/account/login.rs`：`login_with_anisette_fallback` 加一条分支——登录被 SRP -29004 拒、且当前源有开通状态时，
+     记一行日志、删当前源的开通状态、在**同一个源**上重试一次（不切服务器）。重试仍 -29004 就停（最多两次，不死循环）；本来没状态则不重试（没有旧状态可清）。
+- 即时办法（不用等发版）：Impactor 设置里的「重置 anisette 数据」(`Message::ResetAnisetteData`，删 state*.plist) 已存在，玩家遇 -29004 可手动重置重登。
+- 检查：`check/login_fallback_check.rs`（13 项，新增 ⑪⑫⑬）：⑪ 有状态时删+同源重试成功、不切源；⑫ 无状态不重试；⑬ 删后仍 -29004 只两次不死循环。
+  负对照（`ops/negctl.sh` 换回无此分支的旧 `login.rs`）：⑪ 处 unwrap 到 AuthSrpWithMessage(-29004) panic，rc=101。
+
+## 0014-anisette-state-per-source-identity.patch
+
+- 现象（#3416，SRP -29004）：12-22 起 -29004 集中爆发。诊断日志里远端源 mac-ani 自报身份 12-19 及以前一律 `<MacBookPro13,3>`，
+  12-22 起一律 `<Mac15,7> <macOS;27.0;26A5378j>`——源换了后端机器；出 -29004 的局全部在换之后。
+- 真因：0005 起开通状态文件按「源主机 + 本机身份」命名，不含源自报身份；上游 `remote_anisette_v3` 一旦 `is_provisioned()` 就无条件复用。
+  源换后端后，玩家数据目录里在旧后端上开通的状态照旧被用，苹果判环境不匹配：还原账号报 1100「会话过期」，重输密码报 -29004。
+  外部玩家实测（旧状态 → -29004；清空数据目录 → 过开通；移走状态 → 登录成功）与此一致，也说明钉死本机身份本身不是 -29004 之源（0011 撤回是对的）。
+- 改法：
+  1. `3rdparty/omnisette/src/lib.rs`：`state_file_name(url, source_tag)` 多带源指纹（`source_tag()`：源 `/v3/client_info` 原样报的身份串与 UA 的
+     SHA-256 前 4 字节）——`state-<本机身份>-<源>.plist` / `state-<主机>-<本机身份>-<源>.plist`。源换后端即换新文件、自动重新开通，不用先失败一次。
+     0013 的 `has_provisioning_state_v3()` / `reset_provisioning_state_v3()` 改按前缀 `state_file_prefix(url)` 认这个源 + 本机身份下任何源指纹的状态。
+  2. `remote_anisette_v3.rs`：`AnisetteClient` 记下源指纹（在 0005 换掉身份之前算），状态文件按它命名；开通时记一行 `S2A_ANISETTE_STATE provisioning <文件名>`。
+  旧版的 `state-<本机身份>.plist` 不再沿用（文件留着不删）；代价是升级后每台机器重新开通一次。
+- 0013 仍保留：覆盖「源身份没变、远端却作废了状态」，-29004 时删本源状态、同源重试一次。
+- 检查：`check/source_state_check.rs`（11 项）：源身份变 → 文件名变、同源身份名字固定、默认与备用源分开、0013 的有 / 清认任一源指纹且不动备用源。
+  负对照：换回 0013 时的 `lib.rs` / `remote_anisette_v3.rs`（不带源指纹）即编译不过。
+
+## 防「改了补丁却没重编随包二进制」（s2a11 起）
+
+`pack/jobs/impactor.py` 的 `BUILT_PATCHES` / `BUILT_PATCHES_SHA256` 登记本 `OWN_BUILD` 的随包产物实际编入的补丁集与内容指纹；
+`pack/jobs/tests/test_impactor.py::BuiltPatchesRegistered` 比对实际 `patches/` 与登记，补丁增 / 删 / 改任一个而登记没同步即红。
+起因：s2a9 的产物只含 0001～0009，`patches/` 却先后多出 0010 / 0012 / 0013 没重编，三端随包二进制都不含它们（0.8.4/5/6 三版随包 plumesign 逐字节相同）。
+改补丁的完整动作：改 `patches/` → 三平台重编 → 更新 `BUNDLED` / `BUNDLED_MAC` → bump `OWN_BUILD` → 更新 `BUILT_PATCHES` / `BUILT_PATCHES_SHA256`。
+
+## 自编产物（v2.7.3-s2a11，补丁 0001～0014；s2a11 补齐漏编的 0010/0012，加 0013 + 0014，三端重编）
+
+| 平台 | 文件 | SHA-256 | Rust |
+|---|---|---|---|
+| Windows | plumesign-windows-x86_64.exe | d7d7f545d7422681c3d40ff5832abb106e5061d5ee9f27dd5cd173d6ba0862f1 | 1.99.1 |
+| Windows | Impactor-windows-x86_64-portable.exe | 4fd799be94d16d81453d83064c1e5dc0218d9200398e5e35244d6b1a65f534d0 | 1.99.1 |
+| Linux | plumesign-linux-x86_64 | （不附：Linux AppImage 构建时从钉住的源码现编） | 1.99.1 |
+| macOS | plumesign-macos-universal | c7e956859cf69f53ef80925b937623092c653a6812bdacbb67c8bad97494083c | 1.94.0 |
+
+s2a11（不叫 s2a10：`impactor-v2.7.3-s2a10` 标签 12-21 已发过一版只含 0001～0010 的产物，main 从未换上，同名会下到那份、哈希对不上）：补齐 s2a9 漏编的 0010（本机 provider 不静默吞错）/ 0012（死源不持久化），加 0013（-29004 删开通状态重开通重试）、0014（开通状态按源自报身份分开）。
+Mac（Mac 实机，固定目标目录）与 Windows（Windows 实机，`--src` / `--vendor` 离线）编前 9 支补丁检查程序（新增 `source_state_check`）全过；各只编了一次，没有重做可重复性核对。

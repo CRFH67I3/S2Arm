@@ -13,6 +13,7 @@
 #     所以这里不用抑制表，销毁类竞态要能报出来。
 #   没有能跑的 TSan 运行时（新内核随机映射超出假设且没有 setarch）就跳过，不算红。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$repo/build/gpl-warm-tsan"
 out=$(mktemp -d "$repo/build/gpl-warm-tsan/run.XXXXXX")
@@ -53,11 +54,12 @@ echo '【负对照开始】GPL 预热池 TSan'
 mkdir -p "$out/mut"
 python3 - "$a/native/gfx_plat/nvk_gpl_warm.inc" "$out/mut/nvk_gpl_warm.inc" <<'PY'
 import sys
+from mutate import need
 s = open(sys.argv[1]).read()
 old = ('    pthread_mutex_lock(&p->eff_mu);\n'
        '    const int last_worker = (++p->workers_done == p->workers_spawned);\n'
        '    pthread_mutex_unlock(&p->eff_mu);\n')
-assert s.count(old) == 1, 'mutation anchor'
+need(s, old, 'mutation anchor')
 open(sys.argv[2], 'w').write(s.replace(old, '    const int last_worker = (++p->workers_done == p->workers_spawned);   // 变异：不拿 eff_mu\n'))
 PY
 build "$out/mut_exe" "$out/mut"

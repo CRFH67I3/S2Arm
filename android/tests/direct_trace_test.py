@@ -11,6 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'android'))
 from direct_diag_reader import read_segments
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 
 def main():
@@ -67,7 +70,7 @@ if __name__ == '__main__':
         mutants = [('no-publication', 'if (lstat(path, &st) == 0 || errno != ENOENT || rename(tmp, path)) bad = 1;', 'if (lstat(path, &st) == 0 || errno != ENOENT || (errno = EACCES)) bad = 1;', 'no segments'),
                    ('gate-ignored', 'if (!gate()) return 0;', '(void)gate();', 'returncode')]
         for name, before, after, expected in mutants:
-            assert code.count(before) == 1
+            need(code, before, 'direct_trace_test.py')
             path = out / (name + '.c'); path.write_text(code.replace(before, after))
             result = subprocess.run([sys.executable, __file__, '--source', str(path)], capture_output=True, text=True, timeout=30)
             assert result.returncode and 'error:' not in result.stderr, (name, result.stdout, result.stderr)

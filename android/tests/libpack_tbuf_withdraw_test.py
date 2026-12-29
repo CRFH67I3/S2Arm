@@ -3,13 +3,17 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 root = Path(__file__).resolve().parents[2]
 out = root / 'build/libpack-tbuf-withdraw'
 out.mkdir(parents=True, exist_ok=True)
 parser = (root / 'android/native/nvn/nvn_vk_program_result.c').read_text()
 old = 'out->texel_buffer = actual == 1;'
-assert parser.count(old) == 1
+need(parser, old, 'libpack_tbuf_withdraw_test.py')
 mutant = out / 'nvn_vk_program_result.c'
 mutant.write_text(parser.replace(old, 'out->texel_buffer = 0;'))
 exe = out / 'libpack-test'

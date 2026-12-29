@@ -11,6 +11,8 @@ struct HomeSearchControl: View {
     @Binding var isExpanded: Bool
     @Binding var text: String
     let width: CGFloat
+    /// 一直展开着（批量页）：放大镜只把光标放进框里，不收起
+    var fixed = false
     let edit: (@escaping () -> Void) -> Void
     @EnvironmentObject private var loc: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,47 +24,52 @@ struct HomeSearchControl: View {
         HStack(spacing: 0) {
             Button(action: toggleFromPointer) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
                     .frame(width: 40, height: 40)
-                    .background(.white.opacity(hovered ? 0.08 : 0), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain).controllerControl(id: "home.search", activate: editFromController, pointer: toggleFromPointer).controllerRingRadius(.infinity)
+            .environment(\.padRingBox, isExpanded ? PadRingBox(height: 40, leading: 0, trailing: width - 40) : nil)   // 展开后和输入框共用整个胶囊那一圈
             .controllerID("home.search")
-            .onHover { hovered = $0 }
-            .launcherTooltip(loc.t(isExpanded ? "home.collapseSearch" : "home.search"), placement: .below)
-            .accessibilityLabel(loc.t(isExpanded ? "home.collapseSearch" : "home.search"))
+            .launcherTooltip(loc.t(isExpanded && !fixed ? "home.collapseSearch" : "home.search"), placement: .below)
+            .accessibilityLabel(loc.t(isExpanded && !fixed ? "home.collapseSearch" : "home.search"))
             .accessibilityValue(text).accessibilityAddTraits(isExpanded ? .isSelected : [])
             // Keep the field mounted so focus changes target an existing native text control,
             // including while the capsule animates or the screen keyboard owns the key window.
             HStack(spacing: LauncherTheme.Space.xSmall) {
-                TextField("", text: $text, prompt: Text(loc.t(width <= LauncherControl.width ? "home.search.compact" : "home.search"))
-                    .foregroundColor(LauncherTheme.Colors.secondary))
+                TextField("", text: $text, prompt: Text(loc.t(fixed || width <= LauncherControl.width ? "home.search.compact" : "home.search"))
+                    .foregroundColor(LauncherTheme.Colors.placeholder))
                     .textFieldStyle(.plain).font(LauncherTheme.TypeStyle.body)
                     .focused($focused)
                     .onExitCommand { focused = false; isExpanded = false }
-                    .controllerControl(id: "home.search.field", activate: editFromController)
+                    .controllerControl(id: "home.search.field", activate: editFromController, keyboardRing: false)
+                    // 焦点框圈整个胶囊：左边放大镜 40，右边留白 6，有清除钮再加它的位置
+                    .controllerRingRadius(.infinity)
+                    .environment(\.padRingBox, PadRingBox(height: 40, leading: 40, trailing: 6 + (text.isEmpty ? 0 : 28 + LauncherTheme.Space.xSmall)))
                     .accessibilityLabel(loc.t("home.search")).accessibilityIdentifier("home.search.field")
                 if !text.isEmpty {
                     Button { text = ""; focused = true } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                            .frame(width: 28, height: 36).contentShape(Rectangle())
+                            .frame(width: 28, height: 28).contentShape(Circle())
                     }
-                    .controllerButtonStyle(.plain).controllerID("home.search.clear")
+                    .controllerButtonStyle(.plain).controllerRingRadius(.infinity).controllerID("home.search.clear")
                     .launcherTooltip(loc.t("home.clearSearch"), placement: .below).accessibilityLabel(loc.t("home.clearSearch"))
                 }
             }
-            .padding(.leading, LauncherTheme.Space.xSmall).padding(.trailing, LauncherTheme.Space.medium)
+            .padding(.trailing, 6)   // 清除钮的圆心和右端圆弧同心
             .opacity(isExpanded ? 1 : 0).disabled(!isExpanded).allowsHitTesting(isExpanded).accessibilityHidden(!isExpanded)
         }
         // Keep the icon in the same leading slot while the outer capsule reveals the field.
         .frame(width: width, height: 40, alignment: .leading)
         .frame(width: isExpanded ? width : 40, height: 40, alignment: .leading)
         .foregroundStyle(LauncherTheme.Colors.text)
-        .background(.thinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(focused || hovered ? 0.4 : 0.12)))
-        .clipShape(Capsule())
-        .background(HomeSearchDismissal(isExpanded: isExpanded && !editingWithController) {
+        .launcherGlass(hovered ? LauncherTheme.Colors.control : .clear, in: Capsule(style: .circular), overArt: true)
+        .overlay(Capsule(style: .circular).strokeBorder(isExpanded ? LauncherTheme.Colors.borderStrong : LauncherTheme.Colors.border))
+        .launcherHoverEdge(Capsule(style: .circular), on: hovered || focused)
+        .clipShape(Capsule(style: .circular))
+        .contentShape(Capsule(style: .circular))
+        .onHover { hovered = $0 }   // 展开前后都是整个胶囊一起亮，不只亮放大镜那一格
+        .background(ClickAwayDismissal(active: isExpanded && !editingWithController) {
             guard !editingWithController else { return }
             focused = false; isExpanded = false
         })
@@ -74,6 +81,7 @@ struct HomeSearchControl: View {
 
     /// 鼠标点放大镜：原位展开 / 收起（按钮动作；登记成指针动作，单测经 LauncherPadNavigation.pointerActivate 走同一个函数）
     private func toggleFromPointer() {
+        if fixed { focused = true; return }
         focused = false
         isExpanded.toggle()
     }
@@ -90,19 +98,25 @@ struct HomeSearchControl: View {
 }
 
 /// Blank areas and most macOS buttons do not take text focus when clicked.
-/// Observe those clicks without intercepting the action at their destination.
-private struct HomeSearchDismissal: NSViewRepresentable {
-    let isExpanded: Bool
+/// Observe those clicks without intercepting the action at their destination. Shared by the home search field and the notices.
+struct ClickAwayDismissal: NSViewRepresentable {
+    let active: Bool
+    var onResign = true
+    /// Which clicks count as inside. Default: the bounds of this view.
+    var inside: ((NSEvent) -> Bool)? = nil
     let dismiss: () -> Void
     func makeNSView(context: Context) -> Host { Host() }
     func updateNSView(_ view: Host, context: Context) {
-        view.isExpanded = isExpanded
+        view.active = active
+        view.onResign = onResign
+        view.inside = inside
         view.dismiss = dismiss
     }
     static func dismantleNSView(_ view: Host, coordinator: ()) { view.stopObserving() }
 
     final class Host: NSView {
-        var isExpanded = false
+        var active = false, onResign = true
+        var inside: ((NSEvent) -> Bool)?
         var dismiss: () -> Void = {}
         private var monitor: Any?
         private var resignation: NSObjectProtocol?
@@ -113,15 +127,15 @@ private struct HomeSearchDismissal: NSViewRepresentable {
             stopObserving()
             guard let window else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-                guard let self, self.isExpanded else { return event }
-                if event.window !== self.window || !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                guard let self, self.active else { return event }
+                if !(self.inside?(event) ?? (event.window === self.window && self.bounds.contains(self.convert(event.locationInWindow, from: nil)))) {
                     self.dismiss()
                 }
                 return event
             }
             resignation = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
                 object: window, queue: .main) { [weak self] _ in
-                    guard let self, self.isExpanded else { return }
+                    guard let self, self.active, self.onResign else { return }
                     self.dismiss()
                 }
         }

@@ -27,6 +27,7 @@
 //   ⑦ 网格管线（g_pso_mtk，nvn_geometry.inc）同样计入常驻条数、超额时一起按最久没用先放（在 g_pso_mtk_lock 下；在建占位、拒建记录不算也不放）。
 //      放掉时一并从首画记录 g_mtk_drawn 与名字表 g_mtk_names 里去掉（两处都强引用管线，不去掉对象放不掉）；下次首遇照旧在后台重建
 // 由 nvn_mtl.m 在 g_cps / g_cps_se 之后包含；渲染那半在 pso_get_vs_ptr 之前已前向声明（pb_lookup_r / pb_tick）
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #define PB_KEEP_FRAMES 240   // 这么多帧内用过的不放（约 4–8 秒；在途命令缓冲最多几帧）
 #define PB_LOW_PCT 85        // 超额时放到额度的这个比例
 #define PB_WARM_PCT 70       // 预热到额度的这个比例就停
@@ -152,8 +153,8 @@ static void pb_tick(void) {
     g_pb_ticks_over++;
     uint32_t low = (uint32_t)((uint64_t)budget * PB_LOW_PCT / 100), drop = live - low;
     pb_cand *v = NULL; size_t n = 0, cap = 0;
-    os_unfair_lock_lock(&g_pbase_lock);   // ⑥：后台会往 g_pbase 里放（会挪槽号），挑与放都在锁里
-    os_unfair_lock_lock(&g_pso_mtk_lock);   // ⑦：网格表同理（后台建好就放）；取锁顺序 g_pbase_lock → g_pso_mtk_lock，两边别处都不嵌套取另一把
+    hl_unfair_lock(&g_pbase_lock);   // ⑥：后台会往 g_pbase 里放（会挪槽号），挑与放都在锁里
+    hl_unfair_lock(&g_pso_mtk_lock);   // ⑦：网格表同理（后台建好就放）；取锁顺序 g_pbase_lock → g_pso_mtk_lock，两边别处都不嵌套取另一把
     pb_collect(&g_pso_mtk, &g_pb_use_m, &g_pb_gone_m, now, &v, &n, &cap);
     pb_collect(&g_pbase, &g_pb_use_b, &g_pb_gone_b, now, &v, &n, &cap);
     pb_collect(&g_pso, &g_pb_use_r, &g_pb_gone_r, now, &v, &n, &cap);

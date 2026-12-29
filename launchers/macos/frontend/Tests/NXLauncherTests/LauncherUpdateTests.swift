@@ -32,15 +32,17 @@ import S2ArmAppleAdapter
         return S2ArmLauncherModel(client: client, updateDefaults: defaults)
     }
 
-    func testUpdateNotesUseSimplifiedChineseForBothChineseLanguagesAndEnglishOtherwise() {
+    func testUpdateNotesFollowTheInterfaceLanguage() {
         let item = ["zh-Hans": "修复启动问题。", "en": "Fixed startup."]
-        for language in ["zh-Hans", "zh-Hant"] {
-            XCTAssertEqual(UpdateNoteCopy.text(item, language: language), "修复启动问题", language)
-            XCTAssertEqual(UpdateNoteCopy.heading("修复", language: language), "修复", language)
-        }
+        XCTAssertEqual(UpdateNoteCopy.text(item, language: "zh-Hans"), "修复启动问题")
+        XCTAssertEqual(UpdateNoteCopy.heading("修复", language: "zh-Hans"), "修复")
+        XCTAssertEqual(UpdateNoteCopy.text(item, language: "zh-Hant"), "修正啟動問題")
+        XCTAssertEqual(UpdateNoteCopy.heading("修复", language: "zh-Hant"), "修正")
+        XCTAssertEqual(UpdateNoteCopy.text(["zh-Hans": "在设置里导出文件"], language: "zh-Hant"), "在設定裡匯出檔案", "用词跟繁中界面的按钮一致")
         for language in ["en", "ja", "fr", ""] {
             XCTAssertEqual(UpdateNoteCopy.text(item, language: language), "Fixed startup", language)
             XCTAssertEqual(UpdateNoteCopy.heading("修复", language: language), "Fixes", language)
+            XCTAssertEqual(UpdateNoteCopy.heading("升级须知", language: language), "Before You Upgrade", language)
         }
     }
 
@@ -136,11 +138,11 @@ import S2ArmAppleAdapter
     func testPopupActionsAndMenuStates() {
         sim.simulateStartupCheck(failed: false)
         let rows: [(UpdateState, String, String, Bool, Bool, String)] = [
-            (.idle, "update.popup.later", "update.popup.updateNow", true, true, "Update Available (v9.9.9)"),
-            (.working("update.downloading", nil), "update.popup.close", "update.popup.downloadingBtn", true, false, "Downloading Update"),
-            (.working("update.downloading", 9), "update.popup.close", "update.popup.downloadingBtn", true, false, "Downloading Update"),
-            (.ready, "update.popup.later", "update.popup.restartNow", false, true, "Ready to Update (v9.9.9)"),
-            (.failed("update_failed"), "update.popup.later", "update.popup.retryNow", true, true, "Update Available (v9.9.9)"),
+            (.idle, "update.popup.later", "update.popup.updateNow", true, true, "Update Available v9.9.9"),
+            (.working("update.downloading", nil), "update.popup.later", "update.popup.downloadingBtn", true, false, "Downloading Update"),
+            (.working("update.downloading", 9), "update.popup.later", "update.popup.downloadingBtn", true, false, "Downloading Update"),
+            (.ready, "update.popup.later", "update.popup.restartNow", false, true, "Ready to Update v9.9.9"),
+            (.failed("update_failed"), "update.popup.later", "update.popup.retryNow", true, true, "Update Available v9.9.9"),
         ]
         for (state, secondary, primary, checkbox, enabled, menu) in rows {
             let actions = state.popupActions
@@ -338,4 +340,114 @@ import S2ArmAppleAdapter
     }
     func startDownload() { downloadCount += 1 }
     func installNow() { installCount += 1 }
+}
+
+/// 交给 Sparkle 的换版对账（UpdateHandoff，D-YJZH：同一版连下三次、每次「替换」后重启还是旧版，日志里看不出为什么）。期望手写
+extension LauncherUpdateTests {
+    private var updateLog: String {
+        (try? String(contentsOf: model.provider.client.environment.privateRoot.appendingPathComponent("logs/update.log"), encoding: .utf8)) ?? ""
+    }
+    private var offer: [String: Any] {
+        ["update": ["available": true, "version": "0.8.6"], "popup": ["kind": "update", "version": "0.8.6"]]
+    }
+
+    private var root: URL { model.provider.client.environment.privateRoot }
+    private var sparkle: String { "Timestamp               Ty Process[PID:TID]\n2026-12-26 18:56:31.2 E  Autoupdate[812:1f0] Error: Failed to move the new app into place\n" }
+
+    private func waitForSystemLog() async throws {
+        for _ in 0..<100 where !updateLog.contains("[Sparkle 系统日志]") { try await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    func testRestartRecordsTheHandoff() {
+        let driver = ReadyDriver()
+        model.updateDriver = driver
+        model.availableUpdate = ["version": "0.8.6"]
+        model.restartToUpdate(confirmed: true)
+        XCTAssertEqual(driver.installCount, 1)
+        let saved = UpdateHandoff.pending(root)
+        XCTAssertEqual(saved?.target, "0.8.6")
+        XCTAssertEqual(saved?.attempt, 1)
+        XCTAssertFalse(saved?.from.isEmpty ?? true)
+        XCTAssertTrue(updateLog.contains("交给替换：\(saved?.from ?? "?") → 0.8.6（第 1 次）"), updateLog)
+    }
+
+    func testFirstMissRetriesAutomaticallyAndKeepsTheSparkleLog() async throws {
+        // 全库 18 份「替换后又发现同版」里 17 份第二轮装上了：第一次没换上照旧自动重下，只把原因记下来
+        let driver = ReadyDriver()
+        model.updateDriver = driver
+        model.autoDownloadUpdates = true
+        UpdateHandoff(from: "0.8.5", target: "0.8.6", app: "/Applications/S2Arm.app", at: Date()).save(root)
+        let sparkle = self.sparkle
+        model.settleUpdateHandoff(current: "0.8.5", systemLog: { _ in sparkle })
+        XCTAssertEqual(model.updateState, .idle)
+        XCTAssertNil(UpdateHandoff.pending(root), "每次换版只对一次账")
+        XCTAssertTrue(updateLog.contains("换版没生效：重启后仍是 0.8.5，目标 0.8.6（第 1 次）；App 位置 /Applications/S2Arm.app"), updateLog)
+        model.applyStartupUpdate(offer)
+        XCTAssertEqual(driver.downloadCount, 1)
+        try await waitForSystemLog()
+        XCTAssertTrue(updateLog.contains("[Sparkle 系统日志] 2026-12-26 18:56:31.2 E  Autoupdate[812:1f0] Error: Failed to move the new app into place"), updateLog)
+        XCTAssertFalse(updateLog.contains("Timestamp "), "表头不抄")
+        // 第二次交给替换：接着数
+        model.availableUpdate = ["version": "0.8.6"]
+        model.restartToUpdate(confirmed: true)
+        XCTAssertEqual(UpdateHandoff.pending(root)?.attempt, 2)
+    }
+
+    func testSecondMissStopsTheRedownloadLoop() async throws {
+        // D-YJZH：0.8.5 → 0.8.6 连转 3 轮没装上。第 2 次还是旧版 → 停在「替换文件失败」，不再自动重下同一版
+        let driver = ReadyDriver()
+        model.updateDriver = driver
+        model.autoDownloadUpdates = true
+        UpdateHandoff(from: "0.8.5", target: "0.8.6", app: "/Applications/S2Arm.app", at: Date(), attempt: 2).save(root)
+        let sparkle = self.sparkle
+        model.settleUpdateHandoff(current: "0.8.5", systemLog: { _ in sparkle })
+        XCTAssertEqual(model.updateState, .failed("update_swap_failed"))
+        XCTAssertNil(UpdateHandoff.load(root), "停下以后从头数：玩家点重试又是第 1 次")
+        model.applyStartupUpdate(offer)
+        XCTAssertEqual(driver.downloadCount, 0, "没换上就不再自动重下同一版")
+        XCTAssertEqual(model.updatePopup?["version"] as? String, "0.8.6", "弹窗照弹，里面是替换失败 + 重试")
+        try await waitForSystemLog()
+        XCTAssertTrue(updateLog.contains("（第 2 次）"), updateLog)
+    }
+
+    func testAnotherTargetStartsCountingAgain() {
+        UpdateHandoff(from: "0.8.5", target: "0.8.6", app: "x", at: Date(), attempt: 1, settled: true).save(root)
+        XCTAssertEqual(UpdateHandoff.nextAttempt(root, target: "0.8.7"), 1)
+        XCTAssertEqual(UpdateHandoff.nextAttempt(root, target: "0.8.6"), 2)
+        XCTAssertNil(UpdateHandoff.pending(root), "已对过账的不再对")
+    }
+
+    func testNewVersionAfterHandoffIsLoggedAndOffersStayAutomatic() {
+        let driver = ReadyDriver()
+        model.updateDriver = driver
+        model.autoDownloadUpdates = true
+        UpdateHandoff(from: "0.8.5", target: "0.8.6", app: "~/Applications/S2Arm.app", at: Date()).save(root)
+        model.settleUpdateHandoff(current: "0.8.6", systemLog: { _ in XCTFail("换上了就不读系统日志"); return nil })
+        XCTAssertEqual(model.updateState, .idle)
+        XCTAssertNil(UpdateHandoff.load(root))
+        XCTAssertTrue(updateLog.contains("已换上新版 0.8.6（上次交给替换：0.8.5 → 0.8.6，第 1 次）"), updateLog)
+        model.applyStartupUpdate(["update": ["available": true, "version": "0.8.7"], "popup": ["kind": "update", "version": "0.8.7"]])
+        XCTAssertEqual(driver.downloadCount, 1)
+    }
+
+    func testNoHandoffChangesNothing() {
+        model.settleUpdateHandoff(current: "0.8.5", systemLog: { _ in XCTFail("没有记录不读系统日志"); return nil })
+        XCTAssertEqual(model.updateState, .idle)
+        XCTAssertEqual(updateLog, "")
+    }
+
+    func testSparkleLogWindowAndLines() throws {
+        var parts = DateComponents()
+        parts.year = 2026; parts.month = 12; parts.day = 26; parts.hour = 18; parts.minute = 56; parts.second = 27
+        let at = try XCTUnwrap(Calendar.current.date(from: parts))   // 本机时区：log show 也按本机时区读
+        let arguments = UpdateHandoff(from: "0.8.5", target: "0.8.6", app: "x", at: at).sparkleLogArguments()
+        XCTAssertEqual(arguments, ["show", "--style", "compact", "--start", "2026-12-26 18:55:27", "--end", "2026-12-26 19:11:27",
+                                   "--predicate", "subsystem == \"org.sparkle-project.Sparkle\""])
+        XCTAssertEqual(UpdateHandoff.sparkleLines(nil), [])
+        let many = (1...250).map { "line \($0)" }.joined(separator: "\n")
+        let kept = UpdateHandoff.sparkleLines("Timestamp               Ty Process[PID:TID]\n\n" + many)
+        XCTAssertEqual(kept.count, 200)
+        XCTAssertEqual(kept.first, "line 51")
+        XCTAssertEqual(kept.last, "line 250")
+    }
 }

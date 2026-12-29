@@ -8,6 +8,9 @@
 负对照：从 dq_pd_kind 里删掉一个写命令 / 从 W_NOARG 里删掉 DQ_PD / 内部派发处也置标记，本测必须红（--neg 自检）。"""
 import re, sys
 from pathlib import Path
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 R = Path(__file__).resolve().parents[2]
 DQ = R / 'android/native/nvn/nvn_vk_dq.inc'
 WRITE = re.compile(r'^vkCmd(Copy\w*|Blit\w*|Fill\w*|Update\w*|Clear(Color|DepthStencil)Image|Resolve\w*|Dispatch\w*|EndRenderPass|EndRendering|EndTransformFeedbackEXT)$')
@@ -53,7 +56,7 @@ def main():
     if '--neg' in sys.argv:   # 负对照：两种删法都必须被抓到（反证输出包在标记之间，门禁红步摘要据此剔除）
         print('【负对照开始】')
         i0 = src.index('static DQ_U uint32_t dq_pd_kind(int op) {'); i1 = src.index('\n}', i0)
-        n1 = check(src[:i0] + src[i0:i1].replace('case OP_vkCmdFillBuffer: ', '', 1) + src[i1:])[1]
+        n1 = check(src[:i0] + src[i0:i1].replace(need(src[i0:i1], 'case OP_vkCmdFillBuffer: ', 'nvk_pass_dep_wrap_test.py:56'), '', 1) + src[i1:])[1]
         n2 = check(re.sub(r'(#define W_NOARG\(f\)[^\n]*?)DQ_PD\(OP_##f\); ', r'\1', src, count=1))[1]
         f3 = dict(files); f3['backend_vulkan_deswizzle.inc'] = f3['backend_vulkan_deswizzle.inc'].replace('    vkCmdDispatch(c->cb, (uint32_t)groups, 1, 1);', '    g_pd_replay_dispatch = 1; vkCmdDispatch(c->cb, (uint32_t)groups, 1, 1);', 1)
         n3 = check_dispatch(src, f3)

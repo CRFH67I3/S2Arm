@@ -69,7 +69,8 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
             AggregateType[] inArguments,
             AggregateType[] outArguments,
             int? hmmaVectorScratch = null,
-            bool s2aWorkgroupBarrier = false)
+            bool s2aWorkgroupBarrier = false,
+            bool dontUnroll = false)
         {
             _loopTails = [];
 
@@ -88,6 +89,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
 
             CurrentFunction = new StructuredFunction(_currBlock, name, returnType, inArguments, outArguments)
             {
+                DontUnroll = dontUnroll,
                 HmmaVectorScratch = hmmaVectorScratch,
                 S2AWorkgroupBarrier = s2aWorkgroupBarrier,
             };

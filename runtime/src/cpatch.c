@@ -223,9 +223,28 @@ static int rel_hit(const struct cp_rel *r, uint64_t off) {
 // 先用 mode 0 核完整份，再允许写入或登记 follow；不截断长 spec、不在部分校验后写前半份。
 int s2a_cpatch_data_writes(module_t *m, const char *spec, int mode);
 static int data_writes(module_t *m, const char *spec, int mode) { return s2a_cpatch_data_writes(m, spec, mode); }
+// 补丁数据里有没有同时按画幅写浮点比例（@a/@w/@n/@i，4 或 8 字节）：与 s2a_cpatch_data_writes 用同一段切词规则
+static int cp_spec_has_aspect_float(const char *spec) {
+    for (const char *t = spec; *t; ) {
+        if (*t == ' ') { t++; continue; }
+        const char *a = strchr(t, ':'), *b = a ? strchr(a + 1, ':') : NULL;
+        if (!a || a == t || !b) return 0;
+        const char *e = strchr(b + 1, ' '); if (!e) e = b + 1 + strlen(b + 1);
+        if (b[1] == '@' && b[2] && strchr("awni", b[2])) {
+            int n = atoi(b + 3);
+            if (n == 4 || n == 8) return 1;
+        }
+        t = e;
+    }
+    return 0;
+}
 // 补丁包 [data] 段（patch_data.c）复用同一写入：范围 = 代码段末页之后到键页前，先 mode 0 全核再 mode 1 写
 int s2a_cpatch_data_writes(module_t *m, const char *spec, int mode) {
     const struct cp_rel *rs = rel_slots(m); size_t onrel = 0;   // 落在重定位槽上的字节数（归重定位，见上）
+    // 窄屏自适应模板若已改写浮点画幅（@a/@w/@n/@i）并由 s2a_cpatch_present_aspect() 按当前画幅 A 呈现，
+    //   再把 @x4/@y4 缩到 16:9 宽以下（如 3:2 下的 1620×1080）会让深度/内部目标窄于固定 1920×1080 的交换链，
+    //   通道范围被钳制导致右侧黑块裁切；仅含 @x4/@y4 的模板仍按 A 计算，不改变 #2546 与纯宽改比例补丁。
+    const int keep_16_9_w = g_aspect < CP_R && cp_spec_has_aspect_float(spec);
     for (const char *t = spec; *t; ) {
         if (*t == ' ') { t++; continue; }
         const char *a = strchr(t, ':'), *b = a ? strchr(a + 1, ':') : NULL;
@@ -237,7 +256,7 @@ int s2a_cpatch_data_writes(module_t *m, const char *spec, int mode) {
             int rh = CP_RES_H;   // 「@y4/<高>」：另一档渲染宽 = <高> × 画幅（pack/cpatch.py _fill_other_mode）
             if (f == 'y') { const char *sl = memchr(b + 3, '/', (size_t)(e - (b + 3))); rh = sl ? atoi(sl + 1) : 0; if (rh < 2 || rh > 4096) return -1; }
             v = f == 'a' ? A : f == 'w' ? A / CP_R : f == 'n' ? CP_R / A : (f == 'x' || f == 'y') ? 0 : 1 / A;
-            uint8_t nb[8]; if (f == 'x' || f == 'y') { uint32_t w = cp_res_w_h(A, rh); memcpy(nb, &w, 4); } else if (n == 4) { float x = (float)v; memcpy(nb, &x, 4); } else memcpy(nb, &v, 8);
+            uint8_t nb[8]; if (f == 'x' || f == 'y') { uint32_t w = cp_res_w_h(keep_16_9_w ? CP_R : A, rh); memcpy(nb, &w, 4); } else if (n == 4) { float x = (float)v; memcpy(nb, &x, 4); } else memcpy(nb, &v, 8);
             if (*t == 'k') {
                 char *ke; long s = strtol(t + 1, &ke, 10);
                 if (ke != a || a + 1 != b || s < 16 || s > 2047 || s == CP_SLOT || (uint64_t)(s + 1) * 8 > m->key_page_size) return -1;
@@ -776,6 +795,9 @@ static void fps_link(int on) {   // on = 选中档高于 60（开高刷）；包
 //   游戏逻辑按 120 帧推进、机器只跑得到 59.5 帧，玩家看到的是半速慢动作。120 档要机器真跑得满 120，交给玩家自己选。
 //   11-25 #502 重判：只带 120 档补丁的款（原生 60 的派对游戏、重制版射击游戏），自动档原先按「都超过取最低一档」照样开了 120——60 Hz 屏上出图 60 → 120、
 //   游戏逻辑跟着快一倍。自动档不再兜底到高于上限的档：不开补丁，60 帧开关照常走补帧（fi_wanted）
+//   12-28 #3339：自动档只认高于 30 帧的档。目标 ≤ 30 的帧率补丁（社区的「30FPS」一类）是把原生 60 帧的游戏锁到 30，不是抬到 60 的来源；
+//   原先「不超过 60 的最高一档」在只带 30 + 120 档的款（原生 60 帧的格斗游戏）上取到 30：帧率来源判「有补丁」、档位梯子跑起来，
+//   压档时撤补丁、游戏停在补丁设的交换间隔 2，整局半速（同款不带补丁 / 帧率归游戏的局心跳每 10 秒约 600 帧，压档后 300）。玩家自己选的档照旧
 __attribute__((weak)) int front_screen_max_fps(void) { return 0; }   // macos/front_mac.m 强定义（只 Mac 宿主有）；单测 / iOS 用这个弱的（0 = 不知道，按 60）
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 int s2a_ios_screen_max_fps(void);
@@ -795,7 +817,7 @@ static int fps_pick(void) {
     for (int i = 0; i < g_nfu; i++) {
         if (!g_fu[i].allow || !g_fu[i].slot) continue;
         int t = tgt(&g_fu[i]);
-        if (t <= cap && t > best) best = t;
+        if (t <= cap && t > best && (want > 0 || t > 30)) best = t;   // 自动不取 ≤ 30 的锁帧档（#3339）
         if (!low || t < low) low = t;
     }
     return best ? best : want > 0 ? low : 0;

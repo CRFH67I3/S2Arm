@@ -28,8 +28,24 @@ if [ -n "${S2A_ANDROID_VK_REMOTE:-}" ] && [ -z "${S2A_REMOTE_NAME:-}" ] && [ -f 
           if { [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; } || { [ -z "$o" ] && [ "$age" -gt 2760 ]; }; then
             echo "收回陈旧的安卓 Vulkan 用例锁 ${L}（持有 pid ${o:-未记}，已 ${age} 秒）"; rm -f "$L/owner"; rmdir "$L" 2> /dev/null; continue; fi
           sleep 5; done; [ -n "$held" ] || { echo "等不到安卓 Vulkan 用例锁 ${L}（30 分钟）"; exit 75; }; fi
-      env "$@" bash tests/android_vk_test.sh' _ "${S2A_ANDROID_VK_LOCK:-}" "S2A_VK_PART=$S2A_VK_PART" ${S2A_ANDROID_VK_ENV:-} || rc=$?
+      env "$@" bash tests/android_vk_test.sh' _ "${S2A_ANDROID_VK_LOCK:-}" "S2A_VK_PART=$S2A_VK_PART" "S2A_VK_MODES=${S2A_VK_MODES:-}" ${S2A_ANDROID_VK_ENV:-} || rc=$?
   # 远端自己没跑成（remote.sh 退 125：盘不足 / 连不上 / 排队超时）≠ 用例红：退 75 环境未就绪，列车等环境、不归责分支（11-14：远端机盘只剩 16G，contrib/pr1013 被当真红退回，同批 9 支逐支核、叠在上面的 10 支推测批作废，约 40 分钟）
   [ $rc = 125 ] && { echo "安卓 Vulkan 用例：环境未就绪（远端没跑成：remote 退出 125，原因见上面的【红】行）"; exit 75; }; exit $rc
+fi
+# S2A_VK_MODES（tests/vk_modes_test.sh 给，12-26）：不跑默认档，逐个跑这些 run.sh --模式 / 仓库相对路径的脚本（负对照与默认档不覆盖的用例），一个红就记下接着跑，最后汇总
+if [ -n "${S2A_VK_MODES:-}" ]; then
+  red=()
+  for m in $S2A_VK_MODES; do
+    t0=$SECONDS; log=$(mktemp); r=0
+    case ${m} in --*) bash "$H/android/tests/vk/run.sh" "${m}" > "$log" 2>&1 || r=$?;; *) bash "$H/${m}" > "$log" 2>&1 || r=$?;; esac
+    # 75 = 这台机器的 Vulkan 环境没备好（run.sh / tests/vulkan/run.sh 的约定）：整步原样退 75，列车等环境、不归责分支（12-26：新步派到没有环境的门禁机，35 个模式各退 75 被汇总成红退回）
+    if [ $r = 75 ]; then cat "$log"; echo "安卓 Vulkan 模式：${m} 退 75，本机 Vulkan 环境未就绪"; rm -f "$log"; exit 75; fi
+    if grep -q '变异未打入' "$log"; then cat "$log"; echo "【红】${m}：变异未打入（锚点随源码漂移，故意打坏的那处没打进去；改 run.sh 里的变异表）"; red+=("${m}")
+    elif [ $r != 0 ]; then cat "$log"; echo "【红】${m}：rc=${r}（$((SECONDS - t0)) 秒）"; red+=("${m}")
+    else echo "【绿】${m}（$((SECONDS - t0)) 秒）：$(grep -aE '【绿】|PASS|对照·预期' "$log" | tail -1 | cut -c1-160)"; fi
+    rm -f "$log"
+  done
+  [ ${#red[@]} = 0 ] || { echo "安卓 Vulkan 模式：红 ${#red[@]} 个：${red[*]}"; exit 1; }
+  exit 0
 fi
 exec bash "$H/android/tests/vk/run.sh"

@@ -8,6 +8,7 @@
 // sync object = submit fence value, and waits are released only after the GPU completes.
 // Every implementation gets a compile-time signature check against the prototypes in nvn_protos.h (NVNboolean parameters are received as uint32_t, only the low 8 bits are looked at).
 // Environment switches: DM_NVN_FRAMES=N prints the call table per frame for the first N frames (default 3); DM_NVN_TSV=path writes the per-frame call table and timing to a TSV (DM_NVN_TSV_CALLS=0 writes timing only); DM_SLOWFRAME=1 writes only the per-frame breakdown of dropped frames to the log; DM_NVN_LOG=1 logs object creation.
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -56,6 +57,9 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__)
+void s2a_gpu_turbo_gpu_time(uint64_t gpu_ns) __attribute__((weak));
+#endif
 #include "s2a_vp_alias.h"
 #include "../runtime/vm/backing.h"
 // svc_mem.c 的锁序断言与背板引用入口（只在 Android 有定义）。
@@ -352,7 +356,7 @@ static uint64_t gva_gap(uint64_t n) { const uint64_t r = (n + GVA_ALIGN - 1) & ~
 static uint64_t gva_alloc(uint64_t c, uint64_t n) {
     uint64_t need = (n + GVA_ALIGN - 1) & ~(GVA_ALIGN - 1), g = GVA_LO; int at;
     if (c && c < GVA_HI && c + n > GVA_LO) { LOG("【红】 池存储 CPU %#llx+%#llx 落进 GPU 地址窗口：换算会认错，这个池的缓冲区地址退回 CPU 地址", (unsigned long long)c, (unsigned long long)n); return 0; }
-    pthread_rwlock_wrlock(&g_gva_lk);
+    hl_rwlock_wrlock(&g_gva_lk);
     for (at = 0; at < g_ngva && g + need + gva_gap(n) > g_gva[at].g; at++) g = (g_gva[at].g + g_gva[at].n + gva_gap(g_gva[at].n) + GVA_ALIGN - 1) & ~(GVA_ALIGN - 1);   // 第一个放得下（含两侧间隔）的空档
     if (g + need <= GVA_HI) {
         gva_ent *entries = g_gva;
@@ -377,7 +381,7 @@ static uint64_t gva_alloc(uint64_t c, uint64_t n) {
     return 0;
 }
 static void gva_free(uint64_t g) {
-    pthread_rwlock_wrlock(&g_gva_lk);
+    hl_rwlock_wrlock(&g_gva_lk);
     for (int i = 0; i < g_ngva; i++) if (g_gva[i].g == g) {
         gva_write_begin();
         memmove(g_gva + i, g_gva + i + 1, (size_t)(g_ngva - i - 1) * sizeof *g_gva);
@@ -393,7 +397,7 @@ static void gva_free(uint64_t g) {
 //   原先用严格小于判，382 次全被拒、池尾之后地址换不回，GPU 挂死
 static int gva_extend(uint64_t g, uint64_t n) {
     int ok = 0;
-    pthread_rwlock_wrlock(&g_gva_lk);
+    hl_rwlock_wrlock(&g_gva_lk);
     for (int i = 0; i < g_ngva; i++) if (g_gva[i].g == g) {
         if (n <= g_gva[i].n) ok = 1;
         else if (i + 1 >= g_ngva || g + n <= g_gva[i + 1].g) {
@@ -421,7 +425,7 @@ uint64_t nvn_ga2ca(uint64_t a) {
         }
     }
 
-    pthread_rwlock_rdlock(&g_gva_lk);
+    hl_rwlock_rdlock(&g_gva_lk);
     int lo = 0, hi = g_ngva - 1;
     while (lo <= hi) { int m = (lo + hi) / 2; if (g_gva[m].g <= a) lo = m + 1; else hi = m - 1; }   // hi = 最后一个起点 ≤ a 的段
     uint64_t r = a;
@@ -461,7 +465,7 @@ int nvn_ga_unmapped(uint64_t a) { return a >= GVA_LO && a < GVA_HI; }   // nvn_g
 // 池数最多几百到两千，单次查询几微秒；只在 compute 的 size=0 绑定与缓冲长度登记里用）。
 int nvn_gva_pool_of(uint64_t cpu_addr, uint64_t *cpu_base, uint64_t *bytes) {
     if (!cpu_base || !bytes) return 0;
-    pthread_rwlock_rdlock(&g_gva_lk);
+    hl_rwlock_rdlock(&g_gva_lk);
     for (int i = 0; i < g_ngva; i++) {
         const uint64_t c = g_gva[i].c, n = g_gva[i].n;
         if (!c || !n || cpu_addr < c || cpu_addr - c >= n) continue;
@@ -479,14 +483,14 @@ int nvn_gva_extent(uint64_t gva, uint64_t *cpu_base, uint64_t *bytes) {
 }
 
 int nvn_gva_snapshot(uint64_t *out, int cap) {
-    pthread_rwlock_rdlock(&g_gva_lk);
+    hl_rwlock_rdlock(&g_gva_lk);
     int n = g_ngva < cap ? g_ngva : cap;
     for (int i = 0; i < n; i++) { out[3 * i] = g_gva[i].g; out[3 * i + 1] = g_gva[i].c; out[3 * i + 2] = g_gva[i].n; }
     pthread_rwlock_unlock(&g_gva_lk);
     return n;
 }
 void nvn_gva_restore(const uint64_t *t, int n) {
-    pthread_rwlock_wrlock(&g_gva_lk);
+    hl_rwlock_wrlock(&g_gva_lk);
     gva_ent *e = n ? malloc((size_t)n * sizeof *e) : NULL;
     if (n && !e) n = 0;
     for (int i = 0; i < n; i++) e[i] = (gva_ent){t[3 * i], t[3 * i + 1], t[3 * i + 2]};
@@ -500,8 +504,11 @@ void nvn_gva_restore(const uint64_t *t, int n) {
 static void pool_mark_addressed(const pool_t *o) {
     if (!o || !o->mem) return;
     // 只记后端已经登记成功的长度。相同起点的新池可能更大，扩表失败后也必须能重试。
-    static _Thread_local struct { const uint8_t *mem; uint64_t size; } recent[32];
-    unsigned slot = (unsigned)((((uintptr_t)o->mem >> 12) * UINT64_C(0x9e3779b97f4a7c15)) >> 59);
+    // 多个录制线程反复查询不同的池。索引冲突时仍须交后端核对完整区间。
+    // 64 位平台每线程 4 KiB，热命中仍只比一组起点和长度。
+    enum { POOL_RECENT_BITS = 8 };
+    static _Thread_local struct { const uint8_t *mem; uint64_t size; } recent[1u << POOL_RECENT_BITS];
+    unsigned slot = (unsigned)((((uintptr_t)o->mem >> 12) * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - POOL_RECENT_BITS));
     if (recent[slot].mem == o->mem && recent[slot].size >= o->size) return;
     if (nvn_be_pool_addressed(o->mem, o->size)) {
         recent[slot].mem = o->mem;
@@ -532,7 +539,7 @@ static int lp_find(const void *obj) { for (int i = 0; i < g_nlp; i++) if (g_lp[i
 static void lp_add(const void *obj, uintptr_t lo, uintptr_t hi, const void *pc) {
     const int mapped = hi > lo && range_mapped(lo, hi);
     live_pool same = {0}, cover[4]; int nc = 0;
-    pthread_mutex_lock(&g_lp_mu);
+    hl_mutex_lock(&g_lp_mu);
     if (hi > lo) for (int i = 0; i < g_nlp; i++) {
         const live_pool *e = &g_lp[i];
         if (e->hi <= e->lo) continue;
@@ -550,9 +557,9 @@ static void lp_add(const void *obj, uintptr_t lo, uintptr_t hi, const void *pc) 
         LOG("【红】 MemoryPoolInitialize: 池 %p 存储 %#lx+%#lx（来源 %p）被池 %p 存储 %#lx+%#lx（来源 %p）整段盖住，而那个池的内存已有页不在映射里：游戏释放了它却没 Finalize，查找会答到它（遗留池第 %llu 条）",
             obj, (unsigned long)lo, (unsigned long)(hi - lo), pc, c.obj, (unsigned long)c.lo, (unsigned long)(c.hi - c.lo), c.pc, (unsigned long long)atomic_load(&g_lp_red)); }
 }
-static void lp_del(const void *obj) { pthread_mutex_lock(&g_lp_mu); int i = lp_find(obj); if (i >= 0) g_lp[i] = g_lp[--g_nlp]; pthread_mutex_unlock(&g_lp_mu); }
+static void lp_del(const void *obj) { hl_mutex_lock(&g_lp_mu); int i = lp_find(obj); if (i >= 0) g_lp[i] = g_lp[--g_nlp]; pthread_mutex_unlock(&g_lp_mu); }
 // 还有别的活池对象存储正好是 [lo, hi)：按地址记的状态（命令缓冲录制）是这批字节的，归还活着的那个池，不跟着注销的对象拆
-static int lp_same_live(uintptr_t lo, uintptr_t hi) { int r = 0; pthread_mutex_lock(&g_lp_mu); for (int i = 0; i < g_nlp && !r; i++) r = g_lp[i].lo == lo && g_lp[i].hi == hi; pthread_mutex_unlock(&g_lp_mu); return r; }
+static int lp_same_live(uintptr_t lo, uintptr_t hi) { int r = 0; hl_mutex_lock(&g_lp_mu); for (int i = 0; i < g_nlp && !r; i++) r = g_lp[i].lo == lo && g_lp[i].hi == hi; pthread_mutex_unlock(&g_lp_mu); return r; }
 static void h_nvnMemoryPoolFinalize(NVNmemoryPool *p);
 NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBuilder *b) {
     const pool_builder_t *s = (const pool_builder_t *)b; pool_t *o = (pool_t *)p;
@@ -560,7 +567,7 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     // a) 同一个池对象没 Finalize 又 Initialize：NVN 语义是新池顶替旧池。按这个对象先注销旧登记（同 Finalize），再登记新的；
     //   魔数是 POOL 但对象不在活池表里（游戏拷了一份池对象 / 垃圾恰好是魔数）不动：那份字段属于别的池，注销会删到别人
     if (o->magic == MAGIC('P', 'O', 'O', 'L')) {
-        pthread_mutex_lock(&g_lp_mu); int live = lp_find(p) >= 0; const void *opc = live ? g_lp[lp_find(p)].pc : NULL; pthread_mutex_unlock(&g_lp_mu);
+        hl_mutex_lock(&g_lp_mu); int live = lp_find(p) >= 0; const void *opc = live ? g_lp[lp_find(p)].pc : NULL; pthread_mutex_unlock(&g_lp_mu);
         if (lp_say()) LOG("【红】 MemoryPoolInitialize: 池对象 %p 没 Finalize 又 Initialize（旧存储 %p+%#llx flags=%#x 来源 %p；新存储 %p+%#llx 来源 %p）：%s（遗留池第 %llu 条）",
                           (void *)p, (void *)o->mem, (unsigned long long)o->size, o->flags, opc, (void *)s->mem, (unsigned long long)s->size, pc,
                           live ? "按同一对象先注销旧登记再登记新的" : "对象不在活池表里，旧字段不当成它的登记、不注销", (unsigned long long)atomic_load(&g_lp_red));
@@ -646,7 +653,7 @@ static int dpool_grow(struct dpool_base **t, int *cap) {   // g_dpool_mu held
     *t = nt; *cap = ncap; return 0;
 }
 static int dpool_add(struct dpool_base **t, int *cap, int *nt, int *next, const void *pool, int n, const char *kind) {   // → base, -1 = accurate failure
-    pthread_mutex_lock(&g_dpool_mu);
+    hl_mutex_lock(&g_dpool_mu);
     int i = 0; while (i < *nt && (*t)[i].pool != pool) i++;
     int need = (n + 255) & ~255;
     if (i == *nt) {   // 新池：先找已退休、容量够的编号段复用（取最小的够用段），没有才在表尾另开一段
@@ -678,7 +685,7 @@ static void reg_tex_ord(int id, const tex_t *t, const view_t *v);
 static void reg_samp_ord(int id, const samp_par *p);
 static void unreg_tex_range_ord(int base, int n);
 static void dpool_finalize(struct dpool_base *t, int nt, const void *pool, int tex) {
-    pthread_mutex_lock(&g_dpool_mu);
+    hl_mutex_lock(&g_dpool_mu);
     int base = -1, cap = 0;
     for (int i = 0; i < nt; i++) if (t[i].pool == pool) { t[i].pool = NULL; base = t[i].base; cap = t[i].cap; break; }
     pthread_mutex_unlock(&g_dpool_mu);
@@ -901,7 +908,7 @@ static void ft_add(const tex_t *t) {
     // range nvn_dirty tracks, so an untracked span read as dirty at once and every texture in one, a render target too, came out CPU-written at its first use. Its pages are followed by the page table (vpool_*)
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !t->mem || !t->pool || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
-    pthread_mutex_lock(&g_ft_mu);
+    hl_mutex_lock(&g_ft_mu);
     if (g_nft == g_cft && !(g_ft = realloc(g_ft, (g_cft = g_cft ? 2 * g_cft : 1024) * sizeof *g_ft))) die("flush_tex allocation failed");
     uint64_t st = nvn_dirty_now(), rd = tex_rd_size(t); if (DM_GAME_TEX_DIRTY_UPLOAD) nvn_dirty_protect(t->mem, rd);   // see nvn_ft_written; rd: up to the pool end (tex_rd_size)
     g_ft[g_nft++] = (flush_tex){t->mem, rd, *t, st, nvn_dirty_span(t->mem, rd)};
@@ -909,7 +916,7 @@ static void ft_add(const tex_t *t) {
 }
 static void ft_del(uint64_t serial) {
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !serial) return;
-    pthread_mutex_lock(&g_ft_mu);
+    hl_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == serial) { g_ft[i] = g_ft[--g_nft]; break; }
     pthread_mutex_unlock(&g_ft_mu);
 }
@@ -919,7 +926,7 @@ static void ft_del(uint64_t serial) {
 void nvn_be_tex_cpu_inferred(const tex_t *t);   // nvn_mtl.m / replay/rp_res.c：脏页 / 刷新范围推断的 CPU 写，与显式 WriteTexels 区分（cpu_key_gpu_write）
 int nvn_ft_written(const tex_t *t) {
     if (!DM_GAME_TEX_DIRTY_UPLOAD || !t->serial) return 0;
-    int r = 0; pthread_mutex_lock(&g_ft_mu);
+    int r = 0; hl_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == t->serial) {
         if (nvn_dirty_since_span(g_ft[i].span, g_ft[i].mem, g_ft[i].size, g_ft[i].stamp)) { r = 1; g_ft[i] = g_ft[--g_nft]; }
         break; }
@@ -947,7 +954,7 @@ void nvn_ft_poll(void) {
     static tex_t *hit; static size_t chit; size_t nhit = 0;
     static uint64_t *hst; static size_t chit2;   // 各命中的登记时刻：只看这之后写过的页（nvn_be_tex_gpu_owned_since）
     uint64_t now = nvn_dirty_now(), scanned = 0;
-    pthread_mutex_lock(&g_ft_mu);
+    hl_mutex_lock(&g_ft_mu);
     if (now != gen) { gen = now; left = g_nft; }   // guest memory changed: every entry gets one more look
     while (left && g_nft && scanned < FT_POLL_BYTES) {
         if (cur >= g_nft) cur = 0;
@@ -973,7 +980,7 @@ void nvn_ft_poll(void) {
 }
 static void ft_flush(const uint8_t *a, uint64_t n) {
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !a || !n) return;
-    pthread_mutex_lock(&g_ft_mu);
+    hl_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft;)
         if (g_ft[i].mem < a + n && a < g_ft[i].mem + g_ft[i].size) { nvn_be_tex_cpu_inferred(&g_ft[i].t); g_ft[i] = g_ft[--g_nft]; } else i++;
     pthread_mutex_unlock(&g_ft_mu);
@@ -1249,7 +1256,7 @@ NVN(nvnProgramFinalize, void, NVNprogram *p) {
 typedef struct { uint8_t key[6][8]; uint8_t stage[6]; uint8_t ok; } prog_keys_t;
 static pthread_mutex_t g_pk_mu = PTHREAD_MUTEX_INITIALIZER; static CFMutableDictionaryRef g_pk;   // a dedicated table (keys not shared with other side tables)
 static prog_keys_t *pk_get(const void *p, int make) {
-    pthread_mutex_lock(&g_pk_mu);
+    hl_mutex_lock(&g_pk_mu);
     if (!g_pk) g_pk = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
     prog_keys_t *k = (prog_keys_t *)CFDictionaryGetValue(g_pk, p);
     if (!k && make) { k = calloc(1, sizeof *k); memset(k->stage, 0xff, sizeof k->stage); CFDictionarySetValue(g_pk, p, k); }
@@ -1319,7 +1326,7 @@ static psnap_ent *ps_alloc(void) {
 }
 // 存入或合并：p 是绑定 / 设置当时的程序对象（只读它的 nstage、sd、serial），keys / ok / stage 是那时已知的各阶段键、已算出的位、阶段序号（0xff = 认不出）
 static void prog_snap_put(const prog_t *p, const uint8_t keys[6][8], uint8_t ok, const uint8_t stage[6]) {
-    pthread_mutex_lock(&g_ps_mu);
+    hl_mutex_lock(&g_ps_mu);
     psnap_tab *t = atomic_load_explicit(&g_ps_tab, memory_order_relaxed);
     psnap_ent *e = ps_find(t, p->serial);
     const prog_keys_t *old = e ? atomic_load_explicit(&e->ks, memory_order_relaxed) : NULL;
@@ -1393,7 +1400,7 @@ static struct nvn_program_pins *prog_pin_state(psnap_ent *e) {
 }
 static void prog_pin_add(uint64_t serial, const void *owner, const struct s2a_source_pin_ref *ref) {
     int added = 0;
-    pthread_mutex_lock(&g_ps_mu);
+    hl_mutex_lock(&g_ps_mu);
     psnap_ent *e = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_relaxed), serial);
     if (e) added = nvn_program_pins_add(prog_pin_state(e), owner, ref) == 1;
     pthread_mutex_unlock(&g_ps_mu);
@@ -1403,7 +1410,7 @@ static void prog_pin_add(uint64_t serial, const void *owner, const struct s2a_so
 // SetShaders 的 serial 归属：prog_snap_put 建好条目后立刻归原件 o。
 // 拷贝对象先 Bind 时，prog_source_pin 只会加 pin，不会把 owner 从原件改成拷贝地址。
 static void prog_pin_set_owner(uint64_t serial, const void *owner) {
-    pthread_mutex_lock(&g_ps_mu);
+    hl_mutex_lock(&g_ps_mu);
     psnap_ent *e = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_relaxed), serial);
     if (e) nvn_program_pins_set_owner(prog_pin_state(e), owner);
     pthread_mutex_unlock(&g_ps_mu);
@@ -1411,7 +1418,7 @@ static void prog_pin_set_owner(uint64_t serial, const void *owner) {
 static void prog_pin_release(uint64_t serial, const void *owner) {
     struct s2a_source_pin_ref refs[NVN_PROGRAM_PIN_MAX];
     int n = 0;
-    pthread_mutex_lock(&g_ps_mu);
+    hl_mutex_lock(&g_ps_mu);
     psnap_ent *e = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_relaxed), serial);
     if (e && e->pins && e->pins != &g_ps_pins_released) {
         n = nvn_program_pins_release(e->pins, owner, refs);
@@ -1429,9 +1436,10 @@ static void prog_pin_release(uint64_t serial, const void *owner) {
 // budget 每进程有限条，但计算阶段（stage>=4）永远打印。
 static _Atomic int g_src_diag_budget = 24;
 static void src_diag(const char *when, int slot, int stage, const uint8_t key[8], const void *data,
-                     uint32_t ncode, const void *ctl, int key_ok) {
+                     uint32_t ncode, const void *ctl, uint32_t nctl, int key_ok) {
     void *mb = NULL; uint64_t mo = 0;
     int mapped = (data && ncode) ? nvn_be_addr((uint64_t)(uintptr_t)data, ncode, &mb, &mo) : 0;
+    int ctl_ok = ctl && (uintptr_t)ctl < (1ull << 47) && nctl >= 4;
     // 关键窗口是「头之后」：0x30 字节头只有 magic 有效，指令从 +0x30 起（图形/计算同一规则）。
     const uint8_t *ins = (const uint8_t *)data + 0x30;
     uint32_t ins_bytes = ncode > 0x30 ? ncode - 0x30 : 0;
@@ -1441,13 +1449,13 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
     // 只打印可疑行：头后指令全零 / 阶段未知 / 计算阶段；再加前 24 条样例。
     if (!ins_zero && stage != 5 && stage >= 0 && atomic_fetch_add(&g_src_diag_budget, -1) <= 0) return;
     uint32_t cmagic = 0;
-    if (ctl) memcpy(&cmagic, ctl, 4);
+    if (ctl_ok) memcpy(&cmagic, ctl, 4);
     uint32_t hmagic = 0;
     if (mapped && ncode >= 4) memcpy(&hmagic, data, 4);
     uint64_t key0 = 0; if (key) memcpy(&key0, key, 8);
     // 头/前缀布局取证：计算看 code[0..0x100]，图形看 code[0x30..0x90]，各自只打第一份；
-    // 同一份还打 control 的 0x700..0x760（code 长度、c1 起点、线程组、共享内存等字段）。
-    if (mapped && ncode >= 0x100 && ctl) {
+    // 同一份在控制段足够长（NVN1 >= 0x760；Switch 2 NVN2 只有 0xd8 / 0xe0 字节，不可越界读 +0x700）时才打 control 的 0x700..0x760。
+    if (mapped && ncode >= 0x100 && ctl_ok) {
         static _Atomic int cs_dumped, gfx_dumped;
         if (stage == 5 && atomic_fetch_add(&cs_dumped, 1) == 0) {
             char line[1024]; size_t o = 0;
@@ -1457,13 +1465,15 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
             }
             line[o ? o - 1 : 0] = 0;
             LOG("source cs prefix(0x100): %s", line);
-            o = 0;
-            for (unsigned k = 0; k < 24; k++) {
-                uint32_t v; memcpy(&v, (const uint8_t *)ctl + 0x700 + k * 4, 4);
-                o += (size_t)snprintf(line + o, sizeof line - o, "%08x ", v);
+            if (nctl >= 0x760) {
+                o = 0;
+                for (unsigned k = 0; k < 24; k++) {
+                    uint32_t v; memcpy(&v, (const uint8_t *)ctl + 0x700 + k * 4, 4);
+                    o += (size_t)snprintf(line + o, sizeof line - o, "%08x ", v);
+                }
+                line[o ? o - 1 : 0] = 0;
+                LOG("source cs control(0x700..0x760): %s", line);
             }
-            line[o ? o - 1 : 0] = 0;
-            LOG("source cs control(0x700..0x760): %s", line);
         }
         if (stage == 0 && atomic_fetch_add(&gfx_dumped, 1) == 0) {
             char line[1024]; size_t o = 0;
@@ -1473,13 +1483,15 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
             }
             line[o ? o - 1 : 0] = 0;
             LOG("source gfx prefix(0x30..0xa0): %s", line);
-            o = 0;
-            for (unsigned k = 0; k < 24; k++) {
-                uint32_t v; memcpy(&v, (const uint8_t *)ctl + 0x700 + k * 4, 4);
-                o += (size_t)snprintf(line + o, sizeof line - o, "%08x ", v);
+            if (nctl >= 0x760) {
+                o = 0;
+                for (unsigned k = 0; k < 24; k++) {
+                    uint32_t v; memcpy(&v, (const uint8_t *)ctl + 0x700 + k * 4, 4);
+                    o += (size_t)snprintf(line + o, sizeof line - o, "%08x ", v);
+                }
+                line[o ? o - 1 : 0] = 0;
+                LOG("source gfx control(0x700..0x760): %s", line);
             }
-            line[o ? o - 1 : 0] = 0;
-            LOG("source gfx control(0x700..0x760): %s", line);
         }
     }
     // 计算阶段：整段扫一遍，给出「非零字节数 + 第一个非零字节偏移 + 头部 4 字」，
@@ -1495,7 +1507,7 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
             for (uint32_t i = 0x30; i < scan; i++) if (p8[i]) { first_nz = i; break; }
         }
     }
-    LOG("source %s: slot=%d stage=%d key=%016llx keyok=%d addr=0x%llx ncode=%u mapped=%d "
+    LOG("source %s: slot=%d stage=%d shader=%016llx keyok=%d addr=0x%llx ncode=%u mapped=%d "
         "hmagic=0x%08x cmagic=0x%08x ins_zero=%d ins=%016llx %016llx %016llx %016llx "
         "scan={nz=%u first_nz=0x%x hdr=%08x %08x %08x %08x}",
         when, slot, stage, (unsigned long long)key0, key_ok, (unsigned long long)(uintptr_t)data, ncode,
@@ -1507,7 +1519,7 @@ static void src_diag(const char *when, int slot, int stage, const uint8_t key[8]
 static void prog_source_pin(uint64_t serial, const void *owner, const uint8_t key[8]) {
     if (!key) return;
     // host 侧先按 key 前缀去重：重复 Bind 不进入 source_store 的 g_mu，也不做全表扫描。
-    pthread_mutex_lock(&g_ps_mu);
+    hl_mutex_lock(&g_ps_mu);
     psnap_ent *e = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_relaxed), serial);
     const struct nvn_program_pins *pins = e ? e->pins : NULL;
     int have = pins && nvn_program_pins_has_key(pins, key);
@@ -1523,11 +1535,11 @@ void s2a_source_log_line(const char *line) { LOG("【红】%s", line); }
 typedef struct { uint64_t p; prog_keys_t k; } pk_rec;
 static void pk_save1(const void *key, const void *val, void *ctx) { pk_rec r = {(uint64_t)(uintptr_t)key, *(const prog_keys_t *)val}; fwrite(&r, sizeof r, 1, (FILE *)ctx); }
 int s2a_hle_pk_save(FILE *f) {
-    pthread_mutex_lock(&g_pk_mu); uint64_t n = g_pk ? (uint64_t)CFDictionaryGetCount(g_pk) : 0;
+    hl_mutex_lock(&g_pk_mu); uint64_t n = g_pk ? (uint64_t)CFDictionaryGetCount(g_pk) : 0;
     fwrite(&n, 8, 1, f); if (n) CFDictionaryApplyFunction(g_pk, pk_save1, f);
     pthread_mutex_unlock(&g_pk_mu);
     // 按序号的程序快照表随后：命令内存里的 OP_BIND_PROGRAM 只有序号，回放要靠它取程序内容
-    pthread_mutex_lock(&g_ps_mu); psnap_tab *t = atomic_load_explicit(&g_ps_tab, memory_order_relaxed);
+    hl_mutex_lock(&g_ps_mu); psnap_tab *t = atomic_load_explicit(&g_ps_tab, memory_order_relaxed);
     fwrite(&g_ps_n, 8, 1, f);
     if (t) for (uint64_t i = 0; i < t->cap; i++) { psnap_ent *e = atomic_load_explicit(&t->slot[i].ent, memory_order_relaxed);
         if (e) { fwrite(&e->snap, sizeof e->snap, 1, f); fwrite(atomic_load_explicit(&e->ks, memory_order_relaxed), sizeof(prog_keys_t), 1, f); } }
@@ -1552,7 +1564,7 @@ int s2a_hle_pk_load(FILE *f) {
     return (int)n;
 }
 static void pk_drop(const void *p) {
-    pthread_mutex_lock(&g_pk_mu);
+    hl_mutex_lock(&g_pk_mu);
     prog_keys_t *k = g_pk ? (prog_keys_t *)CFDictionaryGetValue(g_pk, p) : NULL;
     if (k) { CFDictionaryRemoveValue(g_pk, p); free(k); }
     pthread_mutex_unlock(&g_pk_mu);
@@ -1710,7 +1722,7 @@ static pthread_mutex_t g_reg_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t *g_reg_tab; static uint32_t g_reg_n;
 static int reg_once(uint64_t v) {   // 1 = 第一次见；0 = 登记过；-1 = 表满 / 建不了表（调用方照样登记，宁可重复不漏）
     uint64_t h = v ? v : 1; int r = -1;
-    pthread_mutex_lock(&g_reg_mu);
+    hl_mutex_lock(&g_reg_mu);
     if (!g_reg_tab) g_reg_tab = calloc(SEEN_CAP, sizeof *g_reg_tab);
     if (g_reg_tab) {
         uint32_t i = (uint32_t)(h * 0x9E3779B97F4A7C15ull >> 47) & (SEEN_CAP - 1);
@@ -1723,7 +1735,7 @@ static int reg_once(uint64_t v) {   // 1 = 第一次见；0 = 登记过；-1 = �
 }
 static int reg_seen(uint64_t v) {   // 登记过了吗（只查不加）
     uint64_t h = v ? v : 1; int r = 0;
-    pthread_mutex_lock(&g_reg_mu);
+    hl_mutex_lock(&g_reg_mu);
     if (g_reg_tab) { uint32_t i = (uint32_t)(h * 0x9E3779B97F4A7C15ull >> 47) & (SEEN_CAP - 1); while (g_reg_tab[i] && g_reg_tab[i] != h) i = (i + 1) & (SEEN_CAP - 1); r = g_reg_tab[i] == h; }
     pthread_mutex_unlock(&g_reg_mu);
     return r;
@@ -1748,7 +1760,7 @@ static void seen_open_locked(void) {
 }
 static void seen_note(const uint8_t key[8], unsigned st) {
     uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | key[i];   // 与 dsh_miss.inc 的键写法同序（逐字节 %02x）
-    pthread_mutex_lock(&g_seen_mu);
+    hl_mutex_lock(&g_seen_mu);
     if (!g_seen_state) seen_open_locked();
     if (g_seen_state > 0 && seen_add(v)) { fprintf(g_seen_f, "%016llx\t%u\n", (unsigned long long)v, st); fflush(g_seen_f); }
     pthread_mutex_unlock(&g_seen_mu);
@@ -1837,7 +1849,7 @@ static const void *ctl_intern(const void *ctl, uint32_t n) {
     enum { B = 4096 }; static ctl_own *tab[B]; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     uint8_t md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(ctl, n, md);
     uint32_t h; memcpy(&h, md, 4); h %= B;
-    pthread_mutex_lock(&mu);
+    hl_mutex_lock(&mu);
     ctl_own *e = tab[h];
     while (e && (e->n != n || memcmp(e->md, md, sizeof md))) e = e->next;
     int fresh = 0;
@@ -1913,7 +1925,7 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
                 ncode = nvn_ctl_code_len(sd[i].control, v2);
             int st_res = (k->stage[i] == 0xff) ? -1 : k->stage[i];
             src_diag("setshaders", (int)i, st_res, k->key[i], (const void *)(uintptr_t)sd[i].data, ncode,
-                     sd[i].control, (int)((k->ok >> i) & 1));
+                     sd[i].control, nctl, (int)((k->ok >> i) & 1));
         }
         if (dm_shader_survey) dm_shader_survey(k->key[i], sd[i].data, sd[i].control);   // S2Arm: direct runtime bundle survey (Android)
         if (sd[i].control && (uintptr_t)sd[i].control < (1ull << 47)) {
@@ -2022,15 +2034,25 @@ uint64_t g_nvn_qws_n, g_nvn_qws_unfenced;   // 非 static：单测 t_nvn_audit15
 NVN(nvnQueueWaitSync, NVNboolean, NVNqueue *q, const NVNsync *s) {
     __atomic_fetch_add(&g_nvn_qws_n, 1, __ATOMIC_RELAXED);
     aq_sync_drain_if_deferred(s);   // 异步回放：这个同步对象的发布还挂在排队项后面时先等
+    // 欠着的栅栏会清 fenced。查欠账、登记依赖和取已发布值与提交互斥，避免其间恢复或重新围栏。
+    xq_lock();
+    void *owner = NULL;
+    if (nvn_be_xq_owed(s, &owner)) {
+        nvn_be_xq_wait_queue(q, owner, s);
+        xq_unlock();
+        return 1;
+    }
+    uint64_t fv = 0;
+    int published = sync_published((const sync_t *)s, &fv);
+    if (published && fv) nvn_be_xq2_queue_wait_sync(q, fv);
+    xq_unlock();
     // 审计 #1646 P1-23：没打栅栏的同步对象，宿主不等（单 Metal 队列，等也无从挂到 GPU 上），所以不回成功：回假、报红一次（11-07 质量线：最近约 300 份 host.log
     //   的 P1-23 探针「on a sync not fenced yet」全是 0，没有款走到这一支；不在 CPU 上阻塞等别的线程打栅栏——同一线程「先等后打」会死锁，真机上等的是 GPU）
-    if (!sync_published((const sync_t *)s, NULL)) {
+    if (!published) {
         if (__atomic_fetch_add(&g_nvn_qws_unfenced, 1, __ATOMIC_RELAXED) == 0)
             LOG("【红】[nvn] QueueWaitSync: the sync object has no fence yet; the host cannot wait for it, returns false (first case: queue %p, sync %p; audit #1646 P1-23)", (void *)q, (const void *)s);
         return 0;
     }
-    { void *owner = NULL; if (nvn_be_xq_owed(s, &owner)) { xq_lock(); nvn_be_xq_wait_queue(q, owner); xq_unlock(); } }   // 等别的队列欠着的栅栏：这条队列之后的提交排在那条队列停住的工作后面
-    { uint64_t fv = 0; if (sync_published((const sync_t *)s, &fv) && fv) { xq_lock(); nvn_be_xq2_queue_wait_sync(q, fv); xq_unlock(); } }   // two Metal queues (XQ2): a real GPU wait
     sync_ext_queue_wait((const sync_t *)s); return 1;
 }
 // ZCull data: the host does no ZCull, so there is nothing to save / restore
@@ -2055,13 +2077,20 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     uint64_t fence;
     aq_sync_drain_if_deferred(s);   // 异步回放：只在这个同步对象的发布还挂在排队项后面时等（按水位：等的是已发布的栅栏就不等排着的回放）
     { void *owner = NULL;
-      if (nvn_be_xq_owed(s, &owner)) {
+      int woke = 0;
+      for (;;) {   // 信号已到、队列还停着：在本线程放行再看还欠不欠（打信号的线程不回放，见 rp_xqueue.inc g_xq_sig）
+          if (nvn_be_xq_signal_pending() && nvn_be_xq_owed(s, &owner)) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }
+          if (!nvn_be_xq_owed(s, &owner)) break;
           uint64_t first = timeout < 100000000ull ? timeout : 100000000ull;
-          if (first) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
-          if (!nvn_be_xq_owed_wait(s, first)) {
+          if (first && !woke) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
+          const int got = nvn_be_xq_owed_wait(s, first);
+          if (got == 2) { woke = 1; continue; }   // 等的时候来了信号：回去放行
+          if (!got) {
               if (timeout <= first) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
               xq_lock(); nvn_be_xq_flush(owner, "the CPU waits on a fence taken behind it (SyncWait, 100 ms)"); xq_unlock();
-          } } }
+          }
+          break;
+      } }
     if (!sync_published((const sync_t *)s, &fence)) return NVN_SYNC_WAIT_RESULT_FAILED;   // 没打过栅栏：同真机驱动回 3（见上）
     { int ext = 0; if (sync_ext_wait((const sync_t *)s, 0, &ext)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
       if (ext) { if (timeout) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
@@ -2089,11 +2118,14 @@ NVN(nvnEventInitialize, NVNboolean, NVNevent *e, const NVNeventBuilder *b) {
 NVN(nvnEventFinalize, void, NVNevent *e) { ((ev_t *)e)->magic = 0; }
 NVN(nvnEventGetMemoryPool, const NVNmemoryPool *, const NVNevent *e) { return (const NVNmemoryPool *)((const ev_t *)e)->pool; }
 NVN(nvnEventGetMemoryOffset, int64_t, const NVNevent *e) { return ((const ev_t *)e)->off; }
-NVN(nvnEventGetValue, uint32_t, const NVNevent *e) { return *((const ev_t *)e)->val; }
+NVN(nvnEventGetValue, uint32_t, const NVNevent *e) {   // CPU 轮询事件：先放行信号后已满足、还没人回放的队列（它们之后可能写这个事件）
+    if (nvn_be_xq_signal_pending()) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }
+    return *((const ev_t *)e)->val;
+}
 static void ev_signal(const ev_t *e, int mode, uint32_t v) {   // 写后复查在等这个值的 GPU 等待（nvn_mtl.m ev_wait；安卓 nvn_be_android.c）
     if (mode == NVN_EVENT_SIGNAL_MODE_ADD) *e->val += v; else *e->val = v;
     nvn_be_event_written(e->val);
-    if (nvn_be_xq_any()) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }   // 停在这个事件上的 NVN 队列（nvn_xqueue.inc）现在满足了：接着回放，不等下一次提交
+    if (nvn_be_xq_any()) nvn_be_xq_note_signal();   // 停在这个事件上的 NVN 队列现在满足了：只记一笔，回放留给下一次提交 / 冲刷点（见 rp_xqueue.inc g_xq_sig），不在打信号的线程上回放
 }
 NVN(nvnEventSignal, void, NVNevent *e, NVNeventSignalMode m, uint32_t v) { ev_signal((const ev_t *)e, m, v); }
 
@@ -2157,7 +2189,12 @@ NVN(nvnQueueGetTotalComputeMemoryUsed, size_t, NVNqueue *q) { return (size_t)((c
 NVN(nvnQueueResetMemoryUsageCounts, void, NVNqueue *q) {
     queue_t *o = (queue_t *)q; o->cmd_bytes = o->ctl_bytes = o->comp_bytes = 0;
 }
-NVN(nvnQueueFinalize, void, NVNqueue *q) { ((queue_t *)q)->magic = 0; }
+NVN(nvnQueueFinalize, void, NVNqueue *q) {
+    xq_lock();
+    nvn_be_xq_finalize(q);
+    ((queue_t *)q)->magic = 0;
+    xq_unlock();
+}
 // 审计 1101 18:00 P2-6：本层有 GPU 执行错误记录（nvnDeviceWaitForError 交出的那份）时仍按无错误回——如实上报会让轮询的游戏走进自己的出错分支，
 //   没有现场读数前不改语义，只在「有记录却报无错」时打一次红线，作为定语义的读数
 NVN(nvnQueueGetError, NVNqueueGetErrorResult, NVNqueue *q, NVNqueueErrorInfo *info) {
@@ -2222,11 +2259,8 @@ static const uint16_t g_dev_bytes[OP_COUNT_] = {
     [OP_END] = 8, [OP_CALL] = 16, [OP_SET_RT] = 96, [OP_BIND_PROGRAM] = 64, [OP_BIND_TEX1] = 24, [OP_DRAW] = 32, [OP_DRAW_IDX] = 48, [OP_DRAW_TEX] = 64,
     [OP_DISPATCH] = 48, [OP_FENCE_SYNC] = 16, [OP_COPY_B2T] = 64, [OP_COPY_T2B] = 64, [OP_COPY_T2T] = 64, [OP_CLEAR_TEX] = 48, [OP_SET_TEX_POOL] = DEV_CTL, [OP_SET_SAMP_POOL] = DEV_CTL, [OP_BIND_STATE] = DEV_STATE,
 };
-// 按入口取驱动真值的记录（带索引绘制、DrawMeshTasks、NVN2 的顶点属性 / 顶点流状态；DEV_EXACT 包住那一条记录）不走上表的估算：入口在录这一条前设好 op 与字节，录完清零（0 = 查表）
-static __thread uint32_t t_dev_op, t_dev_bytes;
-#define DEV_EXACT(op, bytes, ...) do { t_dev_op = (op); t_dev_bytes = (bytes); __VA_ARGS__; t_dev_bytes = 0; } while (0)
+// 各入口有精确设备用量时，随这条命令传给分配器。一般命令只查上表。
 static uint32_t dev_bytes(uint32_t op, uint32_t size) {
-    if (t_dev_bytes && op == t_dev_op) return t_dev_bytes;
     if (op == OP_END) return 0;   // 驱动的 EndRecording 只写控制内存，不推进 cmd[0]（NVN1 / NVN2 同；sh_anchor_empty 给空录制留释放锚点）
     uint32_t d = op < OP_COUNT_ ? g_dev_bytes[op] : 0; return d == DEV_CTL ? 0 : d ? d : size; }
 #define DEV_LEND (16u << 10)   // device bytes of a host-lent window (the game gave no memory): the callback is asked again only after this many
@@ -2247,18 +2281,18 @@ static pthread_mutex_t g_cs_mu = PTHREAD_MUTEX_INITIALIZER;
 uint64_t dm_nvn_frame_count(void);
 static void sh_live(uint64_t *recs, uint64_t *bytes);
 static int cs_on(void) { if (g_cs.on < 0) g_cs.on = getenv("DM_NVN_CMDSTAT") != NULL; return g_cs.on; }
-static void cs_op(uint32_t op, uint32_t size) { if (!cs_on() || op >= 64) return; pthread_mutex_lock(&g_cs_mu); g_cs.op_n[op]++; g_cs.op_b[op] += size; g_cs.op_d[op] += op == OP_JUMP ? 0 : dev_bytes(op, size); pthread_mutex_unlock(&g_cs_mu); }
+static void cs_op(uint32_t op, uint32_t size, uint32_t dv) { if (!cs_on() || op >= 64) return; hl_mutex_lock(&g_cs_mu); g_cs.op_n[op]++; g_cs.op_b[op] += size; g_cs.op_d[op] += op == OP_JUMP ? 0 : dv; pthread_mutex_unlock(&g_cs_mu); }
 static void cs_dump(void) {   // Called once per frame (at present)
     if (!cs_on()) return; uint64_t f = dm_nvn_frame_count(); if (f - g_cs.frame0 < 300) return;
     uint64_t lr = 0, lb = 0; sh_live(&lr, &lb);
-    pthread_mutex_lock(&g_cs_mu); double n = (double)(f - g_cs.frame0); char top[900]; int k = 0; uint8_t used[64] = {0};
+    hl_mutex_lock(&g_cs_mu); double n = (double)(f - g_cs.frame0); char top[900]; int k = 0; uint8_t used[64] = {0};
     for (int r = 0; r < 8; r++) { int bi = -1; for (int i = 0; i < 64; i++) if (!used[i] && g_cs.op_b[i] && (bi < 0 || g_cs.op_b[i] > g_cs.op_b[bi])) bi = i; if (bi < 0) break; used[bi] = 1;
         k += snprintf(top + k, sizeof top - k, " op %d: %.0f × %.0f bytes (device %.0f) = %.1f KB;", bi, g_cs.op_n[bi] / n, (double)g_cs.op_b[bi] / (double)g_cs.op_n[bi], (double)g_cs.op_d[bi] / (double)g_cs.op_n[bi], g_cs.op_b[bi] / n / 1024.0); }
     LOG("[nvn] command memory up to frame %llu: recorded per frame %.1f KB host / %.1f KB device / %.0f records; segments from the game per frame %.2f, mean %.1f KB each (min %.1f / max %.1f); out-of-memory callbacks per frame %.2f; host-lent windows per frame %.3f; segment tails skipped per frame %.1f KB; live recordings %llu in %.1f MB of host blocks | per frame%s",
         (unsigned long long)f, g_cs.bytes / n / 1024.0, g_cs.dev / n / 1024.0, g_cs.recs / n, g_cs.grants / n, g_cs.grants ? g_cs.grant_bytes / (double)g_cs.grants / 1024.0 : 0, g_cs.grant_min / 1024.0, g_cs.grant_max / 1024.0, g_cs.cbs / n, g_cs.lends / n, g_cs.waste / n / 1024.0, (unsigned long long)lr, lb / 1048576.0, top);
     int on = g_cs.on; memset(&g_cs, 0, sizeof g_cs); g_cs.on = on; g_cs.frame0 = f; pthread_mutex_unlock(&g_cs_mu);
 }
-static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, size}; memcpy(p, &h, sizeof h); if (op) cs_op(op, size); }
+static void put_hdr(uint8_t *p, uint32_t op, uint32_t size, uint32_t dv) { op_hdr h = {op, size}; memcpy(p, &h, sizeof h); if (op) cs_op(op, size, dv); }
 
 // Host blocks: power-of-two classes of 2^SH_CLS0 .. 2^(SH_CLS0 + SH_NCLS - 1) bytes carved from SH_CHUNK mmap'd chunks. Chunks are page aligned and hold nothing else, so the
 // frame recording saves them as they are and the replay maps them back at their addresses (nvn_frame_rec.inc, s2a_hle_frame_commands_save). A recording's first block is as large
@@ -2322,9 +2356,11 @@ static void shh_set(const uint8_t *h, uintptr_t st) { if (!h) return; uintptr_t 
 //   长期列表 A 调用每帧在同一块内存里重录的 B：真机上 B 的句柄不变，A 跑的是此刻那块内存里的新内容；宿主每次重录换新句柄，靠这两张表从 A 记的旧句柄找到新录制
 static nvn_hmap g_shd = {.klen = 8}, g_shl = {.klen = 8};
 // 录 CALL 查活句柄 → 设备地址，回放 CALL 查设备地址 → 活句柄。分开记，两者不是一一对应：
-// 同地址重录时旧句柄可能还在隔离区，共用列表又没有设备地址。两个方向各占 128 KiB。
+// 同地址重录时旧句柄可能还在隔离区，共用列表又没有设备地址。两个方向各占 512 KiB。
+// 正向表同时缓存公开控制描述和原始录制。两种引用交错时会争同一组，
+// 4096 对的工作集测试中，2048 组要回锁重查 1615 次，8192 组无重查。
 // 真值仍在 g_shh / g_shd / g_shl。只返回同一代里成对读出的键和值，否则回到锁内重查。
-enum { SHL_CACHE_BITS = 11, SHL_CACHE_WAYS = 3 };
+enum { SHL_CACHE_BITS = 13, SHL_CACHE_WAYS = 3 };
 struct sh_cache_set {
     uint64_t seq, key[SHL_CACHE_WAYS], value[SHL_CACHE_WAYS];
     uint32_t rr, pad;
@@ -2417,6 +2453,7 @@ static void shl_cache_clear_locked(void) {
 
 #ifdef S2A_SHL_CACHE_TEST
 static uint64_t g_shl_test_slow, g_call_test_slow;
+static uint64_t g_control_test_slow;
 #endif
 // 仅用于偶数的宿主首记录。控制描述必须在同一把锁下解析出句柄和设备起点。
 static uint64_t sh_raw_call_device(uintptr_t k) {
@@ -2426,7 +2463,7 @@ static uint64_t sh_raw_call_device(uintptr_t k) {
 #ifdef S2A_SHL_CACHE_TEST
     __atomic_fetch_add(&g_call_test_slow, 1, __ATOMIC_RELAXED);
 #endif
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     d = 0;
     if ((uintptr_t)nvn_hm_get(&g_shh, &k) == 1) {
         d = (uintptr_t)nvn_hm_get(&g_shd, &k);
@@ -2492,11 +2529,17 @@ static uintptr_t sh_publish_locked(cmd_t *o, uintptr_t dev) {
     nvn_hm_put(&g_shh, &h, (void *)raw);
     if (dev) nvn_hm_put(&g_shd, &h, (void *)dev);
     else nvn_hm_del(&g_shd, &h);
+    // Control descriptors are odd, disjoint from aligned raw handles.
+    // Remember only their device address. A live recording can be replaced
+    // independently, including between two calls of the same descriptor.
+    if (dev) sh_cache_put_locked(g_shd_cache, h, dev);
+    else sh_cache_del_locked(g_shd_cache, h);
     return h;
 }
 static void sh_control_forget(NVNcommandHandle h) {
     if (!(h & 1)) return;
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
+    sh_cache_del_locked(g_shd_cache, h);
     nvn_hm_del(&g_shh, &h); nvn_hm_del(&g_shd, &h);
     pthread_mutex_unlock(&g_sh_mu);
 }
@@ -2505,31 +2548,55 @@ static uintptr_t sh_control_target_locked(uintptr_t h, uintptr_t *dev) {
     *dev = (uintptr_t)nvn_hm_get(&g_shd, &h);
     if (*dev) {
         uint64_t live;
-        if (!sh_cache_get(g_shl_cache, *dev, &live)) live = (uintptr_t)nvn_hm_get(&g_shl, dev);
+        if (!sh_cache_get(g_shl_cache, *dev, &live)) {
+            live = (uintptr_t)nvn_hm_get(&g_shl, dev);
+            if (live) sh_cache_put_locked(g_shl_cache, *dev, live);
+        }
+        sh_cache_put_locked(g_shd_cache, h, *dev);
         if (live) return live;
     }
     // 活段沿用回放的设备地址缓存。只有借用段或已被覆盖的段才需要查录完时的宿主块。
     uintptr_t k = (uintptr_t)nvn_hm_get(&g_shh, &h);
     return k && nvn_hm_get(&g_shh, &k) && (uintptr_t)nvn_hm_get(&g_shd, &k) == *dev ? k : 0;
 }
+// Resolve both links at one instant. The outer generation must span the
+// whole inner lookup, not just the first key/value read. During republish,
+// eviction or reset we retry both links under the writer lock.
+static uintptr_t sh_control_target(uintptr_t h, uintptr_t *dev) {
+    const struct sh_cache_set *set = &g_shd_cache[sh_cache_index(h)];
+    const uint64_t s = __atomic_load_n(&set->seq, __ATOMIC_ACQUIRE);
+    if (!(s & 1)) for (unsigned w = 0; w < SHL_CACHE_WAYS; w++) {
+        if (__atomic_load_n(&set->key[w], __ATOMIC_RELAXED) != h) continue;
+        uint64_t d = __atomic_load_n(&set->value[w], __ATOMIC_RELAXED), live;
+        if (!d || !sh_cache_get(g_shl_cache, d, &live) || !live) break;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&set->seq, __ATOMIC_RELAXED) != s) break;
+        *dev = d;
+        return live;
+    }
+#ifdef S2A_SHL_CACHE_TEST
+    __atomic_fetch_add(&g_control_test_slow, 1, __ATOMIC_RELAXED);
+#endif
+    hl_mutex_lock(&g_sh_mu);
+    uintptr_t raw = sh_control_target_locked(h, dev);
+    pthread_mutex_unlock(&g_sh_mu);
+    return raw;
+}
 static uintptr_t sh_public_target(uintptr_t h) {
     if (!(h & 1)) return h;
     uintptr_t dev;
-    pthread_mutex_lock(&g_sh_mu);
-    uintptr_t raw = sh_control_target_locked(h, &dev);
-    pthread_mutex_unlock(&g_sh_mu);
-    return raw;
+    return sh_control_target(h, &dev);
 }
 static srec *g_sh_qhead, *g_sh_qtail; static uint64_t g_sh_qbytes;
 static uint64_t g_sh_nlive, g_sh_live_bytes, g_sh_unanchored;
 typedef struct { uint64_t h; uint32_t len; struct sblk *b; } sintern;
 static sintern *g_sh_it; static size_t g_sh_itcap, g_sh_itn; static uint64_t g_sh_shared_n;   // interned recordings (sh_intern)
 static uint32_t sh_hash(uintptr_t page) { return (uint32_t)((page * 0x9E3779B97F4A7C15ull) >> 48) & (SH_NBKT - 1); }
-static void sh_live(uint64_t *recs, uint64_t *bytes) { pthread_mutex_lock(&g_sh_mu); *recs = g_sh_nlive; *bytes = g_sh_live_bytes; pthread_mutex_unlock(&g_sh_mu); }
+static void sh_live(uint64_t *recs, uint64_t *bytes) { hl_mutex_lock(&g_sh_mu); *recs = g_sh_nlive; *bytes = g_sh_live_bytes; pthread_mutex_unlock(&g_sh_mu); }
 // Live recordings (begun and not released), for diagnostics and the unit tests
 uint64_t s2a_hle_cmdshadow_live(void) { uint64_t r, b; sh_live(&r, &b); return r; }
 uint64_t s2a_hle_cmdshadow_live_bytes(void) { uint64_t r, b; sh_live(&r, &b); return b; }
-uint64_t s2a_hle_cmdshadow_shared(void) { pthread_mutex_lock(&g_sh_mu); uint64_t n = g_sh_shared_n; pthread_mutex_unlock(&g_sh_mu); return n; }   // 单测：按内容共用了几次
+uint64_t s2a_hle_cmdshadow_shared(void) { hl_mutex_lock(&g_sh_mu); uint64_t n = g_sh_shared_n; pthread_mutex_unlock(&g_sh_mu); return n; }   // 单测：按内容共用了几次
 // 帧录（nvn_frame_rec.inc）：命令记录都在宿主块里（游戏窗口外），录像按原地址另存，回放映射回原地址
 static int sh_list_locked(void (*cb)(void *, const void *, size_t), void *ctx) {
     int n = 0; size_t pg = (size_t)getpagesize();
@@ -2537,7 +2604,7 @@ static int sh_list_locked(void (*cb)(void *, const void *, size_t), void *ctx) {
     return n;
 }
 int s2a_hle_cmdshadow_list(void (*cb)(void *ctx, const void *mem, size_t size), void *ctx) {
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     int n = sh_list_locked(cb, ctx);
     pthread_mutex_unlock(&g_sh_mu);
     return n;
@@ -2603,7 +2670,7 @@ static void sh_pump(void) {   // g_sh_mu held: reuse the blocks of recordings re
     }
 }
 void s2a_hle_cmdshadow_quarantine_flush(void) {   // 单测：隔离区里的录制立即放回块池（同隔离期满）
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     while (g_sh_qhead) { srec *r = g_sh_qhead; g_sh_qhead = r->next; g_sh_qbytes -= r->bytes; sh_free_rec(r); }
     g_sh_qtail = NULL; pthread_mutex_unlock(&g_sh_mu);
 }
@@ -2649,14 +2716,14 @@ static inline int sh_overlaps_page(uintptr_t lo, uintptr_t hi) {
 }
 static void sh_overwrite(uintptr_t lo, uintptr_t hi) {
     if (!sh_overlaps_page(lo, hi)) return;
-    pthread_mutex_lock(&g_sh_mu); sh_kill_range(lo, hi); pthread_mutex_unlock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu); sh_kill_range(lo, hi); pthread_mutex_unlock(&g_sh_mu);
 }
 // 解析 CALL 目标（回放与前瞻扫描共用）：0 = 照 h 执行（活录制，或不在命令记录区：单测手拼的列表等不判）；2 = h 已死，同一设备地址上有新录制 *to（跳到它，同真机）；
 //   1 = 已被覆盖、还在隔离区、同地址没有新录制（块完好，照常执行，探针记一行）；-1 = 落在命令记录区却不是任何录制的句柄、也查不到同地址的活录制（跳过，记红）
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to) {
     if (h & 1) { *to = sh_public_target(h); return *to ? 2 : -1; }
     uintptr_t k = (uintptr_t)h; int r = 0; *to = h;
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     uintptr_t st = (uintptr_t)nvn_hm_get(&g_shh, &k);
     if (st != 1) {
         uintptr_t d = (uintptr_t)nvn_hm_get(&g_shd, &k), live = d ? (uintptr_t)nvn_hm_get(&g_shl, &d) : 0;
@@ -2684,7 +2751,7 @@ int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to) {
 #ifdef S2A_SHL_CACHE_TEST
     __atomic_fetch_add(&g_shl_test_slow, 1, __ATOMIC_RELAXED);
 #endif
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     live = (uintptr_t)nvn_hm_get(&g_shl, &d);
     if (live) { sh_cache_put_locked(g_shl_cache, d, live); *to = live; r = live == k ? 0 : 2; }
     else { uintptr_t st = (uintptr_t)nvn_hm_get(&g_shh, &k), hd = (uintptr_t)nvn_hm_get(&g_shd, &k); r = st == 2 && hd == d ? 1 : -1; }
@@ -2695,10 +2762,10 @@ int nvn_cmd_call_target(uint64_t h) { uint64_t to; int r = nvn_cmd_call_resolve(
 // A memory pool is finalized: the recordings in its memory can no longer run on the device (also where a game drops a whole command pool instead of re-recording it)
 static void cmdshadow_pool_gone(const uint8_t *mem, size_t n) {
     if (!mem || !n) return;
-    pthread_mutex_lock(&g_sh_mu); sh_kill_range((uintptr_t)mem, (uintptr_t)mem + n); pthread_mutex_unlock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu); sh_kill_range((uintptr_t)mem, (uintptr_t)mem + n); pthread_mutex_unlock(&g_sh_mu);
 }
 static void sh_shutdown(void) {   // session end: every recording and chunk goes
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     shl_cache_clear_locked();   // 先让无锁快查失效，再撤掉它可能返回的宿主块。
     for (srec *r = g_sh_all.next, *nx; r != &g_sh_all; r = nx) { nx = r->next; free(r->nodes); if (r->iv != r->ivs) free(r->iv); free(r); }
     for (srec *r = g_sh_qhead, *nx; r; r = nx) { nx = r->next; if (r->iv != r->ivs) free(r->iv); free(r); }
@@ -2718,7 +2785,7 @@ void s2a_hle_test_index_span(uintptr_t lo, uintptr_t hi) {
     srec *r = calloc(1, sizeof *r);
     if (!r) abort();
     r->iv = r->ivs; r->niv = 1; r->iv[0] = (siv){lo, hi};
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     r->next = g_sh_all.next; r->prev = &g_sh_all;
     r->next->prev = g_sh_all.next = r;
     g_sh_nlive++; sh_index(r);
@@ -2730,7 +2797,7 @@ unsigned s2a_hle_test_shl_index(uint64_t dev) { return sh_cache_index(dev); }
 unsigned s2a_hle_test_shl_matches(uint64_t dev) {
     const struct sh_cache_set *set = &g_shl_cache[sh_cache_index(dev)];
     unsigned n = 0;
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     for (unsigned w = 0; w < SHL_CACHE_WAYS; w++)
         n += __atomic_load_n(&set->key[w], __ATOMIC_RELAXED) == dev;
     pthread_mutex_unlock(&g_sh_mu);
@@ -2741,10 +2808,24 @@ uint64_t s2a_hle_test_call_device(uint64_t handle) { return sh_raw_call_device((
 uint64_t s2a_hle_test_shl_slow(void) { return __atomic_load_n(&g_shl_test_slow, __ATOMIC_RELAXED); }
 void s2a_hle_test_shl_record(uint64_t dev, uint64_t handle, int end) {
     const srec r = {.dev0 = (uintptr_t)dev, .begin = (uint8_t *)(uintptr_t)handle};
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     shh_set(r.begin, end ? 1 : 2);
     if (end) shd_end(&r); else shd_kill(&r);
     pthread_mutex_unlock(&g_sh_mu);
+}
+uint64_t s2a_hle_test_control_publish(uint64_t addr, uint64_t raw, uint64_t dev) {
+    cmd_seg_t seg = {.c = {.begin = (uint8_t *)(uintptr_t)raw, .ctl_size = 256}, .ctl_base = addr, .ctl_parts = 1};
+    hl_mutex_lock(&g_sh_mu);
+    uintptr_t h = sh_publish_locked(&seg.c, dev);
+    pthread_mutex_unlock(&g_sh_mu);
+    return h;
+}
+void s2a_hle_test_control_forget(uint64_t h) { sh_control_forget(h); }
+uint64_t s2a_hle_test_control_slow(void) { return __atomic_load_n(&g_control_test_slow, __ATOMIC_RELAXED); }
+uint64_t s2a_hle_test_control_target(uint64_t h, uint64_t *dev) {
+    uintptr_t d, t = sh_control_target(h, &d);
+    *dev = d;
+    return t;
 }
 void s2a_hle_test_shl_shutdown(void) { sh_shutdown(); }
 #endif
@@ -2774,12 +2855,12 @@ static void cmd_lend(cmd_t *o, uint32_t dv) {
     used_set(o, __atomic_load_n(CB_SEG(o), __ATOMIC_RELAXED));
     if (!o->gvirt && o->gend) {
         o->vanc = o->gcur > o->gstart ? o->gcur - 1 : o->gstart;
-        if (cs_on() && o->gend > o->gcur) { pthread_mutex_lock(&g_cs_mu); g_cs.waste += o->gend - o->gcur; pthread_mutex_unlock(&g_cs_mu); }
+        if (cs_on() && o->gend > o->gcur) { hl_mutex_lock(&g_cs_mu); g_cs.waste += o->gend - o->gcur; pthread_mutex_unlock(&g_cs_mu); }
     }
     o->gvirt = 1; o->gstart = o->gcur = 0; o->gend = dv > DEV_LEND ? dv : DEV_LEND;
     if (o->rec) o->rec->glo = 0;
     static _Atomic unsigned total; unsigned t = ++total;
-    if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.lends++; pthread_mutex_unlock(&g_cs_mu); }
+    if (cs_on()) { hl_mutex_lock(&g_cs_mu); g_cs.lends++; pthread_mutex_unlock(&g_cs_mu); }
     if (t == 1 || t % 1024 == 0) LOG("【黄】[nvn] command memory: the game's memory does not cover the next %u device bytes (cb=%p), recording goes on in a host-lent window (%u times so far, frame %llu)", dv, (void *)o->cb, t, (unsigned long long)dm_nvn_frame_count());
 }
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
@@ -2790,12 +2871,12 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     //   Borderlands 3 (Unreal Engine 4) gives exactly the bytes the callback asked for (40, a real pool and offset), and anything short makes the next record ask again
     __atomic_store_n(CB_SEG(c), (uint64_t)n, __ATOMIC_RELAXED);   // Size（GetCommandMemorySize）= 游戏这次给的 n，空池 / 0 字节借宿主窗口时也照记：宿主窗口不是游戏加的命令内存
     if (!pl || !n || !pl->mem) { if (pl && n && !pl->mem) LOG("【红】 AddCommandMemory: pool has no CPU storage"); cmd_lend(o, 0); return; }
-    if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.grants++; g_cs.grant_bytes += n; if (!g_cs.grant_min || n < g_cs.grant_min) g_cs.grant_min = n; if (n > g_cs.grant_max) g_cs.grant_max = n; if (!o->gvirt && o->gend > o->gcur) g_cs.waste += o->gend - o->gcur; pthread_mutex_unlock(&g_cs_mu); }
+    if (cs_on()) { hl_mutex_lock(&g_cs_mu); g_cs.grants++; g_cs.grant_bytes += n; if (!g_cs.grant_min || n < g_cs.grant_min) g_cs.grant_min = n; if (n > g_cs.grant_max) g_cs.grant_max = n; if (!o->gvirt && o->gend > o->gcur) g_cs.waste += o->gend - o->gcur; pthread_mutex_unlock(&g_cs_mu); }
     sh_piece(o);
     o->gvirt = 0; o->gstart = o->gcur = (uintptr_t)(pl->mem + off); o->gend = o->gstart + n; o->vanc = 0;
     used_set(o, 0);   // GetCommandMemoryUsed counts from the start of the memory the game last added, across recordings (see there)
     if (o->rec) o->rec->glo = o->gcur;
-    pthread_mutex_lock(&g_sh_mu); sh_pump(); pthread_mutex_unlock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu); sh_pump(); pthread_mutex_unlock(&g_sh_mu);
 }
 NVN(nvnCommandBufferAddControlMemory, void, NVNcommandBuffer *c, void *m, size_t n) {
     cmd_seg_t *cb = (cmd_seg_t *)c;
@@ -2809,13 +2890,13 @@ NVN(nvnCommandBufferAddControlMemory, void, NVNcommandBuffer *c, void *m, size_t
 // The recording goes on in a new host block (its first, or the last one is full): linked from the old one by a JUMP in the room kept for it
 static void sh_grow(cmd_t *o, uint32_t need) {
     srec *r = o->rec; size_t want = r->last ? (size_t)2 << (SH_CLS0 + r->last->cls) : (o->hint ? o->hint : 1024);
-    pthread_mutex_lock(&g_sh_mu); sh_pump();
+    hl_mutex_lock(&g_sh_mu); sh_pump();
     sblk *b = sh_blk_get(want, need + sizeof(sblk)); size_t bs = (size_t)1 << (SH_CLS0 + b->cls);
     if (r->last) r->last->next = b; else r->blk = b;
     r->last = b; r->bytes += bs; g_sh_live_bytes += bs;
     pthread_mutex_unlock(&g_sh_mu);
     uint8_t *start = (uint8_t *)(b + 1);
-    if (o->cur) { put_hdr(o->cur, OP_JUMP, 16); memcpy(o->cur + 8, &start, 8); r->rbytes += 16; }
+    if (o->cur) { put_hdr(o->cur, OP_JUMP, 16, 0); memcpy(o->cur + 8, &start, 8); r->rbytes += 16; }
     o->cur = start; o->end = (uint8_t *)b + bs;
 }
 // Get host space for one record and write its header; its device bytes advance the device cursor. Not enough device bytes left: call back into the game per the NVN convention
@@ -2833,33 +2914,44 @@ static void rec_out_summary(uint64_t frame) {
     for (int i = 0; i < 64 && at < sizeof by - 24; i++) { uint64_t c = atomic_load(&g_rec_out_op[i]); if (c) at += (size_t)snprintf(by + at, sizeof by - at, "%s%d×%llu", at ? "、" : "", i, (unsigned long long)c); }
     LOG("[nvn] 录制外命令到第 %llu 帧：丢了 %llu 条（按命令号：%s；号见 nvn_obj.h OP_*，15 = BIND_STATE）；BeginRecording 重入 %llu 次、EndRecording 落在没在录制的缓冲上 %llu 次", (unsigned long long)frame, (unsigned long long)n, at ? by : "无", (unsigned long long)re, (unsigned long long)ei);
 }
-static uint8_t *cmd_alloc_cb(cmd_t *o, uint32_t op, uint32_t size, int cb_ok) {
-    size = (size + 7) & ~7u;
-    srec *r = o->rec;
-    if (!r) {   // Outside BeginRecording .. EndRecording no handle can reach the records (NVN does not allow it): taken and dropped
-        static __thread uint8_t *scratch; static __thread uint32_t nscratch;
-        if (size > nscratch) { uint8_t *t = realloc(scratch, size); if (!t) die("NVN command recording: scratch of %u bytes", size); scratch = t; nscratch = size; }
-        uint64_t k = atomic_fetch_add(&g_rec_out_n, 1) + 1; atomic_fetch_add(&g_rec_out_op[op < 64 ? op : 63], 1);
-        if (k <= 8) LOG("【红】 [nvn] command %u recorded outside BeginRecording / EndRecording on command buffer %p (recording state %d, frame %llu): dropped (case %llu of the first 8; totals in the 「录制外命令」 line)",
-                        op, (void *)o, (int)o->recording, (unsigned long long)g_frame, (unsigned long long)k);
-        put_hdr(scratch, op, size); return scratch;
-    }
-    uint32_t dv = dev_bytes(op, size);
+static __attribute__((noinline)) uint8_t *cmd_outside_recording(cmd_t *o, uint32_t op, uint32_t size, uint32_t dv) {
+    // Outside BeginRecording .. EndRecording no handle can reach the records.
+    static __thread uint8_t *scratch; static __thread uint32_t nscratch;
+    if (size > nscratch) { uint8_t *t = realloc(scratch, size); if (!t) die("NVN command recording: scratch of %u bytes", size); scratch = t; nscratch = size; }
+    uint64_t k = atomic_fetch_add(&g_rec_out_n, 1) + 1; atomic_fetch_add(&g_rec_out_op[op < 64 ? op : 63], 1);
+    if (k <= 8) LOG("【红】 [nvn] command %u recorded outside BeginRecording / EndRecording on command buffer %p (recording state %d, frame %llu): dropped (case %llu of the first 8; totals in the 「录制外命令」 line)",
+                    op, (void *)o, (int)o->recording, (unsigned long long)g_frame, (unsigned long long)k);
+    put_hdr(scratch, op, size, dv); return scratch;
+}
+static __attribute__((noinline)) void cmd_make_room(cmd_t *o, uint32_t dv, int cb_ok) {
     for (int tries = 0; o->gcur + dv > o->gend; tries++) {
         if (!o->cb || tries == 2 || (!cb_ok && (o->gend || o->gvirt))) { cmd_lend(o, dv); break; }   // a copy into a buffer never given memory still asks: its window anchors the recording
-        if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.cbs++; pthread_mutex_unlock(&g_cs_mu); }
+        if (cs_on()) { hl_mutex_lock(&g_cs_mu); g_cs.cbs++; pthread_mutex_unlock(&g_cs_mu); }
         { static int cblog = -1; if (cblog < 0) cblog = getenv("DM_NVN_CBLOG") != NULL; static uint64_t ncb;
           if (cblog && (++ncb <= 40 || ncb % 1000 == 0)) LOG("[nvn] command memory callback #%llu cmd=%p need %u device bytes (free %lld)", (unsigned long long)ncb, (void *)o, dv, (long long)(o->gend - o->gcur)); }
         o->cb((NVNcommandBuffer *)o, NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY, dv, o->cb_data);
     }
+}
+// 精确用量为零表示走默认表。写头的统计、回调所需空间与设备游标共享同一数值。
+// 不能把覆盖值放进线程变量。缺空间的回调可能在另一条命令缓冲里录同一操作码。
+static inline __attribute__((always_inline)) uint8_t *cmd_alloc_main(cmd_t *o, uint32_t op, uint32_t size, int cb_ok, uint32_t exact) {
+    size = (size + 7) & ~7u;
+    uint32_t dv = exact ? exact : dev_bytes(op, size);
+    srec *r = o->rec;
+    if (!r) return cmd_outside_recording(o, op, size, dv);
+    if (o->gcur + dv > o->gend) cmd_make_room(o, dv, cb_ok);
     if (dv && !o->gvirt) sh_overwrite(o->gcur, o->gcur + dv);   // 不占命令内存的记录（DEV_CTL）不盖任何设备区间
     o->gcur += dv; if (!o->gvirt) used_set(o, o->used + dv);   // a host-lent window takes none of the game's memory (cmd_lend)
     if (!o->cur || o->cur + size + OP_RESERVE > o->end) sh_grow(o, size + OP_RESERVE);
-    if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.bytes += size; g_cs.dev += dv; g_cs.recs++; pthread_mutex_unlock(&g_cs_mu); }
-    uint8_t *p = o->cur; o->cur += size; r->rbytes += size; put_hdr(p, op, size);
+    if (cs_on()) { hl_mutex_lock(&g_cs_mu); g_cs.bytes += size; g_cs.dev += dv; g_cs.recs++; pthread_mutex_unlock(&g_cs_mu); }
+    uint8_t *p = o->cur; o->cur += size; r->rbytes += size; put_hdr(p, op, size, dv);
     if (o->recording == 2) { o->begin = p; o->recording = 1; r->dev0 = o->gvirt ? 0 : o->gcur - dv; }   // The recording's first record is its handle（dev0：它在游戏命令内存里的位置，借宿主窗口时没有）
     return p;
 }
+static uint8_t *cmd_alloc_sized(cmd_t *o, uint32_t op, uint32_t size, int cb_ok, uint32_t exact) {
+    return cmd_alloc_main(o, op, size, cb_ok, exact);
+}
+static uint8_t *cmd_alloc_cb(cmd_t *o, uint32_t op, uint32_t size, int cb_ok) { return cmd_alloc_sized(o, op, size, cb_ok, 0); }
 static uint8_t *cmd_alloc(cmd_t *o, uint32_t op, uint32_t size) { return cmd_alloc_cb(o, op, size, 1); }
 // The recording's end (or an abandoned one): its last piece noted, indexed by its device intervals; a recording with none (the game never gave memory) can never be released
 // 没占设备字节的录制（NVN2 的 END 不占字节：空录制、只有控制令牌的录制）也要能被释放：挂在一个字节上，随覆盖它的重录或内存池销毁一起死。
@@ -2910,12 +3002,12 @@ static int sh_intern(cmd_t *o, srec *r) {   // g_sh_mu held: 1 = r dropped, hand
 static NVNcommandHandle sh_end(cmd_t *o) {
     srec *r = o->rec; sh_piece(o);
     uint64_t h = r->rbytes + OP_RESERVE + sizeof(sblk); o->hint = (uint32_t)(h < 256 ? 256 : h > (1u << 20) ? (1u << 20) : h);
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     if (sh_intern(o, r)) {
         uintptr_t interned = sh_publish_locked(o, 0);
         pthread_mutex_unlock(&g_sh_mu); o->rec = NULL; return interned;
     }
-    if (hle_snap_saving()) { pthread_mutex_lock(&g_snap_rec_mu); nvn_hm_del(&g_snap_rec_owner, &r); pthread_mutex_unlock(&g_snap_rec_mu); }
+    if (hle_snap_saving()) { hl_mutex_lock(&g_snap_rec_mu); nvn_hm_del(&g_snap_rec_owner, &r); pthread_mutex_unlock(&g_snap_rec_mu); }
     sh_anchor_empty(o, r); r->open = 0; r->begin = o->begin; shh_set(r->begin, 1); shd_end(r);
     uint64_t un = 0; if (r->niv) sh_index(r); else un = ++g_sh_unanchored;
     uintptr_t handle = sh_publish_locked(o, r->dev0);
@@ -2931,10 +3023,10 @@ NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
     if (o->recording) { uint64_t k = atomic_fetch_add(&g_rec_reenter_n, 1) + 1; if (k <= 8) LOG("【红】 BeginRecording re-entered on command buffer %p (frame %llu, case %llu of the first 8)", (void *)o, (unsigned long long)g_frame, (unsigned long long)k); if (o->rec) sh_end(o); }
     srec *r = calloc(1, sizeof *r); if (!r) die("NVN command recording: no memory for a recording");
     r->iv = r->ivs; r->civ = 2; r->open = 1; r->glo = o->gcur;
-    pthread_mutex_lock(&g_sh_mu); r->prev = g_sh_all.prev; r->next = &g_sh_all; g_sh_all.prev->next = r; g_sh_all.prev = r; g_sh_nlive++; pthread_mutex_unlock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu); r->prev = g_sh_all.prev; r->next = &g_sh_all; g_sh_all.prev->next = r; g_sh_all.prev = r; g_sh_nlive++; pthread_mutex_unlock(&g_sh_mu);
     ((cmd_seg_t *)o)->ctl_parts = 0;
     o->rec = r; o->cur = o->end = NULL; o->begin = NULL;
-    if (hle_snap_saving()) { pthread_mutex_lock(&g_snap_rec_mu); nvn_hm_put(&g_snap_rec_owner, &r, o); pthread_mutex_unlock(&g_snap_rec_mu); }
+    if (hle_snap_saving()) { hl_mutex_lock(&g_snap_rec_mu); nvn_hm_put(&g_snap_rec_owner, &r, o); pthread_mutex_unlock(&g_snap_rec_mu); }
     o->recording = 2;   // 2: recording, no command yet (cmd_alloc sets begin)
 }
 NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
@@ -3027,16 +3119,18 @@ NVN(nvnCommandBufferUpdateUniformBuffer, void, NVNcommandBuffer *c, NVNbufferAdd
 }
 
 // ---------- Render commands: parameters are recorded into command memory in the payload format of nvn_obj.h; for replay see nvn_mtl.m ----------
-static void *rec(NVNcommandBuffer *c, uint32_t op, size_t payload) {
+static void *rec_sized(NVNcommandBuffer *c, uint32_t op, size_t payload, uint32_t exact) {
     uint32_t sz = (uint32_t)((8 + payload + 7) & ~(size_t)7);
-    uint8_t *p = cmd_alloc(CB(c), op, sz);
+    uint8_t *p = cmd_alloc_sized(CB(c), op, sz, 1, exact);
     memset(p + 8, 0, sz - 8);
     return p + 8;
 }
+static void *rec(NVNcommandBuffer *c, uint32_t op, size_t payload) { return rec_sized(c, op, payload, 0); }
 #define REC(c, OP, T) ((T *)rec((c), (OP), sizeof(T)))
 // Binding records with arrays are allocated by the actual count: prefix fields + n elements (the replay side reads only the first n). Previously they were recorded at fixed length for the maximum count (bind vertex buffers 272 bytes, bind textures / samplers 280 bytes,
 // while there are usually only 1–2 in practice), and the empty tail took 40–50% of the command bytes per frame; the advanced stats page of the level 88 sorceress recorded 12.5 MB per frame, using up the game's own command memory pool (about 105 segments x 128 KB per frame)
-#define RECN(c, OP, T, ARR, N) ((T *)rec((c), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
+#define RECN_SIZED(c, OP, T, ARR, N, DV) ((T *)rec_sized((c), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N), (DV)))
+#define RECN(c, OP, T, ARR, N) RECN_SIZED(c, OP, T, ARR, N, 0)
 // Draws carry indirect / multi-draw fields only when used. A single-instance
 // indexed draw also omits implicit instance arguments: 0x20 bytes with its header.
 // NVN 四边形条带（NVN_DRAW_PRIMITIVE_QUAD_STRIP = 8，Metal 没有）就地改成三角形条带（5）：第 i 个四边形 (2i, 2i+1, 2i+3, 2i+2) 正好是三角形条带第 2i、2i+1 两个三角形
@@ -3052,21 +3146,22 @@ unsigned nvn_cmd_indirect_recorded(void) { return atomic_load_explicit(&g_record
 static inline void note_indirect(unsigned kind) {
     if (!(nvn_cmd_indirect_recorded() & kind)) atomic_fetch_or_explicit(&g_recorded_indirect, kind, memory_order_relaxed);
 }
-static void rec_draw(NVNcommandBuffer *c, p_draw d) {
+static void rec_draw_sized(NVNcommandBuffer *c, p_draw d, uint32_t exact) {
     prim_quad_strip(&d.prim, &d.count);
     if (d.ind || d.mdi_cnt) note_indirect(d.ind ? nvn_indirect_kind(d.prim, -1) : NVN_INDIRECT_MASK);
     size_t n = d.ind || d.mdi_cnt || d.tfc ? sizeof d : offsetof(p_draw, ind);
-    memcpy(rec(c, OP_DRAW, n), &d, n);
+    memcpy(rec_sized(c, OP_DRAW, n, exact), &d, n);
 }
-static void rec_draw_idx(NVNcommandBuffer *c, p_draw_idx d) {
+static void rec_draw(NVNcommandBuffer *c, p_draw d) { rec_draw_sized(c, d, 0); }
+static void rec_draw_idx(NVNcommandBuffer *c, p_draw_idx d, uint32_t exact) {
     prim_quad_strip(&d.prim, &d.count);
     if (!d.ind && !d.mdi_cnt && d.instances == 1 && !d.base_instance) {
         p_draw_idx_single s = {d.prim, d.itype, d.count, d.base_vertex, d.ibuf};
-        memcpy(rec(c, OP_DRAW_IDX, sizeof s), &s, sizeof s);
+        memcpy(rec_sized(c, OP_DRAW_IDX, sizeof s, exact), &s, sizeof s);
     } else {
         if (d.ind || d.mdi_cnt) note_indirect(d.ind ? nvn_indirect_kind(d.prim, d.itype) : NVN_INDIRECT_MASK);
         size_t n = d.ind || d.mdi_cnt ? sizeof d : offsetof(p_draw_idx, ind);
-        memcpy(rec(c, OP_DRAW_IDX, n), &d, n);
+        memcpy(rec_sized(c, OP_DRAW_IDX, n, exact), &d, n);
     }
 }
 static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) { *has = v != NULL; if (v) *dst = *(const view_t *)v; }
@@ -3200,7 +3295,7 @@ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p,
                     continue;   // 已有完整快照：不重读 guest control
                 }
                 src_diag("bind", (int)i, (stage[i] == 0xff) ? -1 : stage[i], keys[i],
-                         (const void *)(uintptr_t)sd->data, ncode, ctl, (int)((kok >> i) & 1));
+                         (const void *)(uintptr_t)sd->data, ncode, ctl, nctl, (int)((kok >> i) & 1));
                 if (s2a_source_keep(keys[i], i, (const void *)(uintptr_t)sd->data, ncode, ctl, nctl) == 0 && stage[i] != 0xff && s2a_source_drop_pending_stage)
                     s2a_source_drop_pending_stage(snap.serial, i);   // 源已存好、阶段已知：自持控制段冗余
                 prog_source_pin(snap.serial, p, keys[i]);
@@ -3215,7 +3310,10 @@ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p,
 }
 // S2Arm: the replay's snapshot of a program the game finalized or reused after binding gets the keys recorded at bind time (nvn_mtl.m prog_live)
 void prog_keys_put(const prog_t *p, const uint8_t keys[6][8], uint8_t ok) { prog_keys_t *k = pk_get(p, 1); memcpy(k->key, keys, sizeof k->key); k->ok = ok; }
-static void bind_state(NVNcommandBuffer *c, int kind, const void *st, size_t n) { p_bind_state *r = REC(c, OP_BIND_STATE, p_bind_state); r->kind = kind; memcpy(r->bytes, st, n); }
+static void bind_state(NVNcommandBuffer *c, int kind, const void *st, size_t n) {
+    p_bind_state *r = rec_sized(c, OP_BIND_STATE, sizeof *r, kind == 6 ? 12 : 0);  // 线宽
+    r->kind = kind; memcpy(r->bytes, st, n);
+}
 NVN(nvnCommandBufferBindBlendState, void, NVNcommandBuffer *c, const NVNblendState *st) { bind_state(c, 0, st, sizeof(blend_st)); }
 NVN(nvnCommandBufferBindColorState, void, NVNcommandBuffer *c, const NVNcolorState *st) { bind_state(c, 1, st, sizeof(color_st)); }
 NVN(nvnCommandBufferBindChannelMaskState, void, NVNcommandBuffer *c, const NVNchannelMaskState *st) { bind_state(c, 2, st, sizeof(chmask_st)); }
@@ -3234,7 +3332,8 @@ NVN(nvnCommandBufferBindDepthStencilState, void, NVNcommandBuffer *c, const NVNd
 NVN(nvnCommandBufferBindVertexAttribState, void, NVNcommandBuffer *c, int n, const NVNvertexAttribState *st) {
     if (n < 0 || n > NVN_VATTR_MAX) { LOG("【红】 BindVertexAttribState n=%d（上限 %d）", n, NVN_VATTR_MAX); return; }
     uint32_t drv = nvn2_on() ? 8 + 4 * (uint32_t)(n + (n & 1)) : 68;
-    DEV_EXACT(OP_BIND_VATTR, drv, p_bind_vattr *r = RECN(c, OP_BIND_VATTR, p_bind_vattr, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 4 * n));
+    p_bind_vattr *r = RECN_SIZED(c, OP_BIND_VATTR, p_bind_vattr, st, n, drv);
+    r->first = 0; r->n = n; memcpy(r->st, st, 4 * n);
 }
 NVN(nvnCommandBufferBindVertexStreamState, void, NVNcommandBuffer *c, int n, const NVNvertexStreamState *st) {
     if (n < 0 || n > 16) { LOG("【红】 BindVertexStreamState n=%d", n); return; }
@@ -3243,7 +3342,8 @@ NVN(nvnCommandBufferBindVertexStreamState, void, NVNcommandBuffer *c, int n, con
         int m = 0; for (int i = 0; i < n; i++) if (((const vs_st *)st)[i].divisor) m = i + 1;
         drv = 16 + 4 * (uint32_t)(n + (n & 1)) + 4 * (uint32_t)(m + (m & 1));
     }
-    DEV_EXACT(OP_BIND_VSTREAM, drv, p_bind_vstream *r = RECN(c, OP_BIND_VSTREAM, p_bind_vstream, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 8 * n));
+    p_bind_vstream *r = RECN_SIZED(c, OP_BIND_VSTREAM, p_bind_vstream, st, n, drv);
+    r->first = 0; r->n = n; memcpy(r->st, st, 8 * n);
 }
 NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int n, const NVNbufferRange *rg) {
     if (n < 0 || first + n > 16) { LOG("【红】 BindVertexBuffers first=%d n=%d", first, n); return; }
@@ -3255,7 +3355,8 @@ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int
     p_bind_vbuf *r = RECN(c, OP_BIND_VBUF, p_bind_vbuf, r, n); r->first = first; r->n = n; memcpy(r->r, rg, sizeof *rg * n);
 }
 NVN(nvnCommandBufferBindUniformBuffer, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { st = nvn2_stage_host(st);
-    DEV_EXACT(OP_BIND_UBO, nvn2_on() ? 0 : 20, *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n});   // NVN1 驱动真值 20（#1904，原先按记录 32 多报 12）
+    p_bind_buf *r = rec_sized(c, OP_BIND_UBO, sizeof *r, nvn2_on() ? 0 : 20);
+    *r = (p_bind_buf){st, i, GA(a), n};   // NVN1 驱动真值 20（#1904，原先按记录 32 多报 12）
 }
 NVN(nvnCommandBufferBindUniformBuffers, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
     for (int i = 0; i < n; i++) *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
@@ -3323,7 +3424,7 @@ NVN(nvnCommandBufferDrawArraysIndirect, void, NVNcommandBuffer *c, NVNdrawPrimit
 //   游戏会用这个读数定堆：一款体育游戏录一笔 DrawMeshTasks 量网格材质的预录命令，加进 GPU 块的提示大小，按 4 KB 进位后从按真机校准的模型堆里取；
 //   连同顶点属性 / 顶点流状态的多报（见 nvnCommandBufferBindVertexAttribState），提示越过 4 KB 进位 0xc 字节，块多占一页，随后 1016 字节的块描述配不到，模型拿空内存池建 buffer，比赛中途 memcpy 到空地址崩溃
 NVN_NOPROTO(nvnCommandBufferDrawMeshTasks, void, NVNcommandBuffer *c, int first, int count) {
-    DEV_EXACT(OP_DRAW, 12, rec_draw(c, (p_draw){DM_PRIM_MESH_TASKS, first, count, 1, 0, 0}));
+    rec_draw_sized(c, (p_draw){DM_PRIM_MESH_TASKS, first, count, 1, 0, 0}, 12);
 }
 NVN_NOPROTO(nvnCommandBufferDrawMeshTasksIndirect, void, NVNcommandBuffer *c, NVNbufferAddress ind) { rec_draw(c, (p_draw){DM_PRIM_MESH_TASKS, 0, 0, 1, 0, GA(ind)}); }
 // 三个带索引绘制入口共用。drv_bytes：游戏自带驱动该入口实际写入命令内存的字节（NVN2：反汇编各入口推进 cmd[0] 的立即数，SDK 20.5 / 21.4 / 22 与 Sports Resort 的 sdk 一致；
@@ -3333,7 +3434,7 @@ NVN_NOPROTO(nvnCommandBufferDrawMeshTasksIndirect, void, NVNcommandBuffer *c, NV
 //   NVN1 原先仍按 Maxwell 估算（一律 48 + END 8）：旷野之息按它给模型预录绘制定资源堆，东格鲁德遗迹石像 18 个网格多报 180 字节。#1904（1.9.0，iPad）读档时这个模型的资源堆 120 字节登记节点分配失败（main+0x155a7a4），多报是嫌疑；
 //   本地只有 1.8.2（同一段代码在 main+0x1446604），同一存档修前修后都能进场景，没复现出因果
 static void draw_elements(NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib, int bv, int bi, int inst, uint32_t drv_bytes) {
-    DEV_EXACT(OP_DRAW_IDX, drv_bytes, rec_draw_idx(c, (p_draw_idx){pr, it, n, bv, bi, inst, GA(ib)}));
+    rec_draw_idx(c, (p_draw_idx){pr, it, n, bv, bi, inst, GA(ib)}, drv_bytes);
 }
 NVN(nvnCommandBufferDrawElementsInstanced, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib,
     int bv, int bi, int inst) {
@@ -3473,6 +3574,34 @@ NVN(nvnVertexStreamStateGetDivisor, int, const NVNvertexStreamState *s) { return
 NVN(nvnVertexAttribStateGetFormat, void, const NVNvertexAttribState *s, NVNformat *f, ptrdiff_t *off) { const va_st *o = (const va_st *)s; if (f) *f = (NVNformat)o->fmt; if (off) *off = (ptrdiff_t)o->offset; }
 NVN(nvnVertexAttribStateGetStreamIndex, int, const NVNvertexAttribState *s) { return ((const va_st *)s)->stream; }
 
+// 一次提交卡住时的现场（D-MRKW 12-28：iPhone 一局 4 帧提交墙钟 1.0–2.1 s、本线程 CPU 只 11–16 ms，长帧行各阶段加起来不到 20 ms——提交线程在等什么，
+//   日志里看不出）：提交开始时刻记在 g_sub_open_ns（0 = 没在提交），看门线程每 100 ms 看一次，同一次提交满 SUB_WATCH_MS 还没返回就打一次全线程现场
+//   （runtime/src/tdump.c，同出图停住看门），一局至多 SUB_WATCH_MAX 次。只记、不改行为
+enum { SUB_WATCH_MS = 700, SUB_WATCH_MAX = 3 };
+static _Atomic uint64_t g_sub_open_ns;
+#if defined(__APPLE__)
+static void *sub_watch(void *u) {
+    (void)u; pthread_setname_np("s2a.sub_watch");
+    uint64_t seen = 0; int n = 0;
+    for (;;) {
+        usleep(100000);   // hl:raw 自起的看门线程，不是游戏线程、不持核
+        uint64_t t = atomic_load(&g_sub_open_ns), now = now_ns();
+        if (!t || t == seen || now - t < (uint64_t)SUB_WATCH_MS * 1000000ull) continue;
+        seen = t;
+        int (*hd)(const char *) = (int (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_dump_threads");
+        if (!hd) return NULL;
+        char w[128]; snprintf(w, sizeof w, "提交线程一次提交已 %.0f ms 没返回（第 %d 次，每局至多 %d 次）", (now - t) / 1e6, n + 1, SUB_WATCH_MAX);
+        LOG("[卡顿·提交] %s，全线程现场：", w);
+        const uint64_t d0 = now_ns(); hd(w);   // 挂起全部线程取栈的耗时记下来：现场不能反过来造成卡顿（一局至多 3 次）
+        LOG("[卡顿·提交] 现场取完，挂起取栈与写日志共 %.1f ms；这次提交%s", (now_ns() - d0) / 1e6, atomic_load(&g_sub_open_ns) == t ? "还没返回" : "已在取栈期间返回");
+        if (++n >= SUB_WATCH_MAX) return NULL;
+    }
+}
+static void sub_watch_spawn(void) { pthread_t th; if (!pthread_create(&th, NULL, sub_watch, NULL)) pthread_detach(th); }
+static void sub_watch_start(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, sub_watch_spawn); }
+#else
+static void sub_watch_start(void) {}
+#endif
 static _Atomic uint64_t g_sub_wall_ns, g_sub_cpu_ns, g_sub_instr;   // Wall clock / this thread's CPU time / this thread's retired instruction count for submit (excluding present) (taken away per frame)
 static _Atomic uint64_t g_cum_sub_instr, g_cum_sub_cpu_ns;   // Cumulative versions of the above (the "translation" summary row every 300 frames takes the difference; on a real device read through the log port: instructions per draw / submit CPU per frame)
 extern int thread_selfcounts(int type, void *buf, size_t nbytes);   // This thread's cumulative {instructions, cycles} (libSystem private interface, present on both Mac and iOS)
@@ -3547,8 +3676,8 @@ static int g_susp, g_inflight_api;
 static _Atomic int g_session_stopping;
 int dm_gfx_session_stopping(void) { return atomic_load(&g_session_stopping); }
 __thread _Atomic int dm_host_work;   // see hle.h (defined here: the graphics unit tests compile this file but not hle_thread.c)
-static void gfx_enter(void) { pthread_mutex_lock(&g_susp_mu); int blk = g_susp; if (blk) DM_BLOCK_BEGIN(); while (g_susp && !dm_gfx_session_stopping()) pthread_cond_wait(&g_susp_cv, &g_susp_mu); g_inflight_api++; pthread_mutex_unlock(&g_susp_mu); if (blk) DM_BLOCK_END(); dm_host_work++; }
-static void gfx_leave(void) { dm_host_work--; pthread_mutex_lock(&g_susp_mu); g_inflight_api--; pthread_cond_broadcast(&g_susp_cv); pthread_mutex_unlock(&g_susp_mu); }
+static void gfx_enter(void) { hl_mutex_lock(&g_susp_mu); int blk = g_susp; if (blk) DM_BLOCK_BEGIN(); while (g_susp && !dm_gfx_session_stopping()) hl_cond_wait(&g_susp_cv, &g_susp_mu); g_inflight_api++; pthread_mutex_unlock(&g_susp_mu); if (blk) DM_BLOCK_END(); dm_host_work++; }
+static void gfx_leave(void) { dm_host_work--; hl_mutex_lock(&g_susp_mu); g_inflight_api--; pthread_cond_broadcast(&g_susp_cv); pthread_mutex_unlock(&g_susp_mu); }
 void dm_gfx_enter(void) { gfx_enter(); }   // the same gate for the Vulkan layer's submits and presents (dm/gfx/vk)
 void dm_gfx_leave(void) { gfx_leave(); }
 __attribute__((weak)) void dm_vk_drain(void) {}   // dm/gfx/vk/hle_vk.m: wait for the Vulkan layer's queue (the graphics unit tests do not link it)
@@ -3556,7 +3685,7 @@ __attribute__((weak)) void dm_gl_drain(void) {}   // dm/gfx/gl/hle_gl.m: the sam
 __attribute__((weak)) void nvn_be_background_purge(int bg) { (void)bg; }   // nvn_mtl.m 切后台瘦身（图形单测不链）
 void (*dm_gfx_test_drain)(void);   // t_nvn_suspend: exercise the real gate / wait without acquiring a Metal device slot
 void dm_gfx_suspend(int on) {
-    pthread_mutex_lock(&g_susp_mu);
+    hl_mutex_lock(&g_susp_mu);
     g_susp = on != 0;
     if (!on) nvn_be_background_purge(0);   // 回前台：放开闸门前先把后台标成可清除的贴图标回来（被清掉的登记重新上传）
     if (!on) pthread_cond_broadcast(&g_susp_cv);
@@ -3564,8 +3693,8 @@ void dm_gfx_suspend(int on) {
     if (!on) LOG("[nvn] graphics resumed");
 }
 void dm_gfx_suspend_drain(void) {
-    pthread_mutex_lock(&g_susp_mu);
-    while (g_susp && g_inflight_api) pthread_cond_wait(&g_susp_cv, &g_susp_mu);
+    hl_mutex_lock(&g_susp_mu);
+    while (g_susp && g_inflight_api) hl_cond_wait(&g_susp_cv, &g_susp_mu);
     int suspended = g_susp;
     pthread_mutex_unlock(&g_susp_mu);
     if (!suspended) { LOG("【红】[nvn] graphics suspend drain reached after the gate reopened; drain skipped"); return; }
@@ -3575,7 +3704,7 @@ void dm_gfx_suspend_drain(void) {
     if (!dm_gfx_test_drain) nvn_be_background_purge(1);   // 切后台瘦身：GPU 已排空，把可重建的私有贴图标成可清除（nvn_mtl.m）
 }
 int dm_gfx_guest_start_hold(void) {
-    pthread_mutex_lock(&g_susp_mu);
+    hl_mutex_lock(&g_susp_mu);
     g_susp = 1;
     int inflight = g_inflight_api;
     pthread_mutex_unlock(&g_susp_mu);
@@ -3633,7 +3762,7 @@ static void aq_hook_thread_start(void) {
 static void aq_hook_busy(void) { if (g_aq_part && s2a_android_host_participant_busy) s2a_android_host_participant_busy(g_aq_part); }
 static void aq_hook_idle(void) { if (g_aq_part && s2a_android_host_participant_idle) s2a_android_host_participant_idle(g_aq_part); }
 static void aq_hook_replay(void *q, const uint64_t *h, int n) { if (!dm_gfx_session_stopping()) nvn_be_submit((NVNqueue *)q, h, n); }
-static void aq_hook_left(void) { pthread_mutex_lock(&g_susp_mu); g_inflight_api--; pthread_cond_broadcast(&g_susp_cv); pthread_mutex_unlock(&g_susp_mu); }   // 入队时记的在途调用到这里才算完
+static void aq_hook_left(void) { hl_mutex_lock(&g_susp_mu); g_inflight_api--; pthread_cond_broadcast(&g_susp_cv); pthread_mutex_unlock(&g_susp_mu); }   // 入队时记的在途调用到这里才算完
 static uint64_t aq_hook_now_ns(void) { return now_ns(); }
 static uint64_t aq_hook_cpu_ns(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
 // 弱链接[nvntest]：nvn_plat_safepoint（回放核心平台层；NVN 单测不链平台层，按这行放行未定义）
@@ -4030,6 +4159,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     render_thread_qos();
     thsc_lv lv0[2]; thr_counts_lv(lv0);
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
+    sub_watch_start(); atomic_store(&g_sub_open_ns, t0);
     ((queue_t *)q)->submits++; g_err_queue = q;
     // 帧录和异步队列都必须拿到此次提交的宿主列表，不让随后覆盖的控制描述改变已提交的工作。
     NVNcommandHandle local[16], *handles = NULL;
@@ -4037,7 +4167,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
         handles = n <= 16 ? local : malloc((size_t)n * sizeof *handles);
         if (!handles) die("NVN: no memory for submitted handles");
         int count = 0;
-        pthread_mutex_lock(&g_sh_mu);
+        hl_mutex_lock(&g_sh_mu);
         for (int j = 0; j < n; j++) {
             uintptr_t dev, raw = h[j] & 1 ? sh_control_target_locked(h[j], &dev) : h[j];
             if (raw) handles[count++] = raw;
@@ -4056,7 +4186,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     if (!queued) nvn_be_submit(q, (const uint64_t *)h, n);
     if (handles && handles != local) free(handles);
     pthread_mutex_unlock(&g_sub_mu);
-    uint64_t dw = now_ns() - t0;
+    uint64_t dw = now_ns() - t0; atomic_store(&g_sub_open_ns, 0);
     atomic_fetch_add(&g_nvn_ns, dw); atomic_fetch_add(&g_sub_wall_ns, dw);
     uint64_t i1, y1; thr_counts(&i1, &y1); uint64_t dc = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0, di = i1 - i0;
     atomic_fetch_add(&g_cum_sub_cyc, y1 - y0); atomic_fetch_add(&g_cum_sub_sys_ns, thr_sys_ns() - s0); atomic_fetch_add(&g_cum_sub_wall_ns, dw);
@@ -4291,12 +4421,12 @@ static pthread_mutex_t g_vi_mu = PTHREAD_MUTEX_INITIALIZER; static int g_vi_crop
 int32_t h_vi_set_layer_crop(void *layer, int32_t x, int32_t y, int32_t w, int32_t h) {
     (void)layer; int v[4] = {x, y, w, h}; if (w <= 0 || h <= 0 || x < 0 || y < 0) v[0] = v[1] = v[2] = v[3] = 0;   // 宽或高为 0：SDK 传 NULL = 清空（整张）
     v[2] = nvn_wide_width(wide_w(), 0, v[2]);   // 宽画布：显示层裁剪放宽
-    pthread_mutex_lock(&g_vi_mu); int ch = memcmp(g_vi_crop, v, sizeof v); memcpy(g_vi_crop, v, sizeof v); pthread_mutex_unlock(&g_vi_mu);
+    hl_mutex_lock(&g_vi_mu); int ch = memcmp(g_vi_crop, v, sizeof v); memcpy(g_vi_crop, v, sizeof v); pthread_mutex_unlock(&g_vi_mu);
     if (ch) LOG("[nvn] 游戏设显示层裁切 %d,%d %dx%d%s", v[0], v[1], v[2], v[3], v[2] ? "（上屏按它取窗口贴图的区域）" : "（清空：上屏整张）");
     return 0;
 }
-void dm_vi_layer_crop(int c[4]) { pthread_mutex_lock(&g_vi_mu); memcpy(c, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu); }
-static void dm_vi_layer_crop_clear(void) { pthread_mutex_lock(&g_vi_mu); memset(g_vi_crop, 0, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu); }
+void dm_vi_layer_crop(int c[4]) { hl_mutex_lock(&g_vi_mu); memcpy(c, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu); }
+static void dm_vi_layer_crop_clear(void) { hl_mutex_lock(&g_vi_mu); memset(g_vi_crop, 0, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu); }
 NVN(nvnWindowSetCrop, void, NVNwindow *w, int x, int y, int ww, int hh) {
     win_t *o = (win_t *)w;
     // A zero dimension restores the full texture, including x/y, rather than storing a zero rectangle.
@@ -4378,13 +4508,13 @@ static int acq_lease_slot_locked(const win_t *o) {
     return -1;
 }
 static void acq_lease_reset(const win_t *o) {
-    pthread_mutex_lock(&g_flip_mu);
+    hl_mutex_lock(&g_flip_mu);
     for (int i = 0; i < 64; i++) if (g_acq_lease[i].w == o) { g_acq_lease[i].w = NULL; g_acq_lease[i].leased = 0; }
     pthread_mutex_unlock(&g_flip_mu);
 }
 static void acq_lease_force(const win_t *o, int idx) {
     if (idx < 0 || idx >= 4) return;
-    pthread_mutex_lock(&g_flip_mu); int slot = acq_lease_slot_locked(o);
+    hl_mutex_lock(&g_flip_mu); int slot = acq_lease_slot_locked(o);
     if (slot >= 0) g_acq_lease[slot].leased |= 1u << idx;
     pthread_mutex_unlock(&g_flip_mu);
 }
@@ -4394,7 +4524,7 @@ static void acq_lease_release_locked(const win_t *o, int idx) {
 }
 static int acquire_claim_idx(win_t *o, int preferred, int visible, int nact) {
     int pick = -1;
-    pthread_mutex_lock(&g_flip_mu); int slot = acq_lease_slot_locked(o);
+    hl_mutex_lock(&g_flip_mu); int slot = acq_lease_slot_locked(o);
     if (slot >= 0) {
         uint32_t *leased = &g_acq_lease[slot].leased;
         if (preferred >= 0 && preferred < nact && preferred != visible && !(*leased & (1u << preferred))) pick = preferred;
@@ -4452,7 +4582,7 @@ void hle_snap_win_clock_restored(void) { atomic_fetch_add_explicit(&g_win_clock_
 static void win_clock_fresh(win_t *o) {
     uint64_t g = atomic_load_explicit(&g_win_clock_gen, memory_order_acquire); if (!g) return;
     for (int k = 0; k < 8; k++) if (atomic_load_explicit(&g_win_clock[k].w, memory_order_acquire) == (const void *)o && atomic_load_explicit(&g_win_clock[k].gen, memory_order_acquire) == g) return;
-    pthread_mutex_lock(&g_win_clock_mu);
+    hl_mutex_lock(&g_win_clock_mu);
     int at = -1, empty = -1;
     for (int k = 0; k < 8; k++) { const void *w = atomic_load_explicit(&g_win_clock[k].w, memory_order_relaxed); if (w == (const void *)o) { at = k; break; } if (!w && empty < 0) empty = k; }
     if (at < 0) at = empty >= 0 ? empty : (int)(((uintptr_t)o >> 4) & 7);   // 表满（8 个以上活窗口交替用）：按地址挤掉一个，被挤的下次再清一遍（多一帧不受节拍限制）
@@ -4515,7 +4645,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
                 atomic_fetch_add_explicit(&g_acq_cnt[0], 1, memory_order_relaxed);
                 const uint64_t dl = mono_now_ns() + bound;   // 单调钟（mono_wait.h）：墙上时间校时不让 500 ms 兜底提前 / 拖长
                 uint64_t w0 = now_ns(); DM_BLOCK_BEGIN();
-                pthread_mutex_lock(&g_flip_mu);
+                hl_mutex_lock(&g_flip_mu);
                 while (__atomic_load_n(&o->shown, __ATOMIC_RELAXED) == sh && !dm_gfx_session_stopping())
                     if (mono_cond_wait_until(&g_flip_cv, &g_flip_mu, dl) == ETIMEDOUT) break;
                 int flip = __atomic_load_n(&o->shown, __ATOMIC_RELAXED) != sh;
@@ -4672,6 +4802,10 @@ static void power_line(uint64_t frame) {
     LOG("[nvn] CPU uniform-handle waits up to frame %llu: waits %llu, total %.3f ms, conservative %llu (all %llu, collision %llu), cancelled %llu (since previous report)", frame,
         (unsigned long long)(hw[0] - phw[0]), (hw[1] - phw[1]) / 1e6, (unsigned long long)(hw[2] - phw[2]),
         (unsigned long long)(hw[3] - phw[3]), (unsigned long long)(hw[4] - phw[4]), (unsigned long long)(hw[5] - phw[5])); memcpy(phw, hw, sizeof phw);
+    void nvn_be_mesh_wait_stats(uint64_t s[6]); static uint64_t pmw[6]; uint64_t mw[6]; nvn_be_mesh_wait_stats(mw);   // whether the late wait before task / mesh draws is reached
+    LOG("[nvn] task / mesh late wait up to frame %llu: pass ends without it %llu; task / mesh draws that went without a wait %llu; waits for memory written %llu, a sampled attachment %llu, "
+        "one only through overlapping storage %llu, anything else %llu (since previous report)", frame, (unsigned long long)(mw[0] - pmw[0]), (unsigned long long)(mw[1] - pmw[1]),
+        (unsigned long long)(mw[2] - pmw[2]), (unsigned long long)(mw[3] - pmw[3]), (unsigned long long)(mw[4] - pmw[4]), (unsigned long long)(mw[5] - pmw[5])); memcpy(pmw, mw, sizeof pmw);
     static uint64_t pt, pe, pcpu, pp, piw, ppw, pg, pf, pld, pst, pfu, pudc; static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     task_power_info_v2_data_t pw; mach_msg_type_number_t n = TASK_POWER_INFO_V2_COUNT;
     if (task_info(mach_task_self(), TASK_POWER_INFO_V2, (task_info_t)&pw, &n) != KERN_SUCCESS) return;
@@ -4847,6 +4981,10 @@ static void slow_emit(uint64_t f) {
 // DM_RT=0 leaves the acquire thread on the standard policy (its QoS only), for power A/B: the real-time declaration is how the performance controller learns the frame deadline, and it may hold the clock up for it
 static int rt_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_RT"); v = !(e && !strcmp(e, "0")); if (!v) LOG("[nvn] DM_RT=0: the present thread gets no time-constraint policy (QoS only)"); } return v; }
 static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+#if defined(__ANDROID__) || defined(__OHOS__)
+    (void)period_ns; (void)comp_ns;   // XNU THREAD_TIME_CONSTRAINT_POLICY 在安卓 / 鸿蒙为空桩（android/native/nvn/compat/mach），不做无意义调用与每帧刷屏日志（同 rt_demote_tick）
+    return;
+#endif
     if (!rt_on() || g_rt_off) return;
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     if (comp_ns < 1000000ull) comp_ns = 1000000ull; if (comp_ns > period_ns * 9 / 10) comp_ns = period_ns * 9 / 10;
@@ -4950,7 +5088,7 @@ static void sleep_until_ns(uint64_t dl) {   // absolute time on the monotonic cl
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     uint64_t now = now_ns(); if (dl <= now) return;
     t_pace_waits++;
-    DM_BLOCK_BEGIN(); mach_wait_until(mach_absolute_time() + (dl - now) * tb.denom / tb.numer); DM_BLOCK_END();
+    DM_BLOCK_BEGIN(); hl_mach_wait_until(mach_absolute_time() + (dl - now) * tb.denom / tb.numer); DM_BLOCK_END();
 }
 // Present is fixed at 60 Hz: the adaptive mechanism stepped down at frame 60 in 24/24 real-device logs and never came back up, so for this phase 60 fps is the hard floor.
 // DM_PRESENT_HZ=0 (uncapped frame rate) serves only as an explicit performance profiling switch: some of the game's UI logic counts frames (with the same save, uncapped gives
@@ -4978,14 +5116,14 @@ __attribute__((weak)) void dm_fps_lock_tick(void) {}   // hle_fpslock.c: engine 
 //   放 ≤ 30 帧视频时出图封顶 30、显示链接 30 Hz（帧步款经 fps_step_cap，其余款经 present_itv / nvn_game_fps）。S2A_VIDEO_PACE=0 关
 static nvn_vpace g_vid; static pthread_mutex_t g_vid_mu = PTHREAD_MUTEX_INITIALIZER; static int g_vid_off = -1; static int g_vid_cap;
 static uint64_t g_vid_t, g_vid_f, g_vid_d; static double g_vid_dpf = -1; static int g_vid_busy_said;   // 每帧绘制数（每 ≥ 0.25 秒按绘制数 ÷ 出图数重算一次，g_vid_mu 下）
-void s2a_video_frame(void) { uint64_t t = now_ns(); pthread_mutex_lock(&g_vid_mu); nvn_vpace_frame(&g_vid, t); pthread_mutex_unlock(&g_vid_mu); }
+void s2a_video_frame(void) { uint64_t t = now_ns(); hl_mutex_lock(&g_vid_mu); nvn_vpace_frame(&g_vid, t); pthread_mutex_unlock(&g_vid_mu); }
 // 带片源时间戳的一帧（Switch 2 解码器，nvn2_codec.c cv_emit）：片源帧率按时间戳判，见 nvn_vpace.h
-void s2a_video_frame_pts(int64_t pts_ns) { uint64_t t = now_ns(); pthread_mutex_lock(&g_vid_mu); nvn_vpace_frame_pts(&g_vid, t, pts_ns); pthread_mutex_unlock(&g_vid_mu); }
+void s2a_video_frame_pts(int64_t pts_ns) { uint64_t t = now_ns(); hl_mutex_lock(&g_vid_mu); nvn_vpace_frame_pts(&g_vid, t, pts_ns); pthread_mutex_unlock(&g_vid_mu); }
 static int video_cap(void) {
     if (g_vid_off < 0) { const char *e = getenv("S2A_VIDEO_PACE"); g_vid_off = e && !strcmp(e, "0"); }
     if (g_vid_off) return 0;
     uint64_t t = now_ns(), ps, dr; nvn_be_stats(&ps, &dr);
-    pthread_mutex_lock(&g_vid_mu);
+    hl_mutex_lock(&g_vid_mu);
     if (t - g_vid_t >= 250000000ull) { uint64_t f = g_frame; if (g_vid_t && f > g_vid_f) g_vid_dpf = (double)(dr - g_vid_d) / (double)(f - g_vid_f); g_vid_t = t; g_vid_f = f; g_vid_d = dr; }
     int was = g_vid_cap, on = g_vid_cap = nvn_vpace_cap(&g_vid, t, g_vid_dpf), playing = g_vid.on; double dpf = g_vid_dpf;
     int say_busy = playing && !on && !g_vid_busy_said && dpf > VP_DRAW_MAX; if (say_busy) g_vid_busy_said = 1;
@@ -5283,7 +5421,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
             }
         }
         int lag = 0; for (int i = 0; i < lag_k; i++) if (o->presents % (uint64_t)lag_n[i] < (uint64_t)lag_run[i]) lag += lag_ms[i];
-        if (lag) usleep((useconds_t)lag * 1000);
+        if (lag) hl_usleep((useconds_t)lag * 1000);
     }
     gfx_enter();
     uint64_t t0 = now_ns();
@@ -5294,7 +5432,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         pres_seq_note(o, idx, aq_present_defer(q, o, idx, crop, present_period(o) / 1e9, o->interval, atomic_load(&g_itv_set_ns)));
         // 「屏上那张」和租约在游戏线程这里记（同同步回放）：取图按游戏的上屏次序判在屏，不用先等回放做完这一项
         if (idx >= 0 && idx < o->ntex) __atomic_store_n(&o->shown, idx + 1, __ATOMIC_RELAXED);
-        pthread_mutex_lock(&g_flip_mu); acq_lease_release_locked(o, idx); pthread_cond_broadcast(&g_flip_cv); pthread_mutex_unlock(&g_flip_mu);
+        hl_mutex_lock(&g_flip_mu); acq_lease_release_locked(o, idx); pthread_cond_broadcast(&g_flip_cv); pthread_mutex_unlock(&g_flip_mu);
         goto presented;
     }
     if (idx >= 0 && idx < o->ntex && idx < 4) {
@@ -5308,7 +5446,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     nvn_be_present_target(o->interval, atomic_load(&g_itv_set_ns));   // 游戏此刻申请的交换间隔（只给「分时」分段记账，不改上屏节拍）
     if (idx >= 0 && idx < o->ntex && idx < 4) o->ticket[idx] = nvn_be_present(CTX(o->tex[idx]), present_period(o) / 1e9, crop);   // enqueue only, return immediately
     if (idx >= 0 && idx < o->ntex) __atomic_store_n(&o->shown, idx + 1, __ATOMIC_RELAXED);   // 屏上换成这张：上一张归还（AcquireTexture 的 #141 报红看它）
-    pthread_mutex_lock(&g_flip_mu); acq_lease_release_locked(o, idx); pthread_cond_broadcast(&g_flip_cv); pthread_mutex_unlock(&g_flip_mu);   // 撞上还在屏上那张的取图（#141）等这次呈现翻走；每帧一次锁内广播，无等者时开销可不计
+    hl_mutex_lock(&g_flip_mu); acq_lease_release_locked(o, idx); pthread_cond_broadcast(&g_flip_cv); pthread_mutex_unlock(&g_flip_mu);   // 撞上还在屏上那张的取图（#141）等这次呈现翻走；每帧一次锁内广播，无等者时开销可不计
 presented:
     gfx_leave();
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
@@ -5403,7 +5541,11 @@ presented:
         trow(f, "@sub_wall_ms", sw / 1e6); trow(f, "@sub_cpu_ms", sc / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else atomic_store(&g_nvn_ns, 0);
     g_acq_wait_ns = g_pq_wait_ns = 0;
-    if (f >= 8) { double g = nvn_be_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); nvn_gpu_busy_add(&g_gpu_busy, g); uint64_t a, b; if (nvn_be_gpu_span(f - 8, &a, &b) && b / 1e6 > g_gpu_clk_ms) g_gpu_clk_ms = b / 1e6; }   // GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = nvn_be_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); nvn_gpu_busy_add(&g_gpu_busy, g); uint64_t a, b; if (nvn_be_gpu_span(f - 8, &a, &b) && b / 1e6 > g_gpu_clk_ms) g_gpu_clk_ms = b / 1e6;
+#if defined(__ANDROID__)
+        if (s2a_gpu_turbo_gpu_time && g > 0 && g < 1e4) s2a_gpu_turbo_gpu_time((uint64_t)(g * 1e6 + 0.5));
+#endif
+     }   // GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
@@ -5682,7 +5824,7 @@ static void vp_lock(void) {
 #if defined(__ANDROID__) || defined(__OHOS__)
     s2a_mem_lockorder_vp_enter();
 #endif
-    pthread_mutex_lock(&g_vp_mu);
+    hl_mutex_lock(&g_vp_mu);
 }
 static void vp_unlock(void) { pthread_mutex_unlock(&g_vp_mu); }
 static _Atomic uint64_t g_vp_gen;   // bumped per mapping request
@@ -5696,10 +5838,10 @@ static void vpool_publish(struct vpool *v) {   // caller holds g_vp_mu
     if (g_nvpa == g_cvpa) { size_t c = g_cvpa ? 2 * g_cvpa : 64; struct vpool **a = realloc(g_vpa, c * sizeof *a); if (!a) die("virtual pool table allocation failed"); g_vpa = a; g_cvpa = c; }
     size_t i = g_nvpa; while (i && g_vpa[i - 1]->base > v->base) { g_vpa[i] = g_vpa[i - 1]; i--; }
     g_vpa[i] = v; g_nvpa++;
-    pthread_rwlock_wrlock(&g_vph_lk); nvn_hm_put(&g_vph, &v->pool, v); pthread_rwlock_unlock(&g_vph_lk);   // filled before it is visible
+    hl_rwlock_wrlock(&g_vph_lk); nvn_hm_put(&g_vph, &v->pool, v); pthread_rwlock_unlock(&g_vph_lk);   // filled before it is visible
 }
 static void vpool_unpublish(struct vpool *v) {   // caller holds g_vp_mu
-    pthread_rwlock_wrlock(&g_vph_lk); nvn_hm_del(&g_vph, &v->pool); pthread_rwlock_unlock(&g_vph_lk);
+    hl_rwlock_wrlock(&g_vph_lk); nvn_hm_del(&g_vph, &v->pool); pthread_rwlock_unlock(&g_vph_lk);
     size_t i = vpa_find((uint64_t)(uintptr_t)v->base);
     if (i < g_nvpa && g_vpa[i] == v) { memmove(g_vpa + i, g_vpa + i + 1, (g_nvpa - i - 1) * sizeof *g_vpa); g_nvpa--; }
 }
@@ -5727,7 +5869,7 @@ static void *vpool_mmap(uint64_t len) {
 //   只记账、不设限（不走 acquire）：预留失败照旧逐次减半；账本取不到（单测 / 回放 / 安卓）就不记
 static const s2a_lowva_api *vpool_lv(int *me) {
     static const s2a_lowva_api *lv; static int user, tried; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&mu);
+    hl_mutex_lock(&mu);
     if (!tried) { tried = 1;
         const s2a_lowva_api *(*get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva"); const s2a_lowva_api *l = get ? get() : NULL;
         if (l && l->size >= sizeof(s2a_lowva_api) && l->version == S2A_LOWVA_VERSION) { lv = l; user = l->user("Switch 2 虚拟池预留", NULL, NULL); } }
@@ -6009,7 +6151,7 @@ static void vp_lock(void) {
 #if defined(__ANDROID__) || defined(__OHOS__)
     s2a_mem_lockorder_vp_enter();
 #endif
-    pthread_mutex_lock(&g_vp_mu);
+    hl_mutex_lock(&g_vp_mu);
 }
 static void vp_unlock(void) { pthread_mutex_unlock(&g_vp_mu); }
 static _Atomic uint64_t g_vp_gen;   // bumped per mapping request
@@ -6042,10 +6184,10 @@ static void vpool_publish(struct vpool *v) {   // caller holds g_vp_mu
     if (g_nvpa == g_cvpa) { size_t c = g_cvpa ? 2 * g_cvpa : 64; struct vpool **a = realloc(g_vpa, c * sizeof *a); if (!a) die("virtual pool table allocation failed"); g_vpa = a; g_cvpa = c; }
     size_t i = g_nvpa; while (i && g_vpa[i - 1]->base > v->base) { g_vpa[i] = g_vpa[i - 1]; i--; }
     g_vpa[i] = v; g_nvpa++;
-    pthread_rwlock_wrlock(&g_vph_lk); nvn_hm_put(&g_vph, &v->pool, v); pthread_rwlock_unlock(&g_vph_lk);   // filled before it is visible
+    hl_rwlock_wrlock(&g_vph_lk); nvn_hm_put(&g_vph, &v->pool, v); pthread_rwlock_unlock(&g_vph_lk);   // filled before it is visible
 }
 static void vpool_unpublish(struct vpool *v) {   // caller holds g_vp_mu
-    pthread_rwlock_wrlock(&g_vph_lk); nvn_hm_del(&g_vph, &v->pool); pthread_rwlock_unlock(&g_vph_lk);
+    hl_rwlock_wrlock(&g_vph_lk); nvn_hm_del(&g_vph, &v->pool); pthread_rwlock_unlock(&g_vph_lk);
     size_t i = vpa_find((uint64_t)(uintptr_t)v->base);
     if (i < g_nvpa && g_vpa[i] == v) { memmove(g_vpa + i, g_vpa + i + 1, (g_nvpa - i - 1) * sizeof *g_vpa); g_nvpa--; }
 }
@@ -6497,11 +6639,16 @@ NVN_NOPROTO(nvnWindowGetNumActiveTextures, int, const NVNwindow *w) { return ((c
 // command buffer and records every frame into it; its memory callback (main+0x9ca960) takes chunk start + used as the position the GPU has reached and frees the ring up to there when the frame's fence
 // signals. Counted per recording, the position stayed at one frame's size (about 18 KB), the ring never freed past it, and after the first 16 MB (about 15 s) the callback waited for ring space forever
 NVN(nvnCommandBufferGetCommandMemoryUsed, size_t, const NVNcommandBuffer *c) { return (size_t)__atomic_load_n(&((const cmd_t *)c)->used, __ATOMIC_RELAXED); }
-NVN(nvnCommandBufferGetControlMemoryUsed, size_t, const NVNcommandBuffer *c) { return ctl_used((const cmd_seg_t *)c); }
+// 止血：控制区不超过 4 KiB 的命令缓冲对游戏报已用 0、空余报满（0.8.3 行为），更大的照上面的模型报。按控制区大小划线，不是真机语义，真机计法定准后另一笔。
+//   一款生活模拟游戏给每个物件开一个只有 512 B 控制区的小命令缓冲，模型报给它的已用让 0.8.4 起第 36 帧帧堆耗尽、写 0x10 崩溃；
+//   全部报 0 又改了一款开放世界游戏（每帧约 45 次读已用、控制区 MB 级）的行为，尾部帧时变差，所以只对小控制区报 0。
+#define CTL_SMALL_ZERO 4096
+static size_t ctl_reported(const cmd_seg_t *b) { return ctl_capacity(b) <= CTL_SMALL_ZERO ? 0 : ctl_used(b); }
+NVN(nvnCommandBufferGetControlMemoryUsed, size_t, const NVNcommandBuffer *c) { return ctl_reported((const cmd_seg_t *)c); }
 NVN(nvnCommandBufferGetControlMemorySize, size_t, const NVNcommandBuffer *c) { return ctl_capacity((const cmd_seg_t *)c); }
 NVN(nvnCommandBufferGetControlMemoryFree, size_t, const NVNcommandBuffer *c) {
     const cmd_seg_t *b = (const cmd_seg_t *)c;
-    return ctl_capacity(b) - ctl_used(b);
+    return ctl_capacity(b) - ctl_reported(b);
 }
 // Size and free bytes of the command memory the game last added (DRAGON QUEST XI S, Unreal Engine 4.18): as in NVN, size = used + free. Size is the length the game last passed to
 //   AddCommandMemory (cmd_seg_t, stable through recording); free = size - used from one snapshot of used (device bytes, = the device cursor's room in the game's memory),
@@ -6723,7 +6870,7 @@ typedef struct { uint32_t kind, fmt, v[4]; } fc_ent;
 static int fast_clear_index(uint32_t kind, uint32_t fmt, const void *v, size_t n) {
     static fc_ent t[16]; static int nt; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     fc_ent e = {kind, fmt, {0}}; if (v) memcpy(e.v, v, n);
-    pthread_mutex_lock(&mu); int r = -1;
+    hl_mutex_lock(&mu); int r = -1;
     for (int i = 0; i < nt && r < 0; i++) if (!memcmp(&t[i], &e, sizeof e)) r = i;
     if (r < 0 && nt < 16) { t[nt] = e; r = nt++; }
     pthread_mutex_unlock(&mu); return r;
@@ -6819,12 +6966,11 @@ NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcom
     for (int i = 0; i < n; i++) {   // #1783：句柄后带上它此刻属于的设备地址（nvn_cmd_call_resolve_rec 按它判，句柄的宿主块之后被别的录制复用也认得出）
         uintptr_t k = h[i], d = 0;
         if (k & 1) {
-            pthread_mutex_lock(&g_sh_mu);
-            uintptr_t target = sh_control_target_locked(k, &d);
+            uintptr_t target = sh_control_target(k, &d);
             if (target) k = target;
-            pthread_mutex_unlock(&g_sh_mu);
         } else d = sh_raw_call_device(k);
-        uint8_t *p = cmd_alloc(CB(c), OP_CALL, 24);
+        // CALL 在循环内反复写同长记录，只在这里内联；回调和缺空间仍走公共路径。
+        uint8_t *p = cmd_alloc_main(CB(c), OP_CALL, 24, 1, 0);
         unsigned parts = (unsigned)(h[i] >> 48);
         ctl_split(CB(c), (h[i] & 1) && parts ? parts : 1);
         memcpy(p + 8, &k, 8); memcpy(p + 16, &d, 8);
@@ -6883,7 +7029,7 @@ enum { MDI_INLINE = 1024 };
 NVN(nvnCommandBufferMultiDrawElementsIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, NVNbufferAddress ib, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
     if (max > MDI_INLINE && nvn_be_multi_draw_range()) { note_indirect(nvn_indirect_kind(pr, it)); *REC(c, OP_MULTI_DRAW, p_multi_draw) = (p_multi_draw){GA(ind), GA(cnt), GA(ib), stride, max, pr, it, 0}; return; }
     if (max > MDI_INLINE) { ONCE_LOG("【红】 indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_INLINE); max = MDI_INLINE; }
-    for (int i = 0; i < max; i++) rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, GA(ib), GA(ind + (uint64_t)i * (uint64_t)stride), GA(cnt), i});
+    for (int i = 0; i < max; i++) rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, GA(ib), GA(ind + (uint64_t)i * (uint64_t)stride), GA(cnt), i}, 0);
 }
 NVN(nvnCommandBufferMultiDrawArraysIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
     if (max > MDI_INLINE && nvn_be_multi_draw_range()) { note_indirect(nvn_indirect_kind(pr, -1)); *REC(c, OP_MULTI_DRAW, p_multi_draw) = (p_multi_draw){GA(ind), GA(cnt), 0, stride, max, pr, -1, 0}; return; }
@@ -6965,12 +7111,12 @@ int s2a_hle_vpool_load(FILE *f) {   // → 重建了几个，-1 读失败
 }
 #endif
 int nvn_sparse_pool(const void *pool) {   // called per texture lookup: the hash table's read lock only (see g_vph)
-    const pool_t *o = pool; pthread_rwlock_rdlock(&g_vph_lk); int r = vpool_of(o) != NULL; pthread_rwlock_unlock(&g_vph_lk); return r;
+    const pool_t *o = pool; hl_rwlock_rdlock(&g_vph_lk); int r = vpool_of(o) != NULL; pthread_rwlock_unlock(&g_vph_lk); return r;
 }
 uint64_t nvn_sparse_gen(void) { return atomic_load(&g_vp_gen); }
 // 一个虚拟池的映射代号与建池序号（nvn_mtl.m gstex_*：GPU 写的稀疏贴图在本池映射变了时才同步块；序号变了 = 池已收尾、地址被新池复用）；不是虚拟池 → 0
 void nvn_sparse_pool_gen(const void *pool, uint64_t *gen, uint64_t *id) {
-    const pool_t *o = pool; pthread_rwlock_rdlock(&g_vph_lk); struct vpool *v = vpool_of(o);
+    const pool_t *o = pool; hl_rwlock_rdlock(&g_vph_lk); struct vpool *v = vpool_of(o);
     *gen = v ? atomic_load(&v->gen) : 0; *id = v ? v->id : 0; pthread_rwlock_unlock(&g_vph_lk);
 }
 // a 起 64 KB 背后的物理内存：16 个 4 KB 页是一整段连续物理内存时给它的地址，否则 0。同一物理内存背后的虚拟块共用一个 Metal 堆页（nvn_stex.inc，移植自 kartnative，MIT）
@@ -7104,7 +7250,7 @@ uint64_t nvn_sparse_map_bits(const void *pool, uint64_t a, uint64_t n, uint8_t *
     vp_unlock(); return got;
 }
 NVN(nvnCommandBufferDrawElementsIndirect, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, NVNbufferAddress ib, NVNbufferAddress ind) {
-    rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, GA(ib), GA(ind)});
+    rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, GA(ib), GA(ind)}, 0);
 }
 
 // Viewport / scissor / depth range: single and multiple forms
@@ -7149,7 +7295,7 @@ NVN(nvnCommandBufferSetViewportSwizzles, void, NVNcommandBuffer *c, int first, i
 NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { *REC(c, OP_ALPHA_REF, p_alpha_ref) = (p_alpha_ref){r, 0}; }   // the replay keeps it for the alpha-tested fragment variants (nvn_mtl.m alpha_ref_bind)
 NVN(nvnCommandBufferSetLineWidth, void, NVNcommandBuffer *c, float w) {
     // #2433：状态随命令顺序生效，NVN1 每次占 12 个设备字节。沿用状态记录，旧操作码不变。
-    DEV_EXACT(OP_BIND_STATE, 12, bind_state(c, 6, &w, sizeof w));
+    bind_state(c, 6, &w, sizeof w);
 }
 NVN(nvnCommandBufferSetPointSize, void, NVNcommandBuffer *c, float s) { (void)c; (void)s; ONCE_LOG("SetPointSize: the point size comes from the shader"); }
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t en, int idx) { *REC(c, OP_PRIM_RESTART, p_prim_restart) = (p_prim_restart){(en & 0xff) != 0, (uint32_t)idx}; }
@@ -7262,14 +7408,14 @@ void nvn_be_begin_session(void);
 void nvn_dirty_reset_session(void);
 int dm_nvn_request_stop(void) {
     atomic_store(&g_session_stopping, 1);
-    pthread_mutex_lock(&g_susp_mu); g_susp = 0;
+    hl_mutex_lock(&g_susp_mu); g_susp = 0;
     pthread_cond_broadcast(&g_susp_cv); pthread_mutex_unlock(&g_susp_mu);
     return nvn_be_request_stop();
 }
 static void pk_free_session(const void *key, const void *value, void *ctx) { (void)key; (void)ctx; free((void *)value); }
 int dm_nvn_shutdown_session(void) {
     if (!dm_gfx_session_stopping()) return -EBUSY;
-    pthread_mutex_lock(&g_susp_mu); int busy = g_inflight_api; pthread_mutex_unlock(&g_susp_mu);
+    hl_mutex_lock(&g_susp_mu); int busy = g_inflight_api; pthread_mutex_unlock(&g_susp_mu);
     if (busy) { LOG("【红】重启：仍有 %d 个直连图形调用", busy); return -EBUSY; }
     // Virtual mappings own Metal pool buffers; finalize them before clearing
     // the backend's remaining resource owners and before native remaps memory.
@@ -7280,7 +7426,7 @@ int dm_nvn_shutdown_session(void) {
     sh_shutdown();
     atomic_store_explicit(&g_recorded_indirect, 0, memory_order_relaxed);
     free(g_ft); g_ft = NULL; g_nft = g_cft = 0;
-    pthread_mutex_lock(&g_snap_rec_mu); nvn_hm_clear(&g_snap_rec_owner, NULL); pthread_mutex_unlock(&g_snap_rec_mu);   // 即时存档：录制归属指向上一局的游戏对象
+    hl_mutex_lock(&g_snap_rec_mu); nvn_hm_clear(&g_snap_rec_owner, NULL); pthread_mutex_unlock(&g_snap_rec_mu);   // 即时存档：录制归属指向上一局的游戏对象
     free(g_tpb); free(g_spb); g_tpb = g_spb = NULL;   // 池表按需增长（#1209），整表释放，下个会话从初始容量重来
     g_cap_tpb = g_cap_spb = g_ntpb = g_nspb = g_tnext = g_snext = 0;
     g_frame = 0; g_hz = -1; g_display_mode = 0; g_game_itv = 1;
@@ -7318,7 +7464,7 @@ static int hs_hm_load(FILE *f, nvn_hmap *m) {
 // 帧录只需要已发布的句柄和命令块。不取仍在录制中的 srec 或宿主线程指针。
 // CALL 带录制时的设备地址，回放要从它找到重录后的新句柄；只保存记录字节会把有效的子列表误判为已覆盖。
 int s2a_hle_frame_commands_save(FILE *f, void (*cb)(void *, const void *, size_t), void *ctx) {
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     int n = sh_list_locked(cb, ctx);
     uint32_t count = (uint32_t)g_sh_nchunk;
     int e = hs_w(f, &count, sizeof count);
@@ -7343,7 +7489,7 @@ int s2a_hle_frame_commands_load(FILE *f) {
         if (n < 0 || (uint32_t)n != maps[i].n) goto bad;
     }
     if (fgetc(f) != EOF || ferror(f)) goto bad;
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     shl_cache_clear_locked();
     free(g_shh.slots); free(g_shd.slots); free(g_shl.slots);
     g_shh = maps[0]; g_shd = maps[1]; g_shl = maps[2];
@@ -7359,19 +7505,19 @@ bad:
 int hle_snap_save(FILE *f) {
     int e = 0; uint32_t mg = 0x31534C48u;   // "HLS1"
     e |= hs_w(f, &mg, 4);
-    pthread_mutex_lock(&g_dpool_mu);
+    hl_mutex_lock(&g_dpool_mu);
     e |= hs_w(f, &g_ntpb, 4) | hs_w(f, g_tpb, sizeof *g_tpb * (size_t)g_ntpb) | hs_w(f, &g_nspb, 4) | hs_w(f, g_spb, sizeof *g_spb * (size_t)g_nspb) | hs_w(f, &g_tnext, 4) | hs_w(f, &g_snext, 4);
     pthread_mutex_unlock(&g_dpool_mu);
     e |= hs_w(f, &g_frame, 8);
-    pthread_mutex_lock(&g_vi_mu); e |= hs_w(f, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu);
-    pthread_mutex_lock(&g_ft_mu); uint64_t nft = g_nft; e |= hs_w(f, &nft, 8); for (size_t i = 0; i < g_nft; i++) e |= hs_w(f, &g_ft[i].t.serial, 8); pthread_mutex_unlock(&g_ft_mu);
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_vi_mu); e |= hs_w(f, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu);
+    hl_mutex_lock(&g_ft_mu); uint64_t nft = g_nft; e |= hs_w(f, &nft, 8); for (size_t i = 0; i < g_nft; i++) e |= hs_w(f, &g_ft[i].t.serial, 8); pthread_mutex_unlock(&g_ft_mu);
+    hl_mutex_lock(&g_sh_mu);
     e |= hs_w(f, g_sh_free, sizeof g_sh_free) | hs_w(f, &g_sh_nchunk, 4) | hs_w(f, g_sh_chunk, sizeof *g_sh_chunk * (size_t)g_sh_nchunk) | hs_w(f, g_sh_carving, sizeof g_sh_carving);
     uint32_t nr = 0, nopen = 0; for (srec *r = g_sh_all.next; r != &g_sh_all; r = r->next) { nr++; nopen += r->open; }
     e |= hs_w(f, &nr, 4);
     for (srec *r = g_sh_all.next; r != &g_sh_all; r = r->next) {
         uint64_t q[11] = {(uint64_t)(uintptr_t)r->blk, (uint64_t)(uintptr_t)r->last, r->niv, r->open, r->glo, r->bytes, r->rbytes, r->frame, (uint64_t)(uintptr_t)r->begin, r->dev0, 0};
-        if (r->open) { pthread_mutex_lock(&g_snap_rec_mu); q[10] = (uint64_t)(uintptr_t)nvn_hm_get(&g_snap_rec_owner, &r); pthread_mutex_unlock(&g_snap_rec_mu); }
+        if (r->open) { hl_mutex_lock(&g_snap_rec_mu); q[10] = (uint64_t)(uintptr_t)nvn_hm_get(&g_snap_rec_owner, &r); pthread_mutex_unlock(&g_snap_rec_mu); }
         e |= hs_w(f, q, sizeof q) | hs_w(f, r->iv, sizeof *r->iv * r->niv);
     }
     e |= hs_hm_save(f, &g_shh) | hs_hm_save(f, &g_shd) | hs_hm_save(f, &g_shl);
@@ -7384,7 +7530,7 @@ static uint64_t *g_snap_ft_ser; static uint64_t g_snap_nft;   // 恢复时：CPU
 int hle_snap_restore(FILE *f) {
     uint32_t mg; if (hs_r(f, &mg, 4) || mg != 0x31534C48u) return -1;
     hle_snap_win_clock_restored();
-    pthread_mutex_lock(&g_dpool_mu);
+    hl_mutex_lock(&g_dpool_mu);
     int nt, ns; int e = hs_r(f, &nt, 4);
     while (!e && g_cap_tpb < nt) e |= dpool_grow(&g_tpb, &g_cap_tpb) ? -1 : 0;
     e |= e ? -1 : hs_r(f, g_tpb, sizeof *g_tpb * (size_t)nt); g_ntpb = nt;
@@ -7395,10 +7541,10 @@ int hle_snap_restore(FILE *f) {
     pthread_mutex_unlock(&g_dpool_mu);
     if (e) return -1;
     e |= hs_r(f, &g_frame, 8);
-    pthread_mutex_lock(&g_vi_mu); e |= hs_r(f, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu);
+    hl_mutex_lock(&g_vi_mu); e |= hs_r(f, g_vi_crop, sizeof g_vi_crop); pthread_mutex_unlock(&g_vi_mu);
     e |= hs_r(f, &g_snap_nft, 8); g_snap_ft_ser = malloc(8 * (g_snap_nft ? g_snap_nft : 1)); e |= hs_r(f, g_snap_ft_ser, 8 * g_snap_nft);
     if (e) return -1;
-    pthread_mutex_lock(&g_sh_mu);
+    hl_mutex_lock(&g_sh_mu);
     shl_cache_clear_locked();   // 先让无锁快查失效，再重映射命令块、重建录制（同 sh_shutdown）：读到旧条目的 CALL 不会跳进正被改写的块
     int nch; e |= hs_r(f, g_sh_free, sizeof g_sh_free) | hs_r(f, &nch, 4);
     if (!e && nch > g_sh_cchunk) { g_sh_chunk = realloc(g_sh_chunk, sizeof *g_sh_chunk * (size_t)nch); g_sh_cchunk = nch; }
@@ -7424,7 +7570,7 @@ int hle_snap_restore(FILE *f) {
         if (hs_r(f, r->iv, sizeof *r->iv * r->niv)) { e = -1; break; }
         r->prev = g_sh_all.prev; r->next = &g_sh_all; g_sh_all.prev->next = r; g_sh_all.prev = r; g_sh_nlive++; g_sh_live_bytes += r->bytes;
         if (r->open) { if (owner) { ((cmd_t *)owner)->rec = r;
-                if (hle_snap_saving()) { pthread_mutex_lock(&g_snap_rec_mu); nvn_hm_put(&g_snap_rec_owner, &r, owner); pthread_mutex_unlock(&g_snap_rec_mu); } }   // 恢复局里再存时要能找到归属
+                if (hle_snap_saving()) { hl_mutex_lock(&g_snap_rec_mu); nvn_hm_put(&g_snap_rec_owner, &r, owner); pthread_mutex_unlock(&g_snap_rec_mu); } }   // 恢复局里再存时要能找到归属
             nopen++; }   // 录制中：游戏命令缓冲里存的是 A 的宿主指针，改成新对象
         else if (r->niv) { sh_index(r); nidx++; }
     }

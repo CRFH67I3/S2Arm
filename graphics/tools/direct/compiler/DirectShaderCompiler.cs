@@ -206,6 +206,12 @@ namespace S2A.DirectCompiler
                     ValidateComputeControl(cs, program.Compute);
                     var accessor = new DirectGpuAccessor(profile, program, cs, 0, allocator, queries);
                     ShaderProgram shader = DecodeCompute(cs, accessor).Translate();
+                    if (allocator.Bindings.Any(b => b.Kind == "image" && b.Count > 1))
+                    {
+                        ResolvePoolSlots(new() { (cs, shader, accessor) }, allocator);
+                        if (allocator.Bindings.Any(b => b.Pool == "image"))
+                            shader = EmitImagePoolTail(profile, program, cs, accessor, allocator, shader);
+                    }
                     int limit = profile.Caps.MaximumComputeSharedMemorySize;
                     if (shader.BinaryCode != null && program.Compute.SharedMemoryBytes > limit)
                     {
@@ -335,7 +341,7 @@ namespace S2A.DirectCompiler
                 }
             foreach (var entry in translated)
                 ValidateSpirv(entry.stage, entry.shader, entry.accessor, allocator, profile, kindCheck, program.StageOf("gs") != null);
-            ResolvePoolSlots(translated, allocator);
+            if (!allocator.Bindings.Any(b => b.Pool == "image")) ResolvePoolSlots(translated, allocator);
             ResolveStorageSlots(translated, allocator);
 
             bool v2 = allocator.Bindings.Any(b => b.SamplerSlot >= 0 || b.ConstSampler >= 0 || b.Pool != null);   // 新字段（samp_slot / constSampler / pool）都按 v2 写：v1 宿主不认就整份拒
@@ -518,6 +524,28 @@ namespace S2A.DirectCompiler
         internal const int UserUboFirstCbuf = 3, UserUboLastCbuf = 18, UserUboMaxBytes = 0x10000;
         // 类型 3 句柄的采样器号是立即数 << 20，只占句柄高 12 位：采样器池下标 0..4095。
         private const int MaxConstSampler = 4095;
+        // 上游将句柄夹到数组末项。直接用逻辑池长发射时，越界写会打到最后一张真实图。
+        // 只对已核准的计算图像池按布局容量再发射一次，让数组长度和 UMin 同时包含占位项。
+        // 同一模块的采样贴图池共用长度查询，也已有表尾；采样器池另查。对外仍报告客体容量。
+        private static ShaderProgram EmitImagePoolTail(DirectProfile profile, DirectProgram program, DirectStage cs,
+            DirectGpuAccessor logical, DirectAllocator allocator, ShaderProgram shader)
+        {
+            var physical = new DirectAllocator(profile) { RequestKey = allocator.RequestKey };
+            var accessor = new DirectGpuAccessor(profile, program, cs, 0, physical, new())
+                { TextureDescriptorCount = Math.Max(2, logical.TexturePoolLength) + 1 };
+            ShaderProgram emitted = DecodeCompute(cs, accessor).Translate();
+            if (physical.Bindings.Count != allocator.Bindings.Count || !logical.Diagnostics.SequenceEqual(accessor.Diagnostics))
+                throw new DirectCompileException("SPIRV_INVALID", "cs: image pool padding changed shader resources");
+            for (int i = 0; i < physical.Bindings.Count; i++)
+            {
+                DirectBinding a = allocator.Bindings[i], b = physical.Bindings[i];
+                int extra = a.Pool is "image" or "texture" or "buffer-texture" ? 1 : 0;
+                if (a.Kind != b.Kind || a.Source != b.Source || a.Set != b.Set || a.Binding != b.Binding || a.Count + extra != b.Count)
+                    throw new DirectCompileException("SPIRV_INVALID", "cs: image pool padding changed binding " + i);
+            }
+            return new ShaderProgram(shader.Info, emitted.Language, emitted.BinaryCode);
+        }
+
         private static void ResolvePoolSlots(List<(DirectStage stage, ShaderProgram shader, DirectGpuAccessor accessor)> translated,
             DirectAllocator allocator)
         {
@@ -542,15 +570,30 @@ namespace S2A.DirectCompiler
                 //   句柄 PackOffsets(0, 0, Direct) = 0x40000000、cbuf 0）。这不是从 c0 / c2 读句柄，不需要逐句柄事实；宿主按 NVN 池建快照绑整表。
                 //   只认长度恰好等于请求里的池长的那一对（别的 cbuf 0 数组照旧走下面的拒绝）；纹素缓冲回退记成 pool = "buffer-texture"
                 //   （宿主按 UNIFORM_TEXEL_BUFFER 整池绑定，其余仍按普通贴图池 / 采样器池）
-                if (binding.Kind == "texture" && (binding.Source == "texture" || binding.Source == "buffer-texture") && resolved.CbufSlot == 0 &&
+                if (resolved.CbufSlot == 0 &&
                     resolved.HandleIndex == TextureHandle.PackOffsets(0, 0, TextureHandleType.Direct) &&
                     resolved.ArrayLength > 1 && binding.Count == resolved.ArrayLength)
                 {
+                    // 整池图像写不经过 BindImage 槽。图形通道还不能安全地处理与附件重叠的整表。
+                    if (binding.Kind == "image")
+                    {
+                        if (binding.Stage != "cs")
+                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", binding.Stage + ": graphics storage image pool is not implemented");
+                        if ((resolved.Type & SamplerType.Mask) == SamplerType.TextureBuffer || binding.Source == "buffer-image")
+                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", "cs: buffer storage image pool is not implemented");
+                        int length = Math.Max(2, entry.accessor.TexturePoolLength);
+                        if (resolved.ArrayLength != length || length >= 0xffff)
+                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", "cs: invalid storage image pool length " + resolved.ArrayLength);
+                        binding.Pool = "image";
+                        binding.Slot = -1;
+                        binding.Writable = (resolved.Flags & (TextureUsageFlags.ImageStore | TextureUsageFlags.ImageAtomic)) != 0;
+                        continue;
+                    }
                     bool sampPool = (resolved.Type & SamplerType.Mask) == SamplerType.None;
                     bool tbufPool = (resolved.Type & SamplerType.Mask) == SamplerType.TextureBuffer;
                     int poolLength = Math.Max(2, sampPool ? entry.accessor.SamplerPoolLength : entry.accessor.TexturePoolLength);
                     // 布局项的 count 是 16 位，且要多一项表尾 dummy（nvn_backend.h nvn_gpu_pool_*）：池长到 0xffff 及以上表达不了，落到下面照旧具名拒
-                    if (resolved.ArrayLength == poolLength && poolLength < 0xffff)
+                    if ((binding.Source == "texture" || binding.Source == "buffer-texture") && resolved.ArrayLength == poolLength && poolLength < 0xffff)
                     {
                         binding.Pool = sampPool ? "sampler" : tbufPool ? "buffer-texture" : "texture";
                         binding.Slot = -1;
@@ -623,6 +666,22 @@ namespace S2A.DirectCompiler
                     binding.UboSamplerSlot = sepSampCbuf - UserUboFirstCbuf;
                     binding.UboSamplerOffset = sepSampWord * 4;
                     binding.UboSamplerSid = false;
+                    continue;
+                }
+                if (binding.Kind == "texture" && !resolved.Separate &&
+                    entry.accessor.TrySeparateC2Ubo(resolved.HandleIndex, resolved.CbufSlot, out int mixTexWord, out int mixSampWord, out int mixSampCbuf, out bool mixSid))
+                {
+                    // #3457：类型 1 / 2 句柄，贴图半在 c2 分离贴图表、采样器半在游戏 UBO（DirectGpuAccessor.TrySeparateC2Ubo）。结果给 slot = 贴图字
+                    //   （宿主取分离贴图槽 128 + (字 − 90) / 2）+ sampler {source: ubo, handle {slot = 采样器 NVN UBO 号, offset = 字 × 4, sid}}；
+                    //   回放读 UBO 那个字当采样器半（类型 2 左移 20），与贴图字相或取高 12 位 = 采样器号（Ryujinx ReadPackedId）。数组具名报未接。
+                    if (binding.Count != 1 || resolved.ArrayLength > 1)
+                        throw new DirectCompileException("UNSUPPORTED_PROGRAM",
+                            WithHandleDetail(binding.Stage + ": texture handle from cbuf slot " + resolved.CbufSlot + " is not implemented (separate sampler array)",
+                                HandleDetailFields(allocator, binding, resolved, messageHasShape: false)));
+                    binding.Slot = mixTexWord;
+                    binding.UboSamplerSlot = mixSampCbuf - UserUboFirstCbuf;
+                    binding.UboSamplerOffset = mixSampWord * 4;
+                    binding.UboSamplerSid = mixSid;
                     continue;
                 }
                 if (resolved.CbufSlot >= 0)
@@ -756,7 +815,7 @@ namespace S2A.DirectCompiler
                 fields.Add("array=" + descriptor.ArrayLength);
             }
             string key = allocator.RequestKey;
-            fields.Add("key=" + (string.IsNullOrEmpty(key) ? "-" : key.Length > HandleDetailKeyChars ? key.Substring(0, HandleDetailKeyChars) : key));
+            fields.Add("req=" + (string.IsNullOrEmpty(key) ? "-" : key.Length > HandleDetailKeyChars ? key.Substring(0, HandleDetailKeyChars) : key));
             return fields;
         }
 
@@ -884,6 +943,7 @@ namespace S2A.DirectCompiler
                 if (binding.SamplerSlot >= 0) writer.WriteNumber("samp_slot", binding.SamplerSlot);
                 if (binding.ConstSampler >= 0) writer.WriteNumber("constSampler", binding.ConstSampler);
                 if (binding.Pool != null) writer.WriteString("pool", binding.Pool);   // 整池数组（ResolvePoolSlots）：没有 slot，宿主按池建快照
+                if (binding.Pool == "image") writer.WriteBoolean("rw", binding.Writable);
                 if (binding.Kind == "spill") writer.WriteNumber("bytesPerGroup", binding.SpillBytesPerGroup);
                 if (binding.Kind == "texture" && binding.UboSlot >= 0 && binding.UboSamplerSlot >= 0)
                 {
@@ -907,6 +967,22 @@ namespace S2A.DirectCompiler
                         writer.WriteString("source", "ubo");
                         writer.WriteStartObject("handle");
                         Handle();
+                        writer.WriteEndObject();
+                        writer.WriteEndObject();
+                    }
+                }
+                else if (binding.Kind == "texture" && binding.Slot >= 0 && binding.UboSamplerSlot >= 0)
+                {
+                    // #3457：贴图在 c2 分离贴图表（上面已写 slot）、采样器半在游戏 UBO：只多一个 sampler 对象（同 uboHandle 写法里的 sampler），
+                    //   宿主（nvn_vk_program_result.c ubo_texture_parse）收成「贴图槽 128 + k、采样器取 UBO 字」；纹素缓冲不用采样器，不写
+                    if (binding.Source != "buffer-texture")
+                    {
+                        writer.WriteStartObject("sampler");
+                        writer.WriteString("source", "ubo");
+                        writer.WriteStartObject("handle");
+                        writer.WriteNumber("slot", binding.UboSamplerSlot);
+                        writer.WriteNumber("offset", binding.UboSamplerOffset);
+                        writer.WriteBoolean("sid", binding.UboSamplerSid);
                         writer.WriteEndObject();
                         writer.WriteEndObject();
                     }

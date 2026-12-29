@@ -2,6 +2,7 @@
 # Host-only production shutdown boundary: normal two sessions + isolated omission.
 # Run directly: sh android/tools/nvk_prog_warm_session_test.sh
 set -eu
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 BUILD=$(mktemp -d "${TMPDIR:-/tmp}/nvk-warm-session.XXXXXX")
 trap 'rm -rf "$BUILD"' EXIT HUP INT TERM
@@ -39,6 +40,7 @@ mkdir "$BUILD/a" "$BUILD/b"
 # Omit a normal session reset call in exactly one scratch TU. No binary fixtures.
 "${S2A_PY:-${PY:-python3}}" - "$shader" "$BUILD/omit.c" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 source = Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -47,7 +49,7 @@ end = source.index("\n}", start)
 line = "    nvk_prog_warm_reset();\n"
 assert source[start:end].count(line) == 1, "reset negative-control anchor changed"
 Path(sys.argv[2]).write_text(
-    source[:start] + source[start:end].replace(line, "", 1) + source[end:],
+    source[:start] + source[start:end].replace(need(source[start:end], line, 'nvk_prog_warm_session_test.sh:50'), "", 1) + source[end:],
     encoding="utf-8",
 )
 PY

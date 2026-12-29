@@ -42,7 +42,7 @@ class ReportButton(unittest.TestCase):
         checked = 0
         for p in MAC.rglob("*.swift"):
             s = read(p); n = len(re.findall(r"CopyReportButton\(model:", s))
-            if n: checked += 1; self.assertGreaterEqual(len(re.findall(r"\bReportHint\(\)", s)), n, p.name)
+            if n: checked += 1; self.assertGreaterEqual(len(re.findall(r"\bReportHint\(\)|\.help\(loc\.reportHint\)", s)), n, p.name)   # 底栏只放得下按钮时，指引在悬停提示里
         for p in (WIN / "App").glob("*.cs"):
             s = read(p); n = len(re.findall(r"(?<!Button )CopyReportButton\(", s))
             if n: checked += 1; self.assertGreaterEqual(len(re.findall(r"\bReportHintText\(\)", s)) - (1 if "private TextBlock ReportHintText()" in s else 0), n, p.name)

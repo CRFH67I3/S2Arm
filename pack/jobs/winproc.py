@@ -7,6 +7,7 @@ Handles are private, owned by this task, and closed on every failure path.
 """
 from __future__ import annotations
 
+import functools
 import contextlib
 import ctypes as C
 from ctypes import wintypes as W
@@ -43,6 +44,7 @@ def win_path(path):
 _long_path = None
 
 
+@functools.lru_cache(maxsize=None)   # 同一签名只建一次函数原型：原先每次调用都重新 WinDLL + 设 argtypes（打开 / 读一个文件要好几次）
 def _api(dll, name, result, *args):
     library = C.WinDLL(dll, use_last_error=True)
     function = getattr(library, name)
@@ -445,6 +447,12 @@ class Opened:
             _close(handle)
 
     def names(self):
+        return [name for name, _ in self.entries()]
+
+    def entries(self):
+        """目录里每一项的名字 + 列目录时一并拿到的 st_mode / st_size / st_mtime（FILE_FULL_DIR_INFO：LastWriteTime@24、EndOfFile@40、
+        FileAttributes@56）。不用再逐个打开去读：Windows 上每打开一次都要过一遍杀毒扫描（诊断导出同体量实测一次约 0.7 毫秒、
+        一千多份日志光为读大小时间就多开两千多次）。没有卷号 / 文件号：要比对身份的（目录换没换）仍用 stat_at"""
         names, restart = [], True
         with _directory_lock:
             while True:
@@ -464,7 +472,11 @@ class Opened:
                         raise OSError('malformed directory enumeration')
                     name = bytes(data[offset + 68:offset + 68 + length]).decode('utf-16-le')
                     if name not in ('.', '..'):
-                        names.append(name)
+                        attributes = C.c_uint32.from_buffer(data, offset + 56).value
+                        mode = stat.S_IFLNK if attributes & 0x400 else stat.S_IFDIR if attributes & 0x10 else stat.S_IFREG
+                        names.append((name, SimpleNamespace(
+                            st_mode=mode, st_size=C.c_uint64.from_buffer(data, offset + 40).value, attributes=attributes,
+                            st_mtime=(C.c_uint64.from_buffer(data, offset + 24).value - EPOCH_AS_FILETIME) / 1e7)))
                     if not next_offset:
                         break
                     if next_offset < 68 or offset + next_offset >= len(data):
@@ -535,6 +547,11 @@ def open_dir_nofollow(path, parent=None, *, directory=True):
 
 def listdir(opened):
     return opened.names()
+
+
+def listdir_info(opened):
+    """[(名字, st_mode/st_size/st_mtime)]：列目录一次拿全，不逐个打开（见 Opened.entries）"""
+    return opened.entries()
 
 
 def stat_at(name, parent):

@@ -87,12 +87,13 @@ done
 
 python3 - "$backend" "$out" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 
 backend, out = map(Path, sys.argv[1:])
 inc = backend.with_name('backend_vulkan_texsub_async.inc').read_text()
 old = '            memory = texsub_make_slab(device, job.bytes, job.type);'
-assert inc.count(old) == 1
+need(inc, old, 'texsub-async.sh')
 locked = f'            pthread_mutex_lock(&g_texsub_mu);\n{old}\n            pthread_mutex_unlock(&g_texsub_mu);'
 (out / 'texsub-locked.inc').write_text(inc.replace(old, locked))
 (out / 'texsub-locked-backend.c').write_text(

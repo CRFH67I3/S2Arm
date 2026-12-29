@@ -5,6 +5,8 @@
 #define LP_PREPARED_SHADER_SOURCE "../native/gfx_plat/nvk_shader.c"
 #endif
 #include LP_PREPARED_SHADER_SOURCE
+#include "libpack_snum_cases.h"
+#include "include/nvn.h"
 
 static unsigned failures;
 #define EXPECT(condition, ...) do { if (!(condition)) { \
@@ -64,7 +66,106 @@ static void compute_library_numeric(void) {
     }
 }
 
+// Same shader, source, slot and target. Only format differs. The same canonical
+// encoder feeds disk lookup and the reflected-slot fact cache.
+static void sampled_cache_keys(void) {
+    const char *formats[] = {"R32Float", "R32Uint", "R32Sint"};
+    uint8_t disk[3][32], selected[3][32], encoded[S2A_INPUT_IDENTITY_MAX];
+    uint32_t mask[4] = {1};
+    struct s2a_compile_graphics_src gfx = {0};
+    struct s2a_compile_texture_src tex[32];
+    for (unsigned i = 0; i < 32; i++) tex[i] = (struct s2a_compile_texture_src){
+        .stage="vs", .handle=8+2*i, .cbuf_slot=-1, .sampler_type="2d", .format=formats[0],
+        .normalized=1, .array_length=1};
+    struct s2a_input_identity id = {.direct_abi=1, .translator_closure="test", .stage_mask=1,
+        .source_present=1, .source_code_bytes={64}, .source_control_bytes={16},
+        .gfx=&gfx, .textures=tex, .texture_count=32};
+    char dir[] = "/tmp/s2a-sample-cache.XXXXXX";
+    if (!mkdtemp(dir)) { failures++; return; }
+    for (unsigned i = 0; i < 3; i++) {
+        tex[0].format = formats[i];
+        size_t n = 0;
+        EXPECT(!s2a_input_identity_encode(&id, encoded, sizeof encoded, &n), "encode %s", formats[i]);
+        sha256(encoded, n, disk[i]);
+        EXPECT(fact_cache_hash(&id, mask, selected[i]), "fact key %s", formats[i]);
+        for (unsigned j = 0; j < i; j++) {
+            EXPECT(memcmp(disk[j], disk[i], 32), "separate disk keys %u/%u", j, i);
+            EXPECT(memcmp(selected[j], selected[i], 32), "separate used-slot fact keys %u/%u", j, i);
+        }
+        EXPECT(!s2a_program_cache_store(dir, disk[i], (const uint8_t *)formats[i], strlen(formats[i]), NULL, 0),
+               "store %s disk marker", formats[i]);
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        uint8_t *bytes = NULL;
+        size_t len = 0;
+        EXPECT(!s2a_program_cache_load(dir, disk[i], &bytes, &len, NULL, NULL, 0) &&
+               len == strlen(formats[i]) && !memcmp(bytes, formats[i], len), "read %s disk marker", formats[i]);
+        free(bytes);
+        char hex[65], path[192];
+        s2a_sha256_hex(disk[i], hex);
+        snprintf(path, sizeof path, "%s/%s.program", dir, hex);
+        unlink(path);
+    }
+    rmdir(dir);
+    struct s2a_libpack_sampled_numeric facts[32];
+    EXPECT(lp_sampled_facts(tex, 32, facts) == 1 && facts[0].stage == 0 && facts[0].handle == 8 &&
+           facts[0].cbuf_slot == -1 && facts[0].cls == 3, "project only known integer facts");
+    tex[1].handle = 8;
+    EXPECT(!lp_sampled_facts(tex, 32, facts), "conflicting Float and Sint do not specialize a coordinate");
+}
+
+// libpack_vk_test verifies byte identity on refusal. Feed those same declarations
+// through the real image index and final graphics admission check.
+static void sampled_refusals(struct facts *f) {
+    f->ntex = 1;
+    f->tex[0] = (struct s2a_compile_texture_src){.stage="fs", .handle=8, .cbuf_slot=-1, .format="R32Uint"};
+    for (enum snum_case mode = SN_IMPLICIT; mode < SN_COUNT; mode++) {
+        uint32_t spv[320];
+        struct fd_stage stage = {.spirv=(uint8_t *)spv, .spirv_bytes=snum_fragment(spv, mode)};
+        struct entry e = {0};
+        e.prog.lib_sourced = 1;
+        e.prog.nent[1] = 1;
+        e.prog.ent[1][0] = (nvn_gpu_layout_ent){.src_kind=NVN_RB_TEX, .count=1};
+        sampled_decl(&stage, 0, 4, &e.prog.dtt[1][0], &e.prog.dcls[1][0], NULL);
+        EXPECT(!lib_sampled_numeric_ok(&e, f) && !e.numeric_checked, "strict sampled refusal %d", mode);
+        free(stage.images);
+    }
+}
+
+// A specialized VS must not leak across draws through any of the three caches.
+// Use location 31 to exercise both high bits, including signed formats.
+static void vertex_input_keys(struct work_snap *s) {
+    static const unsigned formats[] = {NVN_FORMAT_R16F, NVN_FORMAT_R8UI, NVN_FORMAT_R16I};
+    for (unsigned f = NVN_FORMAT_R8_UI2F; f <= NVN_FORMAT_RGBA32_I2F; f++)
+        EXPECT(num_type_code(f, 1) == SH_NUM_FLOAT, "scaled vertex format %u is fetched as Float", f);
+    EXPECT(num_type_code(NVN_FORMAT_RGB10A2_UI2F, 1) == SH_NUM_FLOAT &&
+           num_type_code(NVN_FORMAT_RGB10A2_I2F, 1) == SH_NUM_FLOAT &&
+           num_type_code(NVN_FORMAT_RGBA8, 1) == SH_NUM_FLOAT, "packed scaled and normalized inputs are Float");
+    struct s2a_input_identity id = {.stage_mask=1, .source_present=1, .source_code_bytes={32},
+        .source_control_bytes={32}, .translator_closure="vs", .gfx=&s->f.gfx};
+    uint8_t memo[3][LP_MEMO_KLEN], source[3][32], facts[3][32];
+    for (unsigned i = 0; i < 32; i++) s->f.gfx.attribute_types[i] = "Float";
+    for (unsigned i = 0; i < 3; i++) {
+        s->f.gfx.attribute_types[31] = num_type(formats[i], 1);
+        struct nvk_warm_draw draw = libpack_draw(&s->f);
+        EXPECT(draw.attr_types == (uint64_t)i << 62, "warm draw location 31 class %u", i);
+        struct s2a_libpack_gfx gfx = {.attr_types_valid=1, .attr_types=draw.attr_types};
+        lp_memo_key(memo[i], id.keys, 1, 1, &gfx);
+        struct lp_prepare q = {.snap=s};
+        lp_prepare_source_key(&q, NULL);
+        memcpy(source[i], q.source_key, sizeof source[i]);
+        EXPECT(fact_cache_hash(&id, NULL, facts[i]), "encode vertex input facts");
+        for (unsigned j = 0; j < i; j++) {
+            EXPECT(memcmp(memo[i], memo[j], LP_MEMO_KLEN), "VS input classes split LibPack memo");
+            EXPECT(memcmp(source[i], source[j], 32), "VS input classes split prepared source");
+            EXPECT(memcmp(facts[i], facts[j], 32), "VS input classes split fact cache");
+        }
+    }
+    memset(&s->f.gfx, 0, sizeof s->f.gfx);
+}
+
 int lp_prepared_facts_test(void) {
+    sampled_cache_keys();
     // 同一个程序换任意一个池，原来固化的数组长度和上界都不能复用。
     struct lp_memo pool = {.tex_n = 77, .samp_n = 5}, ordinary = {0};
     struct s2a_libpack_gfx gfx = {.texture_array_length = 77, .sampler_array_length = 5};
@@ -80,7 +181,9 @@ int lp_prepared_facts_test(void) {
     static const uint8_t c1[256] = {0x12, 0x34}, other_c1[256] = {0x12, 0x56};
     struct work_snap *s = calloc(1, sizeof *s);
     if (!s) return 2;
+    vertex_input_keys(s);
     compute_library_numeric();
+    sampled_refusals(&s->f);
     s->nst = 2;
     s->epoch = g_progs_epoch;
     s->views[0].c1 = c1;
@@ -90,6 +193,8 @@ int lp_prepared_facts_test(void) {
     const struct s2a_compile_texture_src valid = {
         .stage="fs", .handle=8, .cbuf_slot=-1, .sampler_type="2d", .normalized=1, .array_length=1,
     };
+    uint8_t keys[6][8] = {{1}, {2}};
+    struct lp_prepare variants[3] = {0};
     for (unsigned cls = 0; cls < 3; cls++) {
         struct entry *seed = calloc(1, sizeof *seed);
         if (!seed) { free(s); return 2; }
@@ -105,8 +210,15 @@ int lp_prepared_facts_test(void) {
         t->format = formats[cls];
         EXPECT(lib_sampled_numeric_ok(seed, &s->f) && seed->numeric_checked, "seed admits class %u", cls);
         struct lp_prepare q = {.snap=s, .options.fixed=1};
-        q.memo_key[0] = (uint8_t)cls;
-        lp_memo_get_locked(q.memo_key, &s->pc);
+        struct s2a_libpack_sampled_numeric fact = {.stage=1, .handle=8, .cbuf_slot=-1, .cls=cls+1};
+        gfx.sampled_numeric = cls ? &fact : NULL;
+        gfx.sampled_numeric_count = cls != 0;
+        lp_memo_key(q.memo_key, keys, 3, LIBPACK_ALIGNED, &gfx);
+        lp_prepare_source_key(&q, NULL);
+        EXPECT(!lp_memo_get_locked(q.memo_key, &s->pc), "cold memo for numeric class %u", cls);
+        for (unsigned j = 0; j < cls; j++)
+            EXPECT(memcmp(variants[j].source_key, q.source_key, 32), "source key separates %u from %u", cls, j);
+        variants[cls] = q;
         struct lp_memo *memo = lp_memo_put_locked(q.memo_key, &s->pc, (const uint8_t *)"{}", 2);
         if (!memo) { entry_free(seed); free(s); return 2; }
         q.revision = memo->revision;
@@ -150,8 +262,19 @@ int lp_prepared_facts_test(void) {
         q.source_key[0]++; rejected(memo, &q, "source key");
         entry_free(seed);
     }
+    for (unsigned cls = 0; cls < 3; cls++) {
+        struct lp_prepare *q = &variants[cls];
+        struct lp_memo *memo = lp_memo_get_locked(q->memo_key, &s->pc);
+        *t = valid;
+        t->format = formats[cls];
+        struct entry *e = memo ? lp_prepared_clone(memo->prepared, q) : NULL;
+        EXPECT(e && e->prog.dcls[1][0] == (cls ? cls : 3) && lib_sampled_numeric_ok(e, &s->f),
+               "memo retains prepared variant %s after other classes", formats[cls]);
+        entry_free(e);
+    }
     lp_memo_clear_locked();
     free(s);
+    printf("sampled: %d strict refusals, 3 disk variants\n", SN_COUNT - SN_IMPLICIT);
     printf("prepared facts: 3 same-class, 6 cross-class, 27 shape/identity guards, failures=%u\n", failures);
     return failures ? 1 : 0;
 }

@@ -96,9 +96,10 @@ mut="$out/mut"; mkdir -p "$mut"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_pool.inc" "$mut/backend_vulkan_pool.inc" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'if (!u->npatch) { free(u->patch); u->patch = NULL; continue; }'
-if s.count(a) != 1: raise SystemExit('rec-restore mutation anchor changed')
+need(s, a, 'rec-restore mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, 'if (1) { free(u->patch); u->patch = NULL; continue; }'))
 PYMUT
 msrc=(); for f in "${src[@]}"; do [ "$f" = "$repo/android/native/nvn/backend_vulkan.c" ] && f="$mut/backend_vulkan.c"; msrc+=("$f"); done

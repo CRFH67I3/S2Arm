@@ -605,6 +605,126 @@ if os.environ.get('S2A_CSRC_LIST'):   # 只打没接上的 C 单测源、不出�
     print('\n'.join(csrc_miss)); sys.exit(0)
 csrc_bad = [f'{x} 是 tests 目录下的 C / ObjC 单测源，门禁走得到的构建目标都没编它（Makefile / *.mk 登记一条规则；手动跑的在文件头写「门禁手动：<原因>」）' for x in csrc_miss]
 
+# 测试脚本的 --模式（12-26：android/tests/vk/run.sh --descriptor-indexing 11-16 起只有这个单独入口、没人调，12-18 起红了 8 天门禁不知道）。
+#   tests 目录下按 mode=${1…} 分派的 .sh，每个字面模式（"$mode" = --x、[[ "$mode" == --x* ]] 前缀族、case "$mode" in 的分支）二选一，没有注释豁免：
+#   ① 默认档也跑：判断行只有「这个模式 || 空模式」两支（if [ "$mode" = --x ] || [ -z "$mode" ]），或 case 分支 ""|--x)；
+#      多支的路由行（如「这些模式要进容器」「这些模式不加编译选项」）不算——它只说明模式合法，不说明测试跑了
+#   ② 有门禁调用方：门禁走得到的脚本里同一行同时写了这个脚本（文件名；自调用写 "$0"）和 --x；Python 在同一个列表 / 元组字面量里写出
+#      这个脚本的文件名和 --x。前缀族（--x-*）由调用方写出 --x-<名> 即算；变异体名字写成显式字面量，不拼接。
+#   诊断用、不该进门禁的模式挪到 tests 目录外的诊断脚本，不在这里豁免。
+MODE_SET = re.compile(r"""^\s*mode=["']?\$\{?1\b""", re.M)
+MODE_CMP = re.compile(r""""\$\{?mode\}?"\s*==?\s*["']?(--[a-z0-9][a-z0-9-]*)(\*)?""")
+MODE_Z = re.compile(r"""-z\s+"\$\{?mode\}?\"""")
+MODE_CASE = re.compile(r"""case\s+"?\$\{?mode\}?"?\s+in\b(.*?)\besac\b""", re.S)
+_ALT = r"""(?:""|''|--[a-z0-9][a-z0-9*-]*|\*)"""
+MODE_ARM = re.compile(r"^\s*\(?(" + _ALT + r"(?:\s*\|\s*" + _ALT + r")*)\s*\)", re.M)
+
+
+def strip_heredocs(text):
+    """去掉 heredoc 正文（单测里用 heredoc 造的夹具脚本不是本文件自己的模式）"""
+    out, end = [], None
+    for line in text.splitlines():
+        if end is not None:
+            if line.strip() == end: end = None
+            continue
+        out.append(line)
+        m = re.search(r"""<<-?\s*(['"]?)([A-Za-z_]\w*)\1""", line)
+        if m and not line.lstrip().startswith('#'): end = m.group(2)
+    return '\n'.join(out)
+
+
+def mode_script_modes(text):
+    """{模式: 是否前缀族}，以及默认档覆盖到的模式集合"""
+    modes, default = {}, set()
+    for line in text.splitlines():
+        if line.lstrip().startswith('#'): continue
+        hits = MODE_CMP.findall(line)
+        for name, star in hits: modes[name] = modes.get(name, False) or bool(star)
+        if len(hits) == 1 and MODE_Z.search(line) and re.match(r'\s*(el)?if\b', line): default.add(hits[0][0])
+    for body in MODE_CASE.findall(text):
+        for arm in MODE_ARM.findall(body):
+            alts = [a.strip() for a in arm.split('|')]
+            names = [a for a in alts if a.startswith('--')]
+            for a in names: modes[a.rstrip('*')] = modes.get(a.rstrip('*'), False) or a.endswith('*')
+            if len(alts) == 2 and len(names) == 1 and any(a in ('""', "''") for a in alts): default.add(names[0].rstrip('*'))
+    return modes, default
+
+
+def mode_calls(script, caller, text):
+    """caller 里对 script 的调用写出的 --模式集合"""
+    # 脚本路径常放在变量里（Python：RUN = HERE / "run.sh"，subprocess.run(['bash', str(RUN), '--x'])；shell：vk="$H/android/tests/vk/run.sh"，
+    #   bash "$vk" --x）：本文件里值含这个脚本名的赋值，其变量名当作写了脚本名（跟进两层：RUN = VK / 'run.sh'、VK = ROOT / …）
+    base, out = os.path.basename(script), set()
+    if caller != script and base not in text: return out
+    if caller.endswith('.py'):
+        try: tree = ast.parse(text)
+        except SyntaxError: return out
+        assigns = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                assigns[node.targets[0].id] = ast.unparse(node.value)
+        def mentions(e):
+            seg, names = ast.unparse(e), {n.id for n in ast.walk(e) if isinstance(n, ast.Name)}
+            for _ in range(2):
+                seg += ' ' + ' '.join(assigns.get(n, '') for n in names)
+                names = {n for n in assigns if re.search(r'\b' + re.escape(n) + r'\b', seg)} - names
+            return re.search(r'(^|[/\'"\s])' + re.escape(base) + r'\b', seg) is not None
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.List, ast.Tuple)): continue
+            if any(mentions(e) for e in node.elts):
+                out |= {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                        and re.fullmatch(r'--[a-z0-9][a-z0-9-]*', e.value)}
+        return out
+    vars_ = {m.group(1) for m in re.finditer(r'^\s*(?:local\s+|export\s+)?([A-Za-z_]\w*)=\S*' + re.escape(base) + r'\b', text, re.M)}
+    ref = re.compile(r'(?<![\w.-])' + re.escape(base) + r'\b' + (r'|\$\{?(?:' + '|'.join(map(re.escape, sorted(vars_))) + r')\b' if vars_ else ''))
+    # 拼名调用（bash "$0" "--negative-$mutant"）：循环变量取自字面 for 列表（for m in a b c）或字面数组（arr=(a b c) 后 for m in "${arr[@]}"），
+    #   逐个展开成 --negative-a …；取值不是字面量的拼名不认（要么改成字面列表，要么写成显式模式名）
+    arrays = {m.group(1): m.group(2).split() for m in re.finditer(r'^\s*(?:local\s+)?([A-Za-z_]\w*)=\(([^()$`]*)\)', text, re.M)}
+    loops = {}
+    for m in re.finditer(r'\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*?)\s*(?:;|\n)\s*do\b', text):
+        words = m.group(2).split()
+        a = re.fullmatch(r'"?\$\{([A-Za-z_]\w*)\[@\]\}"?', m.group(2).strip())
+        if a and a.group(1) in arrays: loops.setdefault(m.group(1), []).extend(arrays[a.group(1)])
+        elif words and all(re.fullmatch(r'[A-Za-z0-9_.-]+', w) for w in words): loops.setdefault(m.group(1), []).extend(words)
+    for line in text.splitlines():
+        if line.lstrip().startswith('#') or MODE_CMP.search(line) or (caller == script and MODE_ARM.match(line)): continue
+        if ref.search(line) or (caller == script and re.search(r"""\$(0\b|\{0\}|\{?BASH_SOURCE)""", line)):
+            out |= set(re.findall(r'(?<![\w-])(--[a-z0-9][a-z0-9-]*)(?![\w$-])', line))
+            for pre, var in re.findall(r'(?<![\w-])(--[a-z0-9][a-z0-9-]*-)\$\{?([A-Za-z_]\w*)\}?', line):
+                out |= {pre + w for w in loops.get(var, [])}
+            # 包装脚本原样转发参数（pool_table.sh：bash run.sh "--pool-table${1:-}"）：至少调到了不带后缀的 --pool-table 本身
+            out |= set(re.findall(r'(?<![\w-])(--[a-z0-9][a-z0-9-]*)\$\{?1\b', line))
+    return out
+
+
+_mode_txt = {}
+for p in files:
+    if not (p.endswith('.sh') and TESTDIR.search(p)) or p in PAYLOAD: continue
+    try: t = strip_heredocs(open(os.path.join(root, p), encoding='utf-8', errors='replace').read())
+    except OSError: continue
+    if MODE_SET.search(t) and MODE_CMP.search(t): _mode_txt[p] = t
+_caller_txt = {}
+for n in sorted(seen):
+    if n.startswith('make:') or not n.endswith(('.sh', '.py')): continue
+    try: _caller_txt[n] = open(os.path.join(root, n), encoding='utf-8', errors='replace').read()
+    except OSError: pass
+mode_bad, mode_rows = [], []   # mode_rows：(脚本, 模式, 默认档 / 调用方 / 没人调)，S2A_MODE_LIST=1 只打这张表
+for p in sorted(_mode_txt):
+    modes, default = mode_script_modes(_mode_txt[p])
+    called = set()
+    for c, t in _caller_txt.items(): called |= mode_calls(p, c, t)
+    for name, fam in sorted(modes.items()):
+        if name in default: how = '默认档'
+        elif name in called or (fam and any(x.startswith(name) for x in called)): how = '调用方'
+        else:
+            how = '没人调'
+            mode_bad.append(f'{p} 的模式 {name}{"*" if fam else ""} 既不在默认档跑（判断行写成 [ "$mode" = {name} ] || [ -z "$mode" ]），'
+                            f'门禁也没人调它（调用方同一行写脚本名和 {name}）；诊断用的挪到 tests 目录外的诊断脚本')
+        mode_rows.append((p, name + ('*' if fam else ''), how))
+if os.environ.get('S2A_MODE_LIST'):
+    print('\n'.join('\t'.join(r) for r in mode_rows)); sys.exit(0)
+
+
 def verdict(okl, okp):
     """按一份白名单出结论：(文本行, 退出码)。同一次扫描可按多份白名单出结论（S2A_WIRED_EMPTY_OUT），不必整仓重扫"""
     ok, bad = {}, [f'{p}：解析失败（{why}）' for p, why in sorted(parse_errors.items())] + indirect_bad
@@ -618,7 +738,7 @@ def verdict(okl, okp):
         elif p in wired: stale.append(f'{lab} {p} 已经有门禁脚本调它了，可以删掉这一行')   # 只提示不算红（10-29 列车线：白名单 merge=union 后两支并行删相邻行会把删掉的行合回来，过期行不掩盖任何没接线的单测）
         else: ok[p] = why   # 不合格的行不豁免
     miss = [t for t in tests if t not in wired and t not in ok]
-    bad += negctl_bad + csrc_bad; stale += negctl_stale
+    bad += negctl_bad + csrc_bad + mode_bad; stale += negctl_stale
     for t in miss: bad.append(f'{t} 没有门禁脚本调它（graphics/gate.sh 等登记一行；跑不了的在它文件头写「门禁手动：<原因>」）')
     out = ['  ✗ ' + b for b in bad] + ['  · 提示：' + b for b in stale]
     out.append(f'  C / ObjC 单测源：扫 {len(csrcs)} 支，门禁走得到的构建编到 {len(csrc_wired)}、文件头声明 {len(csrc_decl - csrc_wired)}、没接上 {len(csrc_bad)}')

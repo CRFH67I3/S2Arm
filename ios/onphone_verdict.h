@@ -53,6 +53,19 @@ double s2a_opp_total_eta(int n, const double *prior, const int *done, int stage,
 //   state 取值以外 → 返回 -1、out 置空；成功返回写入字节数
 int s2a_opp_state_json(const char *run_id, const char *state, const char *gid, int stage, char *out, size_t cap);
 
+// 出包日志轮换（D-T47B）：cur（文件或目录）挪成 prev，原先的 prev → prev2 → … → prev<keep>，最老那代删掉。
+//   原先只留一代（pack.log.prev / logs.prev）：一单续跑失败三次、玩家放弃再开两单，失败那几次的日志就被挤掉了，诊断包里看不到。
+//   代名：prev、prev2、prev3 …（diagcollect 按同一规则收）。cur 不存在什么都不动；keep < 1 按 1。返回挪动后存在的旧代数
+int s2a_opp_rotate(const char *cur, const char *prev, int keep);
+// 选择器给的原件在系统临时收件箱里（D-PAS2）：挪进本单工作区 dir/<idx>/<原文件名>，同一卷上 rename，不拷贝。
+//   收件箱 = 路径里某一层目录名以「-Inbox」结尾（<容器>/tmp/<包名>-Inbox，LiveContainer 下「原地打开」选择器回的也是这种临时副本；
+//   「用其他 App 打开」拷进来的另走 app.m 导入、导完即删，不经这里）。系统随时会清这些副本：原先按原路径记进续跑书签，解包段（或续跑）时文件已不在，报找不到源文件。
+//   dir 由调用方定在 job/ 下：出好 / 放弃时随 job 一起删，失败留着给续跑。
+//   返回 1 = 挪了，out = 新路径；0 = 不在收件箱，不动、out 置空；-1 = 在收件箱但挪不动，out = 原因（调用方按原路径照跑）
+int s2a_opp_adopt_inbox(const char *src, const char *dir, int idx, char *out, size_t cap);
+// 出包日志各留几代旧的：pack.log / py.log 按单（每开一单轮一次），子步日志 logs.last 按「出好 / 失败 / 取消」各轮一次（同一单续跑失败几次就轮几次）
+enum { S2A_OPP_KEEP_PACKLOG = 4, S2A_OPP_KEEP_JOBLOGS = 8 };
+
 #ifdef __cplusplus
 }
 #endif

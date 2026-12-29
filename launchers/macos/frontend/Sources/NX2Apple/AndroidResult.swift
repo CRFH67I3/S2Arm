@@ -12,12 +12,6 @@ enum AndroidResult {
     /// 作业层 facts.reason 的取值（推到手机失败）；认不出的按 other
     static let reasons = ["unauthorized", "offline", "storage", "app_missing", "stalled", "other"]
 
-    /// 成功页副标题：推到手机了 →「已推到你的安卓手机」（打开 S2Arm 自动导入那句在正文）；没推 →「安卓包出好了」
-    static func subtitle(installedSerial: String?) -> String {
-        guard let serial = installedSerial, !serial.isEmpty else { return "done.android.built" }
-        return "done.android.pushed"
-    }
-
     /// 推到手机失败页按 facts.reason 给的下一步（文案键，不带 export. 前缀）；没有 reason（作业层没给 facts）也按 other
     static func reasonKey(_ reason: String?) -> String {
         "fail.android.reason." + (reasons.contains(reason ?? "") ? reason! : "other")
@@ -37,27 +31,7 @@ enum AndroidResult {
     }
 }
 
-extension ExportSessionView {
-    /// 成功页底栏 / 平台卡的主动作：iPhone「导出…」、Apple TV「装到 Apple TV」、安卓「在访达中显示」（两个文件所在文件夹）、Mac「开始游戏」
-    enum PrimaryAction: Equatable { case exportIOS, installAppleTV, revealAndroidFiles, play }
-
-    static func primaryAction(_ platform: ExportPlatform) -> PrimaryAction {
-        switch platform {
-        case .ios: return .exportIOS
-        case .tvos: return .installAppleTV
-        case .android: return .revealAndroidFiles
-        case .mac, .ohos: return .play
-        }
-    }
-
-    /// 成功页副标题选哪种写法（有 iPhone 先写 iPhone，再 Apple TV，再 Mac；只有安卓成了才写安卓）。安卓返回 nil：由 AndroidResult.subtitle 按推没推写
-    static func subtitleID(_ succeeded: [ExportPlatform]) -> String? {
-        if succeeded.contains(.ios) { return "done.ios" }
-        if succeeded.contains(.tvos) { return "done.tvos" }
-        if succeeded.contains(.mac) { return "done.mac" }
-        return succeeded.contains(.android) ? nil : "done.mac"
-    }
-
+enum ExportSessionText {
     /// 「复制错误摘要」按哪个作业取记录：Mac = build，安卓 = android（作业层 pack/jobs/android_export.py），其余 = ipa
     static func reportOperation(_ platform: ExportPlatform) -> String {
         switch platform {

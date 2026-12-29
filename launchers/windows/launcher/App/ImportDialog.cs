@@ -88,6 +88,18 @@ public sealed partial class EnvironmentWindow
         if (importNotice.Length > 0 && !importBusy)
             panel.Children.Add(new TextBlock { Text = importNotice, FontSize = 13, Foreground = Brush.Parse("#FFC857"), TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 12, 0, 0) });
+        // 游戏库作业在跑（D-Z7AW）：说清在等哪个任务、给取消；作业收尾 EndJob 后重画，这一段自己消失
+        if (libraryBusy)
+        {
+            var wait = new TextBlock { Text = LibraryBusyText(), FontSize = 13, Foreground = Brush.Parse("#FFC857"), TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 12, 0, 0) };
+            AutomationId(wait, "import.library.busy");
+            panel.Children.Add(wait);
+            var stop = Action("welcome.sheet.busyCancel", () => CancelJob(JobKind.Library));
+            AutomationId(stop, "import.library.busyCancel");
+            stop.Margin = new Thickness(0, 8, 0, 0); stop.HorizontalAlignment = HorizontalAlignment.Left;
+            panel.Children.Add(stop);
+        }
         if (importError.Length > 0)
         {
             panel.Children.Add(new TextBlock { Text = importError, FontSize = 13,
@@ -242,7 +254,7 @@ public sealed partial class EnvironmentWindow
         if (importBusy) return;
         // 只有真的在建库 / 连库时才说「有任务在进行」；没连上就说没连上的真实原因（下面有「重试 / 换个位置」），v0.2.8 热修：
         //   原先没连上一律报 dropBusy，缺省库建不起来的原因被盖掉，玩家一直卡在「还有任务在进行」
-        if (libraryBusy) { importError = T("welcome.sheet.dropBusy"); Render(); return; }
+        if (libraryBusy) { Render(); return; }   // 弹窗里已说清在等哪个任务、给了取消（D-Z7AW）
         if (connectedFolder is null || libraryId is null) { importError = libraryFailure.Length > 0 ? libraryFailure : LibraryFailed(libraryFolder, ""); Render(); return; }
         if (kind == ImportKind.Keys)
             _ = RunImportKeysAsync(paths[0]);

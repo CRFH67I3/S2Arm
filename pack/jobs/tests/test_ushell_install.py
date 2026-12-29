@@ -245,7 +245,7 @@ class PushGameTests(JobCase):
 
     def test_export_paths_never_point_at_missing_buttons(self):
         """导出 / 推送（refresh_local 不在游戏页）没有「重新出包」「重新添加原件…」按钮：那里出的黄字不许叫玩家点这两颗按钮，
-        改指去游戏页点「更新这款」（那里按作业结果给建议 + 按钮）。四种要重出 / 找原件的情形逐一核。期望手写"""
+        改指去游戏页点「更新游戏」（那里按作业结果给建议 + 按钮）。四种要重出 / 找原件的情形逐一核。期望手写"""
         import sgrade_bf, host_update
         layout.save_device(self.c, self.ph.key, dict(shellId="S1", bundleId=self.ph.bid, games={GID: dict(pack="P1")}))
         for label, rechain, have, abi in (("没原料·原件在", "no_source", True, host_update.HOST_ABI),
@@ -262,7 +262,7 @@ class PushGameTests(JobCase):
                 self.assertEqual(len(got), 1)
                 self.assertNotIn("点「重新出包」", got[0], "导出 / 推送没有「重新出包」按钮")
                 self.assertNotIn("点「重新添加原件…」", got[0], "导出 / 推送没有「重新添加原件…」按钮")
-                self.assertIn("到游戏页点「更新这款」", got[0], "指去游戏页")
+                self.assertIn("到游戏页点「更新游戏」", got[0], "指去游戏页")
 
     def test_pushes_this_game_only_never_installs(self):
         layout.save_device(self.c, self.ph.key, dict(shellId="S1", bundleId=self.ph.bid, games={"0100000000020000": dict(pack="Q")}))
@@ -376,10 +376,6 @@ class InstallShellTests(JobCase):
         self.assertNotIn("legacy", r); self.assertNotIn("legacyElsewhere", r)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PushSignChoice(JobCase):
     """11-21 导出确认页「这次用什么签」：推到设备也认请求 sign（appleId / devCert），只管这一次、不改设置。期望手写"""
 
@@ -401,3 +397,7 @@ class PushSignChoice(JobCase):
         self.assertEqual(self.run_sign(None, False), "appleId", "没带：按设置（Apple ID）")
         self.assertEqual(self.run_sign("appleId", True), "appleId", "这次选 Apple ID：设置里在用证书也按 Apple ID 签")
         self.assertEqual(self.run_sign("devCert", False), cert, "这次选证书：设置里没在用也按证书签")
+
+
+if __name__ == "__main__":
+    unittest.main()

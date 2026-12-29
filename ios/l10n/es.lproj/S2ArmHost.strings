@@ -122,6 +122,10 @@
 "settings.fps.pick.level" = "%ld fps";
 "settings.patchNote" = "Parche de la comunidad";
 "settings.fullscreen.patchNote" = "Parche de pantalla completa de la comunidad";
+"settings.fullscreen.generic" = "Integrado";
+"settings.fullscreen.community" = "Comunidad";
+"settings.fullscreen.methodNote" = "Solo para este juego. Reinícialo para aplicar el cambio.";
+"settings.fullscreen.missing" = "Esta versión no incluye un parche de pantalla completa de la comunidad. Elige Integrado y reinicia el juego.";
 "game.fps.note" = "Se ejecuta a 60 FPS cuando el juego lo admite y regresa a la velocidad original cuando no puede mantenerlo. Tiene efecto la próxima vez que inicies el juego";
 "game.hdrSdrMap.note" = "Aclara la imagen normal con un efecto HDR; necesita una pantalla HDR; el texto blanco de la imagen también se ve más brillante; surte efecto la próxima vez que inicies el juego. Se aplica a todos los juegos como aclarado de imagen normal; para usar el HDR propio del juego, desactiva esta opción";
 "game.fullscreen.note" = "Llena la pantalla de este dispositivo en su propia relación de aspecto, y regresa a 16:9 si la imagen se estira. Tiene efecto la próxima vez que inicies el juego";
@@ -457,7 +461,7 @@
 "iml.lost.body" = "Los juegos grandes pueden quedarse sin memoria y cerrarse o ralentizarse. Arréglalo según cómo instalaste S2Arm:\n· S2Arm en tu ordenador (Apple ID gratuito o de pago): pulsa «Renovar S2Arm» en la ficha «S2Arm» (la primera de la biblioteca) para reinstalar. Si después sigues viendo este aviso, añade el permiso con GetMoreRam (abajo) y vuelve a pulsar «Renovar S2Arm».\n· Tu propio certificado de desarrollador (.p12 + perfil de aprovisionamiento): en el sitio web de Apple Developer, activa «Increased Memory Limit» para el App ID de S2Arm (la identidad que Apple registra para cada app), vuelve a generar el perfil y firma e instala de nuevo con el perfil nuevo.\n· AltStore: reinstala (no actualices) con AltStore Classic 2.2 o posterior.\n· SideStore 0.7.0: su firma elimina este permiso; añádelo con GetMoreRam (abajo) y luego reinstala en SideStore.\n· Sideloadly: no compatible por ahora; no indica que conserve este permiso con un Apple ID gratuito y los permisos personalizados requieren una cuenta de Apple Developer de pago.\n· Herramientas de firma de terceros / certificados comprados (ESign y similares): no pueden dar este permiso (el perfil es del vendedor y no puede activarlo para S2Arm). Instala con S2Arm en tu ordenador o con AltStore usando tu propio Apple ID.\n· GetMoreRam: instálalo firmándolo con el mismo Apple ID que usaste para S2Arm (ocupa una de las plazas de apps de una cuenta gratuita; bórralo después), inicia sesión, abre App IDs, toca Actualizar, elige S2Arm, toca «Add Increased Memory Limit» y reinstala S2Arm como lo hiciste antes.";
 "iml.lost.body.app" = "Los juegos grandes pueden quedarse sin memoria, cerrarse o ir lentos. Esta vez puedes jugar igual. Las herramientas de firma de terceros y los certificados comprados no pueden dar este permiso. Para arreglarlo del todo: Pide a quien te dio el certificado que lo active en el App ID de este juego (un perfil comodín * no puede tenerlo, así que el juego necesita su propio App ID), o cambia a la firma con Apple ID en S2Arm en tu ordenador y vuelve a pulsar «Enviar al iPhone» para este juego.";
 "iml.lost.body.thirdParty" = "Volviste a firmar S2Arm con una herramienta de firma de terceros o un certificado comprado (ESign y similares, con un perfil comodín o de otra persona). Esa firma no puede dar el permiso «Límite de memoria ampliado»: el perfil es del vendedor y no puede activarlo solo para S2Arm, así que los juegos grandes pueden quedarse sin memoria y cerrarse o ralentizarse. Cambia a uno de estos métodos de instalación:\n· S2Arm en tu ordenador (Apple ID gratuito o de pago): instala S2Arm en el ordenador, inicia sesión con tu propio Apple ID y pulsa «Renovar S2Arm» en la primera casilla «S2Arm» de la biblioteca para instalarlo en el teléfono; el permiso se añade solo.\n· AltStore Classic 2.2 o posterior: instala con tu propio Apple ID.\n· Tu propia cuenta de desarrollador de pago: activa «Increased Memory Limit» para el App ID de S2Arm en el sitio de Apple Developer, genera un perfil y firma con él.\nAntes de cambiar, exporta una copia de tus partidas desde la página de partidas.";
-"iml.lost.short" = "Los juegos grandes pueden quedarse sin memoria y cerrarse. Toca «Más información» para ver cómo volver a firmar S2Arm con este permiso.";
+"iml.lost.short" = "Esta instalación no tiene el límite de memoria ampliado, así que los juegos grandes pueden cerrarse por falta de memoria. Reinstalar con S2Arm en tu ordenador normalmente lo añade. Toca «Más información» para ver otras opciones.";
 "iml.lost.short.thirdParty" = "Volviste a firmar S2Arm con una herramienta de terceros o un certificado comprado (perfil comodín o de otra persona). Esa firma no puede dar «Límite de memoria ampliado» y los juegos grandes pueden cerrarse por falta de memoria. Toca «Más información» para ver qué método de instalación usar.";
 "iml.lost.title" = "Esta instalación perdió el permiso «Límite de memoria ampliado»";
 "iml.lost.title.app" = "Esta app de juego se firmó sin el permiso «Límite de memoria ampliado»";
@@ -901,6 +905,7 @@
 "onphonePack.memory" = "Memoria: %@ en uso, %@ disponible";
 "onphonePack.memoryWarned" = "El sistema avisa de poca memoria. El empaquetado sigue; si S2Arm se cierra, ábrelo de nuevo para continuar desde el último paso terminado.";
 "onphonePack.hint" = "El empaquetado tarda un rato. Puedes pausarlo cuando quieras o cancelarlo si tarda demasiado. Puedes cerrar esta página; el empaquetado sigue. El paso de shaders necesita S2Arm abierto.";
+"onphonePack.note.stayForeground" = "En este dispositivo el empaquetado no puede seguir en segundo plano (el sistema no concedió tiempo en segundo plano). Mantén S2Arm abierta mientras se empaqueta: no cambies de app ni bloquees la pantalla.";
 "onphonePack.btn.pause" = "Pausar";
 "onphonePack.btn.continue" = "Continuar";
 "onphonePack.btn.cancel" = "Cancelar";
@@ -922,6 +927,7 @@
 "onphonePack.src.next" = "Ahora elige el archivo del juego. Si el juego base, la actualización y los DLC son archivos separados, selecciónalos todos a la vez.";
 "onphonePack.src.many" = "%@ y más (%d archivos)";
 "onphonePack.note.unused" = "Estos archivos son de otro juego y no se han usado:\n%@";
+"onphonePack.note.space" = "Puede que falte espacio: este juego necesita unos %.1f GB y hay %.1f GB disponibles. Se recomienda liberar %.1f GB. El empaquetado continuará; si el espacio se agota de verdad, te diremos cuánto falta.";
 "onphonePack.note.older" = "Tu biblioteca ya tiene una versión más reciente (%@). Esto la sustituirá por la %@. Para conservarla, toca Cancelar y selecciona también el archivo de actualización.";
 "onphonePack.note.noShadersHere" = "Los sombreadores de este juego no se pueden preparar en el iPhone, así que irá más a tirones. Para que vaya más fluido, empaquétalo en un ordenador.";
 "onphonePack.note.saveBackup" = "Se ha hecho una copia de tu partida antes de instalar: Archivos → S2Arm → %@";

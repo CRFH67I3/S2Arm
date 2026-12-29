@@ -19,7 +19,7 @@ static const int FD_HEADROOM = 64;
 
 static struct { char name[48]; s2a_lowva_evict_fn evict; void *ctx; _Atomic int64_t held, inflight; _Atomic int opt; } U[NUSER + 1];   // opt：做过可选申请（可拒绝）
 static _Atomic int g_nuser;
-#if !defined(__APPLE__)   // 递归互斥按 POSIX 属性建（安卓 / 鸿蒙 / Linux 都走这支）；PTHREAD_RECURSIVE_MUTEX_INITIALIZER 只苹果有
+#if !defined(__APPLE__)   // 递归互斥按 POSIX 属性建（安卓等 Linux 平台都走这支）；PTHREAD_RECURSIVE_MUTEX_INITIALIZER 只苹果有
 static pthread_mutex_t g_mu;
 static pthread_once_t g_mu_once = PTHREAD_ONCE_INIT;
 static _Atomic int g_mu_ready;

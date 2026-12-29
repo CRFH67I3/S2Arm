@@ -64,51 +64,59 @@ extension Font {
     package static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
 }
 
-/// A thick rounded bar on a dark track, the launcher's build progress. Without a value (a step that reports
-/// no percentage) it shows calm diagonal stripes that run steadily to the right: a barber pole, not a bounce.
+/// 测试里截图时不等入场动画：带入场动画的图标直接从最终样子开始，图上不会少图标或停在一半
+package enum LauncherMotion {
+    nonisolated(unsafe) package static var still = NSClassFromString("XCTestCase") != nil
+}
+
+/// 有一局游戏在跑（S2ArmLauncherModel 开局、退出时改）：显卡让给游戏，启动器自己一直在动的东西都停
+@MainActor package final class LauncherActivity: ObservableObject {
+    package static let shared = LauncherActivity()
+    @Published package var gameRunning = false
+}
+
+/// 进度条：细的一条奶油色，全站同一个高度。正在走的时候，已填的那段有一道亮光从左往右扫；没有百分比的那一步，一段柔光匀速往右走（只往一个方向，不来回弹）
 package struct LauncherProgressBar: View {
     package var value: Double?
-    package var height: CGFloat = 8
-    package var tint: Color = LauncherPalette.building
+    package var tint: Color
+    /// 真的在走才有亮光：在等解锁、等重新连接，或已经做完时给 false
+    package var moving: Bool
 
-    package init(value: Double?, height: CGFloat = 8, tint: Color = LauncherPalette.building) {
-        self.value = value; self.height = height; self.tint = tint
-    }
+    package init(value: Double?, tint: Color = LauncherTheme.Colors.progress, moving: Bool = true) { self.value = value; self.tint = tint; self.moving = moving }
 
     package var body: some View {
+        let height = LauncherTheme.Metrics.progressHeight
         ZStack(alignment: .leading) {
-            Capsule().fill(Color.white.opacity(0.12))
-            if let value {
-                GeometryReader { g in
-                    Capsule().fill(tint).frame(width: max(height, g.size.width * min(max(value, 0), 1)))
-                        .animation(.easeOut(duration: 0.3), value: value)
-                }
-            } else {
-                Capsule().fill(tint.opacity(0.16))   // an amber-tinted track under soft stripes
-                TimelineView(.animation) { context in
-                    Canvas { canvas, size in
-                        // One stripe and one gap per period; the pattern moves one period every 1.2 s, linearly
-                        let period = height * 3, stripe = height * 1.5
-                        let t = context.date.timeIntervalSinceReferenceDate
-                        let phase = CGFloat(t.truncatingRemainder(dividingBy: 1.2) / 1.2) * period
-                        var x = -size.height - period + phase
-                        while x < size.width {
-                            var p = Path()
-                            p.move(to: CGPoint(x: x, y: size.height))
-                            p.addLine(to: CGPoint(x: x + size.height, y: 0))
-                            p.addLine(to: CGPoint(x: x + size.height + stripe, y: 0))
-                            p.addLine(to: CGPoint(x: x + stripe, y: size.height))
-                            p.closeSubpath()
-                            canvas.fill(p, with: .color(tint.opacity(0.45)))
-                            x += period
-                        }
-                    }
+            Capsule(style: .circular).fill(LauncherTheme.Colors.active)
+            GeometryReader { g in
+                if let value {
+                    LauncherProgressFill(width: value <= 0 ? 0 : max(height, g.size.width * min(value, 1)), tint: tint, moving: moving)
+                } else {
+                    LauncherLoop(image: LauncherLoop.band(tint), motion: .slide(band: 0.35, rests: true), period: 1.8, decorative: false)
                 }
             }
         }
         .frame(height: height)
-        .clipShape(Capsule())
+        .clipShape(Capsule(style: .circular))
         .accessibilityElement()
         .accessibilityValue(value.map { "\(Int($0 * 100))%" } ?? "")
+    }
+}
+
+/// 进度条已填的那段。和正在进行的文字同一种做法：底下暗一点、不动，一道亮光由系统的动画进程移动，主线程一格都不参与
+private struct LauncherProgressFill: View {
+    let width: CGFloat, tint: Color, moving: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let flows = moving && !reduceMotion && !LauncherMotion.still
+        ZStack(alignment: .leading) {
+            Capsule(style: .circular).fill(tint).opacity(flows ? 0.6 : 1).frame(width: width).animation(.easeOut(duration: 0.3), value: width)
+            if flows, width > 0 {   // 宽度直接到位、不跟着上面那句渐变：不然每一格都要重排、重设一次动画
+                LauncherLoop(image: LauncherLoop.band(tint), motion: .slide(band: 0.6, least: 24), period: 1.8, decorative: false)
+                    .frame(width: width).clipShape(Capsule(style: .circular)).transaction { $0.animation = nil }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 }

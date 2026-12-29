@@ -197,10 +197,10 @@ run_neg_mutant() {
     local mut="$out/mut_${name}_$(basename "$target_rel")"
     python3 - "$target_abs" "$mut" "$anchor" "$repl" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 src, dst, a, b = sys.argv[1:]
 text = pathlib.Path(src).read_text(encoding="utf-8")
-if text.count(a) != 1:
-    raise SystemExit(f"mutation anchor count={text.count(a)} for: {a}")
+need(text, a, f"mutation anchor count={text.count(a)} for: {a}")
 pathlib.Path(dst).write_text(text.replace(a, b, 1), encoding="utf-8")
 PYMUT
     local mut_src=()

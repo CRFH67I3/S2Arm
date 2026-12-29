@@ -7,6 +7,8 @@ import hashlib
 import json
 import shutil
 import struct
+import subprocess
+import sys
 import os
 import tempfile
 import types
@@ -210,7 +212,7 @@ class UpgradeMac(unittest.TestCase):
             (rt / "manifest.json").write_text(json.dumps({"files": {"game.img": [len(before), ""], "shaders/direct/keys.tsv": [4, ""]}}))
             new = t / "new"; new.mkdir(); (new / "keys.tsv").write_text("k\n")
             seen = []
-            def rebuild(c, gid, runtime, target, tmp):
+            def rebuild(c, gid, runtime, target, tmp, **k):
                 seen.append((runtime / "romfs.std").read_bytes()); return new
             c = types.SimpleNamespace(emit=lambda *a, **k: None, private=t, engine=engine)
             with patch.object(sgrade_bf, "rebuild", rebuild):
@@ -278,6 +280,58 @@ class IosInputsImage(unittest.TestCase):
             self.assertEqual(how, "game.img")
             self.assertEqual((root / "romfs.std").read_bytes(), std, "镜像 = 源 romfs.std，逐字节相同")
             self.assertEqual((root / "aoc/1/data").read_bytes(), b"dlc payload")
+
+
+class UpdateSpaceEstimate(unittest.TestCase):
+    """12-28 #3387：「更新这款」开工前的空间预估（sgrade_bf.update_space / note_update_space）。合成真 game.img：RomFS 段 70001 字节、
+    追加内容 11 字节；直连缓存已在盘上 1 GB（桩 tree_bytes），内容 < 3 GB 那一档 5 GB。期望手写：
+      Windows：拷 RomFS 70001 + aoc 11 + 直连还要 5e9 − 1e9 = 4e9 → 4000070012
+      Mac、真 game.img（段在 IMG 里，_copy_range 整段拷）：同上
+    余量 3 GB < 4 GB → 一条黄字「预计需要约 4 GB 空余，当前 3 GB」、照常继续；余量 5 GB → 不出黄字。
+    负对照：改前没有预估 → update_space / note_update_space 不存在，本类红"""
+    def setUp(self):
+        import os
+        self.t = tempfile.TemporaryDirectory(); self.addCleanup(self.t.cleanup)
+        t = Path(self.t.name); engine = Path(sgrade_bf.__file__).resolve().parents[2]
+        self.diags = []
+        self.c = types.SimpleNamespace(engine=engine, diagnostic=lambda m, **k: self.diags.append((m, k)))
+        img = sgrade_bf._img(self.c)
+        seg, aoc = os.urandom(70001), b"dlc payload"
+        ro = img.PAGE; ao = img.up(ro + len(seg)); toc = img.toc_bytes([("aoc/1/data", ao, len(aoc))]); to = img.up(ao + len(aoc))
+        self.pack = t / "pack"; self.pack.mkdir()
+        with open(self.pack / "game.img", "wb") as f:
+            f.write(img.HDR.pack(img.MAGIC, img.FORMAT, 0, b"0100AAAA00000000", b"pk", ro, len(seg), to, len(toc), to + len(toc)))
+            f.seek(ro); f.write(seg); f.seek(ao); f.write(aoc); f.seek(to); f.write(toc)
+
+    def est(self, win, free):
+        import collections, library, space_rule
+        du = collections.namedtuple("du", "total used free")
+        with patch.object(sgrade_bf, "WIN", win), patch.object(sgrade_bf.layout, "ios_pack", lambda c, g: self.pack), \
+                patch.object(library, "direct_cache_dir", lambda c, g: self.pack / "no-such-cache"), patch.object(space_rule, "tree_bytes", lambda p: 1_000_000_000), \
+                patch.object(sgrade_bf, "_scratch", lambda c, g: self.t.name), patch("shutil.disk_usage", lambda p: du(0, 0, free)):
+            return sgrade_bf.note_update_space(self.c, "0100AAAA00000000")
+
+    def test_windows_counts_full_romfs_copy(self):
+        e = self.est(True, 5_000_000_000)
+        self.assertEqual((e["copy"], e["aoc"], e["direct"], e["need"]), (70001, 11, 4_000_000_000, 4_000_070_012))
+        self.assertEqual(self.diags, [], "够就不出黄字")
+
+    def test_real_img_on_mac_also_copies(self):
+        e = self.est(False, 5_000_000_000)
+        self.assertEqual(e["copy"], 70001, "段在 IMG 里：_copy_range 整段拷，各平台都占")
+
+    def test_short_warns_and_continues(self):
+        e = self.est(True, 3_000_000_000)
+        self.assertEqual(e["need"], 4_000_070_012)
+        self.assertEqual(len(self.diags), 1)
+        msg, kw = self.diags[0]
+        self.assertEqual(msg, "磁盘空间可能不够：更新这款预计需要约 4 GB 空余，当前 3 GB。这是预估，照常继续；真写满时会停下并说明缺多少，释放空间后重试即可。")
+        self.assertEqual(kw, dict(code="disk_full", severity="warning"))
+
+    def test_no_img_no_estimate(self):
+        (self.pack / "game.img").unlink()
+        self.assertIsNone(self.est(True, 1))
+        self.assertEqual(self.diags, [])
 
 
 class CopyRangeDiskFull(unittest.TestCase):
@@ -434,13 +488,15 @@ class RechainIos(unittest.TestCase):
     BUILT = {"version": "9.9.9", "display": "9.9.9"}   # 本版启动器（桩）：重编后记进 builtBy
     ENGINE_ID = "xfp1 lock1 in1"   # 本引擎出库的印章三项（桩，sgrade_bf.engine_lib_id）
 
-    def run_rechain(self, chain="new", src=True, rebuilt=None, ios_miss=0, cur="9.9.9", mode="now", stub_rebuild=True):
+    def run_rechain(self, chain="new", src=True, rebuilt=None, ios_miss=0, cur="9.9.9", mode="now", stub_rebuild=True, tools=True):
         calls = []
         self.spawned = getattr(self, "spawned", [])
+        self.order = []   # 开工前各步的先后（12-28 #3387：先判工具、再估空间、最后才拷原料）
         def inputs(c, gid, work):
+            self.order.append("inputs")
             return (Path(work) / "root", "game.img") if src else (None, "none")
-        def build(c, gid, s, plat, work):
-            calls.append(plat); return rebuilt or self.new
+        def build(c, gid, s, plat, work, **k):
+            calls.append(plat); self.old_seed = k.get("old_manifest"); return rebuilt or self.new
         import contextlib
         with patch("host_update.engine_compat", lambda c: dict(hostAbi=1, dmshChain=chain)), \
                 patch("host_update.shader_misses", lambda c, g: dict(ios=ios_miss, mac=0)), patch("host_update.built_by", lambda c: self.BUILT), \
@@ -450,6 +506,8 @@ class RechainIos(unittest.TestCase):
                 patch.object(sgrade_bf, "rebuild_background", lambda c, g: self.spawned.append(g) or True), \
                 patch.object(sgrade_bf, "engine_lib_id", lambda c, g: self.ENGINE_ID), \
                 patch.object(sgrade_bf, "_install_lock", lambda c, g, m: contextlib.nullcontext()), \
+                patch.object(sgrade_bf, "_metal_here", lambda c: self.order.append("tools") or tools), \
+                patch.object(sgrade_bf, "note_update_space", lambda c, g: self.order.append("space"), create=True), \
                 patch.object(sgrade_bf, "ios_inputs", inputs), (patch.object(sgrade_bf, "rebuild", build) if stub_rebuild else contextlib.nullcontext()):
             return sgrade_bf.rechain_ios(self.c, "0100AAAA00000000", mode=mode), calls
 
@@ -463,6 +521,24 @@ class RechainIos(unittest.TestCase):
             if host_update.shader_hint(self.c, "0100AAAA00000000"):
                 why.append("shaderMiss")
         return why
+
+    def test_no_tools_stops_before_copying_romfs(self):
+        """12-28 #3387（没装工具就直接给「准备这台电脑」的提示，不先拷）：Windows 没装 Metal 开发工具时，原先先把 game.img 的 RomFS
+        整段拷进临时目录（ios_inputs，45 GB 的游戏拷 45 GB），拷完 rebuild 才判出编不了、返回 None。期望手写：没工具 → 'no_tools'，
+        ios_inputs 一次没调、rebuild 没调、空间预估也不做（编不了就不用估）。负对照：改前不先判工具 → order 里有 inputs，本条红"""
+        ran, calls = self.run_rechain(tools=False)
+        self.assertEqual(ran, "no_tools")
+        self.assertEqual(self.order, ["tools"], "只判了工具，没拷原料、没估空间")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.info["ios"]["dmshChain"], "old", "没编：链号不动，「建议更新」照旧显示")
+
+    def test_tools_then_space_then_copy(self):
+        """有工具：先判工具、再估空间（只提示不拦）、再拷原料重编。期望手写：order = tools → space → inputs，照常 'updated'。
+        负对照：改前没有工具判断与空间预估 → order 只有 inputs，本条红"""
+        ran, calls = self.run_rechain()
+        self.assertEqual(ran, "updated")
+        self.assertEqual(self.order, ["tools", "space", "inputs"])
+        self.assertEqual(calls, ["ios"])
 
     def test_judgment_and_update_are_one_definition(self):
         """11-21 走查红（杀戮尖塔，只走 GL、没有直连库、记录里没有 libGen）：判定标「建议更新」、更新却跳过 → 点完还在。
@@ -594,6 +670,11 @@ class RechainIos(unittest.TestCase):
         import host_update
         self.assertEqual(self.info["ios"], {"dmshChain": "new", "pack": pid, "bfGen": sgrade_bf.BF_GEN, "shellId": "S", "libGen": host_update.LIB_GEN, "builtBy": self.BUILT})
         self.assertFalse((self.pack / "shaders/.direct-old").exists() or (self.pack / "shaders/.direct-new").exists(), "不留临时目录")
+
+    def test_rebuild_gets_the_packs_seed_table(self):
+        """12-25：重编要拿到被换掉那份库的种子表（资源包 shaders/direct/pso_manifest.tsv），并进新表来源（sgrade_bf.seed_extra）"""
+        self.run_rechain()
+        self.assertEqual(self.old_seed, self.pack / "shaders/direct/pso_manifest.tsv")
 
     def test_same_chain_old_lib_generation_rebuilds(self):
         # 期望（手写）：链号相同但记录里没有 libGen（0.5.x 出的库，不带客体输入）→ 照样只重编着色器库、记上当前代数；代数已是当前的 → 跳过（上面那条）
@@ -734,7 +815,7 @@ class RechainIos(unittest.TestCase):
         self.assertEqual((r, calls), ("updated", ["ios"]))
         self.assertEqual((self.pack / "shaders/direct/b-new/lib.idx").read_bytes(), b"NEWLIB")
         self.setUp(); self.stale_miss()
-        def build(c, gid, s, plat, work):   # 重编期间玩家重新出包：键表变了
+        def build(c, gid, s, plat, work, **k):   # 重编期间玩家重新出包：键表变了
             (self.pack / "shaders/direct/keys.tsv").write_text("other\n"); return self.new
         with patch.object(sgrade_bf, "rebuild", build):
             r = self.run_rechain(chain="old", ios_miss=3, mode="bg", stub_rebuild=False)[0]
@@ -796,22 +877,21 @@ class RechainIos(unittest.TestCase):
         self.lost_pipelines(); before = (self.pack / "index.tsv").read_text(encoding="utf-8")
         with patch.object(sgrade_bf, "pipelines", lambda *a: []), patch.object(sgrade_bf, "_scratch", lambda c, g: self.tmp.name):
             self.assertEqual(self.run_rechain(mode="push"), ("background", []))
-            with patch.object(sgrade_bf, "_metal_here", lambda c: False):
-                self.assertEqual(self.run_rechain(), ("no_tools", []))
+            self.assertEqual(self.run_rechain(tools=False), ("no_tools", []))
             self.assertEqual(self.reasons("new"), ["basePipelines"])
-            with patch.object(sgrade_bf, "_metal_here", lambda c: True):
-                self.assertEqual(self.run_rechain(), ("kept", []))
+            self.assertEqual(self.run_rechain(tools=True), ("kept", []))
         self.assertEqual(self.reasons("new"), [])
         self.assertEqual((self.pack / "index.tsv").read_text(encoding="utf-8"), before)
 
     def test_windows_without_metal_unavailable_and_untouched(self):
         # 期望手写：Windows 没装 Metal 开发工具时重出给 None（同 Windows 出包不带着色器库）→ 'unavailable'、资源包与链号都不动，推送照常（调用方记一行）
         before = (self.pack / "index.tsv").read_text(encoding="utf-8")
-        with patch.object(sgrade_bf, "rebuild", lambda *a: None), patch("host_update.engine_compat", lambda c: dict(hostAbi=1, dmshChain="new")), \
+        with patch.object(sgrade_bf, "rebuild", lambda *a, **k: None), patch("host_update.engine_compat", lambda c: dict(hostAbi=1, dmshChain="new")), \
                 patch("host_update.shader_misses", lambda c, g: dict(ios=0, mac=0)), \
                 patch.object(sgrade_bf.layout, "game_info", lambda c, g: self.info), patch.object(sgrade_bf.layout, "ios_pack", lambda c, g: self.pack), \
+                patch.object(sgrade_bf, "_metal_here", lambda c: True), patch.object(sgrade_bf, "note_update_space", lambda c, g: None, create=True), \
                 patch.object(sgrade_bf, "ios_inputs", lambda c, g, w: (Path(w) / "root", "game.img")):
-            r = sgrade_bf.rechain_ios(self.c, "0100AAAA00000000")
+            r = sgrade_bf.rechain_ios(self.c, "0100AAAA00000000")   # 工具判断过了（_metal_here 真）、重出仍给 None 的那条兜底
         self.assertEqual(r, "no_tools")
         self.assertEqual((self.pack / "index.tsv").read_text(encoding="utf-8"), before)
         self.assertEqual(self.info["ios"]["dmshChain"], "old")
@@ -835,7 +915,7 @@ class MacRebuildCache(unittest.TestCase):
             ext = t / "外接盘" / "游戏" / "direct-cache"
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: ext), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g: None):
+                    patch("library.direct_cache_dir", lambda c, g: ext), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g, old=None: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             self.assertEqual(envs, [str(ext)] * len(sgrade_bf.STAGES))
 
@@ -853,7 +933,7 @@ class MacRebuildPsoTargets(unittest.TestCase):
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
                     patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), \
-                    patch("ipa.pso_targets", lambda c, tgt: ([{"gpuArch": "applegpu_g18p", "os": 27}], 0, "paired")), patch("patches.seed_sources", lambda c, g: None):
+                    patch("ipa.pso_targets", lambda c, tgt: ([{"gpuArch": "applegpu_g18p", "os": 27}], 0, "paired")), patch("patches.seed_sources", lambda c, g, old=None: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, plat, t / "w")
             return envs
 
@@ -893,6 +973,86 @@ class RebuildSeedSources(unittest.TestCase):
         self.assertEqual(self.run_rebuild("ios", False)[0], [None] * len(sgrade_bf.STAGES))
 
 
+REPO = Path(sgrade_bf.__file__).resolve().parents[2]
+SEED_FIXTURE = REPO / "graphics/nvn/games/01006F8002326000/pso_manifest.tsv"   # 仓库里一份真种子表（S 417、R 546、C 2 行，R 行 432 字节键）
+
+
+def seed_rows(text):
+    """种子表里要建的行（去掉注释、空行）→ 集合"""
+    return {l for l in text.splitlines() if l and not l.startswith("#")}
+
+
+class RebuildSeedOnlyGrows(unittest.TestCase):
+    """12-25 普查：「更新这款」重编后随包种子表骤降（一款开放世界游戏 iPad 52066 → 0 行；iPhone 10037 → 0）。原因：重编的种子阶段只认这台电脑上的来源
+    （本机 pso_seed/、手机拉回的 seen、已缓存的云端种子），云端种子只有出包 / 推送补表才去取，旧库里那张表也不带。修后两样分开证：
+    ① 云端种子缓存空、下载站有这款 → 重编前刷新，新表行 = 下载站那份的行；② 缓存空、下载站也取不到、旧表在 → 新表行 = 旧表的行。
+    期望不跑被测实现算：用一份真种子表当来源，键表按它自己的键手写（每条都对得上库），所以新表应恰好是这份表的全部行（集合相等）。
+    种子阶段跑真的 run_knowledge.py + pso_seed.py，环境取重编交给 direct_seed 阶段的那一份（其余阶段桩掉）"""
+    GID = "01006F8002326000"
+
+    def keys_of(self, text):
+        keys = set()
+        for l in text.splitlines():
+            c = l.split("\t")
+            if c[0] in ("S", "C") and len(c) >= 2:
+                keys.add(c[1][:16])
+            elif c[0] == "R" and len(c) >= 2:
+                b = bytes.fromhex(c[1])
+                keys.update(x.split(b"\0", 1)[0].decode()[:16] for x in (b[:24], b[24:48]) if x[0])
+        return keys
+
+    def generated(self, *, old, cloud):
+        """old：旧库里有没有种子表；cloud：下载站这款的种子原文（None = 取不到）。私有目录的云端种子缓存一律是空的。→ 重编出的种子表文本"""
+        text = SEED_FIXTURE.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp); src = t / "src"; src.mkdir(); envs = {}
+            done = t / "cur"; lib = done / "shaders/direct/b-new"; lib.mkdir(parents=True); (lib / "lib.idx").write_bytes(b"L")
+            keys = done / "shaders/direct/keys.tsv"; keys.write_text("".join(k + "\n" for k in sorted(self.keys_of(text))))
+            oldp = t / "pack/shaders/direct/pso_manifest.tsv"
+            if old:
+                oldp.parent.mkdir(parents=True); oldp.write_text(text, encoding="utf-8")
+            c = types.SimpleNamespace(engine=str(t), logs=str(t / "logs"), task="t", private=str(t / "priv"), env=lambda: {}, emit=lambda *a, **k: None,
+                                      run=lambda args, log, env, **k: envs.setdefault(Path(str(args[1])).stem, dict(env)))
+            with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
+                    patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
+                    patch("layout.path", lambda c, g, *a, **k: t / "no-seen"), \
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), \
+                    patch("patches.pso_text", lambda c, g, src=None: cloud):
+                sgrade_bf.rebuild(c, self.GID, src, "ios", t / "w", old_manifest=oldp)
+            env = dict(os.environ, S2A_PSO_SOURCES=str(t / "no-local-seed"))   # 本机 pso_seed/ 没有这款
+            extra = envs["stage_direct_seed"].get("S2A_PSO_SOURCES_EXTRA")
+            if extra:
+                env["S2A_PSO_SOURCES_EXTRA"] = extra
+            else:
+                env.pop("S2A_PSO_SOURCES_EXTRA", None)
+            py = [sys.executable, "-X", "utf8"]
+            subprocess.run(py + [str(REPO / "graphics/tools/direct/run_knowledge.py"), str(t / "k"), self.GID], env=env, check=True, capture_output=True)
+            sk = subprocess.run(py + [str(REPO / "graphics/tools/direct/pso_layout.py"), "skey-size"], check=True, capture_output=True, text=True).stdout.strip()
+            out = t / "new_manifest.tsv"
+            subprocess.run(py + [str(REPO / "graphics/tools/direct/pso_seed.py"), str(out), str(keys), str(done / "shaders/direct/shader_map.tsv"), sk,
+                                 str(t / "k/seen.tsv")], env=env, check=True, capture_output=True)
+            return out.read_text(encoding="utf-8")
+
+    def test_fixture_is_what_we_think(self):
+        rows = seed_rows(SEED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(sum(1 for r in rows if r.startswith("R\t")), 546)
+        self.assertEqual(len(rows), 965)
+
+    def test_cloud_seed_is_fetched_before_rebuild(self):
+        """①：缓存空、旧表不在、下载站有 → 新表 = 下载站那份。负对照（去掉 seed_extra 里的 pso_refresh）：新表空"""
+        want = seed_rows(SEED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(seed_rows(self.generated(old=False, cloud=SEED_FIXTURE.read_bytes())), want)
+
+    def test_old_seed_table_is_kept(self):
+        """②：缓存空、下载站取不到、旧表在 → 新表 = 旧表。负对照（seed_extra 不带旧表）：新表空"""
+        want = seed_rows(SEED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(seed_rows(self.generated(old=True, cloud=None)), want)
+
+    def test_nothing_anywhere_stays_empty(self):
+        """来源全没有：新表只有表头（不凭空造行）"""
+        self.assertEqual(seed_rows(self.generated(old=False, cloud=None)), set())
+
+
 class MacRebuildProgress(unittest.TestCase):
     """D-QPGF：Mac 重出（STAGES 逐步跑阶段脚本）每步之前报一次「已完成几步 / 共几步」，最后报满。期望按 STAGES 手算：0/5 → 第 1 步 → 1/5 → … → 第 5 步 → 5/5"""
     def test_reports_step_counts_between_stages(self):
@@ -904,7 +1064,7 @@ class MacRebuildProgress(unittest.TestCase):
                                       run=lambda args, log, env, **k: seq.append(("run", Path(str(args[1])).name)))
             with patch.object(sgrade_bf, "WIN", False), patch.object(sgrade_bf, "_clone", lambda c, a, b: Path(b).mkdir(parents=True)), \
                     patch("layout.set_current", lambda *a, **k: None), patch("layout.current_root", lambda c, p: done), \
-                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g: None):
+                    patch("library.direct_cache_dir", lambda c, g: t / "dcache" / g), patch("ipa.pso_targets", lambda c, tgt: ([], 0, "")), patch("patches.seed_sources", lambda c, g, old=None: None):
                 sgrade_bf.rebuild(c, "0100aaaa00000000", src, "ios", t / "w")
             n = len(sgrade_bf.STAGES)
             want = []
@@ -933,6 +1093,7 @@ class WindowsRebuildTests(unittest.TestCase):
 
     def rebuild(self):
         with patch.object(sgrade_bf, "WIN", True), patch.object(sgrade_bf, "_win_profile", lambda c, root: self.seen.setdefault("profile", Path(root))), \
+                patch("patches.seed_sources", lambda c, g, old=None: None), patch("patches.pso_refresh", lambda c, g: False), \
                 patch("library.direct_cache_dir", lambda c, g: Path(self.tmp.name) / "dcache" / g), \
                 patch.object(sgrade_bf, "pipelines", lambda c, g, direct, work: self.seen.update(pipelines=Path(direct))):
             return sgrade_bf.rebuild(self.c, "0100aaaa00000000", self.root, "ios", Path(self.tmp.name) / "w")
@@ -948,6 +1109,14 @@ class WindowsRebuildTests(unittest.TestCase):
         env = self.seen["env"]
         self.assertEqual((env["S2A_PREBUILT_TOOLS"], env["S2A_PACK_PLAT"], env["S2A_DIRECT_CACHE"]),
                          ("pre", "ios", str(Path(self.tmp.name) / "dcache" / "0100aaaa00000000")), "作业层环境（随包预编件）＋ iOS ＋ 这款出包时的直连缓存")
+
+    def test_seed_sources_reach_windows_step(self):
+        """12-25：Windows 重编同样把种子额外来源（seed_extra：本机 seen / 云端种子 / 旧种子表）交给出库进程。原先这条路不设，重编出的种子表只有本机 pso_seed/ 那份"""
+        with patch("patches.seed_sources", lambda c, g, old=None: "S1" + os.pathsep + "S2"):
+            with patch.object(sgrade_bf, "WIN", True), patch.object(sgrade_bf, "_win_profile", lambda c, root: None), patch("patches.pso_refresh", lambda c, g: False), \
+                    patch("library.direct_cache_dir", lambda c, g: Path(self.tmp.name) / "dcache" / g), patch.object(sgrade_bf, "pipelines", lambda *a: None):
+                sgrade_bf.rebuild(self.c, "0100aaaa00000000", self.root, "ios", Path(self.tmp.name) / "w")
+        self.assertEqual(self.seen["env"].get("S2A_PSO_SOURCES_EXTRA"), "S1" + os.pathsep + "S2")
 
     def test_no_metal_gives_none(self):
         self.metal = False
@@ -1023,10 +1192,6 @@ class WindowsRebuildTests(unittest.TestCase):
             self.rebuild()
         kept = Path(self.c.logs) / "t" / "win-direct" / "direct_lib.log"
         self.assertIn("Unhandled exception. X", kept.read_text(encoding="utf-8"))
-
-if __name__ == "__main__":
-    unittest.main()
-
 
 class WinDirectTemp(unittest.TestCase):
     """#2590 / D-N5HQ：Windows「更新这款」重编直连库（_rebuild_win 起的 WIN_DIRECT 脚本）编库临时文件要跟工作目录走，不落系统盘 %TEMP%。
@@ -1118,3 +1283,7 @@ class BackgroundRequestTest(unittest.TestCase):
             self.assertEqual(req["gameId"], "0100AAAA00000000")
             self.assertNotIn("operation", req, "作业自己的操作名不带进后台请求")
             self.assertTrue(po.called)
+
+
+if __name__ == "__main__":
+    unittest.main()

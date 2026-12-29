@@ -8,13 +8,15 @@
 // Unit test tests/t_refl.m computes the expectations by hand from real reflection.
 #pragma once
 #include <stdint.h>
+#include <string.h>
 // SPILL：计算核共享内存超过设备上限时挪出来的线程组数组（安卓直连编译器 DirectSharedSpill，同 iOS SpillFix 的 spill_slot）：每个线程组一片，回放按派发组数从暂存区分配
 
 enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
        NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_TEXU, NVN_RB_SAMPU, NVN_RB_SAMPI, NVN_RB_SBUFU, NVN_RB_TEXD, NVN_RB_SAMPD, NVN_RB_IMGA, NVN_RB_TEXA, NVN_RB_SAMPA, NVN_RB_GEOMETRY, NVN_RB_UVX, NVN_RB_LB, NVN_RB_UBOLEN, NVN_RB_SBSZ, NVN_RB_PUSH, NVN_RB_TBUFU, NVN_RB_IMGU, NVN_RB_GMEM, NVN_RB_GMEML, NVN_RB_TEXP, NVN_RB_SAMPP, NVN_RB_UBOA, NVN_RB_TBLEAD, NVN_RB_SBUFQ, NVN_RB_SPILL,
        NVN_RB_FBC,   // NVN_RB_FBC：高级混合的目标快照（片元按本像素取本笔之前的颜色目标 0；回放绑当前颜色附件 0 的视图，后端反馈快照在画前拷，rp_draw.c）
        NVN_RB_VAC,   // NVN_RB_VAC（同步自 S2Harmony，取值紧接 FBC、与它一致）：顶点存储拆分的计算版保留位（src_reg 0 = vb_info、1 = vertex_output、2 = 索引缓冲纹理；回放 rp_draw.c vac_dispatch）。S2Arm 翻译器目前不产生它
-       NVN_RB_PMARK };   // NVN_RB_PMARK：整池贴图已读标记缓冲（安卓直连编译器 S2APoolReadMark；回放绑 rp_res.c 自持的那块，按它判贴图副本闲置 / 缺页，nvn_tex_reclaim.h）
+       NVN_RB_PMARK,   // NVN_RB_PMARK：整池贴图已读标记缓冲（安卓直连编译器 S2APoolReadMark；回放绑 rp_res.c 自持的那块，按它判贴图副本闲置 / 缺页，nvn_tex_reclaim.h）
+       NVN_RB_IMGP };   // 计算存储图像池：句柄低位直接索引整张贴图池，末项为独立可写占位图像
 enum { NVN_REFL_PUSH_SLOTS = 8, NVN_REFL_PUSH_BYTES = 256 };   // SBUFQ bounds: NVN2 push-constant slots and their bytes (= nvn2_cmd.h NVN2_PUSH_SLOTS / NVN2_PUSH_BYTES, asserted in nvn_mtl.m)   // UBOA: 计算存储缓冲来自「用户 UBO 内 8 字节 guest 裸指针」（map 3，UBO 槽 src_reg + 字节偏移 src_off）   // UVX: S2Arm widen 16:9 sampling remap table (dmsh_build.py fs_uvx; widen_glue.inc uvx_fill); LB: #800 sampler LOD bias table (dmsh_red.py fs_lb; nvn_mtl.m lb_fill)
 // TEXA / SAMPA: an array of n handles in the driver table c2 that the shader indexes at run time (dmsh_build.py c2_array): element k = the texture / sampler of the slot whose c2 word lies
 // at byte off + 8k (combined, else separate); words outside both tables give the dummy. Luigi's Mansion 3's shadow cascades
@@ -71,6 +73,14 @@ typedef struct {
 //   GEOMETRY（几何着色器模拟的辅助缓冲，reg 0 顶点捕获 / 1 几何顶点输出 / 2 几何索引输出 / 3 信息 / 4 装配表）：geo[reg] = 本笔临时区里该段的字节数。
 //   11-06 鬼灭 #37：#1204 加固（11-02 de14970a6）只填前三类，几何缓冲一项没有；几何内核只有几何缓冲时表长 1，内核读 [2..4] 读到表外的环形临时区残值，
 //   按它夹写：读到 0 一条不写、读到小值只写一部分，没写的索引槽留着上一次的内容被打包成三角形（越界索引、顶满容量把真三角形挤掉）→ 人物脸空白、手缺失
+// The UV remap table is indexed by argument id. All unmodified entries
+// after the last transformed texture have to be the identity too.
+static inline void nvn_uvx_store(void *dst, const void *src, size_t used, size_t count) {
+    const size_t row = sizeof(float[4]);
+    memcpy(dst, src, used * row);
+    if (count > used) memset((uint8_t *)dst + used * row, 0, (count - used) * row);
+}
+
 typedef uint32_t (*nvn_sbsz_bound_fn)(void *ctx, const nvn_rbind *b);
 // 指针式存储缓冲（SBUFU / SBUFQ）可读多少字节：解析不到内存池（resolved 0，含地址 0）读的是占位缓冲 → 占位缓冲长 dummy；解析到了 → 从绑定点到那块 Metal 缓冲末尾
 //   to_end，游戏推了大小（SBUFQ 的 {地址, 大小}，pushed 非 0）就再取小；超过 4 GiB 夹成 UINT32_MAX & ~15（同 SBUFP）

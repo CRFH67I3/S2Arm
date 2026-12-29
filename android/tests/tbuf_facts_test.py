@@ -4,6 +4,9 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/tbuf-facts-test'
@@ -46,7 +49,7 @@ if sys.argv[1:] == ['--withdraw']:
          'default fact is {Unknown, 1 layer, not buffer}'),
     ]
     for name, before, after, expected in mutations:
-        assert source.count(before) == 1, (name, 'mutation anchor')
+        need(source, before, (name, 'mutation anchor'))
         path = OUT/(name+'.c')
         path.write_text(source.replace(before, after), encoding='utf-8')
         result = run(name, path)

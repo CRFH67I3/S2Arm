@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[5]
 PLATFORM = ROOT / "android/native/runtime/platform"
@@ -55,7 +59,7 @@ def main():
     binary = build(source, "lifecycle")
     # 原样抽出的源文（变异都写到源树外，保留生产头文件路径）；会话标记那组的 dlsym 变异也用它
     original = source.read_text()
-    absolute = original.replace('"../../android/native/runtime/platform/lifecycle_android.h"',
+    absolute = original.replace(need(original, '"../../android/native/runtime/platform/lifecycle_android.h"', 'run_lifecycle.py:62'),
                                 '"' + str(PLATFORM / "lifecycle_android.h") + '"')
 
     def session_marker():
@@ -113,9 +117,9 @@ def main():
         assert "【红】会话标记：不知道 files 目录" in log and "优雅退出完成" in log, log
         # 负控：安卓支退回 dlsym(RTLD_DEFAULT) 取钩子 → 同库内的隐藏符号取不到，end 留着（docs/坑记录.md 那个坑）
         weak_hook = "    { extern void s2a_sesmark_clear_home(void) __attribute__((weak)); if (s2a_sesmark_clear_home) s2a_sesmark_clear_home(); }"
-        assert absolute.count(weak_hook) == 1
+        need(absolute, weak_hook, 'run_lifecycle.py')
         path = out / "dlsym-sesmark.c"
-        path.write_text(absolute.replace(weak_hook,
+        path.write_text(absolute.replace(need(absolute, weak_hook, 'run_lifecycle.py:122'),
             '    { void (*clr)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_sesmark_clear_home"); if (clr) clr(); }'))
         print("【负对照开始】", flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         try:
@@ -240,13 +244,13 @@ def main():
         "skip-writers": ("int error = tracking_installed ? android_shutdown_writers_begin() : 0;", "int error = 0;", 92),
     }
     for name, (before, after, failure) in mutants.items():
-        assert absolute.count(before) == 1, name
+        need(absolute, before, name)
         path = out / (name + ".c")
         mutant_source = absolute.replace(before, after)
         if name == "skip-writers":
             # Removing the only call must fail at the runtime ownership assertion,
             # not at -Werror for the now-unused private production helper.
-            mutant_source = mutant_source.replace("static int android_shutdown_writers_begin(void)",
+            mutant_source = mutant_source.replace(need(mutant_source, "static int android_shutdown_writers_begin(void)", 'run_lifecycle.py:253'),
                 "static __attribute__((unused)) int android_shutdown_writers_begin(void)")
         path.write_text(mutant_source)
         print("【负对照开始】", flush=True)
@@ -258,7 +262,7 @@ def main():
         assert "cs-shutdown" not in log and "优雅退出完成" not in log
     # 负控：拆线程也把地址余量留在收局前段（S2A_CancelWaits 之前）→ 读 maps 卡住时取消请求发不出去，1.5 s 兜底结束（124）
     before = '    if (!s2a_android_shutdown_threaded()) { void s2a_vm_low(const char *); s2a_vm_low("收局"); }\n'
-    assert absolute.count(before) == 1
+    need(absolute, before, 'run_lifecycle.py')
     path = out / "vm-low-before-cancel.c"
     path.write_text(absolute.replace(before, '    { void s2a_vm_low(const char *); s2a_vm_low("收局"); }\n'))
     print("【负对照开始】", flush=True)

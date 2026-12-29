@@ -20,6 +20,7 @@
 //     游戏、回放、GPU 三级串行（12-15 实测每帧约 15 毫秒）。aq_drain_present 留给找不到序号的保守路径。
 //   · 等待都按 1 毫秒一段，段间放开提交锁过一次安全点（aq_hook_wait_safepoint）：等的人常是正在图形调用里的游戏线程，
 //     停世界要它确认；回放线程这时可能正因停世界停在 busy 里，等的人不确认就是三方互等（真机 11-29：停世界 2 秒到期 abort）。
+#include "../../host/dm_hl.h"   // 宿主阻塞原语走 hl_*（D-E2KY：游戏线程真阻塞时放核）
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -43,7 +44,7 @@ static void aq_lock(void) {
 #ifndef AQ_MUTANT_PLAIN_LOCK
     while (pthread_mutex_trylock(&g_sub_mu)) {
         aq_hook_lock_wait_begin();
-        pthread_mutex_lock(&g_sub_mu);   // 登记着等锁空出来
+        hl_mutex_lock(&g_sub_mu);   // 登记着等锁空出来
 #ifndef AQ_MUTANT_END_HOLDING
         pthread_mutex_unlock(&g_sub_mu);   // 不持锁撤销（可能停驻 / 等核），回头重新 trylock
         aq_hook_lock_wait_end();
@@ -53,7 +54,7 @@ static void aq_lock(void) {
 #endif
     }
 #else
-    pthread_mutex_lock(&g_sub_mu);
+    hl_mutex_lock(&g_sub_mu);
 #endif
 }
 static pthread_once_t g_aq_once = PTHREAD_ONCE_INIT;
@@ -75,7 +76,7 @@ static void *aq_main(void *arg) {
     aq_lock();
     for (;;) {
         atomic_store_explicit(&g_aq_state, 0, memory_order_relaxed); atomic_store_explicit(&g_aq_state_ns, aq_hook_now_ns(), memory_order_relaxed);
-        while (g_aq_done == g_aq_enq) pthread_cond_wait(&g_aq_work, &g_sub_mu);
+        while (g_aq_done == g_aq_enq) hl_cond_wait(&g_aq_work, &g_sub_mu);
         aq_item *it = &g_aq_ring[(g_aq_done + 1) % AQ_CAP];
         atomic_store_explicit(&g_aq_state_seq, g_aq_done + 1, memory_order_relaxed); atomic_store_explicit(&g_aq_state_ns, aq_hook_now_ns(), memory_order_relaxed);
         atomic_store_explicit(&g_aq_state, it->fn ? 2 : 1, memory_order_relaxed);

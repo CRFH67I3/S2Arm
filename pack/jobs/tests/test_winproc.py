@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -396,6 +397,25 @@ class WindowsBoundaries(OriginalContracts):
         with self.w.open_dir_nofollow(d) as parent, self.w.open_file('keep.log',parent) as source:
             with self.assertRaises(OSError):p.rename(d/'moved.log')
             self.assertEqual(source.read(),b'original')
+
+    def test_entries_report_size_mtime_and_kind_without_opening(self):
+        # 诊断导出列目录一次拿全大小 / 改动时间 / 类型（listdir_info），不再逐个打开。期望全是这里造的：
+        #   1500 个文件（名字够长，跨好几页 64 KiB 列目录缓冲）第 i 个 i 字节、改动时间 1.7e9+i 秒+0.5；一个子目录；一个目录联接（算链接）
+        d = self.root/'entries'; d.mkdir(); (d/'sub').mkdir(); self.junction(self.root, d/'link')
+        for i in range(1500):
+            p = d/f'task-{i:04d}-{"x" * 40}.log'; p.write_bytes(b'z' * i); os.utime(p, (1_600_000_000, 1_700_000_000 + i + 0.5))   # 访问时间另给一个：读错字段能看出来
+        try:
+            with self.w.open_dir_nofollow(d) as parent:
+                got = dict(self.w.listdir_info(parent))
+                self.assertEqual(sorted(got), sorted(parent.names()))
+        finally:
+            os.rmdir(d/'link')
+        self.assertEqual(len(got), 1502)
+        self.assertTrue(stat.S_ISDIR(got['sub'].st_mode)); self.assertTrue(stat.S_ISLNK(got['link'].st_mode))
+        for i in range(1500):
+            one = got[f'task-{i:04d}-{"x" * 40}.log']
+            self.assertTrue(stat.S_ISREG(one.st_mode)); self.assertEqual(one.st_size, i)
+            self.assertAlmostEqual(one.st_mtime, 1_700_000_000 + i + 0.5, places=5)
 
 
 if __name__=='__main__':unittest.main()

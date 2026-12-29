@@ -10,16 +10,17 @@ import TestPixels
 
 /// 0.7.3 游戏页安卓入口 + 置灰原因：
 ///   ① 还没出过安卓包（catalog android = null / 旧作业层没这字段）、安卓出包开着 → 「出安卓包」；出过 → 不出这颗，换安卓「更新这款」三态；安卓出包关着 → 都不出
-///   ② 游戏页这款的按钮为什么灰（entry.blocked.*）、右键「出包」为什么灰（存放位置），原因码 → 中文原句
+///   ② 游戏页这款的按钮为什么灰（entry.blocked.*），原因码 → 中文原句
 /// 期望值都手写，不跑被测实现推导。出图全部离屏（NSHostingView 不进窗口），S2A_ANDROID_SHOT=<目录> 时存 PNG。
 /// 负对照：androidFirstPack 恒 false → testFirstPackThenThreeStates 红；entryBlockKey 去掉 playHolds 那行 → testBlockReasons 红；
-///   androidEntry 不认 firstPack → testAndroidEntrySlot 红；「出安卓包」放回 iPhone 那排 → testAndroidSlotDoesNotMove 红；
-///   cardMenuRows 去掉「还没有游戏文件夹」那行 → testCardMenuRows 红
+///   androidEntry 不认 firstPack → testAndroidEntrySlot 红；安卓那一格放回单独一行 → testAndroidSlotSharesTheActionRow 红；
+///   cardMenuRows 的「移动」不看有没有游戏文件夹 → testCardMenuRows 红
 @MainActor final class AndroidFirstPackEntryTests: XCTestCase {
     private var root: URL!
     private var savedLanguage: String?
 
     override func setUp() async throws {
+        DriftingGlow.frozenTime = 0
         _ = NSApplication.shared
         savedLanguage = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["appLanguage"] as? String
         setLanguage("zh")
@@ -93,18 +94,11 @@ import TestPixels
         XCTAssertNil(model.export(ga, platforms: [.android]))
         XCTAssertTrue(model.exportQueue.contains { $0.game.id == Self.a })
         XCTAssertEqual(model.entryBlockKey(ga, queue: true), "entry.blocked.queued")
-        XCTAssertNil(model.entryBlockKey(ga), "iPhone「更新这款」原判据不看出包队列")
+        XCTAssertNil(model.entryBlockKey(ga), "iPhone「更新游戏」原判据不看出包队列")
         model.session = nil
         model.androidUpdating.insert(Self.a)
         XCTAssertEqual(model.entryBlockKey(ga, androidCheck: true), "entry.blocked.androidCheck")
         model.androidUpdating.remove(Self.a)
-
-        // 右键「出包」：存放位置
-        func at(_ state: String) -> GameSummary { GameSummary(id: Self.a, name: "Alpha", location: GameLocation(catalog: ["state": state])) }
-        XCTAssertEqual(S2ArmLauncherModel.locationBlockKey(at("offline")), "entry.blocked.offline")
-        XCTAssertEqual(S2ArmLauncherModel.locationBlockKey(at("missing")), "entry.blocked.missing")
-        XCTAssertNil(S2ArmLauncherModel.locationBlockKey(at("ok")))
-        XCTAssertNil(S2ArmLauncherModel.locationBlockKey(at("none")), "none 原判据不灰出包")
 
         // 原因码 → 中文原句（手写）；其余五种语言都有译文
         let zh: [String: String] = [
@@ -144,7 +138,6 @@ import TestPixels
     }
 
     /// 出过包前后按钮不跳行：同一款只差安卓状态（没出过 ↔ 出过无需更新）离屏各画一张，详情区（画面下半）不同的像素行只能连成一段（安卓那一格那一行）；
-    ///   「出安卓包」若放在 iPhone 那排、「无需更新」在下一行，就是两段
     func testAndroidSlotDoesNotMove() async throws {
         for width: CGFloat in [1280, 800] {
             let never = try await launch([AndroidLibraryStatusTests.neverPacked(Self.a, "Alpha Probe Game").merging(["ready": true, "iphoneReady": true]) { $1 }])
@@ -166,51 +159,58 @@ import TestPixels
         }
     }
 
-    /// 右键菜单（同一份 cardMenuRows 画离屏核对图 CardMenuPreview）：哪项灰、灰的说明写在哪一行。期望手写
+    /// 安卓那一格不另占一行：安卓出包开 / 关各画一张，标题那些行（详情区靠下对齐，多一行就会整体上移）一个像素都不变，不同处只在按钮那一排
+    func testAndroidSlotSharesTheActionRow() async throws {
+        for width: CGFloat in [1280, 800] {
+            func shot(android: Bool) async throws -> TestPixels {
+                let model = try await launch([AndroidLibraryStatusTests.neverPacked(Self.a, "Alpha Probe Game").merging(["ready": true, "iphoneReady": true]) { $1 }])
+                model.selectedID = Self.a; model.androidEnabled = android
+                return try XCTUnwrap(TestPixels(try render(model, width: width)))
+            }
+            let on = try await shot(android: true), off = try await shot(android: false)
+            let rows = ((on.height * 55 / 100)..<on.height).filter { y in
+                stride(from: 0, to: on.width, by: 2).contains { x in
+                    guard let p = on[x, y], let q = off[x, y] else { return false }
+                    return abs(p.red - q.red) + abs(p.green - q.green) + abs(p.blue - q.blue) > 0.12
+                }
+            }
+            XCTAssertFalse(rows.isEmpty, "\(width)：安卓那一格没画出来")
+            let span = CGFloat((rows.last ?? 0) - (rows.first ?? 0)) * 800 / CGFloat(on.height)
+            XCTAssertLessThan(span, 60, "\(width)：开着安卓时详情区多出一行（不同处高 \(span) 点）")
+        }
+    }
+
+    /// 右键菜单（离屏核对图 CardMenuPreview 用同一份 cardMenuRows）：用不了的项直接不放，不写说明、不留灰项。期望手写
     func testCardMenuRows() async throws {
         let ok: [String: Any] = ["state": "ok", "path": "/lib/Games/Alpha", "folder": "/lib/Games/Alpha"]
         let model = try await launch([AndroidEntryShotTests.game(Self.a, "Alpha"),                                                         // 没有 location → none
                                       AndroidEntryShotTests.game(Self.b, "Beta").merging(["location": ["state": "offline", "path": "/lib2/Offline"]]) { $1 },
                                       AndroidEntryShotTests.game(Self.c, "Gamma").merging(["location": ok]) { $1 }])
         let g = { (id: String) in model.games.first { $0.id == id }! }
-        func shape(_ rows: [CardMenuRow]) -> [String] {
-            rows.map { r in
-                switch r.kind {
-                case .item(let enabled, _): return r.id + (enabled ? "" : "（灰）")
-                case .note:
-                    if case .shared(let k) = r.title { return "说明 " + k }
-                    if r.title == .busy { return "说明 作业在跑" }
-                    return "说明"
-                case .divider: return "—"
-                }
-            }
-        }
-        XCTAssertEqual(shape(model.cardMenuRows(g(Self.a))),
-                       ["export", "launchSettings", "—", "reveal（灰）", "move（灰）", "clearCache", "说明 entry.blocked.noFolder", "—", "delete"])
-        XCTAssertEqual(shape(model.cardMenuRows(g(Self.b))),
-                       ["export（灰）", "launchSettings（灰）", "说明 entry.blocked.offline", "—", "reveal", "move（灰）", "clearCache（灰）", "—", "delete"])
-        XCTAssertEqual(shape(model.cardMenuRows(g(Self.c))),
-                       ["export", "launchSettings", "—", "reveal", "move", "clearCache", "—", "delete"])
-        model.session = JobSession(kind: .clearCache, gameID: Self.b, name: "Beta")
-        XCTAssertEqual(shape(model.cardMenuRows(g(Self.c))),
-                       ["export", "launchSettings", "—", "reveal", "move（灰）", "clearCache（灰）", "说明 作业在跑", "—", "delete"])
-        XCTAssertEqual(BackendText.launcherText("entry.blocked.noFolder", language: "zh-Hans"), "这款还没有自己的游戏文件夹，没有东西可移动")
-        XCTAssertEqual(BackendText.launcherText("entry.blocked.packingOther", language: "zh-Hans"), "正在出别的游戏的包（出包要用共用的缓存），出完后可用")
-        for lang in ["en", "zh-Hant", "ja", "es", "fr"] {
-            for key in ["entry.blocked.noFolder", "entry.blocked.packingOther"] {
-                let t = BackendText.launcherText(key, language: lang)
-                XCTAssertFalse(t.isEmpty || t.hasPrefix("entry.blocked."), "\(lang) \(key)：缺译文")
-            }
-        }
-        // 离屏核对图：没有游戏文件夹 / 存放位置没连上 / 有作业在跑（真 busyHint 句子）
-        try shotMenu(model, model.cardMenuRows(g(Self.c)), "mac_cardmenu_busy_zh")
-        model.session = nil
-        for (name, game) in [("noFolder", g(Self.a)), ("offline", g(Self.b))] {
-            try shotMenu(model, model.cardMenuRows(game), "mac_cardmenu_\(name)_zh")
+        let missing = GameSummary(id: Self.a, name: "Alpha", location: GameLocation(catalog: ["state": "missing", "path": "/lib/Gone"]))
+        func shape(_ game: GameSummary) -> [String] { model.cardMenuRows(game).map { $0.kind == .divider ? "—" : $0.id } }
+        let full = ["export", "—", "launchSettings", "saves", "input", "—", "reveal", "move", "clearCache", "—", "delete"]
+        XCTAssertEqual(shape(g(Self.a)), ["export", "—", "launchSettings", "saves", "input", "—", "clearCache", "—", "delete"], "没出过包：没有文件夹可显示、可移动")
+        XCTAssertEqual(shape(g(Self.b)), ["saves", "input", "—", "delete"], "没连上：要读文件的项都不放")
+        XCTAssertEqual(shape(missing), ["relink", "—", "saves", "input", "—", "delete"], "找不到文件：给一个能点的动作")
+        XCTAssertEqual(shape(g(Self.c)), full)
+        XCTAssertFalse(model.menuMustWait("clearCache", g(Self.c)) || model.menuMustWait("move", g(Self.c)))
+        XCTAssertNil(model.libraryNotice)
+
+        model.session = JobSession(kind: .export, gameID: Self.b, name: "Beta")
+        XCTAssertEqual(shape(g(Self.c)), full, "别款在出包：项目不变")
+        XCTAssertFalse(model.menuMustWait("move", g(Self.c)), "出别的款照常搬")
+        XCTAssertTrue(model.menuMustWait("clearCache", g(Self.c)))
+        XCTAssertEqual(model.libraryNotice, .init(kind: .waiting, key: "s2arm.notice.waitBusy", name: "Beta", detail: "export", action: "clearCache"))
+        XCTAssertTrue(model.menuMustWait("move", g(Self.b)), "这款自己在出包：搬不了，说在等谁")
+        XCTAssertEqual(model.libraryNotice?.action, "move")
+        model.session = nil; model.libraryNotice = nil
+        for (name, game) in [("noFolder", g(Self.a)), ("offline", g(Self.b)), ("missing", missing), ("ok", g(Self.c))] {
+            try shotMenu(model.cardMenuRows(game), "mac_cardmenu_\(name)_zh")
         }
     }
 
-    /// 六语 × 两种宽度（1280 / 800 = 窗口最小宽）：最挤一排 = 开始游戏 + iPhone「更新这款」+「导出…」+ … + ♡，下面一行安卓那一格（出安卓包 / 更新这款 · 安卓）
+    /// 六语 × 两种宽度（1280 / 800 = 窗口最小宽）：最挤一排 = 开始游戏 + iPhone「更新这款」+「导出…」+ 安卓那一格（出安卓包 / 更新这款 · 安卓）+ … + ♡，始终一行
     func testShots() async throws {
         for lang in ["zh", "zh-Hant", "en", "ja", "es", "fr"] {
             setLanguage(lang)
@@ -249,12 +249,12 @@ import TestPixels
         host.frame = NSRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.4)); host.layoutSubtreeIfNeeded()
-        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: rep)
+        let rep = try XCTUnwrap(TestPixels.render(host))
         return rep
     }
 
-    private func shotMenu(_ model: S2ArmLauncherModel, _ rows: [CardMenuRow], _ name: String) throws {
-        let view = CardMenuPreview(model: model, rows: rows).s2aLocalized().padding(20).frame(width: 340, height: 420, alignment: .topLeading)
+    private func shotMenu(_ rows: [CardMenuRow], _ name: String) throws {
+        let view = CardMenuPreview(rows: rows).s2aLocalized().padding(20).frame(width: 340, height: 420, alignment: .topLeading)
             .background(Color(red: 0.11, green: 0.11, blue: 0.12)).environment(\.colorScheme, .dark)
         try save(bitmap(AnyView(view), NSSize(width: 340, height: 420)), name)
     }

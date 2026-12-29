@@ -16,6 +16,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 REPO = Path(__file__).resolve().parents[2]
 MAKE = REPO / 'android/tools/make_pack.py'
@@ -315,7 +318,7 @@ class MakePackRewriterTest(unittest.TestCase):
             self.assertEqual(source.count(wire), 1)
             mutant = MAKE.with_name(f'.make_pack_no_recaps_{os.getpid()}.py')   # 同目录（兄弟模块按本脚本目录找）、隐藏名，用完即删
             try:
-                mutant.write_text(source.replace(wire, ''), encoding='utf-8')
+                mutant.write_text(source.replace(need(source, wire, 'make_pack_rewriter_test.py:318'), ''), encoding='utf-8')
                 stale = self.directory / 'package-no-recaps'
                 r = self.command([sys.executable, str(mutant), str(stale), '--root', str(self.root)], dict(self.env, S2A_REWRITER='c', **package_env()))
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -460,7 +463,7 @@ class MakePackRewriterTest(unittest.TestCase):
                     degrade(m)"""
         self.assertEqual(src.count(new), 1)
         old = MAKE.with_name(f'.make_pack_negctl_{os.getpid()}.py')   # 改前写法：退出码 3 整包报红（放同目录：REPO 按脚本位置算）
-        old.write_text(src.replace(new, """                elif r.returncode == 3:
+        old.write_text(src.replace(need(src, new, 'make_pack_rewriter_test.py:463'), """                elif r.returncode == 3:
                     sys.exit(f'【红】rewrite of {m} failed (3)')"""), encoding='utf-8')
         self.addCleanup(old.unlink)
         problems = self.degraded_problems(old)

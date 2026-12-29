@@ -8,6 +8,25 @@ import NXModel
 import NXLauncher
 import S2ArmAppleAdapter
 
+/// 游戏包里有什么的小胶囊：出包页和任务页共用
+struct GameChip: View {
+    private let text: String, symbol: String, muted: Bool
+
+    init(_ text: String, _ symbol: String, muted: Bool = false) { self.text = text; self.symbol = symbol; self.muted = muted }
+
+    static func dlc(_ game: GameSummary, _ loc: Localizer) -> GameChip {
+        GameChip(game.dlcCount > 0 ? String(format: loc.t("s2arm.export.dlc"), game.dlcCount) : loc.t("s2arm.export.noDlc"),
+                 "puzzlepiece.extension", muted: game.dlcCount == 0)
+    }
+
+    var body: some View {
+        Label(text, systemImage: symbol).font(LauncherTheme.TypeStyle.captionStrong).lineLimit(1)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .foregroundStyle(muted ? Color.secondary : LauncherPalette.cream)
+            .background((muted ? Color.white : LauncherPalette.cream).opacity(muted ? 0.06 : 0.10), in: Capsule(style: .circular))
+    }
+}
+
 /// The setup and session pages share one cover, heading and package summary.
 struct ExportGameHeader: View {
     @ObservedObject var model: S2ArmLauncherModel
@@ -17,7 +36,7 @@ struct ExportGameHeader: View {
     var editable = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .center, spacing: 24) {
                 if editable {
                     Button { chooseCover(game) } label: { artwork.overlay(alignment: .bottomTrailing) { editBadge.padding(8) } }
@@ -26,38 +45,37 @@ struct ExportGameHeader: View {
                         .accessibilityLabel(loc.t("s2arm.custom.cover.help"))
                         .controllerID("export.cover")
                 } else { artwork }
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     let version = String(format: loc.t("s2arm.export.version"), game.display.isEmpty ? (game.version("base") ?? "-") : game.display)
                     let subtitle = game.version("update") == nil && !game.id.isEmpty ? "\(version) · \(game.id)" : version
-                    LauncherHeadingLine {
+                    LauncherHeadingLine(spacing: editable ? LauncherTheme.Space.small : LauncherTheme.Space.xSmall) {
                         if editable {
                             ExportNameControl(name: game.name, custom: game.customName) { model.customize(game, name: $0) }
                                 .id(game.id).disabled(model.busy || model.customizing)
                         } else {
-                            Text(game.name).font(.system(size: 36, weight: .heavy)).tracking(-1)
+                            Text(game.name).font(LauncherTheme.TypeStyle.hero)
                                 .lineLimit(1).help(game.name)
                         }
                     } subtitle: {
-                        Text(subtitle).font(.manrope(14)).foregroundStyle(.secondary).help(subtitle)
+                        Text(subtitle).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
                     }
                     if editable, game.customCover {
                         Button(loc.t("s2arm.custom.cover.reset")) { model.customize(game, coverPath: "") }
-                            .controllerButtonStyle(.plain).font(.manrope(12.5)).foregroundStyle(.secondary).underline()
+                            .controllerButtonStyle(.plain).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).underline()
                             .disabled(model.busy || model.customizing).accessibilityIdentifier("export.cover.reset")
                     }
                     if editable, model.customizing, let note = model.lockWaitNote {
-                        Text(loc.backend(note)).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(note)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherWrap()
                     }
                     if editable, let failed = model.customizeError {
-                        Text(loc.backend(failed)).font(.manrope(12.5)).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
+                        Text(loc.backend(failed)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.danger).launcherWrap()
                     }
                     HStack(spacing: 6) {
-                        if let v = game.version("base") { chip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
-                        if let v = game.version("update") { chip(String(format: loc.t("s2arm.export.update"), v), "arrow.triangle.2.circlepath") }
-                        chip(game.dlcCount > 0 ? String(format: loc.t("s2arm.export.dlc"), game.dlcCount) : loc.t("s2arm.export.noDlc"),
-                             "puzzlepiece.extension", muted: game.dlcCount == 0)
+                        if let v = game.version("base") { GameChip(String(format: loc.t("s2arm.export.base"), v), "shippingbox") }
+                        if let v = game.version("update") { GameChip(String(format: loc.t("s2arm.export.update"), v), "arrow.up.doc") }
+                        GameChip.dlc(game, loc)
                         if game.totalBytes > 0 {
-                            chip(ByteCountFormatter.string(fromByteCount: game.totalBytes, countStyle: .file), "internaldrive", muted: true)
+                            GameChip(ByteCountFormatter.string(fromByteCount: game.totalBytes, countStyle: .file), "internaldrive", muted: true)
                         }
                     }
                     .padding(.top, 2)
@@ -69,21 +87,15 @@ struct ExportGameHeader: View {
 
     private var artwork: some View {
         GameArtwork(covers: covers, cover: game.cover)
-            .frame(width: 236, height: 236 / 1.8).clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.08)))
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-    }
-
-    private func chip(_ text: String, _ symbol: String, muted: Bool = false) -> some View {
-        Label(text, systemImage: symbol).font(.manrope(12, .semibold)).lineLimit(1)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .foregroundStyle(muted ? Color.secondary : LauncherPalette.cream)
-            .background((muted ? Color.white : LauncherPalette.cream).opacity(muted ? 0.06 : 0.10), in: Capsule())
+            .frame(width: 236, height: 236 / 1.8).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.border))
+            .launcherArtShadow()
     }
 
     private var editBadge: some View {
-        Image(systemName: "photo").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-            .padding(7).background(.black.opacity(0.55), in: Circle())
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.control, style: .continuous)
+        return Image(systemName: "photo").font(.system(size: LauncherTheme.IconSize.button, weight: .medium)).foregroundStyle(LauncherPalette.cream)
+            .frame(width: 28, height: 28).launcherGlass(in: shape).overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong))
     }
 
     private func chooseCover(_ game: GameSummary) {

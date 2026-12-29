@@ -96,7 +96,7 @@ def load_rules(repo=None, commit=None):
                     not re.fullmatch(r'[0-9a-f]{64}', row['sha256'])):
                 raise ValueError
             archive_paths.add(path)
-        rules['added_only_rules'] = load_private_rules()
+        rules['added_only_rules'] = load_private_rules(repo)
         # 12-07：规则写了 added_only_outside_paths → paths 里照旧全量判，paths 以外再只判新增行（与私有规则同口径，存量不追溯）
         rules['added_only_file_rules'] = [{**{k: v for k, v in row.items() if k != 'paths'}, 'not_paths': row['paths']} for row in rules['content_rules']
                                           if row.get('added_only_outside_paths') and 'paths' in row]
@@ -105,8 +105,23 @@ def load_rules(repo=None, commit=None):
         raise ScanError('invalid_rules_table') from None
 
 
-def load_private_rules():
-    """私有规则：{"version": 1, "content_rules": [{"id", "category", "regex"}…]}；文件不在 → []（跳过）；在但坏了 → 报错（别静默漏扫）"""
+def repo_name(repo):
+    """被扫仓库的 origin 远端仓名（地址最后一段去掉 .git，小写）；没给仓库 / 没配 origin → None"""
+    if repo is None:
+        return None
+    try:
+        url = git(repo, 'remote', 'get-url', 'origin').decode('utf-8', 'replace').strip()
+    except ScanError:
+        return None
+    name = re.split(r'[/:]', url.rstrip('/'))[-1]
+    name = name[:-4] if name.endswith('.git') else name
+    return name.lower() or None
+
+
+def load_private_rules(repo=None):
+    """私有规则：{"version": 1, "content_rules": [{"id", "category", "regex"[, "repos"]}…]}；文件不在 → []（跳过）；在但坏了 → 报错（别静默漏扫）。
+    "repos": [仓名…]（12-27）：只在被扫仓库的 origin 远端仓名在列表里时判（按列车实际推送的仓库认，不看环境变量）；
+    读不到远端仓名 → 照判（宁拦不漏）；不写 repos 的规则对所有仓判"""
     try:
         text = PRIVATE_RULES_PATH.read_text(encoding='utf-8')
     except FileNotFoundError:
@@ -117,10 +132,16 @@ def load_private_rules():
         data = json.loads(text)
         if data['version'] != 1:
             raise ValueError
-        out = []
+        out, name = [], None
         for row in data['content_rules']:
             if not row['id'] or not row['category']:
                 raise ValueError
+            if 'repos' in row:
+                if not isinstance(row['repos'], list) or not row['repos'] or not all(isinstance(r, str) and r for r in row['repos']):
+                    raise ValueError
+                name = name or repo_name(repo) or ''
+                if name and name not in {r.lower() for r in row['repos']}:
+                    continue
             out.append(dict(row, compiled=re.compile(row['regex'])))
         return out
     except (ValueError, KeyError, TypeError, re.error):

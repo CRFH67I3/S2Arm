@@ -46,9 +46,10 @@ fi
 mkdir -p "$out/mut"
 python3 - "$repo/android/native/nvn/nvn_vk_vattr_probe.inc" "$out/mut/nvn_vk_vattr_probe.inc" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'if (memcmp(row_rgba32f + (size_t)v * 4u, exp, sizeof exp) != 0) return 0;'
-assert s.count(a) == 1, 'mutation anchor changed'
+need(s, a, 'mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, '/* mutated: skip memcmp check */'))
 PY
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -Wall -Wextra -Werror -pthread \
@@ -70,9 +71,10 @@ fi
 mkdir -p "$out/mut-timeout"
 python3 - "$repo/android/native/nvn/nvn_vk_vattr_probe.inc" "$out/mut-timeout/nvn_vk_vattr_probe.inc" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'if (pending_out) *pending_out = res;\n                    memset(&res, 0, sizeof res);\n                    if (pass_mask_out) *pass_mask_out = 0u;\n                    if (ms_out) *ms_out = (double)(nvk_vp_mono_ns() - t0) / 1e6;\n                    return (sr == VK_ERROR_DEVICE_LOST) ? NVK_VP_DEVICE_LOST :\n                           (wr == VK_TIMEOUT) ? NVK_VP_TIMEOUT : NVK_VP_ERR;'
-assert s.count(a) == 1, 'timeout mutation anchor changed'
+need(s, a, 'timeout mutation anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, 'ret = NVK_VP_TIMEOUT; goto cleanup; /* mutated: destroy in-flight on timeout */'))
 PY
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -Wall -Wextra -Werror -pthread \

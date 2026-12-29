@@ -44,9 +44,10 @@ mut_dir="$out/mut"; rm -rf "$mut_dir"; mkdir -p "$mut_dir"   # 固定目录：�
 trap 'rm -rf "$mut_dir"' EXIT
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_dir/backend_vulkan.c" <<'PY'
 import pathlib, sys
+from mutate import need
 src = pathlib.Path(sys.argv[1]).read_text()
 needle = "        req.size >= g.dedicated_rt_min_bytes &&\n"
-assert needle in src, "missing dedicated_rt_min_bytes anchor"
+need(src, needle, "missing dedicated_rt_min_bytes anchor")
 pathlib.Path(sys.argv[2]).write_text(src.replace(needle, "", 1))
 PY
 mut_src=("$repo/android/tests/vk/t_dedicated_rt.c" "$repo/graphics/nvn/replay/nvn_unimpl.c" "$mut_dir/backend_vulkan.c")

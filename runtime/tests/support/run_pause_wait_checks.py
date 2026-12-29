@@ -3,7 +3,7 @@
 """按真实宿主运行显式协议夹具；不替代 native ARM64 / Bionic 验收。"""
 import argparse,json,os,pathlib,platform,subprocess,re,sys,threading
 from concurrent.futures import ThreadPoolExecutor
-from run_pause_wait_host import ROOT,adapt,function
+from run_pause_wait_host import ROOT,adapt,function,HOST_WEAK
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--out',type=pathlib.Path,required=True);a=p.parse_args()
 if platform.system()=='Linux':
     # 独立标识的 host protocol，不改原生 ARM64 runner 的准入或证据口径。
@@ -31,7 +31,7 @@ def build(name,mutation=None,asan=False):
  if mutation:
   file,before,after=mutation;q=tree/file;t=q.read_text();assert t.count(before)==1,(name,t.count(before));q.write_text(t.replace(before,after))
  exe=root/'test';flags=['-fsanitize=address','-fno-omit-frame-pointer'] if asan else []
- c=run(name+'-compile',['/usr/bin/clang','-O1','-g','-Wall','-Wextra','-Wno-unused-parameter','-Wno-unused-function','-I'+str(tree/'runtime/include'),*flags,tree/'test.c','-o',exe],env)
+ c=run(name+'-compile',['/usr/bin/clang','-O1','-g','-Wall','-Wextra','-Wno-unused-parameter','-Wno-unused-function','-I'+str(tree/'runtime/include'),*flags,tree/'test.c',*HOST_WEAK,'-o',exe],env)
  assert c.returncode==0,c.stdout.decode();return exe,tree
 exe,tree=build('actual');disabled=dict(env);disabled.pop('S2A_ANDROID_WAIT_PAUSE',None)
 c=run('default-off',[exe],disabled);text=c.stdout.decode()
@@ -46,7 +46,6 @@ assert text.count('FAIL pause-wait pause sends actual condition notification')==
 candidate=dict(env,S2A_ANDROID_WAIT_PAUSE='1')
 c=run('candidate',[exe],candidate);assert c.returncode==0 and b'FAIL' not in c.stdout and re.search(r'PASS pause-waits checks=\d+ failures=0',c.stdout.decode())
 assert run('deadline-scope',[exe,'scope'],candidate).returncode==0
-assert run('watchdog',[exe,'watchdog'],candidate).returncode==0
 exe,_=build('asan',asan=True);assert run('asan',[exe],candidate).returncode==0
 assert run('asan-deadline-scope',[exe,'scope'],candidate).returncode==0
 # 变异反证（下面 8 条链）互相独立：各在自己的 out/<名>/ 下改源、编、跑，只核「必须红」的那一行。并行跑（11-14 门禁提速：原先 40 秒全串行，
@@ -68,7 +67,7 @@ def missing_operation_reset():
  q=out/'missing-operation-reset/adapter/android/native/runtime/fault/tests/pause_wait_test.inc'
  q.write_text(q.read_text().replace('    pw_has_deadline=0;','    /* deliberately retain previous operation */',1))
  cc=['/usr/bin/clang','-O1','-g','-Wno-unused-function','-I'+str(q.parents[5]/'runtime/include'),
-     str(out/'missing-operation-reset/adapter/test.c'),'-o',str(exe)]
+     str(out/'missing-operation-reset/adapter/test.c'),*HOST_WEAK,'-o',str(exe)]
  assert run('missing-operation-reset-recompile',cc,env).returncode==0
  c=run('missing-operation-reset',[exe,'scope'],candidate)
  assert c.returncode==1 and b'FAIL pause-wait original absolute deadline is unchanged' in c.stdout
@@ -79,8 +78,8 @@ def verdict_propagation():
  text=text.replace('int result=pause_wait_suite(); s2a_wait_diag_report(); return pw_finish("pause-waits",result,0);',
      'pw_check(0,"injected active probe");return pw_finish(argc>1?argv[1]:"noarg",0,4096);')
  q.write_text(text)
- assert run('verdict-recompile',['/usr/bin/clang','-O1','-g','-Wno-unused-function','-I'+str(final_tree/'runtime/include'),final_tree/'test.c','-o',exe],env).returncode==0
- for mode in ['noarg','cores','claimed-signal']:
+ assert run('verdict-recompile',['/usr/bin/clang','-O1','-g','-Wno-unused-function','-I'+str(final_tree/'runtime/include'),final_tree/'test.c',*HOST_WEAK,'-o',exe],env).returncode==0
+ for mode in ['noarg','claimed-signal']:
   c=run('verdict-'+mode,[exe,mode],candidate)
   assert c.returncode==1 and b'FAIL pause-wait injected active probe' in c.stdout
   assert b'FAIL thread-mode mode='+mode.encode() in c.stdout

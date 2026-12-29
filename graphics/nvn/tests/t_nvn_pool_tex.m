@@ -26,6 +26,7 @@
 //   账里没有活表外的序号，合计 = 全扫活表之和。期望由全扫直接算，不经增量账的代码。负对照：换存储时不改账（g_held_swap_on = 0）→ ㉒c 对不上、红
 #include "nvn_mtl_view.h"   // nvn_mtl.m 的声明视图（tools/nvn_mtl_view.py）：nvn_mtl.m 编一次、各单测共用，链 $(NVN_MTL_VIEW_LIB)
 #include <malloc/malloc.h>
+#include <objc/runtime.h>
 
 static unsigned checks, fails;
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "FAIL setup %s:%d %s\n", __FILE__, __LINE__, #x); exit(2); } } while (0)
@@ -85,15 +86,17 @@ static int held_audit(const char *where) {
     return bad;
 }
 // 钉住时钟到一小时后提交一次：登记的编号都记刚用过，只有序号 sers 的编号链闲置（游戏已释放对象的贴图 texs[].serial 已清零，按序号给）
-static void reclaim_sub_ser(const uint64_t *sers, int ni) {
+static void reclaim_sub_except(const uint64_t *sers, int ni, int recent) {
     g_reclaim_clock = reclaim_now() + 3600ull * 1000000000ull;
     os_unfair_lock_lock(&g_rmu);
     for (int i = 0; i < g_ntreg; i++) if (g_treg[i].ok) g_treg[i].used = g_fence + 1;
     for (int j = 0; j < ni; j++) for (int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &sers[j]); h; h = g_treg[h - 1].ser_next) { g_treg[h - 1].used = 1; g_treg[h - 1].rd_ns = 1; }
+    if (recent >= 0) g_treg[recent].rd_ns = g_reclaim_clock;
     os_unfair_lock_unlock(&g_rmu);
     g_reclaim_next = 0; empty_sub();
     g_reclaim_clock = 0;
 }
+static void reclaim_sub_ser(const uint64_t *sers, int ni) { reclaim_sub_except(sers, ni, -1); }
 static void reclaim_sub(const int *idle, int ni) { uint64_t s[8]; for (int j = 0; j < ni && j < 8; j++) s[j] = texs[idle[j]].serial; reclaim_sub_ser(s, ni < 8 ? ni : 8); }
 // 这次提交里贴图池表（基址 0）第 tid 项：直接经 pool_gpu 取（不派发）
 static uint64_t table_entry(int tid, int unused, uint64_t *gpu) {
@@ -189,9 +192,62 @@ static void read4(NvShader *cs, uint32_t h0, uint32_t h1, uint32_t h2, uint32_t 
 }
 static int near(float a, float b) { return fabsf(a - b) < 1e-4f; }
 
+// 只数回收遍历的查询。序号不登记进纹理池，仍须计入在账与未登记分类，不得释放。
+@interface ReclaimVisit : NSObject { @public unsigned buffers, sizes; }
+@end
+@implementation ReclaimVisit
+- (BOOL)conformsToProtocol:(Protocol *)p { return protocol_isEqual(p, @protocol(MTLTexture)) || [super conformsToProtocol:p]; }
+- (id<MTLBuffer>)buffer { buffers++; return nil; }
+- (NSUInteger)allocatedSize { sizes++; return 4096; }
+@end
+static void reclaim_visit(void) {
+    ReclaimVisit *probe = [ReclaimVisit new];
+    const uint64_t ser = nvn_new_serial(), before = g_held_bytes, scanned = g_held_scan_bytes;
+    nvn_reclaim_stat stats = g_rcs;
+    pthread_mutex_lock(&g_smu);
+    ser_map_put_locked(SR_LIVE, &g_by_serial, ser, probe);
+    pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes == before + 4096);
+    probe->buffers = probe->sizes = 0;
+    uint64_t lock_ns = 0;
+    tex_idle_reclaim_run(1, 2, g_held_bytes, 1, &lock_ns);
+    VERIFY(probe->buffers == 1 && probe->sizes == 1, "reclamation checked storage %u times, size %u times (1 each)", probe->buffers, probe->sizes);
+    VERIFY(g_held_scan_bytes == before + 4096 && g_rcs.other_bytes >= 4096 && serial_get(ser) == probe,
+           "unregistered texture counted and kept");
+    pthread_mutex_lock(&g_smu);
+    ser_map_del_locked(SR_LIVE, &g_by_serial, ser);
+    pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes == before);
+    g_held_scan_bytes = scanned;
+    g_rcs = stats;
+}
+
+// 会话收尾清在账（#3589）：活表 g_by_serial 在会话收尾整张清掉，在账 g_held_ser / g_held_bytes 是活表的增量影子，也要一起归零；
+//   不清的话进程内重启后新一局的在账一上来就多出上一局全部贴图字节（玩家读数：增量账 − 全扫 = 716,042,880 B，连报 8 次），
+//   回收按虚高的在账判超预算。期望：收尾后在账 0 字节、0 个序号，新一局放进一张 4096 B 的贴图后在账正好 4096。
+static void held_reset_on_shutdown(void) {
+    ReclaimVisit *probe = [ReclaimVisit new];
+    const uint64_t ser = nvn_new_serial();
+    pthread_mutex_lock(&g_smu); ser_map_put_locked(SR_LIVE, &g_by_serial, ser, probe); pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes >= 4096 && g_held_ser.n >= 1);
+    REQUIRE(!nvn_be_shutdown_session());
+    pthread_mutex_lock(&g_smu); const uint64_t b0 = g_held_bytes; const uint32_t n0 = g_held_ser.n; pthread_mutex_unlock(&g_smu);
+    nvn_be_begin_session();
+    ReclaimVisit *p2 = [ReclaimVisit new];
+    const uint64_t s2 = nvn_new_serial();
+    pthread_mutex_lock(&g_smu); ser_map_put_locked(SR_LIVE, &g_by_serial, s2, p2); const uint64_t b1 = g_held_bytes; pthread_mutex_unlock(&g_smu);
+    VERIFY(b0 == 0 && n0 == 0 && b1 == 4096,
+           "会话收尾后在账 %llu 字节、%u 个序号（都应 0）；新一局放一张 4096 B 后在账 %llu（应 4096）",
+           (unsigned long long)b0, n0, (unsigned long long)b1);
+    pthread_mutex_lock(&g_smu); ser_map_del_locked(SR_LIVE, &g_by_serial, s2); pthread_mutex_unlock(&g_smu);
+    REQUIRE(g_held_bytes == 0);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     mtl_init();
+    reclaim_visit();
+    held_reset_on_shutdown();
     REQUIRE(!posix_memalign((void **)&memory, 65536, MEM)); memset(memory, 0, MEM);
     pool = calloc(1, sizeof *pool); REQUIRE(pool);
     *pool = (pool_t){.magic = MAGIC('P', 'O', 'O', 'L'), .flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED, .mem = memory, .size = MEM};
@@ -457,11 +513,16 @@ int main(void) { @autoreleasepool {
     //    150 闲置、存储没被 GPU 写过、不在池表里 → 被放（序号表里没了）；151 闲置但存储上有 GPU 写记录 → 留；152 刚用过 → 留；153 只经池表读过（池表里的，4x4 没有尾段 mip：
     //    换不成替身，整张放会让表项读占位，不放）→ 留；放了 1 张；再经池读 150 → 从游戏内存重建，读得 150.50。余量未知（不设假余量）时什么都不放。
     //    闲置按时间（10 秒）：回收那次提交的时钟钉在 1 小时后。负对照：去掉 GPU 写判断 → 151 被放、红；池表里没尾段的也整张放 → 153 被放、红；去掉闲置判断 → 152 被放、红
+    //    155：闲置、GPU 写在不记块账的地方（这里用「写时没有池」：gpw_mark 只记 gpw_own 大小 0，虚拟 / 稀疏池同此），存储上查不到写记录 → 内容归 GPU、留。
+    //    负对照：回收只看 gpw_stale（修前）→ 155 被放、红
     if (cs) {
         texture(150, 4, 4, 0); texture(151, 4, 4, 0); texture(152, 4, 4, 0);
         os_unfair_lock_lock(&g_rmu); REQUIRE(tex_by_id(150)); REQUIRE(tex_by_id(151)); REQUIRE(tex_by_id(152)); os_unfair_lock_unlock(&g_rmu);
         held_audit("⑮ 建 150–152");
         gpw_mark(&texs[151], 0, 0, 1, 0, 0, 4, 4);
+        texture(155, 4, 4, 0); os_unfair_lock_lock(&g_rmu); REQUIRE(tex_by_id(155)); os_unfair_lock_unlock(&g_rmu);
+        { pool_t *p0 = texs[155].pool; texs[155].pool = NULL; gpw_mark(&texs[155], 0, 0, 1, 0, 0, 4, 4); texs[155].pool = p0;   // 写在不记块账处：只记「GPU 写过」
+          uint64_t *rr = NULL, bb = 0; REQUIRE(gpw_stale(texs[155].mem, texs[155].L.size, &rr, &bb) == 0 && nvn_be_tex_gpu_owned(texs[155].serial)); free(rr); }
         texture(153, 4, 4, 0); int pin = 153;   // 只经池表读过、存储没被 GPU 写过：池表登记是唯一挡住它的条件
         read4(cs, 153u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20); read4(cs, 153u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
         { __unsafe_unretained id o = tex_get(texs[pin].serial); id<MTLTexture> x = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : (id<MTLTexture>)o; REQUIRE(x && !x.buffer && tex_pinned((__bridge void *)x));
@@ -470,15 +531,23 @@ int main(void) { @autoreleasepool {
         uint64_t n0 = g_reclaim_n;
         reclaim_sub((int[]){150, 151, pin}, 3);
         int quiet = (int)(g_reclaim_n - n0);   // 余量未知（Mac、没设假余量）：不放
-        atomic_store(&g_mem_avail_fake, (int64_t)100 << 20); reclaim_sub((int[]){150, 151, pin}, 3);
-        int gone150 = !made(150), kept = made(151) && made(152) && made(pin); uint64_t dn = g_reclaim_n - n0;
+        // 同一贴图有两个登记编号。只读链尾或只读链头都要留，两者都闲置才归还。
+        nvn_be_reg_tex(154, &texs[150], NULL);
+        atomic_store(&g_mem_avail_fake, (int64_t)100 << 20);
+        reclaim_sub_except(&texs[150].serial, 1, 150);
+        int first = made(150);
+        reclaim_sub_except(&texs[150].serial, 1, 154);
+        VERIFY(first && made(150), "recent read through either registration keeps the shared texture");
+        reclaim_sub((int[]){150, 151, pin, 155}, 4);
+        int gone150 = !made(150), kept = made(151) && made(152) && made(pin), kept155 = made(155); uint64_t dn = g_reclaim_n - n0;
+        nvn_be_unreg_tex_range(154, 1);
         held_audit("⑮ 放 150");
         read4(cs, 150u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
         read4(cs, 150u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
         held_audit("⑮ 150 要回来");
-        VERIFY(quiet == 0 && gone150 && kept && dn == 1 && near(out4[0], 150.5f) && made(150),
-               "⑮ 闲置活对象贴图回收：余量未知时放 %d 张（期望 0）；余量 100 MB 时 150 放了 %d、151 / 152 / 池表 %d 都留 %d、共放 %llu 张（期望 1、1、1）；重建后读 150 得 %.2f（期望 150.50）",
-               quiet, gone150, pin, kept, (unsigned long long)dn, out4[0]);
+        VERIFY(quiet == 0 && gone150 && kept && kept155 && dn == 1 && near(out4[0], 150.5f) && made(150),
+               "⑮ 闲置活对象贴图回收：余量未知时放 %d 张（期望 0）；余量 100 MB 时 150 放了 %d、151 / 152 / 池表 %d 都留 %d、内容归 GPU 的 155 留 %d、共放 %llu 张（期望 1、1、1、1）；重建后读 150 得 %.2f（期望 150.50）",
+               quiet, gone150, pin, kept, kept155, (unsigned long long)dn, out4[0]);
         atomic_store(&g_mem_avail_fake, -1);
     }
     // ⑯ #674：池表同提交滞留哑图 + 在途 GPU 缓冲原地覆写竞态（画面隔帧亮暗闪烁）

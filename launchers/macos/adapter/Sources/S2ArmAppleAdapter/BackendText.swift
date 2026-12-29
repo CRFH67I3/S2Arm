@@ -88,7 +88,20 @@ public enum BackendText {
     /// 界面文案：叠加文件 → 文案表里这门语言的列 → 回落语言 → 英文；键本身不存在才显示 [键名]
     public static func launcherText(_ id: String, language: String) -> String {
         guard let item = launcherItems[id] else { return "[\(id)]" }
-        return overlay(language).launcher[id] ?? item[language] ?? item[fallback(language)] ?? item["en"] ?? "[\(id)]"
+        return sentences(overlay(language).launcher[id] ?? item[language] ?? item[fallback(language)] ?? item["en"] ?? "[\(id)]")
+    }
+
+    /// Mac 界面不写句号：一句一行，句末不带「。」。文案表两端共用，只在这一端显示时换，不改表里的原文
+    public static func sentences(_ text: String) -> String {
+        guard text.contains("。") else { return text }
+        var out = ""
+        let chars = Array(text)
+        for (i, c) in chars.enumerated() {
+            guard c == "。" else { out.append(c); continue }
+            guard i + 1 < chars.count else { break }
+            if !"\n」』）”。".contains(chars[i + 1]) { out.append("\n") }
+        }
+        return out
     }
 
     /// 装机前清单按钮落点的动作表（共享规格 install_landing.actions，Windows SharedText.InstallActionLabel 同一处）：动作名 → 按钮文案键；
@@ -299,16 +312,7 @@ public enum BackendText {
         guard !text.isEmpty, depth < 4 else { return text }
         if language != "en" && !(language.hasPrefix("zh") && language != "zh-Hant") {   // 叠加语言（含还没翻的：整表回落）
             let table = localizedTable(language)
-            if let result = table.whole[text] { return result }
-            for pattern in table.patterns {
-                if let result = pattern.apply(text, language: language, depth: depth) { return result }
-            }
-            for separator in ["\n", "；"] where text.contains(separator) {
-                let pieces = text.components(separatedBy: separator)
-                let translated = pieces.map { translate($0, language: language, depth: depth + 1) }
-                if translated != pieces { return translated.joined(separator: separator == "；" && !language.hasPrefix("zh") && language != "ja" ? "; " : separator) }
-            }
-            return text
+            return known(text, whole: table.whole, patterns: table.patterns, language: language, depth: depth) ?? text
         }
         if language == "en" {
             if let result = english[text] { return result }
@@ -317,15 +321,38 @@ public enum BackendText {
             if english[text] != nil { return text }
             if let result = chinese[text] { return result }
         }
-        for pattern in language == "en" ? forward : reverse {
-            if let result = pattern.apply(text, language: language, depth: depth) { return result }
+        return known(text, whole: [:], patterns: language == "en" ? forward : reverse, language: language, depth: depth) ?? text
+    }
+
+    /// 一段文字按表翻：认不出返回 nil。几句连起来的（「\n」「；」隔开）先逐句翻：句式里的 {0} 会从第一句一路吃到最后一句，中间的原文就留在译文里。
+    /// 每一句都认得才用；否则照整段比对句式，再不行按分隔符拆开、认得几句翻几句
+    private static func known(_ text: String, whole: [String: String], patterns: [Pattern], language: String, depth: Int) -> String? {
+        if let result = whole[text] { return result }
+        func join(_ pieces: [String], _ separator: String) -> String { pieces.joined(separator: separator == "；" && !language.hasPrefix("zh") && language != "ja" ? "; " : separator) }
+        let separators = ["\n", "；"].filter(text.contains)
+        for separator in separators {
+            let pieces = sentences(text, separator)
+            guard pieces.count > 1 else { continue }
+            let shown = pieces.map { translate($0, language: language, depth: depth + 1) }
+            if zip(pieces, shown).allSatisfy({ $0 != $1 || $0.range(of: #"\p{Han}"#, options: .regularExpression) == nil }), shown != pieces { return join(shown, separator) }
         }
-        // 检查要求、报错可能是几句定句拼起来的
-        for separator in ["\n", "；"] where text.contains(separator) {
+        for pattern in patterns { if let result = pattern.apply(text, language: language, depth: depth) { return result } }
+        for separator in separators {
             let pieces = text.components(separatedBy: separator)
-            let translated = pieces.map { translate($0, language: language, depth: depth + 1) }
-            if translated != pieces { return translated.joined(separator: separator == "；" && language == "en" ? "; " : separator) }
+            let shown = pieces.map { translate($0, language: language, depth: depth + 1) }
+            if shown != pieces { return join(shown, separator) }
         }
-        return text
+        return nil
+    }
+
+    /// 按分隔符拆句，括号没成对的不断开：文件名（「a；b.nsp」）和括号里的分项（（解包 12 GB；…））自己也带「；」
+    private static func sentences(_ text: String, _ separator: String) -> [String] {
+        var out: [String] = [], held = ""
+        for piece in text.components(separatedBy: separator) {
+            held += (held.isEmpty ? "" : separator) + piece
+            guard [("「", "」"), ("（", "）")].allSatisfy({ held.components(separatedBy: $0).count == held.components(separatedBy: $1).count }) else { continue }
+            out.append(held); held = ""
+        }
+        return held.isEmpty ? out : out + [held]
     }
 }

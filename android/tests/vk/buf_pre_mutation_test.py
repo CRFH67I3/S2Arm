@@ -8,6 +8,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+import sys
+sys.path.insert(0, str(ROOT / 'tools'))
+from mutate import need  # noqa: E402  全仓共用的变异锚点检查
 NVK = ROOT / "android/native/nvn"
 FIXTURE = ROOT / "android/tests/vk/standalone/buf-pre.sh"
 
@@ -89,10 +92,9 @@ def main():
         backend.write_bytes((NVK / backend.name).read_bytes())
         for name, spec in MUTATIONS.items():
             target, old, new, expected = spec if len(spec) == 4 else (FILES[0],) + spec
-            if originals[target].count(old) != 1:
-                raise SystemExit(f"{name}: production anchor drifted")
+            need(originals[target], old, f"{name}: production anchor drifted")
             for f in FILES:   # 两个包含文件都放进变体目录（backend_vulkan.c 先按本目录找），只改目标那份
-                (variant / f).write_text(originals[f].replace(old, new) if f == target else originals[f])
+                (variant / f).write_text(originals[target].replace(old, new) if f == target else originals[f])
             env = dict(os.environ, S2A_BUF_PRE_BACKEND=str(backend), S2A_BUF_PRE_DQ="0")
             result = subprocess.run(
                 ["bash", str(FIXTURE)], cwd=ROOT, env=env,

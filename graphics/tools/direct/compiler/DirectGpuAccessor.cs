@@ -32,7 +32,7 @@ namespace S2A.DirectCompiler
         // 下标 0 是真下标，所以「有没有」只看 >= 0；与 SamplerSlot（采样器也在 c2 表里）互斥。
         public int ConstSampler = -1;
         // 整池数组（追不到槽的句柄，翻译器 BindlessElimination 回退：贴图按整个贴图池、采样器按整个采样器池建数组，下标是句柄的 20 / 12 位编号）：
-        //   "texture" / "sampler"，null = 不是。宿主按 NVN 池建快照、布局来源 NVN_RB_TEXP / NVN_RB_SAMPP 绑整表（nvn_backend.h nvn_gpu_pool_*），此时 Slot = -1
+        //   "texture" / "sampler" / "image"，null = 不是。宿主按 NVN 池建快照、布局来源 NVN_RB_TEXP / NVN_RB_SAMPP / NVN_RB_IMGP 绑整表（nvn_backend.h nvn_gpu_pool_*），此时 Slot = -1
         public string Pool;
         public int SpillBytesPerGroup;   // kind == "spill"：每个线程组的字节数
         // Storage address provenance, resolved from ShaderProgram.Info.SBuffers.
@@ -164,6 +164,7 @@ namespace S2A.DirectCompiler
         {
             _profile = profile; _program = program; _stage = stage; _stageIndex = stageIndex;
             _allocator = allocator; Queries = queries;
+            TextureDescriptorCount = program.TextureArrayLength;
             _requiresLinkedVaryingInterface = requiresLinkedVaryingInterface;
         }
 
@@ -274,7 +275,7 @@ namespace S2A.DirectCompiler
         //   出包 Vulkan 库（dsh DshVk.cs）仍传假：那里编不出的程序运行时走现编，结果一致；改出包那边会换掉全部离线库指纹，单独定。
         public bool QueryHostSupportsBindlessUniformHandles() => Record("QueryHostSupportsBindlessUniformHandles", "", true, "direct-v1:uniform handles index the descriptor pools (NVN_RB_TEXP / SAMPP)");
         // 追不到槽的贴图缓冲句柄回退为整池数组：池快照按浮点类绑浮点缓冲项；宿主侧 NVN_GPU_RES_TBUF 池表写 UNIFORM_TEXEL_BUFFER。
-        public bool QueryS2APoolTextureBufferFallback() => Record("QueryS2APoolTextureBufferFallback", "stage=" + _stage.Stage, !_stage.IsCompute, "direct-v1:graphics buffer texture pool array declares float class");
+        public bool QueryS2APoolTextureBufferFallback() => Record("QueryS2APoolTextureBufferFallback", "stage=" + _stage.Stage, true, "direct-v1:buffer texture pool array declares float class");
         // 0 = 回退数组一律按池长（上游原样）：安卓宿主 textureArrayLength / samplerArrayLength 就是真实描述符池容量（vk_record.c OP_SET_TEX_POOL），
         //   贴图缓冲 / 图像也按池编号取；没有 nvn_mtl.m TEXD 那种按槽绑的约定，答 32 会把编号 ≥ 32 的贴图缓冲 / 图像夹到第 31 项读错图
         public bool QueryS2ARuntimeState() => Record("QueryS2ARuntimeState", "", false, "direct-v1:host does not fill s2a_flags / s2a_point");
@@ -303,6 +304,7 @@ namespace S2A.DirectCompiler
         public bool QueryHostRequiresLinkedVaryingInterface() => Record("QueryHostRequiresLinkedVaryingInterface", "",
             _requiresLinkedVaryingInterface ? true : _profile.Caps.RequiresLinkedVaryingInterface,
             _requiresLinkedVaryingInterface ? "request:requiresLinkedVaryingInterface" : ProfileSource);
+        public bool QueryHostGlobalMemoryTableRelative() => Record("QueryHostGlobalMemoryTableRelative", "", true, "direct-v1:relative pool offsets with exact ends");
         public bool QueryHostSupportsSpirv15() => Record("QueryHostSupportsSpirv15", "", _profile.Caps.S2ASpirv15, ProfileSource);
         public bool QueryHostSpirvLayerExt() => Record("QueryHostSpirvLayerExt", "", _profile.Caps.S2ASpirvLayerExt, ProfileSource);
         public bool QueryHostSpirvLayerNv() => Record("QueryHostSpirvLayerNv", "", _profile.Caps.S2ASpirvLayerNv, ProfileSource);
@@ -396,6 +398,8 @@ namespace S2A.DirectCompiler
                     fact = FindTexture(uboWord, uboCbuf);
                 else if (TrySeparateUbo(handle, cbufSlot, out int sepWord, out int sepCbuf, out _, out _))
                     fact = FindTexture(sepWord, sepCbuf);
+                else if (TrySeparateC2Ubo(handle, cbufSlot, out int mixWord, out _, out _, out _))
+                    fact = FindTexture(mixWord, HandleTableCbuf);
             }
             return fact;
         }
@@ -490,6 +494,27 @@ namespace S2A.DirectCompiler
             return false;
         }
 
+        // #3457：类型 1 / 2 句柄的贴图半在 c2 分离贴图表、采样器半在游戏自己的 UBO（c3..c18）。翻译器给 PackOffsets(贴图字, 采样器字, 类型)、
+        //   PackSlots(2, 采样器所在 cbuf)；运行时句柄 = 贴图字 | 采样器字（类型 2 = 采样器号，先左移 20；Ryujinx TextureBindingsManager.ReadPackedId），
+        //   低 20 位贴图号、高 12 位采样器号。真机（一款大型 3D 游戏，Mali-G720）：handle 0x2000005A / 0x2000405A / 0x2000405C / 0x20028078 / 0x2002807C、
+        //   cbufSlot 0xB0002 = 贴图 c2 字 90 / 92 / 120 / 124、采样器号 c10 字 0 / 1 / 10。原先没有这一支：取事实落空、MISSING_FACT 坐标是打包的，宿主学不到，整支拒编。
+        //   事实就是那个 c2 分离贴图字的事实（宿主按绑定的分离贴图槽给，cbuf 2、separate）；采样器半只决定采样器号，不参与取事实。
+        //   形态全对、事实不在 / 不是分离事实：返回 false，仍按缺事实拒。
+        public bool TrySeparateC2Ubo(int handle, int cbufSlot, out int texWord, out int samplerWord, out int samplerCbuf, out bool samplerId)
+        {
+            texWord = samplerWord = samplerCbuf = -1; samplerId = false;
+            if (cbufSlot < 0) return false;
+            (int tex, int sampler, TextureHandleType type) = TextureHandle.UnpackOffsets(handle);
+            if (type != TextureHandleType.SeparateSamplerHandle && type != TextureHandleType.SeparateSamplerId) return false;
+            (int tc, int sc) = TextureHandle.UnpackSlots(cbufSlot, -1);
+            if (tc != HandleTableCbuf || !IsSeparateTextureWord(tex) ||
+                sc < DirectShaderCompiler.UserUboFirstCbuf || sc > DirectShaderCompiler.UserUboLastCbuf) return false;
+            DirectTextureFact fact = FindTexture(tex, HandleTableCbuf);
+            if (fact == null || !fact.Separate) return false;
+            texWord = tex; samplerWord = sampler; samplerCbuf = sc; samplerId = type == TextureHandleType.SeparateSamplerId;
+            return true;
+        }
+
         // The packed operands can occur in either order; require one from each c2 table
         // and the same stage-specific separate texture fact used by translation.
         public bool TrySeparateC2(int handle, int cbufSlot, out int texWord, out int samplerSlot)
@@ -552,8 +577,10 @@ namespace S2A.DirectCompiler
         // 请求里的池长（整池数组的长度据此判定，见 DirectShaderCompiler.ResolvePoolSlots）
         public int TexturePoolLength => _program.TextureArrayLength;
         public int SamplerPoolLength => _program.SamplerArrayLength;
+        // 整池图像的第二次发射包含布局尾项，原请求和绑定合同里的池容量不变。
+        internal int TextureDescriptorCount { get; init; }
         public int QueryTextureArrayLengthFromPool() =>
-            Record("QueryTextureArrayLengthFromPool", "stage=" + _stage.Stage, _program.TextureArrayLength, "texture-pool-capacity");
+            Record("QueryTextureArrayLengthFromPool", "stage=" + _stage.Stage, TextureDescriptorCount, "texture-pool-capacity");
         public int QuerySamplerArrayLengthFromPool() =>
             Record("QuerySamplerArrayLengthFromPool", "stage=" + _stage.Stage, _program.SamplerArrayLength, "sampler-pool-capacity");
         public int QueryTextureArrayLengthFromBuffer(int slot)

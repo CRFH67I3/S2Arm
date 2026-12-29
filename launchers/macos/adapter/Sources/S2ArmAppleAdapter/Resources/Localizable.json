@@ -1621,7 +1621,7 @@
  },
  {
   "source": "文件齐全后加入准备队列；完成后由你点击“启动游戏”。可在设置中关闭自动准备。",
-  "en": "Games with complete files enter the preparation queue. Click “Launch game” when ready. You can disable automatic preparation in Settings."
+  "en": "Games with complete files enter the preparation queue. Click Launch game when ready. You can disable automatic preparation in Settings."
  },
  {
   "source": "环境检查已通过，导入后会再次检查准备条件。",
@@ -3485,7 +3485,7 @@
  },
  {
   "source": "。可继续放入，好了点右下角「开始打包」。",
-  "en": ". Add more, then click “Start Packing” at the bottom right."
+  "en": ". Add more, then click Start Packing at the bottom right."
  },
  {
   "source": "把游戏文件夹，或本体 / 更新 / DLC 的 NSP、XCI 拖到这里，或点击选择。",
@@ -3513,11 +3513,11 @@
  },
  {
   "source": "Xcode 还没完成首次设置：点「打开 Xcode」，同意许可后回来点重新检查。",
-  "en": "Xcode hasn’t finished first launch. Click “Open Xcode”, accept the license, then click Check Again."
+  "en": "Xcode hasn’t finished first launch. Click Open Xcode, accept the license, then click Check Again."
  },
  {
   "source": "缺 Xcode 的 Metal 编译组件：点「一键下载」自动安装（约 1 GB），下完自动重新检查。",
-  "en": "Xcode’s Metal Toolchain is missing. Click “Download” to install it (about 1 GB); checks rerun automatically."
+  "en": "Xcode’s Metal Toolchain is missing. Click Download to install it (about 1 GB); checks rerun automatically."
  },
  {
   "source": "准备游戏需要 Xcode 的 Metal 编译组件；先安装 Xcode。",
@@ -3525,7 +3525,7 @@
  },
  {
   "source": "没找到完整的 Xcode：点「去 App Store 安装」，装好打开一次后回来点重新检查；S2Arm 会自动找到它。",
-  "en": "Full Xcode not found. Click “Get from App Store”, open it once after installing, then click Check Again; S2Arm finds it automatically."
+  "en": "Full Xcode not found. Click Get from App Store, open it once after installing, then click Check Again; S2Arm finds it automatically."
  },
  {
   "source": "打包任务",
@@ -3673,7 +3673,7 @@
  },
  {
   "source": "读不了「{0}」：S2Arm 没有读取这个文件夹的权限。到「系统设置 → 隐私与安全性 → 文件与文件夹」里给 S2Arm 打开，再放一次。",
-  "en": "Can’t read “{0}”: S2Arm doesn’t have permission for this folder. Allow S2Arm in System Settings → Privacy & Security → Files and Folders, then add it again."
+  "en": "Can’t read {0}: S2Arm doesn’t have permission for this folder. Allow S2Arm in System Settings → Privacy & Security → Files and Folders, then add it again."
  },
  {
   "source": "已结束（{0}）",
@@ -3717,7 +3717,7 @@
  },
  {
   "source": "没找到已连接的 iPhone / iPad：用数据线连上并解锁，在手机上点「信任这台电脑」，再试一次。",
-  "en": "No connected iPhone / iPad found. Connect it with a cable, unlock it, tap “Trust This Computer”, then try again."
+  "en": "No connected iPhone / iPad found. Connect it with a cable, unlock it, tap Trust This Computer, then try again."
  },
  {
   "source": "连着的设备上没找到 S2Arm 打的游戏 App，或者这些 App 还没运行过、没有日志。",
@@ -3753,11 +3753,11 @@
  },
  {
   "source": "打 iPhone 包需要 .NET 10 SDK：点「一键安装」，从微软官方下载装到你的用户目录（约 300 MB，不要管理员密码）。只在 Mac 上玩不需要它。",
-  "en": "Packing for iPhone needs the .NET 10 SDK. Click “Install” to download it from Microsoft into your user folder (about 300 MB, no admin password). Not needed to play on Mac."
+  "en": "Packing for iPhone needs the .NET 10 SDK. Click Install to download it from Microsoft into your user folder (about 300 MB, no admin password). Not needed to play on Mac."
  },
  {
   "source": "打 iPhone 包需要 .NET SDK：到「设置」的环境检查里点「一键安装」，装好后再点「打 iPhone 包」。",
-  "en": "Packing for iPhone needs the .NET SDK. Click “Install” in Settings’ environment checks, then click “Pack for iPhone” again."
+  "en": "Packing for iPhone needs the .NET SDK. Click Install in Settings’ environment checks, then click Pack for iPhone again."
  },
  {
   "source": "应用内置引擎太旧，没有打 iPhone 包的工具，请安装最新版 S2Arm。",
@@ -4493,7 +4493,7 @@
  },
  {
   "source": "点击“开始输入测试”后按键或移动鼠标",
-  "en": "Enable “Start input test”, then press a key or move the mouse"
+  "en": "Enable Start input test, then press a key or move the mouse"
  },
  {
   "source": "输入测试",
@@ -4605,7 +4605,7 @@
  },
  {
   "source": "使用游戏库中的游戏，在这台 Mac 上准备好即可在游戏库直接开始游戏，与游戏库里的「准备」是同一功能。",
-  "en": "Uses games from the library. Once prepared on this Mac you can start the game directly from the library; this is the same as “Prepare” in the library."
+  "en": "Uses games from the library. Once prepared on this Mac you can start the game directly from the library; this is the same as Prepare in the library."
  },
  {
   "source": "S2Arm 诊断浮层",
@@ -4845,7 +4845,7 @@
  },
  {
   "source": "把「资源包」文件夹拷进 iPhone 上的这款游戏",
-  "en": "Copy the “resource pack” folder into this game on your iPhone"
+  "en": "Copy the resource pack folder into this game on your iPhone"
  },
  {
   "source": "接下来三步",
@@ -4897,7 +4897,7 @@
  },
  {
   "source": "打开 Xcode →「设置」→「账户」，点「+」登录你的 Apple ID。免费的就可以，只要登录一次。",
-  "en": "Open Xcode → Settings → Accounts, click “+” and sign in with your Apple ID. A free one works; you only do this once."
+  "en": "Open Xcode → Settings → Accounts, click + and sign in with your Apple ID. A free one works; you only do this once."
  },
  {
   "source": "接下来两步",
@@ -4925,7 +4925,7 @@
  },
  {
   "source": "用数据线连上 iPhone 并解锁，在手机上点「信任」；第一次还要在「设置 → 隐私与安全性 → 开发者模式」打开开发者模式，按提示重启。",
-  "en": "Connect your iPhone with a cable, unlock it and tap “Trust”; the first time, also turn on Settings → Privacy & Security → Developer Mode and restart when asked."
+  "en": "Connect your iPhone with a cable, unlock it and tap Trust; the first time, also turn on Settings → Privacy & Security → Developer Mode and restart when asked."
  },
  {
   "source": "用数据线连上 iPhone，一键装好：用你在 Xcode 里登录的 Apple ID 签名，资源包一起拷进去",
@@ -5001,7 +5001,7 @@
  },
  {
   "source": "在设置里点「iOS 平台组件」的「一键下载」（苹果官方，约 8 GB），下完自动重新检查后重试；也可以打开 Xcode → 设置 → Components 装上与 Xcode 配套的 iOS 平台。",
-  "en": "In Settings, click Download next to “iOS Platform Components” (from Apple, about 8 GB); it rechecks automatically when done, then try again. You can also open Xcode → Settings → Components and install the iOS platform that matches your Xcode."
+  "en": "In Settings, click Download next to iOS Platform Components (from Apple, about 8 GB); it rechecks automatically when done, then try again. You can also open Xcode → Settings → Components and install the iOS platform that matches your Xcode."
  },
  {
   "source": "缺少 iOS 平台组件：Xcode 的 iOS 平台还没装，打不了 iPhone 包。",
@@ -5193,7 +5193,7 @@
  },
  {
   "source": "存档回退没完成：事务记录与副本都保留着。可以先在存档页备份当前存档；确认可能丢掉没做完的导入 / 恢复后，可选「仍要启动」。不要删除事务目录。",
-  "en": "The save rollback did not finish: the transaction record and copies are kept. You can back up the current saves on the Saves page first; after confirming you may lose the unfinished import / restore, you can choose “Launch anyway”. Do not delete the transaction folder."
+  "en": "The save rollback did not finish: the transaction record and copies are kept. You can back up the current saves on the Saves page first; after confirming you may lose the unfinished import / restore, you can choose Launch anyway. Do not delete the transaction folder."
  },
  {
   "source": "已按你的确认跳过存档回退启动游戏；事务记录保留，下次启动会再试恢复。",
@@ -5493,7 +5493,7 @@
  },
  {
   "source": "。可继续放入，好了点右下角「开始编译」。",
-  "en": ". Add more, then click “Start Compiling” at the bottom right."
+  "en": ". Add more, then click Start Compiling at the bottom right."
  },
  {
   "source": "编译完成，可以启动了。",
@@ -5657,7 +5657,7 @@
  },
  {
   "source": "已自动安装 .NET SDK，但复查仍未通过，iPhone 包没有开始出。请在「设置 → 环境检查」查看 .NET 一项的说明，处理后再点「打 iPhone 包」。",
-  "en": ".NET SDK was installed automatically, but the recheck still fails, so the iPhone package was not started. Open Settings → Environment check, follow the .NET item's instructions, then click “Pack for iPhone” again."
+  "en": ".NET SDK was installed automatically, but the recheck still fails, so the iPhone package was not started. Open Settings → Environment check, follow the .NET item's instructions, then click Pack for iPhone again."
  },
  {
   "source": "鼠标移动控制右摇杆，停手后保持在原处，不回中。",
@@ -5725,7 +5725,7 @@
  },
  {
   "source": "打开 Xcode →「设置」→「账户」，点左下角「+」，登录你的 Apple ID（免费的就可以）。",
-  "en": "Open Xcode → Settings → Accounts, click “+” at the bottom left, and sign in with your Apple ID (a free one works)."
+  "en": "Open Xcode → Settings → Accounts, click + at the bottom left, and sign in with your Apple ID (a free one works)."
  },
  {
   "source": "iPhone 已用数据线连上",
@@ -6025,11 +6025,11 @@
  },
  {
   "source": "找不到游戏文件「{0}」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏",
-  "en": "Can't find the game file “{0}”. Its drive may be disconnected or the file moved. Reconnect the drive or add the game again."
+  "en": "Can't find the game file {0}. Its drive may be disconnected or the file moved. Reconnect the drive or add the game again."
  },
  {
   "source": "游戏库所在的磁盘「{0}」没连上：插上这块盘后再试一次。",
-  "en": "The library drive “{0}” is not connected. Plug it in and try again."
+  "en": "The library drive {0} is not connected. Plug it in and try again."
  },
  {
   "source": "游戏库文件夹找不到了：{0}。接上它所在的盘或把文件夹放回原处，会自动恢复；也可以在设置里重新选择游戏库。",
@@ -6141,7 +6141,7 @@
  },
  {
   "source": "阶段「{0}」超过 {1} 秒未完成，已停止该阶段的进程组。",
-  "en": "Stage “{0}” did not finish within {1} seconds; its processes were stopped."
+  "en": "Stage {0} did not finish within {1} seconds; its processes were stopped."
  },
  {
   "source": "子进程输出未关闭，任务未确认完成。",
@@ -6190,6 +6190,10 @@
  {
   "source": "删除游戏与出包产物",
   "en": "Delete the game and its build output"
+ },
+ {
+  "source": "删除文件",
+  "en": "Delete files"
  },
  {
   "source": "等这款游戏在跑的任务结束",
@@ -6292,8 +6296,12 @@
   "en": "The resource pack was pushed, but unpacking on the phone did not finish in time. Open the game and keep it in front until the import finishes; it will then start the game."
  },
  {
-  "source": "应用自带的预编壳缺失，请重新安装完整的 S2Arm。",
-  "en": "The app's prebuilt shell is missing. Reinstall the full S2Arm."
+  "source": "这份 S2Arm 没有附带 iPhone App，没法导出或装到 iPhone。",
+  "en": "This copy of S2Arm doesn't include the iPhone app, so it can't export or install to iPhone."
+ },
+ {
+  "source": "下载完整版 S2Arm 覆盖安装，然后重试。",
+  "en": "Download the full S2Arm, install it over this one, then try again."
  },
  {
   "source": "一键出包结束了，但没报告本轮交付的 IPA（或文件不在输出目录），请查看日志。",
@@ -6785,7 +6793,7 @@
  },
  {
   "source": "在出包页「我的开发者证书」里重新导入证书和描述文件，或切回「Apple ID 签名」。",
-  "en": "Import the certificate and profile again under “My developer certificate” on the export page, or switch back to “Apple ID signing”."
+  "en": "Import the certificate and profile again under My developer certificate on the export page, or switch back to Apple ID signing."
  },
  {
   "source": "解锁登录钥匙串并允许 S2Arm 访问后，重新导入证书。",
@@ -6908,6 +6916,10 @@
   "en": "creating a temporary file in the chosen location"
  },
  {
+  "source": "收 Impactor 登录记录",
+  "en": "collecting the Impactor sign-in log"
+ },
+ {
   "source": "读日志与任务记录",
   "en": "reading logs and task records"
  },
@@ -6933,7 +6945,7 @@
  },
  {
   "source": "{0}「{1}」现在不在线：插上数据线，或让它和这台电脑连同一个 Wi-Fi 并解锁，再试一次。",
-  "en": "{0} “{1}” is offline: plug it in with a cable, or unlock it on the same Wi-Fi as this computer, then try again."
+  "en": "{0} {1} is offline: plug it in with a cable, or unlock it on the same Wi-Fi as this computer, then try again."
  },
  {
   "source": "要装的那台设备（编号末尾 {0}）现在不在线：插上数据线并解锁，或让它和这台电脑连同一个 Wi-Fi，再试一次。",
@@ -6949,7 +6961,7 @@
  },
  {
   "source": "{0}「{1}」已连上（{2}）",
-  "en": "{0} “{1}” connected ({2})"
+  "en": "{0} {1} connected ({2})"
  },
  {
   "source": "{0}已连上（{1}）",
@@ -7045,7 +7057,7 @@
  },
  {
   "source": "在等「{0}」结束…",
-  "en": "Waiting for “{0}” to finish…"
+  "en": "Waiting for {0} to finish…"
  },
  {
   "source": "再启动一次试试；还是这样，就在「环境检查」导出诊断包，到 GitHub 发帖附上，我们按崩溃现场修。",
@@ -9545,7 +9557,7 @@
  },
  {
   "source": "读不到 Impactor 里登录的 Apple ID：在 Impactor 里登录后再导出，或者这次改成「自己用别的工具签」。",
-  "en": "Couldn't read the Apple ID signed in to Impactor. Sign in to Impactor and export again, or switch this export to “Sign it myself with another tool”."
+  "en": "Couldn't read the Apple ID signed in to Impactor. Sign in to Impactor and export again, or switch this export to Sign it myself with another tool."
  },
  {
   "source": "单一 IMG 边写边腾解包、不另占",
@@ -9873,7 +9885,7 @@
  },
  {
   "source": "在游戏库里长按这款，选「删除游戏…」，再把电脑上导出的这款 .img 重新放进「放这里导入」。",
-  "en": "In the library, press and hold this game and choose “Delete game…”, then put this game's .img exported on the computer into Import Here again."
+  "en": "In the library, press and hold this game and choose Delete game, then put this game's .img exported on the computer into Import Here again."
  },
  {
   "source": "读不到 Impactor 当前选中的 Apple ID：在 Impactor 里登录并选中你的 Apple ID 后再装。",
@@ -9933,15 +9945,11 @@
  },
  {
   "source": "没写构建号：文件名改成「<16 位构建号>.txt」或首行加 BID=<构建号> 才能编进 iPhone 包。",
-  "en": "No build ID: rename the file to “<16-digit build ID>.txt” or add BID=<build ID> as the first line so it can go into the iPhone package."
+  "en": "No build ID: rename the file to <16-digit build ID>.txt or add BID=<build ID> as the first line so it can go into the iPhone package."
  },
  {
   "source": "游戏卡住了，S2Arm 把这局安全停下了。",
   "en": "The game got stuck, so S2Arm stopped this session safely."
- },
- {
-  "source": "点「再启动一次」一般能接着玩，存档停在游戏上次保存的地方。",
-  "en": "Click “Start again” and you can usually keep playing; your save is as of the last time the game saved."
  },
  {
   "source": "游戏照常能玩、能装；只是这款的程序件里混进了不该有的大文件，多占电脑空间、装机多推一些。请导出诊断反馈给我们。",
@@ -9953,7 +9961,7 @@
  },
  {
   "source": "在出包页「我的开发者证书」里给这台设备选一张证书，再点「重试」。",
-  "en": "On the export page, under “My developer certificate”, choose a certificate for this device, then click “Retry”."
+  "en": "On the export page, under My developer certificate, choose a certificate for this device, then click Retry."
  },
  {
   "source": "没有这张证书。",
@@ -9990,6 +9998,14 @@
  {
   "source": "这款的 Apple TV 资源包清单没写资源包号：请重新出 Apple TV 包后再导出。",
   "en": "This game's Apple TV resource manifest has no pack ID. Build the Apple TV version again, then export."
+ },
+ {
+  "source": "这款的 Apple TV 资源包本体（game.img）读不出目录：请重新出 Apple TV 包后再导出。",
+  "en": "This game's Apple TV resource image (game.img) has an unreadable file table. Build the Apple TV version again, then export."
+ },
+ {
+  "source": "这款的 Apple TV 资源包本体（game.img）比目录表短：请重新出 Apple TV 包后再导出。",
+  "en": "This game's Apple TV resource image (game.img) is shorter than its file table says. Build the Apple TV version again, then export."
  },
  {
   "source": "把游戏资源打进安装包（.ipa）",
@@ -10101,7 +10117,7 @@
  },
  {
   "source": "「{0}」（{1}）里是另一个游戏库，有 {2} 款游戏，不是 S2Arm 上次记下的那个。点「仍然继续」就改用它；不是你要的，就到设置里重新选游戏库。",
-  "en": "“{0}” ({1}) holds a different game library with {2} games, not the one S2Arm remembered. Click Continue anyway to use it; if it isn’t the one you want, choose your game library again in Settings."
+  "en": "{0} ({1}) holds a different game library with {2} games, not the one S2Arm remembered. Click Continue anyway to use it; if it isn’t the one you want, choose your game library again in Settings."
  },
  {
   "source": "接上游戏库所在的磁盘，或把挪走的游戏库文件夹放回原处，再试一次；文件夹换了地方，就到设置里重新选游戏库。",
@@ -10145,7 +10161,7 @@
  },
  {
   "source": "写进「S2Arm 游戏包」文件夹",
-  "en": "Writing it to the “S2Arm Game Packs” folder"
+  "en": "Writing it to the S2Arm Game Packs folder"
  },
  {
   "source": "这款需要更多内存：已经记下要多少，再点一次开始就能进。",
@@ -10205,11 +10221,11 @@
  },
  {
   "source": "这台电脑上没有这个 Apple ID 能用的开发证书，要新建一张。账号证书满了的话，苹果会撤掉列表里的第一张「{0}」（在 {1} 上创建，{2} 生效）。在 AltStore / SideStore 上创建的那张就是它们在用的证书，撤掉后 AltStore / SideStore 和它们装的 App 会打不开。",
-  "en": "This computer has no usable development certificate for this Apple ID, so it needs to create one. If your account's certificates are full, Apple will revoke the first one in the list, “{0}” (created on {1}, valid from {2}). If it was created on AltStore / SideStore, it is the certificate they are using: once it is revoked, AltStore / SideStore and the apps they installed will stop opening."
+  "en": "This computer has no usable development certificate for this Apple ID, so it needs to create one. If your account's certificates are full, Apple will revoke the first one in the list, {0} (created on {1}, valid from {2}). If it was created on AltStore / SideStore, it is the certificate they are using: once it is revoked, AltStore / SideStore and the apps they installed will stop opening."
  },
  {
   "source": "这台电脑上没有这个 Apple ID 能用的开发证书，要新建一张。账号证书满了的话，苹果会撤掉列表里的第一张「{0}」（{1} 生效）。在 AltStore / SideStore 上创建的那张就是它们在用的证书，撤掉后 AltStore / SideStore 和它们装的 App 会打不开。",
-  "en": "This computer has no usable development certificate for this Apple ID, so it needs to create one. If your account's certificates are full, Apple will revoke the first one in the list, “{0}” (valid from {1}). If it was created on AltStore / SideStore, it is the certificate they are using: once it is revoked, AltStore / SideStore and the apps they installed will stop opening."
+  "en": "This computer has no usable development certificate for this Apple ID, so it needs to create one. If your account's certificates are full, Apple will revoke the first one in the list, {0} (valid from {1}). If it was created on AltStore / SideStore, it is the certificate they are using: once it is revoked, AltStore / SideStore and the apps they installed will stop opening."
  },
  {
   "source": "点「仍然继续」会新建证书照签。不想动现有证书的话，点「改用已有证书」，把在 AltStore / SideStore 导出的 .p12 导进来，就不用新建。",
@@ -10245,7 +10261,7 @@
  },
  {
   "source": "没连着 iPhone：复制后把「<你的设备 UDID>」换成你手机的 UDID。",
-  "en": "No iPhone connected: after copying, replace “<your device UDID>” with your iPhone’s UDID."
+  "en": "No iPhone connected: after copying, replace <your device UDID> with your iPhone’s UDID."
  },
  {
   "source": "请提供 Apple Development 开发证书（.p12，附密码）和对应的 iOS App Development 开发描述文件。描述文件要求：用显式 App ID（不要通配 *），包含我的设备 UDID：{0}，并开启以下权限：调试权限（get-task-allow）、提高内存上限（com.apple.developer.kernel.increased-memory-limit）、扩展寻址（com.apple.developer.kernel.extended-virtual-addressing）。",
@@ -10301,7 +10317,7 @@
  },
  {
   "source": "苹果的证书列表里找不到这台电脑签名用的那张证书，没能交给 {0} 上的 S2Arm：先在电脑上「安装 S2Arm」一次。",
-  "en": "Apple's certificate list doesn't have the certificate this computer signs with, so it wasn't handed to S2Arm on your {0}. Run “Install S2Arm” on this computer once first."
+  "en": "Apple's certificate list doesn't have the certificate this computer signs with, so it wasn't handed to S2Arm on your {0}. Run Install S2Arm on this computer once first."
  },
  {
   "source": "没能把证书写进 {0} 上的 S2Arm：确认它连着、已解锁，再试一次。",
@@ -10313,7 +10329,7 @@
  },
  {
   "source": "这款游戏正在运行或正在升级，等它结束后再点「S 级优化」。",
-  "en": "This game is running or already upgrading. Click “S-Grade optimization” again after it finishes."
+  "en": "This game is running or already upgrading. Click S-Grade optimization again after it finishes."
  },
  {
   "source": "补上 S 级优化（满屏 / 帧率 / 金手指）",
@@ -10489,15 +10505,15 @@
  },
  {
   "source": "「S2Arm 自签导出」文件夹里这款的 .img：手机上已导入的不受影响；要再装到手机时重新「导出自签包」",
-  "en": "This game's .img in the “S2Arm Self-Sign Export” folder: games already imported on your phone are not affected; export a self-sign package again when you want to install it on a phone."
+  "en": "This game's .img in the S2Arm Self-Sign Export folder: games already imported on your phone are not affected; export a self-sign package again when you want to install it on a phone."
  },
  {
   "source": "iPhone 包已出好。用数据线连上 iPhone，在打包任务页点「推到 iPhone」就能装上（也可以按装机步骤改用 AltStore）。",
-  "en": "iPhone package ready. Connect your iPhone with a cable and click “Push to iPhone” on the Packing page (or use AltStore — see the install steps)."
+  "en": "iPhone package ready. Connect your iPhone with a cable and click Push to iPhone on the Packing page (or use AltStore — see the install steps)."
  },
  {
   "source": "回到 S2Arm，在打包任务页点「推到 iPhone」：自动签名、安装，并把资源包拷进去、逐个文件核对。",
-  "en": "Back in S2Arm, click “Push to iPhone” on the Packing page: it signs, installs, and copies the resource pack, checking every file."
+  "en": "Back in S2Arm, click Push to iPhone on the Packing page: it signs, installs, and copies the resource pack, checking every file."
  },
  {
   "source": "已推到 iPhone",
@@ -10517,15 +10533,15 @@
  },
  {
   "source": "iPhone 包已出好。用数据线连上 iPhone，在编译任务页点「推到 iPhone」就能装上（也可以按装机步骤改用 AltStore）。",
-  "en": "iPhone package ready. Connect your iPhone with a cable and click “Push to iPhone” on the Compiling page (or use AltStore — see the install steps)."
+  "en": "iPhone package ready. Connect your iPhone with a cable and click Push to iPhone on the Compiling page (or use AltStore — see the install steps)."
  },
  {
   "source": "回到 S2Arm，在编译任务页点「推到 iPhone」：自动签名、安装，并把资源包拷进去、逐个文件核对。",
-  "en": "Back in S2Arm, click “Push to iPhone” on the Compiling page: it signs, installs, and copies the resource pack, checking every file."
+  "en": "Back in S2Arm, click Push to iPhone on the Compiling page: it signs, installs, and copies the resource pack, checking every file."
  },
  {
   "source": "iPhone 包已出好。可以用数据线连上 iPhone，在打包任务页点「推到 iPhone」（这条路还在真机验证，装不上请按装机步骤改用 AltStore）。",
-  "en": "iPhone package ready. You can connect your iPhone with a cable and click “Push to iPhone” on the Packing page (this path is still being verified on real devices; if it fails, use AltStore — see the install steps)."
+  "en": "iPhone package ready. You can connect your iPhone with a cable and click Push to iPhone on the Packing page (this path is still being verified on real devices; if it fails, use AltStore — see the install steps)."
  },
  {
   "source": "没找到可用的开发签名团队：请在 Xcode「设置 → 账户」确认 Apple ID、团队和开发证书，再点一次「推到 iPhone」。",
@@ -10593,7 +10609,7 @@
  },
  {
   "source": "先试这两步：①在 iPhone 上打开一次 S2Arm，等游戏库界面出来；②回电脑对这款游戏再点一次「推到 iPhone」，会接着已传的部分继续，不用从头来。还是写不进，就要删掉 iPhone 上的 S2Arm App 再重装：先在游戏菜单「存档管理」里导出存档，存到 S2Arm 文件夹以外（比如 iCloud 云盘）；再在 iPhone 桌面长按 S2Arm，删除 App；然后在电脑上的 S2Arm 里对这款游戏再点一次「推到 iPhone」；装好后在「存档管理」里导回存档。电脑上的游戏和 S2Arm 都不用删。",
-  "en": "Try these two steps first: 1) Open S2Arm on the iPhone once and wait for the game library to appear; 2) Back on your computer, click “Push to iPhone” for this game again. It picks up from what was already copied, so it won’t start over. If it still can’t write, delete the S2Arm app on your iPhone and install it again: export your saves from the game menu (Manage saves) to a place outside the S2Arm folder, such as iCloud Drive; on the iPhone Home Screen, touch and hold S2Arm and delete the app; in S2Arm on your computer, click Push to iPhone for this game again; once it’s installed, import your saves again in Manage saves. You don’t need to delete the games or S2Arm on your computer."
+  "en": "Try these two steps first: 1) Open S2Arm on the iPhone once and wait for the game library to appear; 2) Back on your computer, click Push to iPhone for this game again. It picks up from what was already copied, so it won’t start over. If it still can’t write, delete the S2Arm app on your iPhone and install it again: export your saves from the game menu (Manage saves) to a place outside the S2Arm folder, such as iCloud Drive; on the iPhone Home Screen, touch and hold S2Arm and delete the app; in S2Arm on your computer, click Push to iPhone for this game again; once it’s installed, import your saves again in Manage saves. You don’t need to delete the games or S2Arm on your computer."
  },
  {
   "source": "把游戏资源推进 Apple TV（只推变了的文件；第一次大游戏要几分钟）",
@@ -10629,7 +10645,7 @@
  },
  {
   "source": "在启动器里登录装 S2Arm 用的那个 Apple ID（或选用和装 S2Arm 同一团队的证书），再点一次「把签名身份交给手机」。",
-  "en": "In the launcher, sign in with the Apple ID you used to install S2Arm (or choose a certificate from the same team as the one that installed S2Arm), then click “Give the signing identity to the phone” again."
+  "en": "In the launcher, sign in with the Apple ID you used to install S2Arm (or choose a certificate from the same team as the one that installed S2Arm), then click Send signing identity again."
  },
  {
   "source": "手机上的 S2Arm 是用另一个 Apple ID 或证书签的（团队 {0}），和这台电脑上的签名身份（团队 {1}）不是同一个团队，交过去也签不了游戏：请在启动器里登录装 S2Arm 用的那个 Apple ID，或选用同一团队的证书。",
@@ -10641,35 +10657,35 @@
  },
  {
   "source": "这台电脑上没有这个 Apple ID 能交给手机的签名证书，启动器不会为此新建（账号证书满了时，新建会让苹果撤掉一张，可能正是 AltStore 或 SideStore 在用的那张）。用 AltStore 或 SideStore 装的 S2Arm：在 AltStore 或 SideStore 的设置里导出签名证书，到手机上 S2Arm 的「签名证书」里导入就行。确实想让启动器新建证书，就点「安装 S2Arm」，它会先告诉你可能撤掉哪张证书，再由你决定。",
-  "en": "This computer has no signing certificate for this Apple ID to hand to the phone, and the launcher won't create one for this (if your account's certificates are full, a new one makes Apple revoke one, possibly the one AltStore or SideStore is using). For S2Arm installed with AltStore or SideStore: export the signing certificate in AltStore or SideStore settings and import it under “Signing certificate” in S2Arm on your phone. If you really want the launcher to create a certificate, click “Install S2Arm”; it first tells you which certificate might be revoked and lets you decide."
+  "en": "This computer has no signing certificate for this Apple ID to hand to the phone, and the launcher won't create one for this (if your account's certificates are full, a new one makes Apple revoke one, possibly the one AltStore or SideStore is using). For S2Arm installed with AltStore or SideStore: export the signing certificate in AltStore or SideStore settings and import it under Signing certificate in S2Arm on your phone. If you really want the launcher to create a certificate, click Install S2Arm; it first tells you which certificate might be revoked and lets you decide."
  },
  {
   "source": "在 AltStore 或 SideStore 的设置里导出签名证书，打开手机上的 S2Arm →「签名证书」→「导入 .p12…」导入；想让启动器新建证书就点「安装 S2Arm」（会先说明会让哪张证书失效）。",
-  "en": "Export the signing certificate in AltStore or SideStore settings, then open S2Arm on your phone → “Signing certificate” → “Import .p12…”. To have the launcher create a certificate, click “Install S2Arm” (it first explains which certificate would stop working)."
+  "en": "Export the signing certificate in AltStore or SideStore settings, then open S2Arm on your phone → Signing certificate → Import .p12. To have the launcher create a certificate, click Install S2Arm (it first explains which certificate would stop working)."
  },
  {
   "source": "「{0}」空间不够：这一步还要约 {1} GB，盘上只剩 {2} GB。",
-  "en": "Not enough space on “{0}”: this step needs about {1} GB, but only {2} GB is free."
+  "en": "Not enough space on {0}: this step needs about {1} GB, but only {2} GB is free."
  },
  {
   "source": "在「{0}」上腾出至少 {3} GB 后重试；游戏原件、存档和上次成功的运行版本别删。",
-  "en": "Free up at least {3} GB on “{0}”, then try again. Don't delete the game files, saves, or the last version that ran successfully."
+  "en": "Free up at least {3} GB on {0}, then try again. Don't delete the game files, saves, or the last version that ran successfully."
  },
  {
   "source": "「{0}」空间不够：这一步还要约 {1} GB，盘上只剩 {2} GB。出包前估这块盘要 {3} GB、判的是够用：这次是 S2Arm 预估偏低，不是这块盘本来就不够。",
-  "en": "Not enough space on “{0}”: this step needs about {1} GB, but only {2} GB is free. Before building, S2Arm estimated this drive needed {3} GB and judged it enough: this time S2Arm's estimate was too low — your drive wasn't too small to begin with."
+  "en": "Not enough space on {0}: this step needs about {1} GB, but only {2} GB is free. Before building, S2Arm estimated this drive needed {3} GB and judged it enough: this time S2Arm's estimate was too low — your drive wasn't too small to begin with."
  },
  {
   "source": "已送到手机，但手机上的 S2Arm 还没有签名证书，这款还开不了：在手机上打开 S2Arm → 齿轮 →「签名证书」，SideStore 装的点「从 SideStore 获取」；AltStore 装的先在 AltStore 设置里导出签名证书，再点「导入 .p12…」。",
-  "en": "Sent to your phone, but S2Arm on your phone has no signing certificate yet, so this game can't start: on your phone, open S2Arm → gear → “Signing certificate”. If SideStore installed it, tap “Get from SideStore”; if AltStore installed it, first export the signing certificate in AltStore's settings, then tap “Import .p12…”."
+  "en": "Sent to your phone, but S2Arm on your phone has no signing certificate yet, so this game can't start: on your phone, open S2Arm → gear → Signing certificate. If SideStore installed it, tap Get from SideStore; if AltStore installed it, first export the signing certificate in AltStore's settings, then tap Import .p12."
  },
  {
   "source": "已送到手机，但手机上的 S2Arm 导入的签名证书（团队 {0}）不是给这个 S2Arm 签名的那张（团队 {1}），这款还开不了：在手机上打开 S2Arm → 齿轮 →「签名证书」，SideStore 装的点「从 SideStore 获取」；AltStore 装的先在 AltStore 设置里重新导出签名证书，再点「导入 .p12…」。",
-  "en": "Sent to your phone, but the signing certificate imported into S2Arm on your phone (team {0}) isn't the one this S2Arm was signed with (team {1}), so this game can't start: on your phone, open S2Arm → gear → “Signing certificate”. If SideStore installed it, tap “Get from SideStore”; if AltStore installed it, first export the signing certificate again in AltStore's settings, then tap “Import .p12…”."
+  "en": "Sent to your phone, but the signing certificate imported into S2Arm on your phone (team {0}) isn't the one this S2Arm was signed with (team {1}), so this game can't start: on your phone, open S2Arm → gear → Signing certificate. If SideStore installed it, tap Get from SideStore; if AltStore installed it, first export the signing certificate again in AltStore's settings, then tap Import .p12."
  },
  {
   "source": "还没用 Apple ID 登录：点「登录 Apple ID」（导出页和失败那一行都有，也可以在设置 →「签名身份」下面点），在弹出的「用 Apple ID 签名」里填邮箱和密码（你的苹果设备上会弹出验证码），再点这台的「重试」。密码只用于这次向 Apple 登录，S2Arm 不保存。",
-  "en": "You're not signed in with an Apple ID. Click Sign In with Apple ID (on the export page and on the failed row, or under Settings › Signing identity), enter your email and password in Sign with Apple ID (a code appears on your Apple device), then click \"Retry\" for this device. Your password is used only to sign in to Apple this time; S2Arm doesn't store it."
+  "en": "You're not signed in with an Apple ID. Click Sign in with Apple ID (on the export page and on the failed row, or under Settings › Signing identity), enter your email and password in Sign with Apple ID (a code appears on your Apple device), then click \"Retry\" for this device. Your password is used only to sign in to Apple this time; S2Arm doesn't store it."
  },
  {
   "source": "这个 Apple ID 绑了不止一个受信任手机号，S2Arm 选不了发到哪一个：重新登录，改用苹果设备上弹出的验证码。",
@@ -10733,19 +10749,19 @@
  },
  {
   "source": "点游戏库最前面的「S2Arm」，选好这台 {0} 用哪一个 S2Arm（AltStore / SideStore 装的，还是启动器装的），再推游戏；选一次就记住。",
-  "en": "Click “S2Arm” at the top of the game library and choose which S2Arm this {0} should use (the one installed with AltStore / SideStore, or the one installed by the launcher), then send the game again. Your choice is remembered."
+  "en": "Click S2Arm at the top of the game library and choose which S2Arm this {0} should use (the one installed with AltStore / SideStore, or the one installed by the launcher), then send the game again. Your choice is remembered."
  },
  {
   "source": "点游戏库最前面的「S2Arm」，重新选一次用哪一个 S2Arm：选过的那个已经不在这台 {0} 上了。",
-  "en": "Click “S2Arm” at the top of the game library and choose again which S2Arm to use: the one you chose is no longer on this {0}."
+  "en": "Click S2Arm at the top of the game library and choose again which S2Arm to use: the one you chose is no longer on this {0}."
  },
  {
   "source": "这台 {0} 上装着不止一个 S2Arm：先点游戏库最前面的「S2Arm」选好用哪一个，再推游戏。",
-  "en": "This {0} has more than one S2Arm installed: first click “S2Arm” at the top of the game library and choose which one to use, then send the game."
+  "en": "This {0} has more than one S2Arm installed: first click S2Arm at the top of the game library and choose which one to use, then send the game."
  },
  {
   "source": "选的这个 S2Arm 不在这台 {0} 上了：点游戏库最前面的「S2Arm」重新选一次。",
-  "en": "The S2Arm you chose is no longer on this {0}: click “S2Arm” at the top of the game library and choose again."
+  "en": "The S2Arm you chose is no longer on this {0}: click S2Arm at the top of the game library and choose again."
  },
  {
   "source": "读不出这台 {0} 上装了哪些 App：确认它连着、已解锁，再试一次。",
@@ -10781,19 +10797,19 @@
  },
  {
   "source": "免费 Apple ID 签的 App 7 天过期，到时连上 iPhone 点游戏库第一格「S2Arm」里的「续签 S2Arm」；同时最多 3 个自签 App。",
-  "en": "Apps signed with a free Apple ID expire after 7 days — connect your iPhone and click “Renew S2Arm” on the S2Arm card first in the library. Up to 3 self-signed apps at a time."
+  "en": "Apps signed with a free Apple ID expire after 7 days — connect your iPhone and click Renew S2Arm on the S2Arm card first in the library. Up to 3 self-signed apps at a time."
  },
  {
   "source": "免费 Apple ID 签的 App 7 天过期：到时连上 iPhone 点游戏库第一格「S2Arm」里的「续签 S2Arm」，手机上的游戏不用重新推。",
-  "en": "Apps signed with a free Apple ID expire after 7 days: connect your iPhone and click “Renew S2Arm” on the S2Arm card first in the library; games already on the phone don’t need to be pushed again."
+  "en": "Apps signed with a free Apple ID expire after 7 days: connect your iPhone and click Renew S2Arm on the S2Arm card first in the library; games already on the phone don’t need to be pushed again."
  },
  {
   "source": "。打开游戏：第一次会先导入游戏资源（几分钟），保持在前台、别锁屏，导入完会自动进入游戏。免费 Apple ID 签的 App 7 天过期，到时连上手机点游戏库第一格「S2Arm」里的「续签 S2Arm」。",
-  "en": ". Open the game: the first launch imports the game resources (a few minutes). Keep it in the foreground and the screen unlocked; the game starts by itself when the import finishes. Apps signed with a free Apple ID expire after 7 days — connect and click “Renew S2Arm” on the S2Arm card first in the library."
+  "en": ". Open the game: the first launch imports the game resources (a few minutes). Keep it in the foreground and the screen unlocked; the game starts by itself when the import finishes. Apps signed with a free Apple ID expire after 7 days — connect and click Renew S2Arm on the S2Arm card first in the library."
  },
  {
   "source": "按你装 S2Arm 的方式补上：\n· 电脑上的 S2Arm（免费或付费 Apple ID）：点游戏库第一格「S2Arm」里的「续签 S2Arm」重装一次；重装后还看到这条提示，就用下面的 GetMoreRam 补上，再点一次「续签 S2Arm」。\n· 自己的开发者证书（.p12 + 描述文件）：在苹果开发者网站给 S2Arm 的 App ID（苹果给每个 App 登记的身份）打开「Increased Memory Limit」，重新生成描述文件，用新描述文件重签再装。\n· AltStore：用 AltStore Classic 2.2 或更新版重装（不是刷新）。\n· SideStore 0.7.0：签名会丢这项权限，用下面的 GetMoreRam 补上后，在 SideStore 里重装。\n· Sideloadly：暂不支持，它没说免费账号会保留这项权限，自定义权限要付费开发者账号。\n· GetMoreRam：用装 S2Arm 的同一个 Apple ID 把它自签装到手机（占免费账号一个 App 名额，用完可删），登录后打开 App IDs、点刷新、选 S2Arm、点「Add Increased Memory Limit」，再用原来的方式重装 S2Arm。",
-  "en": "Fix it the way you installed S2Arm:\n· S2Arm on your computer (free or paid Apple ID): click “Renew S2Arm” on the S2Arm card first in the library to reinstall. If you still see this message afterwards, add the permission with GetMoreRam below, then click “Renew S2Arm” again.\n· Your own developer certificate (.p12 + provisioning profile): on the Apple Developer website, turn on “Increased Memory Limit” for S2Arm’s App ID (the identity Apple registers for each app), regenerate the provisioning profile, then re-sign and install with the new profile.\n· AltStore: reinstall (not refresh) with AltStore Classic 2.2 or later.\n· SideStore 0.7.0: its signing drops this permission; add it with GetMoreRam below, then reinstall in SideStore.\n· Sideloadly: not supported for now; it doesn’t say it keeps this permission with a free Apple ID, and custom entitlements need a paid Apple Developer account.\n· GetMoreRam: sideload it with the same Apple ID you used for S2Arm (it takes one of a free account’s app slots; delete it afterwards), sign in, open App IDs, tap Refresh, choose S2Arm, tap “Add Increased Memory Limit”, then reinstall S2Arm the way you did before."
+  "en": "Fix it the way you installed S2Arm:\n· S2Arm on your computer (free or paid Apple ID): click Renew S2Arm on the S2Arm card first in the library to reinstall. If you still see this message afterwards, add the permission with GetMoreRam below, then click Renew S2Arm again.\n· Your own developer certificate (.p12 + provisioning profile): on the Apple Developer website, turn on Increased Memory Limit for S2Arm’s App ID (the identity Apple registers for each app), regenerate the provisioning profile, then re-sign and install with the new profile.\n· AltStore: reinstall (not refresh) with AltStore Classic 2.2 or later.\n· SideStore 0.7.0: its signing drops this permission; add it with GetMoreRam below, then reinstall in SideStore.\n· Sideloadly: not supported for now; it doesn’t say it keeps this permission with a free Apple ID, and custom entitlements need a paid Apple Developer account.\n· GetMoreRam: sideload it with the same Apple ID you used for S2Arm (it takes one of a free account’s app slots; delete it afterwards), sign in, open App IDs, tap Refresh, choose S2Arm, tap Add Increased Memory Limit, then reinstall S2Arm the way you did before."
  },
  {
   "source": "苹果已经接受了验证码，但随后又要求再验证一次，再输也会一直这样，所以 S2Arm 先停下了。请改用在你自己的 iPhone 或 iPad 上登录着的那个 Apple ID 来登录（验证码会弹在那台设备上）；还不行请把诊断发给我们。",
@@ -10884,7 +10900,7 @@
   "en": "The profile uses an explicit App ID, so only its one bundle ID {0} can be used: every Standalone App and the universal S2Arm install as it, and installing one replaces the other."
  },
  {
-  "source": "现在用的证书缺「调试权限（get-task-allow）」（分发证书），通用 S2Arm 里的游戏打不开：在设置里把出法改成「独立 App」就能玩。",
+  "source": "现在用的证书缺「调试权限（get-task-allow）」（分发证书），通用 S2Arm 里的游戏打不开：在设置里把安装方式改成「独立 App」就能玩。",
   "en": "The certificate in use lacks the debugging entitlement (get-task-allow) (it's a distribution certificate), so games in the universal S2Arm can't open. Switch the install style to Standalone App in Settings to play."
  },
  {
@@ -10896,7 +10912,7 @@
   "en": "The Standalone App for \"{0}\" wasn't updated this time: {1}"
  },
  {
-  "source": "现在用的证书是分发（发布）证书，缺「调试权限（get-task-allow）」：通用 S2Arm 里的游戏用它签了打不开。在设置里把出法改成「独立 App」（一个 App 一款游戏）就能玩；或改用 Apple ID 登录签名、换成开发证书。",
+  "source": "现在用的证书是分发（发布）证书，缺「调试权限（get-task-allow）」：通用 S2Arm 里的游戏用它签了打不开。在设置里把安装方式改成「独立 App」（一个 App 一款游戏）就能玩；或改用 Apple ID 登录签名、换成开发证书。",
   "en": "The certificate in use is a distribution (release) certificate and lacks the debugging entitlement (get-task-allow): games in the universal S2Arm won't open when signed with it. Switch the install style to Standalone App (one app per game) in Settings to play, or sign with your Apple ID or a development certificate instead."
  },
  {
@@ -10906,10 +10922,6 @@
  {
   "source": "免费 Apple ID 有苹果的限制：同时最多装 3 个自己签的 App（AltStore / SideStore 也算），每 7 天最多注册 10 个 App ID；独立 App 每款占一个。装满了就在 iPhone 上删掉不玩的那个再装。",
   "en": "A free Apple ID has Apple's limits: at most 3 self-signed apps installed at once (AltStore / SideStore count too), and at most 10 App IDs registered every 7 days. Each Standalone App uses one. If you hit the limit, delete an app you no longer play from the iPhone and install again."
- },
- {
-  "source": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID 登录」用 Apple ID 签名，或点「复制给证书发放人的话」发给对方，换成开发证书和开发描述文件后重新导入。",
-  "en": "Choose “Standalone app” as the way games go to your iPhone and this certificate works as usual. To use the S2Arm app instead, click “Sign In with Apple ID Instead” to sign with your Apple ID, or click “Copy Message for Certificate Issuer” and send it to them, then import the development certificate and profile you get back."
  },
  {
   "source": "先在 {0} 上退出这款游戏，再删。",
@@ -10964,28 +10976,12 @@
   "en": "To use your own developer certificate: check whether antivirus software or Controlled folder access in Windows Security is blocking S2Arm (add S2Arm to the allowed apps), then import the certificate again in Settings. If you never turned on a developer certificate, you can ignore this."
  },
  {
-  "source": "这款的着色器库这次没能重编：这台电脑没装 Metal 开发工具。在「准备这台电脑」装好后再点「更新这款」；「建议更新」会继续显示。",
-  "en": "This game's shader library couldn't be rebuilt this time: the Metal developer tools aren't installed on this computer. Install them in \"Prepare this computer\", then click \"Update this game\" again; \"Update suggested\" stays until then."
- },
- {
   "source": "选的是另一款游戏（{0}），不是这一款（{1}）：这款的记录没有改动，请选这款的原件。",
   "en": "That's a different game ({0}), not this one ({1}): nothing was changed. Pick this game's original file."
  },
  {
-  "source": "这款在这台 Mac 上正在运行，Mac 版的着色器库这次没更新：退出游戏后再点一次「更新这款」。",
-  "en": "This game is running on this Mac, so the Mac version's shader library was not updated this time. Quit the game and click \"Update this game\" again."
- },
- {
-  "source": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。",
-  "en": "Finish the missing item described in yellow, then click \"Update this game\" again; everything else was already updated this time."
- },
- {
   "source": "这款有一项没更新完",
   "en": "Part of this update was not completed"
- },
- {
-  "source": "「更新这款」这次有一部分没做成，原因写在下面；「建议更新」会继续显示，按说明处理后再点一次。",
-  "en": "\"Update this game\" could not finish everything this time; the reason is below. \"Update suggested\" will keep showing until you follow it and click again."
  },
  {
   "source": "更新这款",
@@ -11173,15 +11169,15 @@
  },
  {
   "source": "你的 Apple ID 团队里还没登记任何 iPhone / iPad，电脑上签不了，这份游戏包未签名；手机上的 S2Arm 还没拿到签名身份，导入后签不了。用 AltStore 或 SideStore 装的 S2Arm：在它们的设置里导出签名证书，到手机上 S2Arm 齿轮 →「签名证书」→「导入 .p12…」导入。",
-  "en": "Your Apple ID team has no iPhone or iPad registered yet, so this computer can't sign: this game package is unsigned, and S2Arm on the phone doesn't have a signing identity yet, so it can't sign it after import. If you installed S2Arm with AltStore or SideStore: export the signing certificate in their settings, then on the phone open S2Arm's gear → “Signing Certificate” → “Import .p12…”."
+  "en": "Your Apple ID team has no iPhone or iPad registered yet, so this computer can't sign: this game package is unsigned, and S2Arm on the phone doesn't have a signing identity yet, so it can't sign it after import. If you installed S2Arm with AltStore or SideStore: export the signing certificate in their settings, then on the phone open S2Arm's gear → Signing Certificate → Import .p12."
  },
  {
   "source": "想在电脑上签：用数据线把 iPhone 连上这台电脑、解锁并点「信任」，在启动器里推一次游戏（会把这台登记进你的团队），再导出。",
-  "en": "To sign on this computer: connect the iPhone with a cable, unlock it and tap “Trust”, push a game once from the launcher (this registers the device to your team), then export again."
+  "en": "To sign on this computer: connect the iPhone with a cable, unlock it and tap Trust, push a game once from the launcher (this registers the device to your team), then export again."
  },
  {
   "source": "这台 {0} 不认这次签名用的开发证书（手机说它已失效）。常见原因：在 AltStore、SideStore、iloader 等别的工具里新建或撤销过这个 Apple ID 的证书，把 S2Arm 在用的那张顶掉了；或者这台 {0} 的日期时间不对。办法：在 {0} 上打开「设置 → 通用 → 日期与时间」里的「自动设置」，再点一次重试：S2Arm 签名前会重新向 Apple 核这张证书，已被撤掉的会换一张新的（要撤别的工具的证书时会先问你）。手机上已装的 App 和存档都不受影响。",
-  "en": "This {0} doesn't accept the development certificate used for this signature (it says the certificate is no longer valid). Common causes: another tool such as AltStore, SideStore or iloader created or revoked certificates for this Apple ID and pushed out the one S2Arm was using, or the date and time on this {0} are wrong. To fix it: on the {0}, turn on “Set Automatically” in Settings → General → Date & Time, then retry. Before signing, S2Arm checks the certificate with Apple again and replaces one that was revoked (it asks you first if another tool's certificate would be revoked). Apps and saves already on the phone are not affected."
+  "en": "This {0} doesn't accept the development certificate used for this signature (it says the certificate is no longer valid). Common causes: another tool such as AltStore, SideStore or iloader created or revoked certificates for this Apple ID and pushed out the one S2Arm was using, or the date and time on this {0} are wrong. To fix it: on the {0}, turn on Set Automatically in Settings → General → Date & Time, then retry. Before signing, S2Arm checks the certificate with Apple again and replaces one that was revoked (it asks you first if another tool's certificate would be revoked). Apps and saves already on the phone are not affected."
  },
  {
   "source": "所有游戏的默认只有玩家 1 的一份。",
@@ -11465,31 +11461,15 @@
  },
  {
   "source": "iPhone 的系统安装服务拒绝了「{0}」，校验项：{1}。你的描述文件是显式 App ID，一次出多款时启动器给每款保留了原包名（{2}）好让它们同时装，签名里的 App ID 因此和描述文件写的对不上，这台设备按规则验签、不认这种签法。",
-  "en": "The iPhone's install service rejected “{0}”. Check that failed: {1}. Your profile uses an explicit App ID; when several games are pushed together, S2Arm keeps each app's own bundle ID ({2}) so they can be installed side by side. The App ID in the signature then differs from the one in the profile, and this device enforces that check, so it won't accept this kind of signing."
+  "en": "The iPhone's install service rejected {0}. Check that failed: {1}. Your profile uses an explicit App ID; when several games are pushed together, S2Arm keeps each app's own bundle ID ({2}) so they can be installed side by side. The App ID in the signature then differs from the one in the profile, and this device enforces that check, so it won't accept this kind of signing."
  },
  {
   "source": "这台设备不认按原包名单独装「{0}」（系统安装服务拒了，校验项：{1}），只能用描述文件的包名 {3} 装，会顶掉手机上的{2}：点「仍然继续」照装；不想顶掉就换一份通配描述文件（App ID 以 .* 结尾）。",
-  "en": "This device won't install “{0}” as a separate app under its own bundle ID (the install service rejected it; check that failed: {1}). It can only be installed with your profile's bundle ID {3}, which replaces {2} on the device. Tap “Continue anyway” to install it; to avoid replacing, use a wildcard profile (an App ID ending in .*)."
+  "en": "This device won't install {0} as a separate app under its own bundle ID (the install service rejected it; check that failed: {1}). It can only be installed with your profile's bundle ID {3}, which replaces {2} on the device. Tap Continue anyway to install it; to avoid replacing, use a wildcard profile (an App ID ending in .*)."
  },
  {
   "source": "请让证书发放人给通配（*）的描述文件（App ID 形如「团队号.*」），在出包页重新导入后再推：每款独立 App 各起包名，可以同时装。也可以一次只推一款：只用描述文件那一个包名，装一个会顶掉另一个。",
-  "en": "Ask whoever issued the certificate for a wildcard (*) profile (an App ID like “TEAMID.*”), import it again on the export page, then push: every Standalone App gets its own bundle ID and they can be installed side by side. Or push one game at a time: it uses the profile's single bundle ID, and installing one replaces the other."
- },
- {
-  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-  "en": "This game's shader library couldn't be rebuilt this time: the game files needed to rebuild it are no longer in the library. The original is still there: go to this game's page in the library, click \"Update this game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
- },
- {
-  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
-  "en": "This game's shader library couldn't be rebuilt this time: neither the game files needed to rebuild it nor this game's original file are available. Go to this game's page in the library, click \"Update this game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
- },
- {
-  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新这款」，按那里的提示从原件重新出整个包（时间较长）。",
-  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough): the original is still there; go to this game's page in the library, click \"Update this game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
- },
- {
-  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新这款」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
-  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough), but its original file is no longer available. Go to this game's page in the library, click \"Update this game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
+  "en": "Ask whoever issued the certificate for a wildcard (*) profile (an App ID like TEAMID.*), import it again on the export page, then push: every Standalone App gets its own bundle ID and they can be installed side by side. Or push one game at a time: it uses the profile's single bundle ID, and installing one replaces the other."
  },
  {
   "source": "计划中",
@@ -11552,10 +11532,6 @@
   "en": "This port can only be installed into its own phone app"
  },
  {
-  "source": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新推到手机」。同一个包名、不同签名不能覆盖安装，卸载会把 App 里的存档一起删掉，所以这一步不替你点。",
-  "en": "Back up your saves before uninstalling: open that app on the phone and back up its saves (its documentation explains how), uninstall it from the phone's Settings, then click Send to phone again. An app with the same package name but a different signature can't be installed over, and uninstalling deletes the saves inside the app, so S2Arm won't do this step for you."
- },
- {
   "source": "这款的资源包里没有着色器库（shaders/），导出的包玩起来会卡，没有导出。请重新「打 iPhone 包」后再导出。",
   "en": "This game's resource pack has no shader library (shaders/), so the exported package would stutter; nothing was exported. Build for iPhone again, then export."
  },
@@ -11572,12 +11548,20 @@
   "en": "The selected base game file is incomplete (the game's main program is missing): the build can't read the game's program. This doesn't mean the game is unsupported."
  },
  {
+  "source": "这类游戏自带图形驱动、不走系统图形接口，当前版本的出包流程认不出。",
+  "en": "This kind of game brings its own graphics driver instead of using the system graphics interface, and the current build process can't recognize it yet."
+ },
+ {
   "source": "从自己的主机重新导出这款的完整本体（通常有几 GB），确认文件大小正常后重新导入再出包。",
   "en": "Export the complete base game again from your own console (usually several GB), check that the file size looks right, then import it again and build."
  },
  {
   "source": "这次随包管线只出了一部分（{0}），没编成的画面第一次遇到要手机现编",
   "en": "Prebuilt pipelines were only partly made this time ({0}); scenes that were not compiled are compiled on the device the first time they appear"
+ },
+ {
+  "source": "这次有 {0} 支计算管线没编成，用到它们的画面第一次遇到要手机现编",
+  "en": "{0} compute pipelines were not compiled this time; scenes that use them are compiled on the device the first time they appear"
  },
  {
   "source": "游戏照常能玩，只是没编成的那部分画面第一次遇到要手机现编，开头会卡一下、更费电（编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能带全。",
@@ -11628,8 +11612,8 @@
   "en": "This game isn't supported yet. Click \"Report a problem\" and send it to us, and we'll add support."
  },
  {
-  "source": "苹果的登录服务器拒收了这次登录请求（回了「服务暂不可用」，还没到核对账号密码那一步），不是这台电脑的网络、Apple ID 或密码的问题，换网络、换 DNS 也没用。多半是苹果又调整了对第三方签名工具的规则：把 S2Arm 更新到最新版后再登录；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",
-  "en": "Apple's sign-in server refused this sign-in request (it answered \"service unavailable\" before checking your account). This is not a problem with this computer's network, your Apple ID or your password, and switching networks or DNS will not help. Apple most likely changed its rules for third-party signing tools: update S2Arm to the latest version and sign in again. If the latest version still shows this, click \"Report a problem\" and send it to us. Your phone, installed apps and saves were not touched."
+  "source": "不用改密码，也别反复重输。隔 10 分钟以上再登录。手机、已装的 App 和存档都没动；隔一段时间仍这样，点「故障报修」发给我们。",
+  "en": "No need to change your password, and don't keep re-entering it. Wait at least 10 minutes, then sign in again. Your phone, installed apps and saves are untouched. If it still happens after a while, click \"Report a problem\" and send it to us."
  },
  {
   "source": "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。",
@@ -11646,10 +11630,6 @@
  {
   "source": "签名工具停在一个要人选的问题上，S2Arm 没法替你回答，所以没签。和登录、手机连接没有关系。先把 S2Arm 更新到最新版再试；最新版仍这样，点「故障报修」发给我们。手机、已装的 App 和存档都没动。",
   "en": "The signing tool stopped at a question that needs a person's answer; S2Arm cannot answer it for you, so nothing was signed. It has nothing to do with the sign-in or the phone connection. Update S2Arm to the latest version and try again; if the latest version still shows this, click \"Report a problem\" and send it to us. Your phone, installed apps and saves are untouched."
- },
- {
-  "source": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或点「故障报修」发给我们）。",
-  "en": "Sending to the phone failed. Fix the cause, then click Send to phone again (USB debugging not allowed → allow USB debugging from this computer on the phone; disconnected or not found → check the cable and reconnect; out of space → free up space on the phone, a game takes several GB; S2Arm not installed → install the S2Arm-Android .apk on the phone once; anything else → copy the two files into the phone's 放这里导入 folder yourself, or click \"Report a problem\" to send it to us)."
  },
  {
   "source": "这次安装会顶掉手机上的{0}：你的描述文件只允许一个包名（{1}），装上后被顶掉的那个就打不开了。它的存档还留在手机上这个包名的数据里，以后换回来接着能玩。",
@@ -11682,10 +11662,6 @@
  {
   "source": "装安卓 App",
   "en": "Install the Android app"
- },
- {
-  "source": "手机上装着同一个包名、别的签名的 {0}，装不上。先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新推到手机」。",
-  "en": "The phone already has {0} with the same package name but a different signature, so it can't be installed. Open it and back up your saves in the app, uninstall that version from the phone's Settings, then click Send to phone again."
  },
  {
   "source": "推游戏资源（只推手机上还没有的；第一次要几分钟）",
@@ -11758,5 +11734,173 @@
  {
   "source": "包已经生成、能装上，但这款游戏的着色器没能编出来，装上后画面可能是黑屏（声音照常）。请导出诊断附上反馈给我们，修好后重新出包。",
   "en": "The package was created and can be installed, but this game's shaders could not be built, so the screen may stay black after you install it (sound still plays). Please export a diagnostic report and send it to us; once it is fixed, export the game again."
+ },
+ {
+  "source": "此版本没有可用的社区满屏补丁。可选通用满屏，重启游戏后生效。",
+  "en": "This version has no community full screen patch. Select Built-in and restart the game."
+ },
+ {
+  "source": "点「再玩一次」一般能接着玩，存档停在游戏上次保存的地方。",
+  "en": "Click Play again and you can usually keep playing; your save is as of the last time the game saved."
+ },
+ {
+  "source": "没能备份 {0} 上的存档：确认它连着、已解锁，再试一次。",
+  "en": "Couldn't back up the saves on the {0}. Make sure it is connected and unlocked, then try again."
+ },
+ {
+  "source": "推到 iPhone 的方式选「独立 App」，用这张证书照常能玩；要用通用 S2Arm：点「改用 Apple ID」用 Apple ID 签名，或点「复制申请信息」发给对方，换成开发证书和开发描述文件后重新导入。",
+  "en": "Choose Standalone app as the way games go to your iPhone and this certificate works as usual. To use the S2Arm app instead, click Use Apple ID instead to sign with your Apple ID, or click Copy request and send it to them, then import the development certificate and profile you get back."
+ },
+ {
+  "source": "这款的着色器库这次没能重编：这台电脑没装 Metal 开发工具。在「准备这台电脑」装好后再点「更新游戏」；「建议更新」会继续显示。",
+  "en": "This game's shader library couldn't be rebuilt this time: the Metal developer tools aren't installed on this computer. Install them in \"Prepare this computer\", then click \"Update game\" again; \"Update suggested\" stays until then."
+ },
+ {
+  "source": "这款在这台 Mac 上正在运行，Mac 版的着色器库这次没更新：退出游戏后再点一次「更新游戏」。",
+  "en": "This game is running on this Mac, so the Mac version's shader library was not updated this time. Quit the game and click \"Update game\" again."
+ },
+ {
+  "source": "按黄字里写的补上缺的那一项，再点一次「更新游戏」；其余部分这次已经更新好了。",
+  "en": "Finish the missing item described in yellow, then click \"Update game\" again; everything else was already updated this time."
+ },
+ {
+  "source": "「更新游戏」这次有一部分没做成，原因写在下面；「建议更新」会继续显示，按说明处理后再点一次。",
+  "en": "\"Update game\" could not finish everything this time; the reason is below. \"Update suggested\" will keep showing until you follow it and click again."
+ },
+ {
+  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件不在了。原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+  "en": "This game's shader library couldn't be rebuilt this time: the game files needed to rebuild it are no longer in the library. The original is still there: go to this game's page in the library, click \"Update game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
+ },
+ {
+  "source": "这款的着色器库这次没能重编：游戏库里重编要用的游戏文件和这款的原件都不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+  "en": "This game's shader library couldn't be rebuilt this time: neither the game files needed to rebuild it nor this game's original file are available. Go to this game's page in the library, click \"Update game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
+ },
+ {
+  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够）：原件还在，到游戏页点「更新游戏」，按那里的提示从原件重新出整个包（时间较长）。",
+  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough): the original is still there; go to this game's page in the library, click \"Update game\", and follow the prompt there to rebuild the whole package from it (takes a while)."
+ },
+ {
+  "source": "这款要整款重新出包才能更新完（运行环境的约定变了，只换着色器库不够），但这款的原件不在了。到游戏页点「更新游戏」，按那里的提示先找回这款的原件，再从原件重新出整个包。",
+  "en": "This game needs a full rebuild to finish updating (the runtime contract changed; replacing the shader library is not enough), but its original file is no longer available. Go to this game's page in the library, click \"Update game\", and follow the prompt there to find this game's original first, then rebuild the whole package from it."
+ },
+ {
+  "source": "先备份存档再卸载：打开手机上那个 App，把存档备份出来（它的文档里写了怎么备份），再从手机设置里卸载它，然后点「重新发送」。同一个包名、不同签名不能覆盖安装，卸载会把 App 里的存档一起删掉，所以这一步不替你点。",
+  "en": "Back up your saves before uninstalling: open that app on the phone and back up its saves (its documentation explains how), uninstall it from the phone's Settings, then click Send again. An app with the same package name but a different signature can't be installed over, and uninstalling deletes the saves inside the app, so S2Arm won't do this step for you."
+ },
+ {
+  "source": "推到手机没成功：按原因处理后点「重新发送」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或点「故障报修」发给我们）。",
+  "en": "Sending to the phone failed. Fix the cause, then click Send again (USB debugging not allowed → allow USB debugging from this computer on the phone; disconnected or not found → check the cable and reconnect; out of space → free up space on the phone, a game takes several GB; S2Arm not installed → install the S2Arm-Android .apk on the phone once; anything else → copy the two files into the phone's 放这里导入 folder yourself, or click \"Report a problem\" to send it to us)."
+ },
+ {
+  "source": "手机上装着同一个包名、别的签名的 {0}，装不上。先打开它在 App 里备份存档，再从手机设置里卸载那个版本，然后点「重新发送」。",
+  "en": "The phone already has {0} with the same package name but a different signature, so it can't be installed. Open it and back up your saves in the app, uninstall that version from the phone's Settings, then click Send again."
+ },
+ {
+  "source": "找回游戏原件",
+  "en": "Locate original files"
+ },
+ {
+  "source": "设备断开了连接，等了 2 分钟没有重新连上。",
+  "en": "The device disconnected and didn't reconnect within 2 minutes."
+ },
+ {
+  "source": "把同一台设备重新连上这台电脑并解锁，再点「重试」：会从断开的那一步接着做。",
+  "en": "Reconnect the same device to this computer and unlock it, then click Retry: it continues from the step that was interrupted."
+ },
+ {
+  "source": "{0} 断开了连接：重新插上数据线，或连同一个 Wi-Fi，再试一次。",
+  "en": "{0} disconnected. Plug the cable back in or join the same Wi-Fi, then try again."
+ },
+ {
+  "source": "这份备份没有存档索引或用户资料，换到别台游戏认不出，只能恢复到原来那台。",
+  "en": "This backup has no save index or player data. Another device could not read it, so it can only go back to the device it came from."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，原来的存档已经放回去了，再试一次。",
+  "en": "Could not restore the save to {0}. The original save is back in place. Try again."
+ },
+ {
+  "source": "没能把存档恢复到 {0}，设备上的存档可能不完整。重新连上并保持解锁，再试一次。",
+  "en": "Could not restore the save to {0}. The save on the device may be incomplete. Reconnect it, keep it unlocked and try again."
+ },
+ {
+  "source": "删除存档备份",
+  "en": "Delete save backups"
+ },
+ {
+  "source": "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。",
+  "en": "Nothing was restored because the current save on {0} couldn't be backed up first. Make sure it's connected and unlocked, then try again."
+ },
+ {
+  "source": "{1} 的存档没有备份成功，{0} 上的东西都还没删。",
+  "en": "{1}’s save wasn’t backed up. Nothing on the {0} was deleted."
+ },
+ {
+  "source": "备份存档到这台电脑",
+  "en": "Backing up saves to this computer"
+ },
+ {
+  "source": "没能从 {0} 上删掉 S2Arm：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t delete S2Arm from the {0}. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "删除手机上的 S2Arm",
+  "en": "Deleting S2Arm from the device"
+ },
+ {
+  "source": "删除 Apple TV 上的 S2Arm",
+  "en": "Deleting S2Arm from the Apple TV"
+ },
+ {
+  "source": "从清单移除",
+  "en": "Removing it from the list"
+ },
+ {
+  "source": "先在 {0} 上退出 S2Arm，再删。",
+  "en": "Quit S2Arm on the {0}, then delete it."
+ },
+ {
+  "source": "要移除的这台 {0} 没连着：连上它再试。",
+  "en": "This {0} isn’t connected. Connect it and try again."
+ },
+ {
+  "source": "要移除的这台 Apple TV 没连着：连上它再试。",
+  "en": "This Apple TV isn’t reachable. Connect to it and try again."
+ },
+ {
+  "source": "读不出这台 {0} 上有哪些游戏，什么都没删：确认它连着、已解锁，再试一次。",
+  "en": "Couldn’t read the games on this {0}, so nothing was deleted. Make sure it’s connected and unlocked, then try again."
+ },
+ {
+  "source": "找 Apple TV",
+  "en": "Looking for the Apple TV"
+ },
+ {
+  "source": "读不出这台 Apple TV 上装了哪些 App：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the apps on this Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "没能从 Apple TV 上删掉 S2Arm：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t delete S2Arm from the Apple TV. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "读不出这台 Apple TV 上有哪些游戏，什么都没删：确认它开着、和这台电脑连着同一个网络，再试一次。",
+  "en": "Couldn’t read the games on this Apple TV, so nothing was deleted. Make sure it’s on and on the same network as this computer, then try again."
+ },
+ {
+  "source": "这份备份只能恢复到原来那台：换一份备份，或者选原来那台设备再恢复。",
+  "en": "This backup can only go back to the device it came from. Choose another backup, or choose that device and restore again."
+ },
+ {
+  "source": "先别在设备上打开这款游戏：重新连上、保持解锁，再恢复一次。",
+  "en": "Don’t open this game on the device yet. Reconnect it, keep it unlocked and restore again."
+ },
+ {
+  "source": "设备上的存档没有变：重新连上、保持解锁，再恢复一次。",
+  "en": "The save on the device is unchanged. Reconnect it, keep it unlocked and restore again."
+ },
+ {
+  "source": "磁盘空间可能不够：更新这款预计需要约 {0} GB 空余，当前 {1} GB。这是预估，照常继续；真写满时会停下并说明缺多少，释放空间后重试即可。",
+  "en": "There may not be enough disk space: updating this game needs about {0} GB free, and {1} GB is free now. This is an estimate, so the update goes ahead; if the disk actually fills up it will stop and say how much is missing, and you can retry after freeing space."
  }
 ]

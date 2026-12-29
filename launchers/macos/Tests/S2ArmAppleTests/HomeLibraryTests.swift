@@ -34,6 +34,17 @@ import LauncherPadBridge
         XCTAssertEqual(make().freeSignDaysLeft(game, now: now), 3, "重新打开后恢复显示，且存下来")
     }
 
+    // 首页续签和总控台一样点了就开始，签给当初装的那台；不知道哪台 / 要先重做 iPhone 版 / 不是免费签的：打开导出确认页让玩家选
+    func testRenewStartsOnTheOriginalDevice() throws {
+        func device(free: Bool = true, key: String? = "U1", exportable: Bool = true) throws -> String? {
+            var install: [String: Any] = ["at": 1.0, "free": free]; install["deviceKey"] = key
+            return LauncherView.renewDevice(try XCTUnwrap(GameSummary(catalog: ["id": "0100000000010000", "name": "Alpha", "iphoneExportable": exportable, "iphoneInstall": install])))
+        }
+        XCTAssertEqual(try device(), "U1")
+        XCTAssertNil(try device(key: nil)); XCTAssertNil(try device(key: ""))
+        XCTAssertNil(try device(exportable: false)); XCTAssertNil(try device(free: false))
+    }
+
     // #1962 复测：推到 iPad 后游戏库状态写「已推到 iPad」、导出页等待提示写「等 iPad 上的 S2Arm…」（期望手写）
     func testInstalledStatusNamesDeviceKind() throws {
         let ipad = try XCTUnwrap(GameSummary(catalog: ["id": "0100000000010000", "name": "Alpha",
@@ -77,8 +88,7 @@ import LauncherPadBridge
         XCTAssertEqual(model.games.filter(\.integritySkipped).map(\.id), [2, 3].map { String(format: "%016X", $0) })
         for _ in 0..<20 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(30)) }
         if let output = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_OUT"] {
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let bitmap = try XCTUnwrap(TestPixels.render(host))
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("home-cards.png"))
         }
         window.close()
@@ -163,8 +173,7 @@ import LauncherPadBridge
         try await waitForUI { model.selectedID == String(format: "%016X", 19) }
         XCTAssertEqual(model.selectedID, String(format: "%016X", 19))
         if let output = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_OUT"] {
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let bitmap = try XCTUnwrap(TestPixels.render(host))
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("home-console.png"))
         }
         for size in [CGSize(width: 1120, height: 630), CGSize(width: 1000, height: 720), CGSize(width: 1920, height: 1080)] {

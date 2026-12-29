@@ -121,6 +121,7 @@ echo '【负对照开始】'
 for mutation in no-war no-header-clear; do
     python3 - "$repo/android/native/nvn/backend_vulkan_bc1_astc.inc" "$build/backend_vulkan_bc1_astc.inc" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, mutant = sys.argv[1:]
@@ -132,7 +133,7 @@ if mutant == "no-war":
 else:
     old = "    vkCmdFillBuffer(c->cb, buffer, 0, 16, 0);"
     new = "    if (!reuse) vkCmdFillBuffer(c->cb, buffer, 0, 16, 0);"
-assert source.count(old) == 1, mutant
+need(source, old, mutant)
 Path(dst).write_text(source.replace(old, new))
 PYM
     compile

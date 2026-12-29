@@ -97,6 +97,7 @@ for mutation in no-alpha-guard recheck-verified; do
     cp "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c"
     python3 - "$repo/android/native/nvn/backend_vulkan_bc1_astc.inc" "$dir/backend_vulkan_bc1_astc.inc" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, mutation = sys.argv[1:]
@@ -112,7 +113,7 @@ edits = {
     ),
 }
 old, new = edits[mutation]
-assert source.count(old) == 1, f"{mutation}: BC1 mutation anchor changed"
+need(source, old, f"{mutation}: BC1 mutation anchor changed")
 Path(dst).write_text(source.replace(old, new))
 PYM
     compile_fixture "$dir"
@@ -138,11 +139,12 @@ mkdir -p "$dir"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_bc1_snapshot.inc" "$dir/backend_vulkan_bc1_snapshot.inc" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 source = Path(sys.argv[1]).read_text()
 anchor = "    const int reuse_plain = !opaque && !bc1_astc_image(t);\n"
-assert source.count(anchor) == 1, "BC1 plain snapshot mutation anchor changed"
+need(source, anchor, "BC1 plain snapshot mutation anchor changed")
 Path(sys.argv[2]).write_text(source.replace(anchor, anchor + "    if (reuse_plain) { free(plan.bytes); return 0; }\n"))
 PYM
 compile_fixture "$dir"
@@ -162,10 +164,11 @@ echo '【绿】BC1 撤掉普通存储快照复用的负控命中'
 # 破坏透明块标记，只重新编着色器；像素正控继续通过，整张纹理的回落断言必须红。
 python3 - "$repo/android/native/nvn/bc1_astc_shaders/encode.comp" "$out/negative/encode.comp" <<'PY'
 from pathlib import Path
+from mutate import need
 import sys
 source = Path(sys.argv[1]).read_text()
 anchor = "        atomicOr(dst.needs_rgba, 1u);"
-assert source.count(anchor) == 1, "BC1 ASTC mutation anchor changed"
+need(source, anchor, "BC1 ASTC mutation anchor changed")
 Path(sys.argv[2]).write_text(source.replace(anchor, ""))
 PY
 "${GLSLC:-glslc}" --target-env=vulkan1.1 -O "$out/negative/encode.comp" -o "$out/negative/encode.comp.spv"
@@ -190,6 +193,7 @@ for mutation in early-placeholder force-opaque; do
     cp "$repo/android/native/nvn/backend_vulkan.c" "$dir/backend_vulkan.c"
     python3 - "$repo/android/native/nvn/backend_vulkan_bc1_snapshot.inc" "$dir/backend_vulkan_bc1_snapshot.inc" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, mutation = sys.argv[1:]
@@ -203,7 +207,7 @@ if mutation == "early-placeholder":
 else:
     anchor = "bc1_snapshot_create_exact(d, plan.opaque, &target, err)"
     edit = "bc1_snapshot_create_exact(d, 1, &target, err)"
-assert source.count(anchor) == 1, f"{mutation}: BC1 cold mutation anchor changed"
+need(source, anchor, f"{mutation}: BC1 cold mutation anchor changed")
 Path(dst).write_text(source.replace(anchor, edit))
 PYM
     compile_fixture "$dir"

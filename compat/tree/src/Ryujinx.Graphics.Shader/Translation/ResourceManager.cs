@@ -17,6 +17,9 @@ namespace Ryujinx.Graphics.Shader.Translation
         private static readonly string[] _stagePrefixes = new string[] { "cp", "vp", "tcp", "tep", "gp", "fp" };
 
         private readonly IGpuAccessor _gpuAccessor;
+        private bool? _tableRelative;
+        // One recorded query per translation, only for shaders using the raw pool.
+        public bool GlobalMemoryTableRelative => _tableRelative ??= _gpuAccessor.QueryHostGlobalMemoryTableRelative();
         private readonly ShaderStage _stage;
         private readonly string _stagePrefix;
 

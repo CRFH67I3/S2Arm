@@ -34,6 +34,11 @@ static int fj_col_black(const fj_src *t, int x, uint8_t *buf) {   // BGRA8 定�
     for (int y = 0; y < h; y++) if (buf[4 * y] | buf[4 * y + 1] | buf[4 * y + 2]) return 0;
     return 1;
 }
+static int fj_col_rows(const fj_src *t, int x, uint8_t *buf) {   // 第 x 列有内容（RGB 非全 0）的行数
+    int h = t->h, n = 0; t->col(t->ctx, x, buf);
+    for (int y = 0; y < h; y++) n += (buf[4 * y] | buf[4 * y + 1] | buf[4 * y + 2]) != 0;
+    return n;
+}
 static int fj_row_black(const fj_src *t, int y, uint8_t *px) {   // 第 y 行整行 RGB 全 0（px 至少 w × 4）
     int w = t->w; t->row(t->ctx, y, px);
     for (int x = 0; x < w; x++) if (px[4 * x] | px[4 * x + 1] | px[4 * x + 2]) return 0;
@@ -191,6 +196,10 @@ static void fj_judge(fj_state *S, const fj_src *qt, int geo, const char *geo_why
         int lb = fj_col_black(qt, 0, buf) && fj_col_black(qt, in - 2, buf), rb = fj_col_black(qt, w - 1, buf) && fj_col_black(qt, w - in + 1, buf);
         int l = lb && !fj_col_black(qt, in + 1, buf);
         int rr = rb && !fj_col_black(qt, w - in - 2, buf);
+        // 黑底页（12-26 读盘提示页：黑底，16:9 内只有顶部一条横幅贴内沿，内沿列有内容的行 38%，报「16:9 外侧 260 像素黑带、带内有内容」）：两侧外侧都黑、
+        //   两条内沿列有内容的行都不到一半 = 页里本身大半是黑底，外侧的黑与它连成一片，没有「放宽区没画到」的边界可言，不当黑带。
+        //   真没画到的放宽帧，16:9 内是铺满的场景，内沿列几乎每行都有内容（tests/fit_judge_test.py bars 负对照）
+        if ((l || rr) && lb && rb && fj_col_rows(qt, in + 1, buf) * 2 < h && fj_col_rows(qt, w - in - 2, buf) * 2 < h) l = rr = 0;
         // 原比例页 / 两侧是放宽内容画的黑：两侧外侧都是黑带（居中）且包装层标了。只看外侧黑带、不要求两边带内都有内容——
         // 页内容贴不贴 16:9 内沿是图片自己的事（10-22 怪猎开场 logo 视频：带内只有左内沿一列有暗像素，旧判法 l && rr 不成立，标了原比例页照报未满屏）
         // 两侧是游戏画的（2：放宽内容画过两侧 / 游戏自己出宽图的纯 2D 合成帧，见 WidenRenderer Bands / Scene3D）：黑不黑、单侧双侧都是游戏的画面，不判（10-22 塞尔达标题页：

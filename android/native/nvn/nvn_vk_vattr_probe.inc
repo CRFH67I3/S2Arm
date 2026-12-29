@@ -61,6 +61,15 @@ enum {
     NVK_VP_SKIPPED_CRASH = -4, // inflight crash sentinel present from a prior boot
 };
 
+// 探针等围栏的时限（打包提交、单格式回落提交各等一次）。玩家机上 = 2 秒：
+//   - 只防 GPU 挂住拖住开局，不是判功能的阈值。探针本身在真机冷起时几十毫秒（vivo 144 局中位 40 ms、最长 125 ms）；
+//   - 超时不出错：判探针失败，16 种缩放格式全走 CPU 解码（像素照样对、慢一点），在途句柄交给 close 等完再收。
+// 测试夹具在 include 前定义更长的时限：共享 CI 上软件渲染（lavapipe）抢不到 CPU 时，回落那次提交能超过 2 秒，
+//   夹具会把「环境慢」误判成功能失败（12-26 main android-vk 红：packed-fallback rc=-2）
+#ifndef NVK_VP_FENCE_WAIT_NS
+#define NVK_VP_FENCE_WAIT_NS 2000000000ull
+#endif
+
 typedef struct {
     uint32_t fmt_idx;
     uint32_t x_base;
@@ -650,7 +659,7 @@ static inline int nvn_vk_vattr_probe_run_raw(VkPhysicalDevice phys, VkDevice dev
                 const VkResult sr = vkQueueSubmit(queue, 1, &si, res.fence);
                 if (submit_mu) pthread_mutex_unlock(submit_mu);
                 if (sr != VK_SUCCESS && sr != VK_ERROR_DEVICE_LOST) goto cleanup;
-                const VkResult wr = vkWaitForFences(dev, 1, &res.fence, VK_TRUE, 2000000000ull);
+                const VkResult wr = vkWaitForFences(dev, 1, &res.fence, VK_TRUE, NVK_VP_FENCE_WAIT_NS);
                 if (wr == VK_TIMEOUT || (wr != VK_SUCCESS && wr != VK_ERROR_DEVICE_LOST)) {
                     // Fence is not signaled: transfer live handles to pending_out for deferred wait+destroy in close.
                     if (pending_out) *pending_out = res;
@@ -753,7 +762,7 @@ static inline int nvn_vk_vattr_probe_run_raw(VkPhysicalDevice phys, VkDevice dev
             const VkResult sr = vkQueueSubmit(queue, 1, &si, res.fence);
             if (submit_mu) pthread_mutex_unlock(submit_mu);
             if (sr != VK_SUCCESS && sr != VK_ERROR_DEVICE_LOST) goto cleanup;
-            const VkResult wr = vkWaitForFences(dev, 1, &res.fence, VK_TRUE, 2000000000ull);
+            const VkResult wr = vkWaitForFences(dev, 1, &res.fence, VK_TRUE, NVK_VP_FENCE_WAIT_NS);
             if (wr == VK_TIMEOUT || (wr != VK_SUCCESS && wr != VK_ERROR_DEVICE_LOST)) {
                 if (pending_out) *pending_out = res;
                 memset(&res, 0, sizeof res);

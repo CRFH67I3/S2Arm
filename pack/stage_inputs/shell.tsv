@@ -219,6 +219,7 @@
 入	tools/av1hw.sh
 入	tools/bin/timeout
 入	tools/build.mk
+入	tools/hl_strong_check.sh
 入	tools/module_order.py
 入	tools/nospace.sh
 入	tools/toolchain.env

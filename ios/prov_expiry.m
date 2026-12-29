@@ -97,3 +97,31 @@ double s2a_prov_hours_left_self(void) {
     NSString *p = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
     return s2a_prov_hours_left(p.UTF8String, NSDate.date.timeIntervalSince1970);
 }
+
+#include "prov_iml.h"
+// 描述文件对「提高内存上限」的态度（12-27 D-MGZV：约 26% 的诊断首启报「包签名丢了提高内存上限」，诊断里却分不清是描述文件就没给、还是签名时丢了，
+//   账号免费还是付费也看不出）：首启 IML 复核（iml_probe.m）把这几项写进日志与 iml_probe.json。有效天数按 CreationDate → ExpirationDate 算（免费 7 天、付费一年），
+//   团队号同 s2a_prov_signing_ids 取法（TeamIdentifier[0]，没有取 application-identifier 点前）
+int s2a_prov_iml_info(const char *prov_path, s2a_prov_iml_t *out) {
+    @autoreleasepool {
+        NSDictionary *pl = out ? prov_read(prov_path) : nil; if (!pl) return -1;
+        memset(out, 0, sizeof *out); out->valid_days = -1;
+        NSDictionary *ents = [pl[@"Entitlements"] isKindOfClass:NSDictionary.class] ? pl[@"Entitlements"] : nil;
+        BOOL (^yes)(NSString *) = ^BOOL(NSString *k) { id v = ents[k]; return [v isKindOfClass:NSNumber.class] && [v boolValue]; };
+        out->allows_iml = yes(@"com.apple.developer.kernel.increased-memory-limit");
+        out->allows_eva = yes(@"com.apple.developer.kernel.extended-virtual-addressing");
+        id c = pl[@"CreationDate"], e = pl[@"ExpirationDate"];
+        if ([c isKindOfClass:NSDate.class] && [e isKindOfClass:NSDate.class])
+            out->valid_days = (int)lround([(NSDate *)e timeIntervalSinceDate:(NSDate *)c] / 86400.0);
+        out->all_devices = [pl[@"ProvisionsAllDevices"] isKindOfClass:NSNumber.class] && [pl[@"ProvisionsAllDevices"] boolValue];
+        NSString *aid = [ents[@"application-identifier"] isKindOfClass:NSString.class] ? ents[@"application-identifier"] : @"";
+        out->wildcard = [aid hasSuffix:@"*"];
+        id ti = pl[@"TeamIdentifier"]; NSString *t = [ti isKindOfClass:NSArray.class] && [ti count] && [ti[0] isKindOfClass:NSString.class] ? ti[0] : nil;
+        if (!t.length) { NSRange dot = [aid rangeOfString:@"."]; t = dot.location != NSNotFound && dot.location ? [aid substringToIndex:dot.location] : @""; }
+        NSString *tn = [pl[@"TeamName"] isKindOfClass:NSString.class] ? pl[@"TeamName"] : @"";
+        snprintf(out->team, sizeof out->team, "%s", t.UTF8String);
+        snprintf(out->team_name, sizeof out->team_name, "%s", tn.UTF8String);
+        snprintf(out->app_id, sizeof out->app_id, "%s", aid.UTF8String);
+        return 0;
+    }
+}

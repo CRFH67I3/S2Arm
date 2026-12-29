@@ -117,6 +117,7 @@ static class Fn
                     // tests/ampere_isa（Switch 2 Ampere 指令单测）：一支合成的 NVN2 着色器照出包（DshCompiler.Compile）出一遍。参数 [阶段, 代码区十六进制, 控制段十六进制, 答案 JSON 或 null]；
                     //   返回 [_b.metal 原文, _b.json 原文]，翻不过返回 ["fail", 状态, 原因]（负对照要看到原因原文）
                     "ampere_compile" => AmpereCompile(tmp, S(0), H(1), H(2), a[3] == null ? null : S(3), nx),
+                    "ampere_offline_bytes" => AmpereCompile(tmp, S(0), H(1), H(2), S(3), nx, offlineBytes: true),
                     // 同上、按出包开（PackOut）：另回拉取式顶点输入变体 [_b.metal, _bp.metal 或 null, _bp.json 或 null]（t_vs_pull.py：出包翻译写出的 _b.metal 经 DshPull 出得了拉取版，同 Build.cs PullBuild）
                     "ampere_compile_pack" => AmpereCompilePack(tmp, S(0), H(1), H(2), nx),
                     _ => throw new ArgumentException("不认识的函数 " + fn),
@@ -130,7 +131,7 @@ static class Fn
         return 0;
     }
 
-    static List<object> AmpereCompile(string tmp, string stage, byte[] code, byte[] ctl, string facts, ISpvCross nx)
+    static List<object> AmpereCompile(string tmp, string stage, byte[] code, byte[] ctl, string facts, ISpvCross nx, bool offlineBytes = false)
     {
         const string key = "a5a5a5a5a5a5a5a5";
         string t = Path.Combine(tmp, "amp_" + Guid.NewGuid().ToString("N")[..8]), o = Path.Combine(t, "out"); Directory.CreateDirectory(o);
@@ -138,6 +139,13 @@ static class Fn
         File.WriteAllText(Path.Combine(t, "shader_pairs.tsv"), "");
         try { DshCompiler.Compile(key, stage, code, ctl, o, nx ?? new CliSpvCross(), t, t); }
         catch (DshError de) { return new List<object> { "fail", de.Status, de.Detail }; }
+        if (offlineBytes)
+        {
+            string Bytes(string suffix) => Convert.ToBase64String(File.ReadAllBytes(Path.Combine(o, key + suffix)));
+            string msl = Bytes("_b.metal");
+            DshVk.CompileWithSpv(key, stage, code, ctl, o, nx ?? new CliSpvCross(), t, true, t);
+            return new List<object> { msl, Bytes("_b.spv") };
+        }
         return new List<object> { File.ReadAllText(Path.Combine(o, key + "_b.metal")), File.ReadAllText(Path.Combine(o, key + "_b.json")) };
     }
 

@@ -28,9 +28,10 @@ build() {   # $1 rp_draw.c 的路径，$2 产物名
 mutate() {   # $1 名字，$2 原文，$3 替换：只改临时副本，锚点不唯一就红（防止负控悄悄失效）
     python3 - "$repo/graphics/nvn/replay/rp_draw.c" "$out/rp_draw_$1.c" "$2" "$3" <<'PY'
 import pathlib, sys
+from mutate import need
 src, dst, a, b = sys.argv[1:]
 s = pathlib.Path(src).read_text()
-if s.count(a) != 1: raise SystemExit('image-tbuf negative control anchor changed: ' + a)
+need(s, a, 'image-tbuf negative control anchor changed: ' + a)
 pathlib.Path(dst).write_text(s.replace(a, b))
 PY
 }

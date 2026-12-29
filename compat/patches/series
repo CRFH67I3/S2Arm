@@ -777,3 +777,10 @@
 20261221-1459-hid-joydual-one-side.patch
 20261202-0228-shader-float-atomic-add.patch
 20261222-2107-ampere-narrow-warp-emulate.patch
+20261226-0754-hostlog-key-names.patch
+20261224-1130-ampere-bindless-cbuf-cx.patch
+20261224-1039-ampere-tex-handle-slot.patch
+20261224-1313-spirv-gmem-loop-cx-window.patch
+20261223-1244-ampere-wide-redux-reduce.patch
+20261223-1607-ampere-wide-match-all-reduce.patch
+20261228-0445-audio-recover-hook-until-verdict.patch

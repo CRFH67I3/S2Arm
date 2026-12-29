@@ -154,6 +154,10 @@ namespace S2A.DirectCompiler
             // 只在放不下 32×32 时写（DirectProfileCompose），缺省 0 = 够用
             int computeInvocations = caps.TryGetProperty("s2aMaximumComputeWorkGroupInvocations", out _)
                 ? JsonStrict.Int(caps, "s2aMaximumComputeWorkGroupInvocations", cw, 1, 32 * 32 - 1) : 0;
+            // 层输出（VS/TES 写 gl_Layer）：profile 固定 targetEnv=vulkan1.1、spirvVersion=1.3（上面已核），
+            //   这条能力只有 SPV_EXT_shader_viewport_index_layer 一条路，所以 SpirvLayerExt 与它同值。
+            //   合成时（DirectProfileCompose）只有设备真启用了该扩展才写 true。
+            bool layerVertexTessellation = JsonStrict.Bool(caps, "supportsLayerVertexTessellation", cw);
             string memory = JsonStrict.String(caps, "memoryType", cw, 31);
             SystemMemoryType memoryType = memory switch
             {
@@ -192,7 +196,7 @@ namespace S2A.DirectCompiler
                 supportsGeometryShaderOcclusionQuery: JsonStrict.Bool(caps, "supportsGeometryShaderOcclusionQuery", cw),
                 supportsTransformFeedback: JsonStrict.Bool(caps, "supportsTransformFeedback", cw),
                 supportsImageLoadFormatted: JsonStrict.Bool(caps, "supportsImageLoadFormatted", cw),
-                supportsLayerVertexTessellation: JsonStrict.Bool(caps, "supportsLayerVertexTessellation", cw),
+                supportsLayerVertexTessellation: layerVertexTessellation,
                 supportsMismatchingViewFormat: JsonStrict.Bool(caps, "supportsMismatchingViewFormat", cw),
                 supportsCubemapView: JsonStrict.Bool(caps, "supportsCubemapView", cw),
                 supportsNonConstantTextureOffset: JsonStrict.Bool(caps, "supportsNonConstantTextureOffset", cw),
@@ -228,6 +232,7 @@ namespace S2A.DirectCompiler
                 gatherBiasPrecision: JsonStrict.Int(caps, "gatherBiasPrecision", cw, 0, 4096),
                 maximumGpuMemory: JsonStrict.UInt64(caps, "maximumGpuMemory", cw, 0, ulong.MaxValue),
                 s2aVertexPull: JsonStrict.Bool(caps, "s2aVertexPull", cw),
+                s2aSpirvLayerExt: layerVertexTessellation,
                 requiresLinkedVaryingInterface: false,
                 maximumVertexOutputComponents: vertexOutput,
                 maximumFragmentInputComponents: fragmentInput,
@@ -238,8 +243,10 @@ namespace S2A.DirectCompiler
             if (parsed.UniformBufferSetIndex != 0 || parsed.StorageBufferSetIndex != 1 ||
                 parsed.TextureSetIndex != 2 || parsed.ImageSetIndex != 3)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE", cw + " set indices must be 0/1/2/3");
+            // 层输出（supportsLayerVertexTessellation）是本档唯一放开的「首版执行层」特性：后端在设备带
+            //   VK_EXT_shader_viewport_index_layer 时启用该扩展，nvk 的 SPIR-V 合规检查按同一字段放行（SPV_REQ_VIEWPORT_INDEX_LAYER），
+            //   出包预编库里的层输出着色器走的就是这条路。视口号输出、视口掩码等仍拒。
             if (parsed.SupportsGeometryShaderPassthrough ||
-                parsed.SupportsLayerVertexTessellation ||
                 parsed.SupportsViewportIndexVertexTessellation || parsed.SupportsViewportMask ||
                 parsed.S2AVertexPull || parsed.RequiresLinkedVaryingInterface)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE",

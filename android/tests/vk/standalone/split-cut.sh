@@ -52,9 +52,10 @@ done
 mut1="$out/mut-occl-no-end"; mkdir -p "$mut1"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut1/backend_vulkan.c" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 old = 'if (c->q_active >= 0) { vkCmdEndQuery(c->cb, c->q_active_pool, c->q_active_idx); c->q_active = -1; }'
-assert s.count(old) == 1, 'anchor missing: occl-no-end'
+need(s, old, 'anchor missing: occl-no-end')
 s = s.replace(old, 'if (c->q_active >= 0) { c->q_active = -1; }')
 pathlib.Path(sys.argv[2]).write_text(s)
 PY
@@ -74,9 +75,10 @@ done
 mut2="$out/mut-fb-no-block"; mkdir -p "$mut2"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut2/backend_vulkan.c" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 old = 'if (c->feedback_borrowed) w |= NVK_CUT_FB_BORROW;   // 借用反馈快照阻断锚点'
-assert s.count(old) == 1, 'anchor missing: fb-no-block'
+need(s, old, 'anchor missing: fb-no-block')
 s = s.replace(old, '(void)NVK_CUT_FB_BORROW;')
 pathlib.Path(sys.argv[2]).write_text(s)
 PY

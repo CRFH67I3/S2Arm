@@ -155,10 +155,22 @@ static void widen_slots(void) {
     VERIFY(s->wd_indexed && s->wd_tex_slots == ((1ull << 1) | (1ull << 63)) && s->wd_cbuf == 0x8001,
            "画幅采样保留 64 项前缀内的声明，常量槽覆盖前缀之后");
     int skipped = 0;
-    g_wd_gpu[4][15] = 123; g_wd_had[4] = 1; g_args_dirty[4] = 0;
-    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_wd_gpu[4][15] && g_args_dirty[4], "阶段停用时撤销上次地址");
-    g_args_dirty[4] = 0;
-    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_args_dirty[4] && !skipped, "连续停用不重复重编");
+    // The grid and the composition pass need the slot, not just a nonzero stage.
+    g_wd_bound[4] = g_wd_viewm[4] = g_wd_vsame[4] = 1u << 15;
+    typeof(g_wd_last[4][15]) saved = g_wd_last[4][15];
+    g_wd_last[4][15] = (typeof(saved)){.gpu=123, .sub=g_arena_gen,
+        .ptr=g_wd_b[4][15].ptr, .len=g_wd_b[4][15].len, .gen=0};
+    VERIFY(wd_emit_stage(4, 0, 0, &skipped) && g_wd_had[4] == (1u << 15) &&
+           g_wd_gpu[4][15] == 123, "复用地址时保留实际改写的槽 15，不误认成槽 0");
+    g_wd_bound[4] = g_wd_viewm[4] = g_wd_vsame[4] = 0;
+    g_wd_last[4][15] = saved;
+    g_args_dirty[4] = 0; g_args_ubo[4] = 1u << 2;
+    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_wd_gpu[4][15] && !g_wd_had[4],
+           "阶段停用时撤销上次地址");
+    VERIFY(!g_args_dirty[4] && g_args_ubo[4] == 0x8004, "撤销只增补失效槽，保留既有更新");
+    g_args_ubo[4] = 0;
+    VERIFY(!wd_emit_stage(4, 0, 1, &skipped) && !g_args_dirty[4] && !g_args_ubo[4] && !skipped,
+           "连续停用不重复重编");
 }
 static void constant_output(void) {
     g_wd = s2a_widen_init(2346, 1080, S2A_WIDEN_GAME);
@@ -213,15 +225,154 @@ static void constant_output(void) {
     VERIFY((info.no_hit[0] & 1) && !(info.no_hit[1] & 1) && info.gen == s2a_widen_state_gen(), "⑲ 只排除这一阶段已证明无命中的槽");
     head = g_cur_arena->used; seg = g_arena_seg;
     int64_t old_gen = g_wd_last[0][0].gen;
-    g_args_dirty[0] = 0;
-    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) && g_args_dirty[0] && !g_wd_gpu[0][0] &&
+    REQUIRE(g_wd_had[0] == 1);
+    g_args_dirty[0] = 0; g_args_ubo[0] = 0;
+    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) &&
+           !g_args_dirty[0] && g_args_ubo[0] == 1 && !g_wd_gpu[0][0] &&
            !g_wd_had[0] && g_wd_last[0][0].gen == old_gen, "⑲ 只清掉上笔地址，不进出数入口，不覆盖上次实际出数的版本");
-    g_args_dirty[0] = 0;
-    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) && !g_args_dirty[0], "⑲ 连续空地址不重编参数表");
+    g_args_ubo[0] = 0;
+    VERIFY(!wd_emit_slots(0, info.gen, ~info.no_hit[0], &skipped) &&
+           !g_args_dirty[0] && !g_args_ubo[0], "⑲ 连续空地址不重编参数表");
     VERIFY(!wd_emit_stage(0, 4, 0, &skipped) && !g_wd_gpu[0][0] && g_cur_arena->used == head && g_arena_seg == seg,
            "⑲ 这笔不需改写时不消耗暂存区");
     uint64_t fence = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fence, 10000000000ull));
 }
+// A 2346-pixel surface centered on 1920 has a 213-pixel inset. The split
+// is intentionally off center so resampling gives a different answer.
+static void horizontal_readback(const tex_t *src) {
+    id<MTLTexture> image = tex_mtl(src);
+    NVNcopyRegion full = {0, 0, 0, 1920, 1080, 1}, part = {0, 0, 0, 1920, 1079, 1};
+    VERIFY(wd_buffer_inset(src, image, 0, 0, 1, &full) == 213, "横向整张读回，左侧跨过 213 列");
+    VERIFY(!wd_buffer_inset(src, image, 0, 0, 1, &part), "横向部分读回保留原有的坐标换算");
+    fill_split(image, 1365.0f, 1080.0f);
+    const unsigned stride = 1920 * 4 + 256;
+    REQUIRE(g_next + stride * 1080 <= g_pool_t->size);
+    uint8_t *out = g_pool_t->mem + g_next;
+    g_next += (stride * 1080 + 65535) & ~(size_t)65535;
+    memset(out, 0xcc, stride * 1080);
+    p_copy_b2t c = {0}; c.tex = src; c.r = full; c.row_stride = stride; c.src = (uintptr_t)out;
+    nvn_be_sub_begin(); copy_t2b(&c);
+    uint64_t fence = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fence, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
+    unsigned errors = 0, beyond = 0;
+    for (unsigned y = 0; y < 1080; y++) {
+        const uint32_t *row = (const uint32_t *)(out + stride * y);
+        for (unsigned x = 0; x < 1920; x++) errors += row[x] != (x < 1152 ? RED : GREEN);
+        for (unsigned x = 1920; x < stride / 4; x++) beyond += row[x] != 0xccccccccu;
+    }
+    VERIFY(!errors && !beyond, "横向逐列读回保留非居中色界，错色 %u，行尾越界 %u", errors, beyond);
+}
+
+// Independently check guest-visible coordinates. The source has 702 rows:
+// 351 red, then 351 green. A 576-row read must start at physical row 63.
+// The transition is between guest rows 287 and 288, even for a subrectangle.
+// A partial copy is also a negative control for resampling the entire surface.
+static void inset_readback(void) {
+    tex_t probe=g_tall_src;
+    id<MTLTexture> image=tex_mtl(&g_tall_src);
+    NVNcopyRegion area={0,0,0,1024,576,1};
+    VERIFY(wd_buffer_inset(&probe,image,0,0,1,&area)==63,"已加高颜色纹理的读回原点");
+    VERIFY(!wd_buffer_inset(&probe,image,1,0,1,&area) && !wd_buffer_inset(&probe,image,0,1,1,&area) &&
+           !wd_buffer_inset(&probe,image,0,0,2,&area),"非首层及多层读回不改坐标");
+    area.yoffset=1;
+    VERIFY(!wd_buffer_inset(&probe,image,0,0,1,&area),"越过原范围的读回不移动");
+    area.yoffset=0;
+    probe.d.samples=4;
+    VERIFY(!wd_buffer_inset(&probe,image,0,0,1,&area),"多采样附件不按普通图片处理");
+    probe.d.samples=1; probe.serial=nvn_new_serial();
+    VERIFY(!wd_buffer_inset(&probe,image,0,0,1,&area),"只有尺寸差但无加高记录的来源不改");
+    probe=g_tall_src;probe.d.height=702;
+    VERIFY(!wd_buffer_inset(&probe,image,0,0,1,&area),"无新增行时原点不动");
+    const unsigned stride=1024*4+256;
+    uint8_t *out=g_pool_t->mem+g_next;
+    REQUIRE(g_next+stride*576<=g_pool_t->size);
+    g_next+=((stride*576+65535)&~(size_t)65535);
+    for (int mode=0;mode<2;mode++) {
+        p_copy_b2t c={0}; c.tex=&g_tall_src; c.src=(uintptr_t)out;
+        c.r=mode?(NVNcopyRegion){17,286,0,64,4,1}:(NVNcopyRegion){0,0,0,1024,576,1};
+        c.row_stride=stride;
+        memset(out,0xcc,stride*c.r.height);
+        nvn_be_sub_begin();copy_t2b(&c);
+        uint64_t f=nvn_be_sub_commit();REQUIRE(nvn_be_wait(f,10000000000ull)); REQUIRE(!mtl_last_commit_error());
+        unsigned errors=0, beyond=0;
+        for (int row=0;row<c.r.height;++row) {
+            uint32_t *p=(uint32_t *)(out+row*stride);
+            for (int x=0;x<c.r.width;++x) errors+=p[x]!=(row+c.r.yoffset<288?RED:GREEN);
+            for (unsigned x=(unsigned)c.r.width;x<stride/4;++x) beyond+=p[x]!=0xccccccccu;
+        }
+        VERIFY(!errors,"原比例读回 %s，中央色界不符像素 %u",mode?"子矩形":"整图",errors);
+        VERIFY(!beyond,"原比例读回，行尾改变 %u",beyond);
+    }
+}
+// Exercise the transient scissor and blend state on the second copy.
+static void inset_margins(void) {
+    id<MTLTexture> t=tex_mtl(&g_tall_dst);
+    REQUIRE(t.width==1024 && t.height==702);
+    nvn_be_sub_begin();
+    memset(&R.rt,0,sizeof R.rt);R.rt.n=1;R.rt.color[0]=&g_tall_dst;
+    R.has_rt=1;R.has_sc=0;
+    rp_begin();REQUIRE(g_enc);
+    memset(g_wd_sides,0,sizeof g_wd_sides);
+    REQUIRE(nvn_panel_outside(576,702,47,g_wd_rows));
+    g_panel_dim=g_wd_row_on=1;
+    wd_page_clear(g_enc);
+    rp_end();
+    uint64_t f=nvn_be_sub_commit();REQUIRE(nvn_be_wait(f,10000000000ull)); REQUIRE(!mtl_last_commit_error());
+    VERIFY(!g_wd_side_on && !g_wd_row_on && !g_panel_dim,"额外区域的绘制状态只消费一次");
+    for (unsigned side=0;side<2;++side) {
+        uint32_t fixed=side?GREEN:RED;
+        for (int i=0;i<4;++i) {
+            unsigned row=(unsigned[]){46,47,62,63}[i];
+            uint32_t pixel=px_at(t,512,side?701-row:row);
+            if (i==0 || i==3)
+                VERIFY(pixel==fixed,"不改变中间画面及边框 %u,%u %08x",side,row,pixel);
+            else {
+                uint32_t expected=(140u<<(side*8))|(255u<<24);
+                VERIFY(pixel==expected,"仅框外可见部分颜色压低且 alpha 不变 %u,%u %08x",side,row,pixel);
+            }
+        }
+    }
+}
+// The preceding copy test leaves two real 1024x702 Metal backings for
+// 1024x576 logical images. Test the last stage separately from shape detection.
+// A closed input does not prove that it was displayed unchanged.
+static void fixed_output(void) {
+    const tex_t *src=&g_tall_src, *out=&g_tall_dst;
+    REQUIRE(wd_tex_h(out)==702 && src->serial && out->serial && src->serial!=out->serial);
+    s2a_widen_tex input={(uint32_t)src->serial,1024,576,1.f,0};
+    int inst=g_wd_inst, vc=g_wd_vc, mode=g_wd_mode, sc=R.has_sc, vp=S.has_vp;
+    float pos[4]; memcpy(pos,S.vp[0],sizeof pos);
+    for (int k=0;k<8;k++) {
+        g_panel=(wd_panel_frame){.frame=g_wd_frame};
+        g_bezel=(wd_bezel){.target=src->serial,.sides=3,.w=1024,.h=576,.rows=126};
+        g_wd_mode=S2A_WIDEN_SCALEK; g_wd_inst=1; g_wd_vc=3;
+        R.has_sc=0; S.has_vp=1;
+        S.vp[0][0]=S.vp[0][1]=0; S.vp[0][2]=1024; S.vp[0][3]=576;
+        if (k==1) g_bezel.sides=1;
+        if (k==2) S.vp[0][1]=1;
+        if (k==3) g_bezel.target=out->serial;
+        if (k==4) g_bezel.rows=124;
+        panel_draw(out,nil,1,&input,src);
+        if (k==5) panel_draw(out,nil,0,NULL,NULL);
+        if (k==6) ++g_wd_frame;
+        int crop[4]={0};
+        if (k==7) { crop[0]=4; crop[2]=1000; crop[3]=500; }
+        wd_present(out,crop);
+        int fixed=crop[0]==0 && crop[1]==63 && crop[2]==1024 && crop[3]==576;
+        VERIFY(fixed==(k==0),"闭合取景的最终输出条件 %d → %d,%d %dx%d",k,crop[0],crop[1],crop[2],crop[3]);
+    }
+    g_wd_mode=mode; g_wd_inst=inst; g_wd_vc=vc; R.has_sc=sc; S.has_vp=vp;
+    memcpy(S.vp[0],pos,sizeof pos);
+    // Deliver a new generation while a candidate is live. Forget all proof
+    // and transient transforms even when the new screen has the same ratio.
+    g_wd_gen=s2a_screen_gen()^1u;
+    g_panel_plan=(wd_plan){.screen=g_wd_gen,.frame=g_wd_frame,.rows=126};
+    g_panel_return=g_wd_frame;
+    g_bezel.output=out->serial; g_panel_shift=63; g_panel_copy=1.2f;
+    wd_reaspect();
+    VERIFY(!g_panel_plan.rows && g_panel_return!=g_wd_frame && !g_bezel.output &&
+           !g_panel_shift && !g_panel_copy,"换屏后旧的图层证明、输出及临时变换失效");
+}
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0); alarm(60);
@@ -258,6 +409,7 @@ int main(void) {
             uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
             id<MTLTexture> t = tex_mtl(&cd); uint32_t a = t.width > 1300 ? px_at(t, 900, 360) : 0, b = t.width > 1300 ? px_at(t, 1300, 360) : 0;
             VERIFY(t.width == 2346 && a == RED && b == GREEN, "⑪ 同尺寸同矩形拷贝：目的存储宽 %lu（期望随源放宽到 2346），(900, 360) = %08x（期望红）、(1300, 360) = %08x（期望绿）", (unsigned long)t.width, a, b);
+            horizontal_readback(&cs);
         }
         id<MTLTexture> d = resolve(1);
         VERIFY(d.width == 1564 && d.height == 720, "① 源放宽到 1564：解析后目标存储 %lux%lu（期望 1564x720）", (unsigned long)d.width, (unsigned long)d.height);
@@ -433,7 +585,7 @@ int main(void) {
             wd_draw(pr);
             VERIFY(!g_args_dirty[1], "⑳ 连续两笔原比例绘制不重复重建参数");
         }
-        widen_slots(); constant_output();
+        inset_readback(); inset_margins(); fixed_output(); widen_slots(); constant_output();
         nvn_be_drain();
         printf("%s t_nvn_wdresolve：%u 项，%u 项失败（%s）\n", failures ? "✗" : "✓", checks, failures, g_m3 ? "Metal 3" : "Metal 4");
         return failures != 0;

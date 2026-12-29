@@ -278,7 +278,7 @@ static void canon_stats(const struct nvk_gfx_warm_plan *p, size_t after, int mea
     const size_t seen = fallback + p->rows[CANON_ROW_RECIPE] + p->rows[CANON_ROW_MALFORMED] + p->rows[CANON_ROW_VS_ONLY];
     char log[1536];
     snprintf(log, sizeof log,
-             "libpack_gfx_canon warm candidates=%zu validated=%zu compiled=%zu skipped_keys=%zu skipped_missing=%zu "
+             "libpack_gfx_canon warm candidates=%zu validated=%zu compiled=%zu skipped_bad_rows=%zu skipped_missing=%zu "
              "skipped_stage_or_reflection=%zu skipped_interface=%zu skipped_unsupported=%zu skipped_stop=%zu pending=%zu "
              "failed=%zu compiled_nan_guard=%zu zremap=%zu nan_guard_failed=%zu wall_ms=%.1f plc_before=%zu plc_after=%zu plc_measured=%d "
              "r_rows_seen=%zu r_rows_kept=%zu r_rows_fallback=%zu pairs_only=%zu inst_recipes=%zu blend_recipes=%zu "

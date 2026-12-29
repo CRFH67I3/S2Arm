@@ -78,6 +78,7 @@ cp "$backend" "$build/backend_vulkan.c"
 for mutation in skip-second equal-is-opaque; do
     python3 - "$backend" "$build" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 backend, out, mutation = sys.argv[1:]
@@ -94,7 +95,7 @@ name, old, new = {
     ),
 }[mutation]
 text = Path(backend).with_name(name).read_text()
-assert text.count(old) == 1, mutation
+need(text, old, mutation)
 (Path(out) / name).write_text(text.replace(old, new))
 PYM
     compile "$build/backend_vulkan.c"

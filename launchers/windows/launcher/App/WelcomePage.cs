@@ -203,18 +203,20 @@ public sealed partial class EnvironmentWindow
         }
     }
 
+    // 游戏库作业在跑时照样开弹窗（D-Z7AW）：弹窗里说清在等哪个任务、给「取消这个任务」（ImportDialog），不能点了没反应；
+    //   不另起建库——在跑的就是建库 / 连库时它收尾自己连上，别的作业说明库已连着
     private void OpenWelcomeGames()
     {
-        if (libraryBusy) return;
         // 确保游戏库存在（没库就建一个私有默认库）
         importDialog = new ImportDialogState(ImportKind.Games); importError = ""; importNotice = "";   // 弹窗先开：建库失败的原因显示在弹窗里，不能点了没反应
+        if (libraryBusy) { Render(); return; }
         EnsureLibrary(() => { });
     }
 
     private void OpenWelcomeKeys()
     {
-        if (libraryBusy) return;
         importDialog = new ImportDialogState(ImportKind.Keys); importError = "";   // 弹窗先开：建库失败的原因显示在弹窗里，不能点了没反应
+        if (libraryBusy) { Render(); return; }
         EnsureLibrary(() => { });
     }
 
@@ -246,7 +248,7 @@ public sealed partial class EnvironmentWindow
     private async Task EnsureLibraryAsync(string folder, Action next)
     {
         if (connectedFolder is not null && libraryId is not null) { next(); Render(); return; }
-        var front = BeginJob(JobKind.Library); librarySummary = "library.working"; Render();
+        var front = BeginJob(JobKind.Library); front.Operation = "setup"; librarySummary = "library.working"; Render();
         try
         {
             ClearSelectedGame("setup");   // 欢迎页建库 / 选库：整段清空，先记一行（#1392）
@@ -344,20 +346,20 @@ public sealed partial class EnvironmentWindow
             Child = new TextBlock
             {
                 Text = done ? "✓" : ((int)step + 1).ToString(), FontSize = done ? 13 : 14,
-                FontWeight = FontWeight.Bold, Foreground = done ? Canvas : (active ? Accent : Brush.Parse("#FFFFFF60")),
+                FontWeight = FontWeight.Bold, Foreground = done ? Canvas : (active ? Accent : Brush.Parse("#60FFFFFF")),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             }
         };
         leftCol.Children.Add(circle);
         if (!last)
         {
-            var line = new Border { Width = 1, Background = Brush.Parse("#FFFFFF1A"),
+            var line = new Border { Width = 1, Background = Brush.Parse("#1AFFFFFF"),
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
             Grid.SetRow(line, 1); leftCol.Children.Add(line);
         }
         var right = new StackPanel { Spacing = 10, Margin = new Thickness(0, 0, 0, last ? 0 : 30) };
         right.Children.Add(new TextBlock { Text = title, FontSize = active ? 22 : 18, FontWeight = FontWeight.Bold,
-            Foreground = active || done ? Ink : Brush.Parse("#FFFFFF80"), TextWrapping = TextWrapping.Wrap });
+            Foreground = active || done ? Ink : Brush.Parse("#80FFFFFF"), TextWrapping = TextWrapping.Wrap });
         right.Children.Add(content);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 16 };
         row.Children.Add(leftCol);
@@ -424,7 +426,7 @@ public sealed partial class EnvironmentWindow
         var detail = new TextBlock { Text = plain, FontSize = 13, Foreground = Brush.Parse("#A8A6A1"), TextWrapping = TextWrapping.Wrap };
         if (plain != item.Message) ToolTip.SetTip(detail, item.Message);
         row.Children.Add(detail);
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var btns = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
         if (item.OfficialUrl is { } url)
         {
             var official = Action("action.open_official", async () => await OpenOfficialAsync(url), !busy);

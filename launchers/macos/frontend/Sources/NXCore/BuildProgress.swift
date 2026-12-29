@@ -39,8 +39,8 @@ package enum StepState: Equatable {
         switch self {
         case .pending: return "circle"
         case .running: return "spinner"
-        case .done: return "checkmark.circle.fill"
-        case .failed: return "xmark.octagon.fill"
+        case .done: return "checkmark"
+        case .failed: return "xmark.octagon"
         }
     }
 }

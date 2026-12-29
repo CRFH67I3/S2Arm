@@ -5,7 +5,10 @@ using System.Text.Json;
 using S2Arm.Launcher.Protocol;
 
 // 超时要连子进程一起结束：假 updater.py 先打一行 JSON、记下自己的进程号，然后长睡；
-// 期望：1 秒超时返回那一行，返回时这个进程已经不在（不在后台继续下载）。
+// 期望：超时返回那一行，返回时这个进程已经不在（不在后台继续下载）。
+// 超时取 5 秒、假脚本睡 120 秒：原先 1 秒超时同时假定「子进程已经起来并打出了那一行」，机器满载时起
+//   sh 转发脚本 + 解释器偶尔超过 1 秒，那一行还没打出来就被结束（392 次里红 1 次）——超时要远大于起进程的时间，又远小于脚本本身。
+//   红了在标签里带上用时、脚本起没起来（pid 文件在不在），一眼分清是起慢了还是读丢了
 public static class UpdateClientCases
 {
     public static async Task Run(Action<bool, string> check)
@@ -34,11 +37,13 @@ public static class UpdateClientCases
                 "import json, os, sys, time\n" +
                 $"open({JsonSerializer.Serialize(pidFile)}, 'w').write(str(os.getpid()))\n" +
                 "print(json.dumps({'state': 'downloading', 'done': 1, 'total': 2}), flush=True)\n" +
-                "time.sleep(60)\n");
+                "time.sleep(120)\n");
             var clock = Stopwatch.StartNew();
-            var last = await UpdateClient.RunAsync(new LauncherPaths(engine, runtime, root), ["prepare"], null, TimeSpan.FromSeconds(1));
-            check(clock.Elapsed < TimeSpan.FromSeconds(20), "update timeout: returns at the limit, not after the script");
-            check(last is { } line && line.GetProperty("state").GetString() == "downloading", "update timeout: last JSON line kept");
+            var last = await UpdateClient.RunAsync(new LauncherPaths(engine, runtime, root), ["prepare"], null, TimeSpan.FromSeconds(5));
+            var took = clock.Elapsed;
+            var why = $"(took {took.TotalSeconds:F1}s, script started: {File.Exists(pidFile)})";
+            check(took < TimeSpan.FromSeconds(60), $"update timeout: returns at the limit, not after the script {why}");
+            check(last is { } line && line.GetProperty("state").GetString() == "downloading", $"update timeout: last JSON line kept {why}");
             var pid = int.Parse(File.ReadAllText(pidFile));
             var alive = true;
             try { using var p = Process.GetProcessById(pid); alive = !p.HasExited; }

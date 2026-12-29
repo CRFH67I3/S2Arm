@@ -145,7 +145,10 @@ int main(int argc, char **argv) {
         {AT_SECURE, {0}}, {AT_RANDOM, {(uint64_t)(uintptr_t)rnd}},
         {AT_HWCAP, {getauxval(AT_HWCAP)}}, {AT_HWCAP2, {getauxval(AT_HWCAP2)}},
         {AT_CLKTCK, {getauxval(AT_CLKTCK)}}, {AT_EXECFN, {(uint64_t)(uintptr_t)execfn}},
-        {AT_SYSINFO_EHDR, {getauxval(AT_SYSINFO_EHDR)}}, {AT_MINSIGSTKSZ, {getauxval(AT_MINSIGSTKSZ)}},
+        {AT_SYSINFO_EHDR, {getauxval(AT_SYSINFO_EHDR)}},
+        /* 内核没给 AT_MINSIGSTKSZ 时 getauxval 回 0：照抄成 0 会盖掉 glibc 自带的缺省值，glibc 2.34 起 sysconf(_SC_SIGSTKSZ)
+         * 断言 minsigstacksize != 0、出包第一个 Python 就退出 139（D-QBXR，华为麒麟 Android 16）。没给就记成 AT_IGNORE，让 glibc 用缺省 */
+        {getauxval(AT_MINSIGSTKSZ) ? AT_MINSIGSTKSZ : AT_IGNORE, {getauxval(AT_MINSIGSTKSZ)}},
         {AT_NULL, {0}},
     };
     int nargs = argc - 1;

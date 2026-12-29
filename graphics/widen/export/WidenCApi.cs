@@ -15,6 +15,8 @@ namespace S2Arm.Gfx.Widen
         public static void ResetSession()
         {
             s_s = null;
+            s_positions = Array.Empty<PositionTrace>();
+            s_positionNext = 0;
             s_errors = 0;
             CameraTrack.ResetPublished();
         }
@@ -26,6 +28,7 @@ namespace S2Arm.Gfx.Widen
 
         static void Err(Exception e)
         {
+            s_s?.ForgetDraw();
             if (s_s != null) s_s.Errors++; else s_errors++;
             if ((s_s?.Errors ?? s_errors) <= 8) Console.Error.WriteLine($"[宽屏·核心] 导出入口异常：{e.GetType().Name} {e.Message}");
         }
@@ -37,6 +40,11 @@ namespace S2Arm.Gfx.Widen
             {
                 s_s = new WidenSession(screenW, screenH, (flags & 1) != 0, (flags & 4) != 0, (flags & 2) != 0, (flags & 8) != 0);
                 s_s.GeomCovers = GeomNow;
+                s_s.DirectDraws = true;
+                s_positionNext = 0;
+                if (s_s.Mode != WidenMode.All) s_positions = Array.Empty<PositionTrace>();
+                else if (s_positions.Length == 0) s_positions = MakePositions();
+                else foreach (PositionTrace tr in s_positions) tr.Reset();
                 Console.Error.WriteLine($"[宽屏·核心] 直连会话：屏幕宽 {screenW}、高 {screenH}，模式 {s_s.Mode}，k {s_s.Rewriter.K:F4}、ky {s_s.Rewriter.Ky:F4}");
                 return (int)s_s.Mode;
             }
@@ -74,6 +82,20 @@ namespace S2Arm.Gfx.Widen
             try { return s_s?.Texture(id, w, h, scale, usage) ?? w; } catch (Exception e) { Err(e); return w; }
         }
 
+        [UnmanagedCallersOnly(EntryPoint = "s2a_widen_panel")]
+        public static int Panel(uint id, int w, int h, int screenW, int screenH, int rows)
+        {
+            try { return s_s?.Panel(id, w, h, screenW, screenH, rows) ?? h; }
+            catch (Exception e) { Err(e); return h; }
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "s2a_widen_panel_width")]
+        public static int PanelWidth(uint id, int w, int h, int screenW, int screenH, int width)
+        {
+            try { return s_s?.PanelWidth(id, w, h, screenW, screenH, width) ?? w; }
+            catch (Exception e) { Err(e); return w; }
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_promoted")]
         public static int Promoted(uint* ids, int cap)
         {
@@ -93,7 +115,7 @@ namespace S2Arm.Gfx.Widen
         public static int GpuWrote(uint id, uint src) { try { return s_s?.GpuWrote(id, src) ?? 0; } catch (Exception e) { Err(e); return 0; } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_layer_widen")]
-        public static int LayerWiden(uint id, int w, int h) { try { return s_s?.Frame.LayerWiden(id, w, h) ?? w; } catch (Exception e) { Err(e); return w; } }
+        public static int LayerWiden(uint id, int w, int h) { try { s_s?.ForgetDraw(); return s_s?.Frame.LayerWiden(id, w, h) ?? w; } catch (Exception e) { Err(e); return w; } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_map_x")]
         public static int MapX(uint tex, int x) { try { return s_s?.Frame.MapX(tex, x) ?? x; } catch (Exception e) { Err(e); return x; } }
@@ -221,6 +243,28 @@ namespace S2Arm.Gfx.Widen
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_state_gen")]
         public static long StateGen() { try { return s_s?.StateGen ?? 0; } catch (Exception e) { Err(e); return 0; } }
 
+        // Share a single native-to-managed transition for the same draw.
+        [UnmanagedCallersOnly(EntryPoint = "s2a_widen_map_rects")]
+        public static void MapRects(int mode, float* v, int* s)
+        {
+            try
+            {
+                if (s_s == null || mode == (int)ViewportMode.Keep) return;
+                WidenFrame frame = s_s.Frame;
+                if (v != null)
+                {
+                    frame.MapViewport((ViewportMode)mode, ref v[0], ref v[2]);
+                    frame.MapViewportY((ViewportMode)mode, ref v[1], ref v[3]);
+                }
+                if (s != null)
+                {
+                    frame.MapScissor((ViewportMode)mode, ref s[0], ref s[2]);
+                    frame.MapScissorY((ViewportMode)mode, ref s[1], ref s[3]);
+                }
+            }
+            catch (Exception e) { Err(e); }
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_map_viewport")]
         public static void MapViewport(int mode, float* x, float* w)
         {
@@ -285,7 +329,7 @@ namespace S2Arm.Gfx.Widen
         public static int GroupsX(int gx, int gy, int w0, int w1, int h) => WidenFrame.WidenGroupsX(gx, gy, w0, w1, h);
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_target_cleared")]
-        public static void TargetCleared(uint tex) { try { s_s?.Frame.OnTargetCleared(tex); } catch (Exception e) { Err(e); } }
+        public static void TargetCleared(uint tex) { try { s_s?.ForgetDraw(); s_s?.Frame.OnTargetCleared(tex); } catch (Exception e) { Err(e); } }
 
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_pure2d")]
         public static int Pure2D() { try { return s_s != null && s_s.Rewriter.Pure2DRecent ? 1 : 0; } catch (Exception e) { Err(e); return 0; } }
@@ -319,6 +363,7 @@ namespace S2Arm.Gfx.Widen
             try
             {
                 if (s_s == null) return 0;
+                s_positionNext = 0;
                 Crop z = default; Crop* p = c != null ? c : &z;
                 return s_s.Present(tex, ref p->Left, ref p->Right, ref p->Top, ref p->Bottom, ref p->AspectX, p->AspectY);
             }
@@ -364,24 +409,213 @@ namespace S2Arm.Gfx.Widen
             public delegate* unmanaged<void*, int, int, uint*, int> Ubo;                 // (u, SPIR-V 绑定号, 字节偏移, 出值位) → 1 / 0
             public void* U;
         }
+        // A complete position evaluation records the reads that reached the
+        // shader interpreter. A differing word always causes a new evaluation
+        // unless the interpreter has established that its value is irrelevant.
+        // No guest memory or environment pointers survive a call.
+        static uint VertexBuiltin(uint bi, uint vertex, uint instance) =>
+            bi switch { 42 or 5 => vertex, 43 or 6 => instance, _ => 0 };
+
+        sealed class PositionTrace : IPosEnv
+        {
+            internal readonly record struct Input(bool Attribute, bool Varying, int Binding, int Offset, uint Vertex, uint Bits);
+            readonly Input[] _reads = new Input[768];
+            readonly uint[] _vertices = new uint[6];
+            readonly float[] _points = new float[12];
+            int _n, _previous;
+            uint _instance;
+            SpirvPosSlice _slice;
+            bool _changed, _independent, _declined;
+
+            public void Reset()
+            {
+                _slice = null; _n = _previous = 0;
+                _changed = _independent = _declined = false;
+            }
+
+            public bool Matches(SpirvPosSlice slice, uint* vids, uint inst, GeomEnvC* env, float* xy)
+            {
+                bool same = ReferenceEquals(slice, _slice) && inst == _instance &&
+                    new ReadOnlySpan<uint>(vids, 6).SequenceEqual(_vertices);
+                if (same && InputsMatch(env))
+                {
+                    _points.AsSpan().CopyTo(new Span<float>(xy, 12));
+                    return true;
+                }
+                // A miss captures a fresh, exact trace in the same storage.
+                // Failed or incomplete evaluations never publish an entry.
+                if (!same) _declined = false;
+                _previous = same && !_declined ? _n : 0;
+                _slice = null; _n = 0; _changed = _independent = false;
+                return false;
+            }
+
+            bool InputsMatch(GeomEnvC* env)
+            {
+                for (int j = 0; j < _n; ++j)
+                {
+                    ref readonly Input a = ref _reads[j];
+                    uint bits = a.Attribute && a.Offset == 3 ? 0x3f800000u : 0;
+                    int ok = a.Attribute
+                        ? env->Attr(env->U, a.Binding, a.Offset, a.Vertex, _instance, &bits)
+                        : env->Ubo(env->U, a.Binding, a.Offset, &bits);
+                    // Even independent inputs must still be readable.
+                    if (ok == 0 || (bits != a.Bits && !(_independent && a.Varying))) return false;
+                }
+                return true;
+            }
+
+            public void Add(bool attr, int a, int b, uint v, uint bits)
+            {
+                if (_n >= _reads.Length) { _n = _reads.Length + 1; return; }
+                ref Input old = ref _reads[_n++];
+                bool varying = false;
+                if (_n <= _previous)
+                {
+                    if (old.Attribute != attr || old.Binding != a || old.Offset != b || old.Vertex != v ||
+                        (attr && old.Bits != bits)) _previous = 0;
+                    else if (old.Bits != bits) varying = _changed = true;
+                }
+                old = new Input(attr, varying, a, b, v, bits);
+            }
+
+            public void Publish(SpirvPosSlice slice, uint* vids, uint inst, float* xy)
+            {
+                if (_n > _reads.Length) return;
+                var points = new ReadOnlySpan<float>(xy, 12);
+                if (_changed && _n == _previous &&
+                    MemoryMarshal.AsBytes(points).SequenceEqual(MemoryMarshal.AsBytes(_points.AsSpan())))
+                {
+                    // Matching endpoints alone cannot prove independence. Ask the
+                    // same interpreter with all varying words unknown together.
+                    // Do not retry a failed proof on every animated frame.
+                    _independent = Independent(slice);
+                    _declined = !_independent;
+                }
+                new ReadOnlySpan<uint>(vids, 6).CopyTo(_vertices);
+                points.CopyTo(_points);
+                _instance = inst;
+                _slice = slice;
+            }
+
+            int _cursor;
+            uint _vertex;
+            bool _invalid;
+            public bool Stop => _invalid;
+
+            bool Independent(SpirvPosSlice slice)
+            {
+                _cursor = 0; _invalid = false;
+                for (int i = 0; i < _vertices.Length; ++i)
+                {
+                    if (_vertices.AsSpan(0, i).Contains(_vertices[i])) continue;
+                    _vertex = _vertices[i];
+                    if (!slice.Eval(this, out float x, out float y, out float w) ||
+                        _invalid || !(w > 1e-6f) || !float.IsFinite(w) ||
+                        BitConverter.SingleToUInt32Bits(x / w) != BitConverter.SingleToUInt32Bits(_points[i * 2]) ||
+                        BitConverter.SingleToUInt32Bits(y / w) != BitConverter.SingleToUInt32Bits(_points[i * 2 + 1]))
+                        return false;
+                }
+                return _cursor == _n;
+            }
+
+            // Replay only the captured values. A different address, a skipped
+            // read, an unknown branch or an unknown position rejects the proof.
+            bool Read(bool attr, int slot, int off, uint vertex, out uint bits)
+            {
+                bits = 0;
+                if (_cursor >= _n) { _invalid = true; return false; }
+                ref readonly Input a = ref _reads[_cursor++];
+                if (a.Attribute != attr || a.Binding != slot || a.Offset != off || a.Vertex != vertex)
+                { _invalid = true; return false; }
+                if (a.Varying) return false;
+                bits = a.Bits;
+                return true;
+            }
+            public bool Attr(int location, int lane, out uint bits) => Read(true, location, lane, _vertex, out bits);
+            public bool Ubo(int binding, int byteOffset, out uint bits) => Read(false, binding, byteOffset, 0, out bits);
+            public uint Builtin(uint bi) => VertexBuiltin(bi, _vertex, _instance);
+        }
+        // Allocate at session setup only. No shader or retained input
+        // references outlive the session. Other modes use no table.
+        static PositionTrace[] s_positions = Array.Empty<PositionTrace>();
+        static int s_positionNext;
+
+        static PositionTrace[] MakePositions()
+        {
+            var all = new PositionTrace[64];
+            for (int i = 0; i < all.Length; i++) all[i] = new PositionTrace();
+            return all;
+        }
+
         sealed class GeomEnvAdapter : IPosEnv
         {
             public GeomEnvC* E; public uint Vid, Iid; public bool Failed;
+            public PositionTrace Trace;
             public bool Stop => Failed;
             public string What;
-            public bool Attr(int location, int lane, out uint bits) { uint b = lane == 3 ? 0x3f800000u : 0; int ok = E->Attr(E->U, location, lane, Vid, Iid, &b); bits = b; if (ok == 0 && !Failed) { Failed = true; What = $"属性 {location}.{lane}"; } return ok != 0; }
-            public uint Builtin(uint bi) => bi switch { 42 or 5 => Vid, 43 or 6 => Iid, _ => 0 };
-            public bool Ubo(int binding, int byteOffset, out uint bits) { uint b = 0; int ok = E->Ubo(E->U, binding, byteOffset, &b); bits = b; if (ok == 0 && !Failed) { Failed = true; What = $"常量 绑定 {binding} 偏移 {byteOffset}"; } return ok != 0; }
+            public bool Attr(int location, int lane, out uint bits)
+            {
+                uint b = lane == 3 ? 0x3f800000u : 0;
+                int ok = E->Attr(E->U, location, lane, Vid, Iid, &b);
+                bits = b;
+                Trace?.Add(true, location, lane, Vid, b);
+                if (ok == 0 && !Failed) { Failed = true; What = $"属性 {location}.{lane}"; }
+                return ok != 0;
+            }
+            public uint Builtin(uint bi) => VertexBuiltin(bi, Vid, Iid);
+            public bool Ubo(int binding, int byteOffset, out uint bits)
+            {
+                uint b = 0;
+                int ok = E->Ubo(E->U, binding, byteOffset, &b);
+                bits = b;
+                Trace?.Add(false, binding, byteOffset, 0, b);
+                if (ok == 0 && !Failed) { Failed = true; What = $"常量 绑定 {binding} 偏移 {byteOffset}"; }
+                return ok != 0;
+            }
         }
         static readonly System.Collections.Generic.Dictionary<ulong, SpirvPosSlice> s_slices = new();
         static readonly GeomEnvAdapter s_genv = new();
         public static long GeomEvals, GeomFails;
+        [UnmanagedCallersOnly(EntryPoint = "s2a_widen_positions")]
+        public static int Positions(ulong key, byte* slice, int len, uint* vids, int n, uint inst, GeomEnvC* env, float* xy)
+        {
+            try
+            {
+                if (slice == null || len <= 0 || vids == null || n <= 0 || n > 64 || env == null || xy == null) return -1;
+                if (!s_slices.TryGetValue(key, out SpirvPosSlice ps)) { ps = SpirvPosSlice.FromPacked(new ReadOnlySpan<byte>(slice, len).ToArray()); if (s_slices.Count > 4096) s_slices.Clear(); s_slices[key] = ps; }
+                if (ps == null) { SetWhy("切片解不开"); return -1; }
+                GeomEvals++; s_genv.E = env; s_genv.Failed = false; s_genv.Iid = inst;
+                // Prior order is only a candidate selector. It cannot replace any read.
+                if (n == 6 && s_positionNext < s_positions.Length)
+                {
+                    var tr = s_positions[s_positionNext++];
+                    if (tr.Matches(ps, vids, inst, env, xy)) return 1;
+                    s_genv.Trace = tr;
+                }
+                for (int i = 0; i < n; ++i)
+                {
+                    int k = 0;
+                    while (k < i && vids[k] != vids[i]) ++k;
+                    if (k < i) { xy[2 * i] = xy[2 * k]; xy[2 * i + 1] = xy[2 * k + 1]; continue; }
+                    s_genv.Vid = vids[i];
+                    if (!ps.Eval(s_genv, out float x, out float y, out float w) || !(w > 1e-6f) ||
+                        !float.IsFinite(w) || !float.IsFinite(x / w) || !float.IsFinite(y / w)) { GeomFails++; return -1; }
+                    xy[2 * i] = x / w; xy[2 * i + 1] = y / w;
+                }
+                if (!s_genv.Failed) s_genv.Trace?.Publish(ps, vids, inst, xy);
+                return 1;
+            }
+            catch (Exception e) { Err(e); return -1; }
+            finally { s_genv.Trace = null; s_genv.E = null; }
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "s2a_widen_geom")]
         public static int Geom(ulong key, byte* slice, int len, uint* vids, int n, uint inst, GeomEnvC* env, float* mnmx)
         {
             try
             {
-                if (slice == null || len <= 0 || vids == null || n <= 0 || n > 64 || env == null) return -1;
+                if (slice == null || len <= 0 || vids == null || n <= 0 || n > 2048 || env == null) return -1;
                 if (!s_slices.TryGetValue(key, out SpirvPosSlice ps)) { ps = SpirvPosSlice.FromPacked(new ReadOnlySpan<byte>(slice, len).ToArray()); if (s_slices.Count > 4096) s_slices.Clear(); s_slices[key] = ps; }
                 if (ps == null) { SetWhy("切片解不开"); return -1; }
                 GeomEvals++; s_genv.E = env; s_genv.Failed = false; s_genv.Iid = inst; float mn = float.MaxValue, mx = float.MinValue;
@@ -393,6 +627,33 @@ namespace S2Arm.Gfx.Widen
                 }
                 if (mnmx != null) { mnmx[0] = mn; mnmx[1] = mx; }
                 return mn <= -1f + 1e-3f && mx >= 1f - 1e-3f ? 1 : 0;
+            }
+            catch (Exception e) { Err(e); return -1; }
+        }
+        /// <summary>Evaluate NDC x and y bounds across vertices: bit 0 = covers X [-1, 1], bit 1 = covers Y [-1, 1], -1 = unknown. mnmx writes [minX, maxX, minY, maxY] when non-null.</summary>
+        [UnmanagedCallersOnly(EntryPoint = "s2a_widen_geom_xy")]
+        public static int GeomXY(ulong key, byte* slice, int len, uint* vids, int n, uint inst, GeomEnvC* env, float* mnmx)
+        {
+            try
+            {
+                if (slice == null || len <= 0 || vids == null || n <= 0 || n > 2048 || env == null) return -1;
+                if (!s_slices.TryGetValue(key, out SpirvPosSlice ps)) { ps = SpirvPosSlice.FromPacked(new ReadOnlySpan<byte>(slice, len).ToArray()); if (s_slices.Count > 4096) s_slices.Clear(); s_slices[key] = ps; }
+                if (ps == null) { SetWhy("切片解不开"); return -1; }
+                GeomEvals++; s_genv.E = env; s_genv.Failed = false; s_genv.Iid = inst;
+                float mnx = float.MaxValue, mxx = float.MinValue, mny = float.MaxValue, mxy = float.MinValue;
+                for (int i = 0; i < n; i++)
+                {
+                    s_genv.Vid = vids[i];
+                    if (!ps.Eval(s_genv, out float x, out float y, out float w) || !(w > 1e-6f)) { GeomFails++; SetWhy(s_genv.Failed ? $"读不到{s_genv.What}（顶点 {vids[i]}）" : ps.LastFail ?? $"w = {w}"); return -1; }
+                    float tx = x / w, ty = y / w;
+                    if (tx < mnx) mnx = tx; if (tx > mxx) mxx = tx;
+                    if (ty < mny) mny = ty; if (ty > mxy) mxy = ty;
+                }
+                if (mnmx != null) { mnmx[0] = mnx; mnmx[1] = mxx; mnmx[2] = mny; mnmx[3] = mxy; }
+                int mask = 0;
+                if (mnx <= -1f + 1e-3f && mxx >= 1f - 1e-3f) mask |= 1;
+                if (mny <= -1f + 1e-3f && mxy >= 1f - 1e-3f) mask |= 2;
+                return mask;
             }
             catch (Exception e) { Err(e); return -1; }
         }

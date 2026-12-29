@@ -11,6 +11,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 JAVA = ANDROID / 'app/src/main/java/org/s2arm/android/PadFace.java'
@@ -89,7 +93,7 @@ class PadFaceReferenceTest(unittest.TestCase):
                 self.assertEqual(source.count(old), 1, old)
                 with tempfile.TemporaryDirectory() as t:
                     tmp = Path(t)
-                    self.assertNotEqual(self.table_java(tmp, source.replace(old, new)), self.table_c(tmp), new)
+                    self.assertNotEqual(self.table_java(tmp, source.replace(need(source, old, 'pad_face_reference_test.py:92'), new)), self.table_c(tmp), new)
 
 
 if __name__ == '__main__':

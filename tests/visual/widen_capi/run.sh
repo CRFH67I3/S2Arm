@@ -8,4 +8,8 @@ mkdir -p "$T"
 rid=osx-arm64
 env S2A_DOTNET_TIMEOUT_S=600 dotnet publish -c Release -r $rid --artifacts-path "$T/art" -o "$T/lib" "$R/tests/visual/widen_capi" > "$T/publish.log" 2>&1 || { grep -E ' error ' "$T/publish.log" | sort -u | head -5; echo "NativeAOT 发布失败（$T/publish.log）"; exit 100; }
 clang -O1 -Wall -Werror -I "$R/graphics/widen/export" -o "$T/capi_test" "$R/tests/visual/widen_capi/capi_test.c" "$T/lib/widen_capi.dylib" -Wl,-rpath,"$T/lib" || { echo "capi_test.c 编译失败"; exit 100; }
-"$T/capi_test"
+"$T/capi_test" || exit $?
+clang -std=c11 -O2 -Wall -Wextra -Werror -I "$R/graphics/nvn/gfx/nvn" -o "$T/panel_math" "$R/tests/visual/widen_capi/panel_math.c" || exit 100
+"$T/panel_math" || exit $?
+clang -std=c11 -O2 -Wall -Wextra -Werror -I "$R/graphics/nvn/gfx/nvn" -o "$T/grid" "$R/tests/visual/widen_capi/grid.c" || exit 100
+"$T/grid"

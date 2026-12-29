@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 . "$repo/android/tools/ndk_toolchain.sh"
 ndk=$(s2a_ndk_resolve) || { echo 'NDK 29 missing' >&2; exit 2; }
@@ -40,10 +41,11 @@ echo '【负对照开始】'
 # Negative control 1: revert ROTATE_90 mapping to identity -> must fail on ROTATE_90 corner assertions.
 python3 - "$repo/android/native/nvn/wsi_prerot.h" "$out/wsi_prerot.h" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 a = "    case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:\n        *ox = py;\n        *oy = logical_h - px;\n        break;"
 b = "    case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:\n        *ox = px;\n        *oy = py;\n        break;"
-assert s.count(a) == 1
+need(s, a, 'nvk_wsi_prerot_test.sh')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b, 1), encoding="utf-8")
 PY
 cc -std=c11 -Wall -Wextra -Werror -I "$out/ndk" -I "$out" \
@@ -59,10 +61,11 @@ echo 'PASS: negative control 1 detects reverted ROTATE_90 mapping'
 # Negative control 2: revert wsi_prerot_select to always IDENTITY (pre-PR behavior) -> must fail select ROTATE_90.
 python3 - "$repo/android/native/nvn/wsi_prerot.h" "$out/wsi_prerot.h" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 a = "    if (want_prerot) return current;"
 b = "    (void)want_prerot;"
-assert s.count(a) == 1
+need(s, a, 'nvk_wsi_prerot_test.sh')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b, 1), encoding="utf-8")
 PY
 cc -std=c11 -Wall -Wextra -Werror -I "$out/ndk" -I "$out" \

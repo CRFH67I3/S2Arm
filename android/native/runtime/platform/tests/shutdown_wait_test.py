@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
@@ -67,7 +71,7 @@ int main(void) {
             ('fake-success',marker+' { return 0; }',[('fatal',86)]),
         ]:
             c = out/(name+'.c'); binary = out/name
-            c.write_text(fixture.replace('PRODUCTION_HELPER',production))
+            c.write_text(fixture.replace(need(fixture, 'PRODUCTION_HELPER', 'shutdown_wait_test.py:70'),production))
             subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror','-pthread',str(c),'-o',str(binary)],check=True)
             print('SHUTDOWN_WAIT_COMPILED',name,flush=True)
             for mode, expected in cases:

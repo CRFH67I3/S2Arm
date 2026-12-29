@@ -5,6 +5,7 @@
 #   nvn_vk_pipe_once  「同一配方只有一份」双检：4 线程并发只装一份、被丢弃的新建对象必须销毁
 # 合同见 android/native/nvn/nvn_vk_{prog,pipe}_warm.h 与 nvn_vk_pipe_once.h。
 set -euo pipefail
+export PYTHONPATH="$(cd "$(dirname "$0")/../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"   # 变异锚点检查 tools/mutate.py need()
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 android="$repo/android"
 tmp="$(mktemp -d)"
@@ -25,6 +26,7 @@ ident_srcs="$android/../runtime/src/s2a_sha256.c $android/native/direct/input_id
 # 负对照（程序清单：换闭包 / 换设备 / 换 ABI 都不作废、旧版本格式整份拒打黄、旧版文件落盘后删、note 核规范输入）：各撤一处，t_prog 必须红在对应断言（编译失败不算红）
 python3 - "$android/native/nvn/nvn_vk_prog_warm.c" "$tmp" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 src, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 repo = src.parents[3]
 text = src.read_text()
@@ -51,7 +53,7 @@ cases = [
 for name, edits, expect in cases:
     t = text
     for old, new in edits:
-        assert t.count(old) == 1, (name, 'mutation anchor', old[:60])
+        need(t, old, (name, 'mutation anchor', old[:60]))
         t = t.replace(old, new)
     m = tmp / f'prog_warm_{name}.c'; m.write_text(t)
     exe = tmp / f't_prog_{name}'
@@ -76,6 +78,7 @@ echo '【负对照开始】'
 # 去掉重算身份 / 去掉管线身份映射 / 恢复按闭包整份拒 / 恢复按设备键整份拒：各撤一处，t_reident 必须红在对应断言（编译失败不算红）
 python3 - "$repo" "$tmp" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 prog, pipe = repo/'android/native/nvn/nvn_vk_prog_warm.c', repo/'android/native/nvn/nvn_vk_pipe_warm.c'
 OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
@@ -96,7 +99,7 @@ ident = [str(repo/'android/native/direct'/f) for f in ('input_identity.c', 'text
 for name, src, edits, expect in cases:
     t = src.read_text()
     for old, new in edits:
-        assert t.count(old) == 1, (name, 'mutation anchor', old[:60])
+        need(t, old, (name, 'mutation anchor', old[:60]))
         t = t.replace(old, new)
     m = tmp / f'reident_{name}_{src.name}'; m.write_text(t)
     srcs = [str(m) if s == src else str(s) for s in (prog, pipe)]
@@ -121,6 +124,7 @@ pipe_flags=(-std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE
 # 负对照（管线清单满表淘汰规则：先挑本轮没碰过的旧条目）：各改被测实现一处，整套用例必须红在对应的断言上（编译失败不算红）
 python3 - "$repo" "$tmp" <<'PY'
 import os, pathlib, re, subprocess, sys
+from mutate import need
 repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 src, test = repo/'android/native/nvn/nvn_vk_pipe_warm.c', repo/'android/tests/nvn_vk_pipe_warm_test.c'
 text = src.read_text()
@@ -156,7 +160,7 @@ cases = [
 for name, edits, expects in cases:
     t = text
     for old, new in edits:
-        assert t.count(old) == 1, (name, 'mutation anchor', old[:70])
+        need(t, old, (name, 'mutation anchor', old[:70]))
         t = t.replace(old, new)
     m = tmp / f'pipe_warm_{name}.c'; m.write_text(t)
     exe = tmp / f't_pipe_{name}'
@@ -183,10 +187,11 @@ PY
 "$tmp/t_diag"
 python3 - "$repo" "$tmp" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 hdr = (repo/'android/native/nvn/nvn_vk_pipe_diag.h').read_text()
 old = 'lib ? " 出库 摘要'
-assert hdr.count(old) == 1, 'diag mutation anchor'
+need(hdr, old, 'diag mutation anchor')
 mut = tmp/'diag_mutant'; mut.mkdir(exist_ok=True)
 (mut/'nvn_vk_pipe_diag.h').write_text(hdr.replace(old, '!lib ? " 出库 摘要'))
 exe = mut/'t_diag'
@@ -201,12 +206,13 @@ PY
 "$tmp/t_spvdump"
 python3 - "$repo" "$tmp" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 hdr = (repo/'android/native/nvn/nvn_vk_spv_dump.h').read_text()
 cases = [('no-key-check', '    if (!hit || !code || !bytes) return 0;', '    if (!code || !bytes) return 0;', '③ 没点名的键'),
          ('overwrite', 'O_WRONLY | O_CREAT | O_EXCL', 'O_WRONLY | O_CREAT | O_TRUNC', '② 同名再来')]
 for name, old, new, want in cases:
-    assert hdr.count(old) == 1, name
+    need(hdr, old, name)
     mut = tmp/f'spvdump_{name}'; mut.mkdir(exist_ok=True)
     (mut/'nvn_vk_spv_dump.h').write_text(hdr.replace(old, new))
     exe = mut/'t'
@@ -223,12 +229,13 @@ pn_inc=(-I "$android/native" -I "$repo/graphics/nvn/replay" -I "$repo/graphics/n
 "$tmp/t_pipenote"
 python3 - "$repo" "$tmp" "${pn_inc[@]}" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 repo, tmp, inc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3:]
 hdr = (repo/'android/native/nvn/nvn_vk_pipe_note.h').read_text()
 cases = [('slot-without-format', '        if (!d->cfmt[i]) continue;\n        NVK_PN("%s%u:%x"', '        NVK_PN("%s%u:%x"', '④ 没格式的槽'),
          ('blend-bit-ignored', '        if ((d->color.blend_en >> i) & 1u) {', '        if (1) {', '① 典型状态')]
 for name, old, new, want in cases:
-    assert hdr.count(old) == 1, name
+    need(hdr, old, name)
     mut = tmp/f'pipenote_{name}'; mut.mkdir(exist_ok=True)
     (mut/'nvn_vk_pipe_note.h').write_text(hdr.replace(old, new))
     exe = mut/'t'
@@ -237,6 +244,31 @@ for name, old, new, want in cases:
     r = subprocess.run([str(exe)], capture_output=True, text=True)
     assert r.returncode != 0 and want in r.stderr, (name, r.stderr)
     print(f'管线状态注记 负对照 {name}：红在「{want}」')
+PY
+# 驱动建管线必崩的安全阀（nvn_vk_fatal_mark.h）：真 fork 子进程真吃 SIGSEGV + 负控：不分崩没崩都记 → ③ 红；换驱动不作废 → ② 红；
+#   恢复后不撤回崩溃槽 → ④ 红；名单满了不挤掉最早的 → ⑤ 红
+"$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE -I "$android/native/nvn" \
+  -o "$tmp/t_fatalmark" "$android/tests/nvn_vk_fatal_mark_test.c"
+TMPDIR="$tmp" "$tmp/t_fatalmark"
+python3 - "$repo" "$tmp" <<'PY'
+import os, pathlib, subprocess, sys
+from mutate import need
+repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+hdr = (repo/'android/native/nvn/nvn_vk_fatal_mark.h').read_text()
+cases = [('record-without-crash', '            if ((int)i != c) {', '            if ((int)i != c && 0) {', '③ 标记残留但没原生崩溃'),
+         ('keep-other-driver', '        if (nvk_fm_drv_same(&m->f.list[i].drv, drv)) m->f.list[keep++]', '        if (1) m->f.list[keep++]', '② 换驱动后 A 不在名单'),
+         ('no-rollback', '    if (atomic_compare_exchange_strong(&m->crashed, &mine, -1)) {', '    if (0 && atomic_compare_exchange_strong(&m->crashed, &mine, -1)) {', '④ 被杀时在建的 C 不在名单'),
+         ('no-evict', '                if (m->f.nlist == NVK_FM_LIST) {', '                if (m->f.nlist == NVK_FM_LIST && 0) {', '⑤')]
+for name, old, new, want in cases:
+    need(hdr, old, name)
+    mut = tmp/f'fatalmark_{name}'; mut.mkdir(exist_ok=True)
+    (mut/'nvn_vk_fatal_mark.h').write_text(hdr.replace(old, new))
+    exe = mut/'t'
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', '-I', str(mut),
+                    '-o', str(exe), str(repo/'android/tests/nvn_vk_fatal_mark_test.c')], check=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env={**os.environ, 'TMPDIR': str(mut)})
+    assert r.returncode != 0 and want in r.stderr, (name, r.returncode, r.stderr[-600:])
+    print(f'建管线安全阀 负对照 {name}：红在「{want}」')
 PY
 # 首局预热随包种子（nvn_vk_{prog,pipe}_warm.h「随包种子」）：两个模块一起链，本机清单为空读种子 / 本机优先 / 坏种子打黄不用 / 坏条目逐条跳过 /
 #   程序没定时管线稍后重试 / 种子配方逐字段对上手写字节
@@ -344,6 +376,7 @@ VERIFY
 # 然后各撤一处（受控读取改回普通 open / 管线读退回普通 open），整套必须红在对应用例（编译失败不算红）。
 python3 - "$repo" "$tmp" "$revision" <<'NOWINDOW'
 import os, pathlib, subprocess, sys
+from mutate import need
 from contextlib import contextmanager
 repo, tmp, revision = map(pathlib.Path, sys.argv[1:])
 warm_vk = revision/'shaders/direct/warm-vk'
@@ -418,7 +451,7 @@ for d in ('android/native', 'android/native/nvn', 'android/native/direct', 'grap
 for name, src, edits, expect in cases:
     text = src.read_text()
     for old, new in edits:
-        assert text.count(old) == 1, (name, 'mutation anchor', old[:70])
+        need(text, old, (name, 'mutation anchor', old[:70]))
         text = text.replace(old, new)
     m = tmp/f'nowindow_{name}_{src.name}'; m.write_text(text)
     srcs = [str(m) if s == src else str(s) for s in (repo/'android/native/nvn/nvn_vk_prog_warm.c', pipe_warm, prog_cache)]
@@ -437,6 +470,7 @@ NOWINDOW
 # 负对照：各撤一处，t_seed 必须红在对应断言（编译失败不算红）
 python3 - "$repo" "$tmp" <<'PY'
 import os, pathlib, subprocess, sys
+from mutate import need
 repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 prog, pipe = repo/'android/native/nvn/nvn_vk_prog_warm.c', repo/'android/native/nvn/nvn_vk_pipe_warm.c'
 cases = [
@@ -452,7 +486,7 @@ for d in ('android/native', 'android/native/nvn', 'android/native/direct', 'grap
 for name, src, edits, expect in cases:
     t = src.read_text()
     for old, new in edits:
-        assert t.count(old) == 1, (name, 'mutation anchor', old[:60])
+        need(t, old, (name, 'mutation anchor', old[:60]))
         t = t.replace(old, new)
     m = tmp / f'seed_{name}_{src.name}'; m.write_text(t)
     others = [str(m) if s == src else str(s) for s in (prog, pipe)]

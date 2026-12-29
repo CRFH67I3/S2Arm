@@ -28,7 +28,9 @@ enum UpdateButtonState: Equatable { case hidden, upToDate, update([String]) }
 /// 0.6.4「更新这款」只在电脑上做（作业 updateGame）：按原因做齐这一款，不找设备、不推、不二次确认；推到设备只走「导出」（S2ArmLauncherModel+ExportSheet）
 extension S2ArmLauncherModel {
     func refreshUpdateHints() {
+        backgroundReads += 1
         Task {
+            defer { backgroundReads -= 1 }
             // 读不到不弹框（附带的提示，不是玩家点的操作），但不吞：原因记日志，提示清空、界面照旧
             do { updateHints = try await provider.updateHints() ?? [:] }
             catch { updateHints = [:]; NSLog("S2Arm updateHints: %@", String(describing: error)) }
@@ -110,6 +112,14 @@ extension S2ArmLauncherModel {
         return updateReasons(game).contains("hostAbi") || run?.repack == true || run?.relinked == true
     }
 
+    /// 详情区那颗按钮给「重新出包」还是「更新」：同一时间只给真有用的那一颗，不让玩家在两颗里挑。
+    ///   只有整款重出才更新得完、原件也在 → 「重新出包」。原件不全时仍给「更新」：点了由作业说缺什么，接着给「重新添加原件…」，找回后换成「重新出包」
+    func rebuildInsteadOfUpdate(_ game: GameSummary) -> Bool {
+        guard repackNoteNeeded(game) else { return false }
+        let run = gameUpdate(game)
+        return run?.repack == true || run?.relinked == true || game.buildable
+    }
+
     /// 按钮下的黄字（作业层 update_incomplete 原句，更新中不列）：画了按原因的建议句时，作业层那条带 action 的黄字不再重复列——
     ///   建议句已说清为什么要重出、「重新出包」按钮就在下面，只一处叫玩家点「重新出包」
     func updateIncompleteLines(_ game: GameSummary) -> [String] {
@@ -128,14 +138,12 @@ extension S2ArmLauncherModel {
         }
     }
 
-    /// 把这款排进从原件整款重出（#1961，只由玩家点「重新出包」触发）：复用「更新并重新出这几款」那条（update.confirm.repack → updatePhone(repack:) → phoneUpdateEnded 的 openBatch → createBatch），
-    ///   不新造出包流程、不连手机：只出 iPhone 一份，不设 installAfterDevice / batchInstallAfter（出完不装到设备）。
-    ///   弄不成（正在出别的批 / 正在玩）就把原因留在清单页上，不静默
+    /// 把这款排进从原件整款重出（#1961，只由玩家点「重新出包」触发）：复用「更新并重新出这几款」那条（update.confirm.repack → updatePhone(repack:) → phoneUpdateEnded 的 createBatch），
+    ///   不新造出包流程、不连手机：只出 iPhone 一份，不设 batchInstallAfter（出完不装到设备）。
+    ///   弄不成（正在玩这款 / 批次写不进）就把原因写在这款下面，不静默
     func repackWholeGame(_ game: GameSummary) {
         Task {
-            openBatch([game.id])
-            for i in batchDraft.indices { batchDraft[i].iphone = batchDraft[i].problem == nil; batchDraft[i].mac = false }
-            if let reason = await createBatch() { batchError = reason }
+            if let reason = await createBatch([BatchItem(id: game.id, name: game.name, platforms: ["iphone"])]) { failAction(reason, game: game.id) }
         }
     }
 

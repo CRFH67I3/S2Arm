@@ -15,6 +15,8 @@ public struct ToolCheck: Identifiable, Equatable {
     public let requiredFor: [String]
     /// 失败诊断的恢复码。
     public let code: String?
+    /// 通过了、但还要一直提醒的事（游戏库放在云盘里、玩家确认过照用：library_in_cloud）
+    public var note: String? = nil
 
     public init(id: String? = nil, name: String, ok: Bool, message: String = "", action: String? = nil, group: String = "system",
                 requiredFor: [String] = ["prepare"], code: String? = nil) {
@@ -28,6 +30,7 @@ public struct ToolCheck: Identifiable, Equatable {
         self.init(id: id, name: name, ok: ok, message: message, action: (c["action"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                   group: c["group"] as? String ?? "system", requiredFor: c["requiredFor"] as? [String] ?? ["prepare", "launch"],
                   code: (c["diagnostic"] as? [String: Any])?["code"] as? String)
+        note = c["note"] as? String
     }
 
     public func required(for scope: String) -> Bool { requiredFor.contains(scope) }

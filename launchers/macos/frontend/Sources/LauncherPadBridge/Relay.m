@@ -19,6 +19,7 @@ struct s2a_launcher_pad_client {
     int fd;
     size_t used;
     unsigned char bytes[sizeof(ns2_relay_packet)];
+    uint8_t active;   // 最后按过键或推过摇杆的那一位
     s2a_launcher_pad_sample players[2];   // 这个连接程序的两位玩家（两只 Joy-Con 2 拆开时各一位），合起来导航
 };
 
@@ -36,6 +37,7 @@ int s2a_launcher_pad_decode(const void *bytes, size_t length, s2a_launcher_pad_s
     if (!p.ready) return 1;
     ns2_joycon_raw_to_sideways((ns2_kind)p.kind, &p.state);
     out->ready = 1;
+    out->sideways = p.kind == NS2_KIND_JOYCON_L || p.kind == NS2_KIND_JOYCON_R;
     out->buttons = p.state.buttons;
     out->x = p.state.lx / 32768.0f;
     out->y = p.state.ly / 32768.0f;
@@ -56,6 +58,8 @@ s2a_launcher_pad_client *s2a_launcher_pad_open(const char *path) {
     return c;
 }
 
+static int pushed(const s2a_launcher_pad_sample *s) { return fabsf(s->x) > 0.55f || fabsf(s->y) > 0.55f || fabsf(s->right_y) > 0.55f; }
+
 int s2a_launcher_pad_poll(s2a_launcher_pad_client *c, s2a_launcher_pad_sample *sample) {
     if (!c || !sample) return -1;
     int found = 0;
@@ -70,7 +74,11 @@ int s2a_launcher_pad_poll(s2a_launcher_pad_client *c, s2a_launcher_pad_sample *s
             int result = s2a_launcher_pad_decode(c->bytes, c->used, &next);
             c->used = 0;
             if (result < 0) return -1;
-            if (result > 0) { c->players[next.player] = next; found = 1; }
+            if (result > 0) {
+                const s2a_launcher_pad_sample *before = &c->players[next.player];
+                if ((next.buttons & ~before->buttons) || (pushed(&next) && !pushed(before))) c->active = next.player;
+                c->players[next.player] = next; found = 1;
+            }
         }
     }
     if (found) {   // 两位合成一份：键取并集，摇杆取推得远的
@@ -85,6 +93,7 @@ int s2a_launcher_pad_poll(s2a_launcher_pad_client *c, s2a_launcher_pad_sample *s
                 if (fabsf(b->right_y) > fabsf(merged.right_y)) merged.right_y = b->right_y;
             }
         }
+        merged.sideways = (c->players[c->active].ready ? &c->players[c->active] : a->ready ? a : b)->sideways;
         merged.player = 0;
         *sample = merged;
     }

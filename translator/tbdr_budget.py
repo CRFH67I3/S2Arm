@@ -56,7 +56,7 @@ for l in open(log, errors='replace'):
         if z and z.group(5) == 'dontcare': dead.add((p, z.group(1), int(z.group(2)), int(z.group(3)), int(z.group(4))))
     elif k == 'F' and 'merge with the next pass' in r: fused.add(p)
     elif k == 'K' and ' st1 ' in f' {r} ':
-        key = r.split('key=')[1].split()[0].replace('_b', ''); shader[p][nm.get(key, key[:8])] += 1; fskeys[p].add(key)
+        key = r.split('shader=')[1].split()[0].replace('_b', ''); shader[p][nm.get(key, key[:8])] += 1; fskeys[p].add(key)
     elif k in ('D', 'd'):   # d rows (PASSDUMP_ALL) are one per draw, so draws can be counted; D rows only have the first of each pass
         v = re.search(r'vc=(\d+)', r)
         if v: maxvc[p] = max(maxvc[p], int(v.group(1)))

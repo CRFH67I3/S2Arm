@@ -82,6 +82,7 @@ args=()
 if [[ "$mode" == --negative-* ]]; then
     python3 - "$repo" "$out" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 repo, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 if mode in ('--negative-link-pad', '--negative-link-pad-alpha'):
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
@@ -90,7 +91,7 @@ if mode in ('--negative-link-pad', '--negative-link-pad-alpha'):
     else:
         header = (repo / 'android/native/direct/spirv_vs_link_pad.h').read_text()
         anchor = 'values[n], zero, zero, zero, one)'
-        assert header.count(anchor) == 1
+        need(header, anchor, 'libpack-vsdepth.sh')
         (out / 'spirv_vs_link_pad_mutant.h').write_text(header.replace(anchor, 'values[n], zero, zero, zero, zero)'))
         before, after = '"direct/spirv_vs_link_pad.h"', '"spirv_vs_link_pad_mutant.h"'
 elif mode == '--negative-synth':
@@ -130,7 +131,7 @@ elif mode in ('--negative-zremap-helper', '--negative-zremap-formula'):
     else:
         target = 'GLSLstd450Fma, z, args.half, half_w,'
         replacement = 'GLSLstd450Fma, z, args.half, v_w,'
-    assert header.count(target) == 1, (mode, target)
+    need(header, target, (mode, target))
     (out / 'spirv_vs_depth_mutant.h').write_text(header.replace(target, replacement))
     path, name = directory / 'libpack_vk.c', 'libpack_mutant.c'
     before, after = '"spirv_vs_depth.h"', '"spirv_vs_depth_mutant.h"'
@@ -138,7 +139,7 @@ else:
     path, name = repo / 'graphics/nvn/replay/rp_draw.c', 'rp_draw_mutant.c'
     before, after = ' | (clip_neg1 << 2);', ';'
 s = path.read_text()
-assert s.count(before) == 1, 'mutation anchor changed: ' + mode
+need(s, before, 'mutation anchor changed: ' + mode)
 (out / name).write_text(s.replace(before, after))
 PY
     case "$mode" in

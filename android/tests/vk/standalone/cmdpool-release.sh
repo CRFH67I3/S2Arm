@@ -65,6 +65,7 @@ for kind in reset-flags timestamp-cleanup every-large per-pool draws-only; do
     mkdir -p "$mut"
     python3 - "$backend" "$mut/backend_vulkan.c" "$kind" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 
 src, dst, kind = sys.argv[1:]
@@ -84,7 +85,7 @@ edits = {
     'draws-only': ('const int by_cmds = mine_cmds > cmd_peak_cap() || cmds_sum > cmd_keep_cap();', 'const int by_cmds = 0 && (mine_cmds > cmd_peak_cap() || cmds_sum > cmd_keep_cap());'),
 }
 old, new = edits[kind]
-assert text.count(old) == 1, f'{kind}: mutation anchor changed'
+need(text, old, f'{kind}: mutation anchor changed')
 Path(dst).write_text(text.replace(old, new))
 PYM
     build "$mut/test" "$mut/backend_vulkan.c"

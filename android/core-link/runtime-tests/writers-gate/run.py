@@ -10,6 +10,10 @@ import shlex
 import shutil
 import subprocess
 from publication_revoke import run as run_revoke
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[4]
 FAULT = Path("android/native/runtime/fault")
@@ -30,21 +34,13 @@ CASES = {
     "race-stack": [], "race-unmap": [], "race-heap": [],
     "external-published": [], "renew-budget": [], "det-poison": [],
     "sleep-pause": [], "sleep-pause-expired": [], "sleep-pause-vm-first": [], "sleep-pause-vm-after": [],
-    "sleep-pause-cores": ["sleep-pause", "cores"],
     "sleep-interrupt": [], "sleep-expired": [], "sleep-signals": [],
-    "sleep-interrupt-cores": ["sleep-interrupt", "cores"],
     "lifetime-peer": [], "lifetime-wake": [], "lifetime-publication": [], "lifetime-reused-handle": [], "lifetime-priority": [],
-    "query-default": ["query-published", "default"],
-    "query-ondemand": ["query-published", "ondemand"],
-    "query-stop-ondemand": ["query-stop-published", "ondemand"],
     "busy-before": [], "busy-published": [],
     "unmap-before": [], "unmap-published": [],
     "stack-before": [], "stack-published": [],
     "diag-stack-before": ["stack-before", "diag"], "diag-writer-fatal": [], "diag-mprotect-fatal": [],
-    "busy-before-cores": ["busy-before", "cores"],
-    "busy-published-cores": ["busy-published", "cores"],
-    "query-published": ["query-published", "cores"],
-    "invalid-published": ["invalid-published", "cores"],
+    "query-published": [], "invalid-published": [],
     "timeout-published": [], "nested-fatal": [], "progress-published": [], "progress-stall-published": [],
     "stop-published": [], "stop-acquired-published": [], "query-stop-published": [],
     "callback-map": [], "callback-unmap": [], "callback-unmap-stuck": [], "callback-ipc-stuck": [],
@@ -175,7 +171,7 @@ def main():
         source = path.read_text()
         if source.count(before) != 1:
             raise RuntimeError("two-guest negative control target changed")
-        path.write_text(source.replace(before, "    /* test-only: omit admission wait */"))
+        path.write_text(source.replace(need(source, before, 'run.py:178'), "    /* test-only: omit admission wait */"))
         mutant_obj = out / "negative-two-guest.o"
         compile_source(private, SOURCES[0], mutant_obj)
         mutant = link([mutant_obj, *objects[1:]], "negative-two-guest")
@@ -222,7 +218,7 @@ def main():
     text = path.read_text()
     if text.count(before) != 1:
         raise RuntimeError("negative control target changed")
-    path.write_text(text.replace(before, "    /* test-only: omit admission wait */"))
+    path.write_text(text.replace(need(text, before, 'run.py:225'), "    /* test-only: omit admission wait */"))
     mutant_obj = out / "negative-admission.o"
     compile_source(private, SOURCES[0], mutant_obj)
     mutant = link([mutant_obj, *objects[1:]], "negative-admission")
@@ -239,7 +235,7 @@ def main():
     text = path.read_text()
     if text.count(before) != 1:
         raise RuntimeError("fast/full negative control target changed")
-    path.write_text(text.replace(before, "    int fast = 0;"))
+    path.write_text(text.replace(need(text, before, 'run.py:242'), "    int fast = 0;"))
     mutant_obj = out / "negative-fast-full.o"
     compile_source(private, Path("runtime/src/svc_mem.c"), mutant_obj)
     mutant = link([*objects[:svc_index], mutant_obj, *objects[svc_index + 1:]], "negative-fast-full")
@@ -254,7 +250,7 @@ def main():
     text = path.read_text()
     if text.count(before) != 1:
         raise RuntimeError("unmap/fast negative control target changed")
-    path.write_text(text.replace(before, "    int fast = num == 0x2D || (num == 0x2C && physical_growth_empty(regs[0], regs[1]));"))
+    path.write_text(text.replace(need(text, before, 'run.py:257'), "    int fast = num == 0x2D || (num == 0x2C && physical_growth_empty(regs[0], regs[1]));"))
     mutant_obj = out / "negative-unmap-fast.o"
     compile_source(private, Path("runtime/src/svc_mem.c"), mutant_obj)
     mutant = link([*objects[:svc_index], mutant_obj, *objects[svc_index + 1:]], "negative-unmap-fast")
@@ -270,7 +266,7 @@ def main():
     text = path.read_text()
     if text.count(before) != 1:
         raise RuntimeError("negative control target changed: renew")
-    path.write_text(text.replace(before, "        (void)renewal;\n"))
+    path.write_text(text.replace(need(text, before, 'run.py:273'), "        (void)renewal;\n"))
     mutant_obj = out / "negative-renew.o"
     compile_source(private, SOURCES[0], mutant_obj)
     mutant = link([mutant_obj, *objects[1:]], "negative-renew")
@@ -307,7 +303,7 @@ def main():
         text = path.read_text()
         if text.count(before) != 1:
             raise RuntimeError("negative control target changed: " + name)
-        path.write_text(text.replace(before, after))
+        path.write_text(text.replace(need(text, before, 'run.py:310'), after))
         mutant_obj = out / ("negative-" + name + ".o")
         compile_source(private, SOURCES[0], mutant_obj)
         mutant = link([mutant_obj, *objects[1:]], "negative-" + name)
@@ -335,7 +331,7 @@ def main():
         shutil.copyfile(ROOT/'android/native'/name, private/name)
     lease = private/'wsi_lease.c'; text=lease.read_text()
     begin=text.index('uint64_t s2a_wsi_backing_progress('); end=text.index('int s2a_wsi_backing_decision(',begin)
-    region=text[begin:end].replace('    pthread_mutex_lock(&l->mutex);', '    /* private negative: clock sampled without lifecycle lock */')
+    region=text[begin:end].replace(need(text[begin:end], '    pthread_mutex_lock(&l->mutex);', 'run.py:338'), '    /* private negative: clock sampled without lifecycle lock */')
     lease.write_text(text[:begin]+region+text[end:])
     probe=private/'probe.c';probe.write_text(Path(__file__).with_name('authority_races.c').read_text().replace('"../../../native/wsi_lease.c"', '"'+str(lease)+'"'))
     run([args.cc,'-pthread',probe,'-o',private/'probe'], 'negative-clock-lock-build')

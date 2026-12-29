@@ -531,12 +531,19 @@ def host_decoder_gate(run, x):
     """要游戏自带解码器（Oodle / LZ5）的款（判法在 pack/orch/host_decoder.py，只读 RomFS / 追加内容的文件头与容器头）：解包后、轻阶段前判出，
     编好 gamedec 并设 DM_OODLE_HOST（它）/ DM_OODLE_MODULES（解包目录，游戏原样 main 在 exefs/main），后面各阶段的 OodleHost 都用它
     （11-05 维护者：Oodle / LZ5 包要在 Windows 上自己解，不长期靠 Mac；Windows 出包机对照勇者斗恶龙 XI S LZ5 400 块、一款 UE 游戏 Oodle 91 块与 Mac 宿主逐字节相同）。
-    gamedec 拿不到才退 75（环境缺件，gamedec_must），Windows 出包机道落回 Mac 出包"""
+    gamedec 拿不到打黄照常出包（12-28 起不再退 75：多判一款不能把出得了的包变成出不了），这部分着色器走空库兜底、手机上现编"""
     from pack.orch import host_decoder
     why = run.step('判游戏解码器', lambda: host_decoder.need([str(x / 'romfs'), *sorted(str(d) for d in (x / 'aoc').glob('*') if d.is_dir())]))
-    if not why: return
+    for l in host_decoder.paks: print(f'[游戏解码器] {l}', flush=True)   # 每个 Unreal pak 读到的版本 / 方法名表 / 判定（#3387：漏判时日志里看不出读到了什么）
+    if not why:
+        print(f'[游戏解码器] 不要（看了 {len(host_decoder.paks)} 个 Unreal pak）', flush=True); return
     print(f'[游戏解码器] 要（{why[0]}{f" 等 {len(why)} 处" if len(why) > 1 else ""}）：用 gamedec 在本机执行游戏自带解码器', flush=True)
-    exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
+    # 拿不到 gamedec 不中止出包（12-28 #3387：判法多判一款就能把原本出得了的包变成出不了，违反「不许堵门」）：打黄照常往下，
+    #   不设 DM_OODLE_HOST，抽取遇到这些压缩块解不开，直连库走空库兜底（graphics/tools/direct/runtime_only_lib.py），着色器改到手机上现编——
+    #   与判法漏判时 #3387 那款同一形态：能出包、能玩，只是第一次用到时现编
+    try: exe = gamedec_must(run, '执行游戏自带的解码器（Oodle / LZ5）')
+    except Fail as e:
+        run.say(f'【黄】游戏解码器拿不到，照常出包：这部分着色器出包时解不开，改到手机上第一次用到时现编（能玩，第一次进新场景会卡一下）。{e}'); return
     os.environ['DM_OODLE_HOST'] = str(exe); os.environ['DM_OODLE_MODULES'] = str(x)
 
 
@@ -895,6 +902,7 @@ def cpso(run, dlib, jobs, tid, plat='ios'):
     Mac 包（plat='macos'，Linux / Windows 出给 Mac）：出包机看不到那台 Mac，作业层没给目标就出表里全部 macOS「架构 × 大版本」（S2A_PSO_ARCHS_ALL=1，
     宁多不缺），Mac 宿主按本机大版本取 pipelines.macos<大版本>（graphics/nvn/gfx/nvn/pso_archive.h par_bundle_dir）。
     原先 Windows 一键出包没有这一段，Windows 出的包一份随包管线都没有、首遇全靠设备现编（12-02 根因②）；Linux 出包 12-08 前同样没有。出不了照常出包：打黄、记事件，作业层完成页明说没带上"""
+    fl = run.out / 'cpso.fail.log'; fl.unlink(missing_ok=True)   # 没编成的每支 / 每对完整输出（两个工具的 --fail-log，只落失败的）：组工作根时拷成 .stage_direct_cpso.fail.log，作业层收尾带进完成页和诊断包
     cnt = run.out / 'cpso.count'; cnt.unlink(missing_ok=True)   # 各大版本基础管线「出 \t 共」（base_pipelines.py --count）：组工作根时拷成 .stage_direct_cpso.count，完成页读
     if not dlib or not Path(dlib).is_dir():
         return
@@ -924,7 +932,7 @@ def cpso(run, dlib, jobs, tid, plat='ios'):
     got, miss, broke, none = [], [], [], []   # 出了 / 工具出不了这个大版本 / 别的原因没编成 / 没有可提前编的
     for osv in sorted({int(r[1]) for r in rows}, reverse=True):
         archs = sorted({r[0] for r in rows if int(r[1]) == osv}); out = Path(dlib) / f'pipelines.{plat}{osv}'
-        arg = ['--plat', plat, '--os', str(osv)] + [x for a in archs for x in ('--arch', a)] + ['--cache', mixed(cache), '-j', str(jobs)]
+        arg = ['--plat', plat, '--os', str(osv)] + [x for a in archs for x in ('--arch', a)] + ['--cache', mixed(cache), '--fail-log', mixed(fl), '-j', str(jobs)]
         rcs, why = [], ''
         try:
             for tool in ('cs_pipelines', 'base_pipelines'):
@@ -1379,6 +1387,7 @@ def main(argv=None):
         if (WIN or LINUX) and a.target in ('ios', 'mac'): cpso(run, dlib, a.jobs, tid, 'ios' if a.target == 'ios' else 'macos')
         w = run.step('组工作根', lambda: product(run, cur, dlib))
         if (run.out / 'cpso.count').is_file(): shutil.copy2(run.out / 'cpso.count', w / '.stage_direct_cpso.count')   # 完成页读（pack/jobs/ipa.py base_pipelines_note）
+        if (run.out / 'cpso.fail.log').is_file(): shutil.copy2(run.out / 'cpso.fail.log', w / '.stage_direct_cpso.fail.log')   # 作业层收尾拷进任务日志（pack/jobs/ipa.py pipeline_failures）
         sub_programs(run, a, x, w, src_dir)
         te, th = tool_error(w, cur)
         if a.target == 'ios':

@@ -8,10 +8,10 @@ final class BackendTextTests: XCTestCase {
         let expected: [(String, [String])] = [
             ("update.menu.check", ["检查更新", "Check for Updates", "檢查更新", "アップデートを確認", "Buscar actualizaciones", "Rechercher des mises à jour"]),
             ("update.menu.checking", ["正在检查更新", "Checking for Updates", "正在檢查更新", "アップデートを確認中", "Buscando actualizaciones", "Recherche de mises à jour"]),
-            ("update.menu.available", ["有新版本可用（v{0}）", "Update Available (v{0})", "有新版本可用（v{0}）", "新しいバージョンがあります（v{0}）", "Actualización disponible (v{0})", "Mise à jour disponible (v{0})"]),
-            ("update.menu.downloading", ["正在下载更新（{0}%）", "Downloading Update ({0}%)", "正在下載更新（{0}%）", "アップデートをダウンロード中（{0}%）", "Descargando actualización ({0}%)", "Téléchargement de la mise à jour ({0}%)"]),
+            ("update.menu.available", ["有新版本可用 v{0}", "Update Available v{0}", "有新版本可用 v{0}", "新しいバージョンがあります v{0}", "Actualización disponible v{0}", "Mise à jour disponible v{0}"]),
+            ("update.menu.downloading", ["正在下载更新 {0}%", "Downloading Update {0}%", "正在下載更新 {0}%", "アップデートをダウンロード中 {0}%", "Descargando actualización {0}%", "Téléchargement de la mise à jour {0} %"]),
             ("update.menu.downloadingPlain", ["正在下载更新", "Downloading Update", "正在下載更新", "アップデートをダウンロード中", "Descargando actualización", "Téléchargement de la mise à jour"]),
-            ("update.menu.ready", ["更新已就绪（v{0}）", "Ready to Update (v{0})", "更新已就緒（v{0}）", "アップデートの準備完了（v{0}）", "Listo para actualizar (v{0})", "Prêt à mettre à jour (v{0})"]),
+            ("update.menu.ready", ["更新已就绪 v{0}", "Ready to Update v{0}", "更新已就緒 v{0}", "アップデートの準備完了 v{0}", "Listo para actualizar v{0}", "Prêt à mettre à jour v{0}"]),
             ("update.upToDate.title", ["已是最新版本", "You’re up to date", "已是最新版本", "最新バージョンです", "Tienes la versión más reciente", "Vous avez la dernière version"]),
             ("update.top.restart", ["重启以更新", "Restart to update", "重啟以更新", "再起動して更新", "Reiniciar para actualizar", "Redémarrer pour mettre à jour"]),
             ("update.checkFailed.title", ["无法检查更新", "Could not check for updates", "無法檢查更新", "アップデートを確認できませんでした", "No se pudo buscar actualizaciones", "Impossible de vérifier les mises à jour"]),
@@ -142,6 +142,19 @@ final class BackendTextTests: XCTestCase {
         XCTAssertEqual(BackendText.translate("这次装完，手机上这几款游戏会打不开（存档和资源包都还在手机上）。\n它们已从这台电脑的游戏库删除，重新加回游戏库、「打 iPhone 包」再装一次就回来：「乙款」\n确认继续再点一次。", language: "en"),
                        "After this install, these games on the phone won't open (their saves and resources stay on the phone).\n"
                        + "Deleted from this computer's library; they come back once you add them again, \"Build for iPhone\" and install: 「乙款」\nConfirm and try again to continue.")
+    }
+
+    /// 几句同样的句式用「；」连着（一款缺好几个原件）：每一句都要翻，中间不留原文；文件名自己带「；」也不拆坏
+    func testRepeatedSentencesAreTranslatedOneByOne() {
+        func away(_ name: String) -> String { "找不到游戏文件「\(name)」：它所在的磁盘没接上，或文件被挪走了。接上磁盘，或重新添加这款游戏" }
+        for names in [["a.nsp", "b.nsp"], ["a.nsp", "b.nsp", "c.nsp"], ["a；b.nsp", "c.nsp"], ["a；b；c.nsp"]] {
+            for lang in ["en", "ja", "es", "fr", "zh-Hant"] {
+                let one = BackendText.translate(away("X"), language: lang)
+                let shown = BackendText.translate("这款还缺文件：" + names.map(away).joined(separator: "；"), language: lang)
+                XCTAssertFalse(shown.contains("找不到游戏文件") || shown.contains("这款还缺文件"), "\(lang)：\(shown)")
+                for name in names { XCTAssertTrue(shown.contains(one.replacingOccurrences(of: "X", with: name)), "\(lang)：\(shown)") }
+            }
+        }
     }
 
     func testSharedEntriesComeFromTheSpecification() throws {

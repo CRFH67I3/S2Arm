@@ -78,9 +78,10 @@ mkdir -p "$mut"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_teximg_pre.inc" "$mut/backend_vulkan_teximg_pre.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 anchor = 'static int tip_claim(const struct teximg_key *key, struct tip_handle *out, struct tip_miss *miss) {\n'
-assert anchor in src, 'tip_claim mutation anchor missing'
+need(src, anchor, 'tip_claim mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(anchor, anchor + '    (void)key; (void)out; (void)miss; return 0;\n', 1))
 PY
 build_bin "$mut" "$mut/backend_vulkan.c" "$mut/test"
@@ -100,6 +101,7 @@ mkdir -p "$mut2"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut2/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_teximg_pre.inc" "$mut2/backend_vulkan_teximg_pre.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = """    if (g_tip_phase == TIP_PH_P1) {
         if (g_tip_cur >= g_tip_plan_n) {
@@ -118,7 +120,7 @@ new = """    if (g_tip_phase == TIP_PH_P1) {
         return 1;
     } else {
         while (g_tip_cur < g_tip_plan_n && g_tip_cur_c >= g_tip_plan[g_tip_cur].want) {"""
-assert src.count(old) == 1, '2-pass mutation anchor missing'
+need(src, old, '2-pass mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut2" "$mut2/backend_vulkan.c" "$mut2/test"
@@ -137,10 +139,11 @@ mkdir -p "$mut3"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut3/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_teximg_pre.inc" "$mut3/backend_vulkan_teximg_pre.inc" <<'PY_MUT'
 from pathlib import Path
+from mutate import need
 import sys
 s = Path(sys.argv[1]).read_text()
 old = """        r->alloc_ns = tot_ns <= TIP_MAX_SAMPLE_NS ? tot_ns : 0;"""
-assert s.count(old) == 1
+need(s, old, 'teximg-pre.sh')
 Path(sys.argv[2]).write_text(s.replace(old, '        r->alloc_ns = tot_ns;'))
 PY_MUT
 build_bin "$mut3" "$mut3/backend_vulkan.c" "$mut3/test"
@@ -161,13 +164,14 @@ mkdir -p "$mut4"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut4/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_teximg_pre.inc" "$mut4/backend_vulkan_teximg_pre.inc" <<'PY_MUT4'
 from pathlib import Path
+from mutate import need
 import sys
 s = Path(sys.argv[1]).read_text()
 old = """                if (g_tip_refill_on && g_tip_plan_n) {
                     g_tip_refill_need = 1;
                     kick = 1;
                 }"""
-assert s.count(old) == 1, 'rolling refill wake anchor missing'
+need(s, old, 'rolling refill wake anchor missing')
 Path(sys.argv[2]).write_text(s.replace(old, '                (void)g_tip_refill_on;'))
 PY_MUT4
 build_bin "$mut4" "$mut4/backend_vulkan.c" "$mut4/test"
@@ -188,6 +192,7 @@ mkdir -p "$mut5"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut5/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_teximg_pre.inc" "$mut5/backend_vulkan_teximg_pre.inc" <<'PY_MUT5'
 from pathlib import Path
+from mutate import need
 import sys
 s = Path(sys.argv[1]).read_text()
 old = """    const uint64_t work = r->alloc_ns * (uint64_t)r->demand;
@@ -196,7 +201,7 @@ old = """    const uint64_t work = r->alloc_ns * (uint64_t)r->demand;
     const uint64_t bytes = r->req_bytes > TIP_MIB ? r->req_bytes : TIP_MIB;
     const uint64_t kib = (bytes + 1023ull) >> 10;
     return ((work / time_div) * 1024ull) / (kib ? kib : 1ull);"""
-assert s.count(old) == 1, 'ROI priority anchor missing'
+need(s, old, 'ROI priority anchor missing')
 Path(sys.argv[2]).write_text(s.replace(old, '    return r->alloc_ns * r->demand / (1u + r->first_use_ms / 1000u);'))
 PY_MUT5
 build_bin "$mut5" "$mut5/backend_vulkan.c" "$mut5/test"

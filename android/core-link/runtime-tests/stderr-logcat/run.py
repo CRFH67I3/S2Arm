@@ -5,6 +5,8 @@
 + 变异负对照 3 个（不 dup2 / 不补半行 / 【红】不升 ERROR），变异必须红在对应断言。
 用法：python3 android/core-link/runtime-tests/stderr-logcat/run.py --out <仓库外新目录>"""
 import argparse, pathlib, re, signal, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 ap = argparse.ArgumentParser(); ap.add_argument('--out', type=pathlib.Path, required=True); ap.add_argument('--cc', default='cc'); a = ap.parse_args()
 out = a.out.resolve(); out.mkdir(parents=True, exist_ok=True)
@@ -43,7 +45,7 @@ mutants = [
     ('red-not-error', 'strstr(line, "【红】") ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN', 'ANDROID_LOG_WARN', '故意 fprintf(stderr) 的【红】行进 logcat'),
 ]
 for name, old, new, expect in mutants:
-    assert prod.count(old) == 1, (name, 'mutation anchor')
+    need(prod, old, (name, 'mutation anchor'))
     d = out/name; d.mkdir(exist_ok=True)
     (d/'stderr_logcat.c').write_text(prod.replace(old, new))
     src = d/'t.c'; src.write_text(test.read_text().replace('#include "../../../native/stderr_logcat.c"', f'#include "{d/"stderr_logcat.c"}"'))

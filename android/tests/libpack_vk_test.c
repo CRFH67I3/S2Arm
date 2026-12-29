@@ -109,6 +109,14 @@ static const char *PS_SEPSAMP_C2_JSON =
     "{\"msl_name\":\"fp_t_cb196610_1056805A\",\"kind\":\"tex\",\"reg\":128,\"arg_id\":1},"
     "{\"msl_name\":\"fp_t_cb196610_1056805ASmplr\",\"kind\":\"samp\",\"reg\":0,\"arg_id\":3},"
     "{\"msl_name\":\"fp_i0\",\"kind\":\"img\",\"reg\":2,\"arg_id\":2}]}";
+// #3457：0x2000405A = 类型 2，贴图 c2 字 90（分离贴图 #128）、采样器号在 c10 字 1；cb720898 = 2 | (10 + 1) << 16。
+//   采样器半边 samp_ubo：UBO 槽 7（c10 − 3）、字节偏移 4（字 1 × 4）、sid（类型 2 = 采样器号）。
+static const char *PS_C2UBO_JSON =
+    "{\"key\":\"1032547698badcfe_b\",\"stage\":\"ps\",\"dm_ctl\":\"1032547698badcfe\",\"bindings\":["
+    "{\"msl_name\":\"fp_c3\",\"kind\":\"cbuf\",\"reg\":0,\"arg_id\":0},"
+    "{\"msl_name\":\"fp_t_cb720898_2000405A\",\"kind\":\"tex\",\"reg\":128,\"arg_id\":1},"
+    "{\"msl_name\":\"fp_t_cb720898_2000405ASmplr\",\"kind\":\"samp_ubo\",\"reg\":7,\"off\":4,\"sid\":true,\"arg_id\":3},"
+    "{\"msl_name\":\"fp_i0\",\"kind\":\"img\",\"reg\":2,\"arg_id\":2}]}";
 
 static const char *VS_BUFFER_JSON =
     "{\"key\":\"0123456789abcdef_b\",\"stage\":\"vs\",\"dm_ctl\":\"0123456789abcdef\",\"bindings\":["
@@ -393,6 +401,80 @@ static void c0_patch_spv(uint32_t *w, size_t nw, int what) {
 }
 
 #include "libpack_fout_cases.h"
+#include "libpack_snum_cases.h"
+
+static void sampled_case_test(enum snum_case mode, int cls) {
+    const char *names[] = {
+        "2D", "3D", "2D array", "Buffer", "direct Buffer", "multisample", "two same-class images", "Uint and Sint",
+        "UBO", "separate", "typed neighbor", "multiple fetches", "query only", "warm", "stage", "bank", "word", "implicit", "explicit", "call", "access",
+        "copy", "phi", "select", "store", "depth", "half", "storage", "vec3", "gather", "read",
+        "image call", "loaded call", "late use", "decoration", "descriptor array", "conflict", "bad mask"
+    };
+    _Static_assert(sizeof names / sizeof *names == SN_COUNT, "case names");
+    uint32_t spv[320];
+    size_t bytes = snum_fragment(spv, mode);
+    int both = mode == SN_BOTH || mode == SN_MIXED || mode == SN_TYPED || mode == SN_CONFLICT;
+    struct s2a_libpack_sampled_numeric facts[] = {
+        {.stage=mode == SN_STAGE ? 0 : 1, .cls=cls, .cbuf_slot=mode == SN_UBO ? 6 :
+            mode == SN_BANK || mode == SN_SEPARATE ? 2 : -1,
+         .handle=mode == SN_UBO ? 92 : mode == SN_SEPARATE ? 90 : mode == SN_WORD ? 12 : 8},
+        {.stage=1, .cls=mode == SN_BOTH ? cls : mode == SN_MIXED ? 5-cls : 3, .cbuf_slot=-1, .handle=mode == SN_CONFLICT ? 8 : 10},
+    };
+    struct s2a_libpack_gfx gfx = {.sampled_numeric=mode == SN_WARM ? NULL : facts,
+                                 .sampled_numeric_count=mode == SN_WARM ? 0 : 1 + both};
+    char meta[384], why[192] = "";
+    const char *binding = mode == SN_UBO ? "\"tex_ubo\",\"reg\":3,\"off\":368" :
+        mode == SN_SEPARATE ? "\"tex\",\"reg\":128" :
+        mode == SN_BUFFER || mode == SN_DIRECT ? "\"tbuf\",\"reg\":0" : "\"tex\",\"reg\":0";
+    snprintf(meta, sizeof meta, "{\"stage\":\"ps\",\"dm_ctl\":\"1032547698badcfe\",\"bindings\":["
+             "{\"msl_name\":\"fp_t0\",\"arg_id\":0,\"kind\":%s},"
+             "{\"msl_name\":\"fp_t1\",\"arg_id\":1,\"kind\":\"tex\",\"reg\":1}]}", binding);
+    uint8_t *json = NULL;
+    size_t size = 0;
+    struct fd_program parsed = {0};
+    int rc = c0_program(&gfx, VS_JSON, libpack_vert_spv, sizeof libpack_vert_spv, meta, spv, bytes,
+                        &json, &size, why, sizeof why);
+    int ok = !rc && !nvn_vk_program_parse_graphics(json, size, &parsed, why, sizeof why);
+    CHECK(ok, names[mode]);
+    if (ok) {
+        struct fd_stage *s = &parsed.stage[1];
+        const uint32_t *w = (const uint32_t *)s->spirv;
+        size_t n = s->spirv_bytes / 4;
+        if (mode >= SN_WARM) {
+            CHECK(s->spirv_bytes == bytes && !memcmp(w, spv, bytes), names[mode]);
+        } else {
+            const struct fd_image_declaration *a = nvn_vk_image_declaration(s, 0, 4);
+            const struct fd_image_declaration *b = nvn_vk_image_declaration(s, 0, 10);
+            CHECK(a && a->cls == cls-1 && b && b->cls == (both ? facts[1].cls-1 : 0), names[mode]);
+            unsigned casts = 0;
+            for (size_t j = 5; j < n && w[j] >> 16; j += w[j] >> 16) {
+                if ((w[j] & 65535) != SpvOpImageFetch) continue;
+                size_t k = j + (w[j] >> 16);
+                if (k+4 <= n && w[j+2] >= 80 && w[j+2] < w[3] && w[k] == (4u<<16 | SpvOpBitcast) &&
+                    w[k+1] == 4 && w[k+2] == (mode == SN_MULTI && casts ? 62 : 50+casts) && w[k+3] == w[j+2]) casts++;
+            }
+            unsigned want = mode == SN_QUERY ? 0 : mode == SN_MULTI || mode == SN_BOTH || mode == SN_MIXED ? 2 : 1;
+            CHECK(casts == want, "fetch uses a fresh ID then bitcasts into original vec4 result");
+        }
+        nvn_vk_program_free(&parsed);
+    }
+    free(json);
+}
+
+static void sampled_adapt_test(const char *root) {
+    snprintf(g_dir, sizeof g_dir, "%s/snum", root);
+    if (mkdir(g_dir, 0700)) { CHECK(0, "make sampled adapt fixture"); return; }
+    for (enum snum_case mode = 0; mode < SN_COUNT; mode++) {
+        sampled_case_test(mode, 2);
+        if (mode < SN_WARM) sampled_case_test(mode, 3);
+    }
+    char path[sizeof g_dir + 16];
+    snprintf(path, sizeof path, "%s/lib.idx", g_dir); unlink(path);
+    snprintf(path, sizeof path, "%s/lib.000.pak", g_dir); unlink(path);
+    rmdir(g_dir);
+    snprintf(g_dir, sizeof g_dir, "%s", root);
+}
+#include "libpack_vin_cases.h"
 
 // Pin the inode across atomic publication, then shorten that same inode in place.
 static void shard_lifetime(void) {
@@ -1069,11 +1151,19 @@ int main(void) {
     // 同字采样器仍是 v1；有真类型/来源/声明证明的独立采样器才是 v2。
     enum { SAME_WORD, UNKNOWN_HANDLE, SEPARATE_C2, TYPE_2, MISSING_HALF, DUP_HALF, WRONG_HALF_SLOT,
            WRONG_SET, WRONG_BINDING, DESCRIPTOR_ARRAY, EXTRA_SAMPLER, SKIPPED_KIND,
-           SUPPORT_FROM_SPV, SUPPORT_LISTED, SUPPORT_WRONG_OWNER, MIXED_V2, MIXED_V2_WRONG_SET, MIXED_V1, SUPPORT_ON_IMAGE, UNNAMED_SUPPORT_UBO, NAMED_SUPPORT_IMAGE, SEP_CASES };
+           SUPPORT_FROM_SPV, SUPPORT_LISTED, SUPPORT_WRONG_OWNER, MIXED_V2, MIXED_V2_WRONG_SET, MIXED_V1, SUPPORT_ON_IMAGE, UNNAMED_SUPPORT_UBO, NAMED_SUPPORT_IMAGE,
+           C2_UBO, C2_UBO_WRONG_OFF, C2_UBO_NO_SID, C2_UBO_WRONG_REG, SEP_CASES };
     for (int variant = SAME_WORD; variant < SEP_CASES; variant++) {
         char reflection[1024];
         snprintf(reflection, sizeof reflection, "%s", (variant == SAME_WORD || variant == MIXED_V1) ? PS_SAMPTEX_JSON :
                  variant == UNKNOWN_HANDLE ? PS_SEPSAMP_JSON : PS_SEPSAMP_C2_JSON);
+        if (variant >= C2_UBO) {
+            snprintf(reflection, sizeof reflection, "%s", PS_C2UBO_JSON);
+            char *half = strstr(reflection, "\"kind\":\"samp_ubo\"");
+            if (variant == C2_UBO_WRONG_OFF) strstr(half, "\"off\":4")[6] = '8';            // 与名字里的字 1 不符
+            else if (variant == C2_UBO_NO_SID) memcpy(strstr(half, "\"sid\""), "\"sxd\"", 5);   // 没有 sid：与名字里的类型 2 不符
+            else if (variant == C2_UBO_WRONG_REG) strstr(half, "\"reg\":7")[6] = '6';       // 与名字里的 c10 不符
+        }
         uint32_t mutated[sizeof libpack_frag_spv / sizeof(uint32_t)];
         const uint8_t *fragment = libpack_frag_spv;
         size_t fragment_bytes = sizeof libpack_frag_spv;
@@ -1182,7 +1272,25 @@ int main(void) {
         memcpy(keys[0], kv, 8); memcpy(keys[1], kp, 8);
         CHECK(s2a_libpack_open(&slp, g_dir) == 1 && slp, "open separate-sampler pack");
         int rc = slp ? s2a_libpack_program_v1(slp, keys, 3, NULL, 1, "h", "c", &j, &jl, w, sizeof w) : -1;
-        if (variant == SEPARATE_C2 || variant == SUPPORT_FROM_SPV || variant == SUPPORT_LISTED) {
+        if (variant == C2_UBO) {
+            // 手算期望：slot 90 + sampler{source:ubo, handle{slot 7, offset 4, sid}}；解析后分离贴图槽 128、采样器来源 UBO 槽 7 +4、sid
+            CHECK(rc == 0 && j && has(j, "\"binding\":10,\"slot\":90,\"sampler\":{\"source\":\"ubo\",\"handle\":{\"slot\":7,\"offset\":4,\"sid\":true}}"),
+                  "c2 texture + UBO sampler id → slot 90 and a ubo sampler on slot 7 +4 (sid)");
+            struct fd_program parsed = {0}; char why[192] = "";
+            int parsed_rc = j ? nvn_vk_program_parse_graphics(j, jl, &parsed, why, sizeof why) : -1;
+            const struct fd_binding *t10 = NULL; int halves = 0;
+            for (int i = 0; i < parsed.binding_count; i++) { if (parsed.bindings[i].binding == 10) t10 = &parsed.bindings[i]; halves += parsed.bindings[i].binding == 22; }
+            if (parsed_rc) fprintf(stderr, "c2 + UBO sampler parse: %s\n", why);
+            CHECK(parsed_rc == 0 && t10 && t10->kind == 2 && t10->tex_slot == 128 && t10->samp_slot == -1 && !t10->tex_ubo &&
+                  t10->samp_src == FD_SAMP_UBO && t10->samp_u.slot == 7 && t10->samp_u.offset == 4 && t10->samp_u.sid == 1 && !t10->samp_u.pair && !halves,
+                  "c2 + UBO sampler parses to separate texture slot 128 with the sampler from UBO 7 +4 (sid)");
+            nvn_vk_program_free(&parsed);
+        } else if (variant > C2_UBO) {
+            if (rc != S2A_LIBPACK_REJECT || j || !strstr(w, "no consumable guest source"))
+                fprintf(stderr, "c2 + UBO sampler variant %d returned %d: %s\n", variant, rc, w);
+            CHECK(rc == S2A_LIBPACK_REJECT && !j && strstr(w, "no consumable guest source"),
+                  "a c2 + UBO sampler half that disagrees with the handle name (offset / sid / slot) is not bound");
+        } else if (variant == SEPARATE_C2 || variant == SUPPORT_FROM_SPV || variant == SUPPORT_LISTED) {
             struct fd_program parsed = {0}; char why[192] = "";
             CHECK(rc == 0 && j && has(j, "\"schema\":\"s2a-direct-program-v2\""),
                   "type-1 c2 separate sampler produces a v2 program");
@@ -2507,74 +2615,7 @@ int main(void) {
         snprintf(g_dir, sizeof g_dir, "%s", tmpl);
     }
 
-    {   // 顶点输入类型闸：SPIR-V 输入类型与本笔顶点格式数值类不一致 → 拒收退回现编（Vulkan 未定义行为）
-        snprintf(g_dir, sizeof g_dir, "%s/vstypes", tmpl);
-        CHECK(mkdir(g_dir, 0700) == 0, "create vs input type pack directory");
-        uint8_t *j = NULL; size_t jl = 0; char w[192] = "";
-        struct s2a_libpack_gfx gfx = { .attr_types_valid = 1 };
-        // 夹具 VS 的 location 1 / 3 是 vec4 float：全 Float 放行
-        CHECK(c0_program(&gfx, VS_JSON, libpack_vert_spv, sizeof libpack_vert_spv, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w) == S2A_LIBPACK_HIT && j,
-              "vs input types: all Float formats accept float SPIR-V inputs");
-        free(j); j = NULL; w[0] = 0;
-        gfx.attr_types = 1ull << (2 * 1);   // location 1 = Uint
-        int rc = c0_program(&gfx, VS_JSON, libpack_vert_spv, sizeof libpack_vert_spv, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w);
-        CHECK(rc == S2A_LIBPACK_REJECT && !j && strstr(w, "vertex_input_type") && strstr(w, "location 1") && strstr(w, "float") && strstr(w, "uint"),
-              "vs input types: Uint format vs float input → reject naming location and both classes");
-        j = NULL; w[0] = 0;
-        gfx.attr_types = 2ull << (2 * 3);   // location 3 = Sint
-        rc = c0_program(&gfx, VS_JSON, libpack_vert_spv, sizeof libpack_vert_spv, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w);
-        CHECK(rc == S2A_LIBPACK_REJECT && !j && strstr(w, "location 3") && strstr(w, "sint"),
-              "vs input types: Sint format vs float input → reject naming location 3 and sint");
-        j = NULL; w[0] = 0;
-        gfx.attr_types = (1ull << (2 * 1)) | (2ull << (2 * 3)); gfx.attr_types_valid = 0;
-        rc = c0_program(&gfx, VS_JSON, libpack_vert_spv, sizeof libpack_vert_spv, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w);
-        CHECK(rc == S2A_LIBPACK_HIT && j, "vs input types: no attr_types_valid → check skipped");
-        free(j);
-        char p[400];
-        snprintf(p, sizeof p, "%s/lib.idx", g_dir); unlink(p);
-        snprintf(p, sizeof p, "%s/lib.000.pak", g_dir); unlink(p);
-        rmdir(g_dir);
-        snprintf(g_dir, sizeof g_dir, "%s", tmpl);
-    }
-    {   // 顶点输入类型闸的正例：SPIR-V 声明 uvec4 location 0，绑定格式也是 Uint 时放行；同一模块按 Float 绑定则拒收
-        snprintf(g_dir, sizeof g_dir, "%s/vsuint", tmpl);
-        CHECK(mkdir(g_dir, 0700) == 0, "create vs uint input pack directory");
-        static const uint32_t vs_uint_input[] = {
-            0x07230203u, 0x00010300u, 0, 9, 0,
-            0x00020011u, 1u,                                   // OpCapability Shader
-            0x0003000eu, 0u, 1u,                               // OpMemoryModel Logical GLSL450
-            0x0006000fu, 1u, 7u, 0x6e69616du, 0u, 6u,          // OpEntryPoint Vertex %7 "main" %6
-            0x00040005u, 7u, 0x6e69616du, 0u,                  // OpName %7 "main"
-            0x00040047u, 6u, 30u, 0u,                          // OpDecorate %6 Location 0
-            0x00020013u, 1u,                                   // OpTypeVoid %1
-            0x00030021u, 2u, 1u,                               // OpTypeFunction %2 %1
-            0x00040015u, 3u, 32u, 0u,                          // OpTypeInt %3 32 0
-            0x00040017u, 4u, 3u, 4u,                           // OpTypeVector %4 %3 4
-            0x00040020u, 5u, 1u, 4u,                           // OpTypePointer %5 Input %4
-            0x0004003bu, 5u, 6u, 1u,                           // OpVariable %5 %6 Input
-            0x00050036u, 1u, 7u, 0u, 2u,                       // OpFunction %1 %7 None %2
-            0x000200f8u, 8u,                                   // OpLabel %8
-            0x000100fdu,                                       // OpReturn
-            0x00010038u,                                       // OpFunctionEnd
-        };
-        const char *vs_uint_json =
-            "{\"key\":\"0123456789abcdef_b\",\"stage\":\"vs\",\"dm_ctl\":\"0123456789abcdef\",\"bindings\":[],"
-            "\"vertex_inputs\":[{\"location\":0}]}";
-        uint8_t *j = NULL; size_t jl = 0; char w[192] = "";
-        struct s2a_libpack_gfx gfx = { .attr_types_valid = 1, .attr_types = 1ull };
-        CHECK(c0_program(&gfx, vs_uint_json, vs_uint_input, sizeof vs_uint_input, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w) == S2A_LIBPACK_HIT && j,
-              "vs input types: Uint format accepts uvec4 input");
-        free(j); j = NULL; w[0] = 0;
-        gfx.attr_types = 0;
-        CHECK(c0_program(&gfx, vs_uint_json, vs_uint_input, sizeof vs_uint_input, PS_JSON, libpack_frag_spv, sizeof libpack_frag_spv, &j, &jl, w, sizeof w) == S2A_LIBPACK_REJECT && !j &&
-              strstr(w, "vertex_input_type") && strstr(w, "location 0") && strstr(w, "uint") && strstr(w, "float"),
-              "vs input types: Float format rejects uvec4 input naming both classes");
-        char p[400];
-        snprintf(p, sizeof p, "%s/lib.idx", g_dir); unlink(p);
-        snprintf(p, sizeof p, "%s/lib.000.pak", g_dir); unlink(p);
-        rmdir(g_dir);
-        snprintf(g_dir, sizeof g_dir, "%s", tmpl);
-    }
+    vertex_adapt_test(tmpl);
 
     s2a_libpack_close(lp);
     char cleanup[400];
@@ -2583,6 +2624,7 @@ int main(void) {
     snprintf(cleanup, sizeof cleanup, "%s/bad/lib.idx", tmpl); unlink(cleanup);
     snprintf(cleanup, sizeof cleanup, "%s/bad", tmpl); rmdir(cleanup);
     fragment_adapt_test(tmpl);
+    sampled_adapt_test(tmpl);
     rmdir(tmpl);
     {   // 片元输出映射：期望值按汇编源手算（location 1 vec4 = 0xF0；location 3 分量 1..2 = 0x6000；FragDepth 不占颜色目标）
         uint32_t m = 0;

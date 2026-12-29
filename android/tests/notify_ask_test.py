@@ -14,6 +14,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ANDROID = Path(__file__).resolve().parents[1]
 JAVA = ANDROID / 'app/src/main/java/org/s2arm/android'
@@ -103,7 +107,7 @@ class NotifyAskTest(unittest.TestCase):
         ]
         for old, new, case in cases:
             self.assertEqual(src.count(old), 1, old)
-            rc, out = run_java(src.replace(old, new))
+            rc, out = run_java(src.replace(need(src, old, 'notify_ask_test.py:106'), new))
             self.assertNotEqual(rc, 0, (case, out))
             self.assertIn('✗ ' + case, out, (case, out))
         print(f'notify ask decision negative controls: {len(cases)}')
@@ -126,7 +130,7 @@ class NotifyAskTest(unittest.TestCase):
         ]
         for old, new, expected in cases:
             self.assertEqual(src.count(old), 1, old)
-            bad = wiring_problems(src.replace(old, new))
+            bad = wiring_problems(src.replace(need(src, old, 'notify_ask_test.py:129'), new))
             self.assertTrue(any(b.startswith(expected) for b in bad), (expected, bad))
         print(f'notify ask wiring negative controls: {len(cases)}')
 

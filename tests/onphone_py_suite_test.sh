@@ -24,5 +24,9 @@ bad=0
 "${S2A_PY:-python3}" "$H/tests/test_srcpack_content_min.py" || { echo "【红】tests/test_srcpack_content_min.py 退出非 0"; bad=1; }
 "${S2A_PY:-python3}" "$H/tests/onphone_parity_test.py" || { echo "【红】tests/onphone_parity_test.py 退出非 0"; bad=1; }
 "${S2A_PY:-python3}" "$H/tests/onphone_uilayout_test.py" || { echo "【红】tests/onphone_uilayout_test.py 退出非 0"; bad=1; }
+"${S2A_PY:-python3}" "$H/tests/onphone_reuse_dir_test.py" || { echo "【红】tests/onphone_reuse_dir_test.py 退出非 0"; bad=1; }
+"${S2A_PY:-python3}" "$H/tests/onphone_inbox_adopt_test.py" || { echo "【红】tests/onphone_inbox_adopt_test.py 退出非 0"; bad=1; }
+"${S2A_PY:-python3}" "$H/tests/onphone_bg_note_test.py" || { echo "【红】tests/onphone_bg_note_test.py 退出非 0"; bad=1; }
+"${S2A_PY:-python3}" "$H/tests/onphone_space_test.py" || { echo "【红】tests/onphone_space_test.py 退出非 0"; bad=1; }
 [ $bad = 0 ] && echo "🟢 onphone_py_suite 全通" || echo "🔴 onphone_py_suite 有红"
 exit $bad

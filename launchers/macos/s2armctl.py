@@ -267,7 +267,7 @@ AI_NEXT = {
     'apple_no_team': ('human', '这个 Apple ID 在苹果那边没有签名团队：重新登录没用；请玩家在 developer.apple.com/account 用它登录一次、同意开发者协议（免费）再装，或换一个 Apple ID'),
     'signing_tool_prompted': ('human', '签名工具停在要人选的问题上，重试结果一样：请玩家更新到最新版 S2Arm，仍这样交错误摘要'),
     'apple_not_signed_in': ('human', 'S2Arm 里还没用 Apple ID 登录：请玩家在 S2Arm「用 Apple ID 签名」里填邮箱、密码和手机上的验证码登录（要输密码，AI 不代做），然后 s2armctl install <游戏号>'),
-    'apple_login_refused': ('human', '苹果登录服务器回 HTTP 5xx（还没核账号密码）：不是网络问题，换网络 / DNS 无效（11-20 起苹果拒收系统名写 macOS; 的请求）；请玩家更新到最新版 S2Arm 再登录，仍这样交错误摘要（AI 不重试刷登录）'),
+    'apple_login_refused': ('human', '苹果登录服务器回 HTTP 5xx 或 SRP -29004：都不是苹果对密码的判定，和密码对不对无关（-29004 在 SRP init；5xx 也会出在 complete），别叫玩家改密码或反复重输，换网络 / DNS 也无效；请玩家隔 10 分钟以上再登录，仍这样交错误摘要（AI 不重试刷登录）'),
     'apple_server_unreachable': ('human', '这台电脑连不上苹果服务器（*.apple.com，DNS / 连接失败）：不是 Apple ID 的问题；请玩家检查网络、换 DNS 或开关代理（AI 不改玩家网络设置），然后 s2armctl install <游戏号>'),
     'app_id_taken': ('human', '包名在苹果那边已被占用（Apple 错误 9401）：请玩家确认 Impactor / Xcode 里登录的是当初装 S2Arm 的 Apple ID（要输密码，AI 不代做），或付费账号到 developer.apple.com 删掉 io.s2arm.games 开头的旧包名，然后 s2armctl install <游戏号>'),
     'signing_failed': ('ai', 's2armctl logs <任务号> 看签名哪一步报错；偶发的 s2armctl retry <任务号> 一次，再不行请玩家改用 AltStore（装机步骤页第二部分）'),

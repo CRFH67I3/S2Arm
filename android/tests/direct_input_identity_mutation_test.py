@@ -13,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / 'android/native'
@@ -30,13 +33,13 @@ source = (NATIVE / 'direct/input_identity.c').read_text()
 mutations = {
     'positive': source,
     'identity-compute-only': source.replace(
-        'for (int i = 0; i < 6; i++) if (in->ubo_use[i] & ~0x1Fu) wide_cbuf = 1;',
+        need(source, 'for (int i = 0; i < 6; i++) if (in->ubo_use[i] & ~0x1Fu) wide_cbuf = 1;', 'identity-compute-only'),
         'for (int i = 0; i < 6; i++) if (in->stage_mask == 0x20 && (in->ubo_use[i] & ~0x1Fu)) wide_cbuf = 1;'),
-    'identity-always-wide': source.replace('int wide_cbuf = 0;', 'int wide_cbuf = 1;'),
+    'identity-always-wide': source.replace(need(source, 'int wide_cbuf = 0;', 'direct_input_identity_mutation_test.py:35', times=2), 'int wide_cbuf = 1;'),
     'identity-paired-reverted': source.replace(
-        'in->requires_linked_varying_interface ? 5 : (wide_cbuf ? 4 : 3)', 'wide_cbuf ? 4 : 3'),
+        need(source, 'in->requires_linked_varying_interface ? 5 : (wide_cbuf ? 4 : 3)', 'identity-paired-reverted'), 'wide_cbuf ? 4 : 3'),
     'identity-all-stages-v5': source.replace(
-        'in->requires_linked_varying_interface ? 5 : (wide_cbuf ? 4 : 3)', 'wide_cbuf ? 5 : 5'),
+        need(source, 'in->requires_linked_varying_interface ? 5 : (wide_cbuf ? 4 : 3)', 'identity-all-stages-v5'), 'wide_cbuf ? 5 : 5'),
 }
 
 expected_failures = {

@@ -61,7 +61,7 @@ import S2ArmAppleAdapter
         let big = try render(mixed, "mixed"), nothing = try render([Self.g("D", "丁", program: "none")], "nothing")
         let none = try render([Self.g("B", "乙"), Self.g("E", "戊", program: "mac", iphone: false)], "none"), scanning = try render(nil, "scanning")
         XCTAssertGreaterThan(big.pixelsHigh, nothing.pixelsHigh, "可升级页列了四组 + 按钮，比「没找到」页高")
-        XCTAssertGreaterThan(none.pixelsHigh, scanning.pixelsHigh)
+        XCTAssertEqual(none.pixelsHigh, scanning.pixelsHigh, "查找和结果是同一页换内容：没超过最小高度时一样高，底栏不跳")
     }
 
 }

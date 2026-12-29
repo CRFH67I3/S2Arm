@@ -11,6 +11,7 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         public int InArgumentsCount { get; }
         public int OutArgumentsCount { get; }
 
+        public bool DontUnroll { get; init; }
         public int? HmmaVectorScratch { get; init; }
 
         // S2A（#2918）：S2ANarrowWarp 按 32 道模拟时 warp 跨两个子组，HMMA 块的读写要用工作组屏障同步（缺省子组屏障）

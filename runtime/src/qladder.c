@@ -1,7 +1,7 @@
 // 档位梯子判定（优雅降级，维护者 11-06；维护者定判据）。纯状态机：时间、帧、GPU、热状态都由调用方喂（热状态只记进日志，不参与判定），单测 runtime/tests/t_qladder.c。
 //   只跑「60 帧靠补丁」的款（原生 30 帧、有真帧率来源、玩家开着 60 帧）：两档 0 = 60 帧、1 = 压回 30 帧（#1688：原先三档的「30 帧」与「30 帧底档」效果相同，回 60 要连升两次）。
 //   只看局内游戏画面帧（菜单、加载、视频、过场不算，也不打断窗口），每攒满 30 秒局内画面判一次：
-//   降档：实际帧率达不到本档目标（目标不低于游戏自设交换间隔对应的帧时长；慢帧 > 5%，慢帧 = 帧间隔 > 目标 × 1.5；或帧间隔中位 > 目标 × 1.05；两条门槛都按屏幕刷新拍取整，见 s2a_ql_slow_us / s2a_ql_med_us）。只看实际帧率，不看热状态：
+//   降档：实际帧率达不到本档目标（窗口平均 < 目标 × 55 / 60 才算，#3339；目标不低于游戏自设交换间隔对应的帧时长；慢帧 > 5%，慢帧 = 帧间隔 > 目标 × 1.5；或帧间隔中位 > 目标 × 1.05；两条门槛都按屏幕刷新拍取整，见 s2a_ql_slow_us / s2a_ql_med_us）。只看实际帧率，不看热状态：
 //     11-13 维护者「不设自己挡自己的闸」——原先热状态 3（危急）强降一档、升档要热状态 ≤ 1，都删了；真热到系统降频，帧率掉下来照常按帧率降。
 //   没有 GPU 读数（gpu_ms < 0）不降也不升：判不了是不是 GPU 跟不上，照玩家选的 60 帧跑（#1688）。
 //   升档：GPU 忙占比 × 2（升一档的负载按翻倍估：30 → 60 帧）< 70%，这样的窗口连续攒满 2 分钟；离上次换档至少 5 分钟。
@@ -87,7 +87,10 @@ int s2a_ql_frame(uint64_t now, int game, uint64_t dt, double gpu_ms, int thermal
     q.l_fps = q.win_ns ? q.nd * 1e9 / (double)q.win_ns : 0; q.l_slow = slow_pct; q.l_gpu = gpu_pct; q.l_th = thermal;
     uint64_t win = q.win_ns; q.win_ns = 0; q.nd = 0; q.gpu0 = gpu_ms >= 0 ? gpu_ms : -1; q.gpu_t0 = now;
     if (gpu_pct < 0) { q.up_ns = 0; return -1; }   // 没有 GPU 读数：不降不升
-    if (slow_pct > 5.0 || med > s2a_ql_med_us(target_us, q.vsync_us)) {
+    // 平均帧率达到本档的「撑得住」线（目标 × 55 / 60：60 帧档 55 帧，同「撑不住就问玩家」qprompt.c QP_FPS_MIN）就不算达不到：慢帧多只是帧间隔抖
+    //   （#3339 D-2745 iPad：窗口平均 60.0 帧、慢帧 6.3% 也降、本局不再升回，原生 60 帧的游戏整局 30 帧）
+    int reach = q.l_fps >= 1e6 / target_us * 55 / 60;
+    if (!reach && (slow_pct > 5.0 || med > s2a_ql_med_us(target_us, q.vsync_us))) {
         q.up_ns = 0;
         if (q.tier == 1 || q.stick) return -1;   // stick：玩家本局要 60 帧，达不到也照跑（读数照记，s2a_ql_last）
         go(now, 1, S2A_QL_WHY_FPS);

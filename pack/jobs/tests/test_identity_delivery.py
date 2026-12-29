@@ -174,10 +174,6 @@ class DeliverIdentity(unittest.TestCase):
         self.assertEqual((calls, cl.ops), ([], []))   # 证书签名用户两端都交：见 test_devcert_identity
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IdentityTarget(unittest.TestCase):
     """11-19：交签名身份不只认启动器装的 App——AltStore / SideStore / ESign 装的 S2Arm 包名被改过，按手机上实际装着、团队对得上的那个交（期望手写）"""
     def setUp(self):
@@ -247,3 +243,24 @@ class FreeAccountGuide(unittest.TestCase):
         for want in ("导出签名证书", "不会为此新建", "安装 S2Arm"):
             self.assertIn(want, str(e.exception))
         self.assertEqual(created, [], "没调过取身份，更没新建")
+
+    def test_not_signed_in_says_sign_in_not_altstore(self):
+        """D-WE4X：Impactor 里没登录 Apple ID（选中的团队读不到）时交签名身份，原先报「电脑上没有可交的证书」、引导去 AltStore / SideStore 导出，
+        玩家被带偏；同类情形别处报 apple_not_signed_in。期望（手写，同 phone_signing）：报 apple_not_signed_in，文案叫登录、不提 AltStore；
+        推游戏顺带交照旧跳过不报错"""
+        c = types.SimpleNamespace(r={}, logs=Path(tempfile.mkdtemp()), private=tempfile.mkdtemp(), task="t1")
+        W = types.SimpleNamespace(impactor=types.SimpleNamespace(selected_team=lambda: None, bundled=lambda r: {}), plumesign_path=lambda given=None: "p",
+                                  key_fingerprint=lambda team: self.fail("没登录不该查私钥"), plume_identity=lambda *a, **k: self.fail("不该取身份"))
+        ph = types.SimpleNamespace(W=W, key="UDID1", client=lambda w: self.fail("不该碰手机"))
+        for nt in (True, False):
+            with self.subTest(windows=nt), patch.object(install.devcert, "active", lambda c: False), patch.object(install.os, "name", "nt" if nt else "posix"):
+                with self.assertRaises(install.Failure) as e:
+                    install.deliver_identity(c, ph, strict=True)
+                self.assertEqual(e.exception.code, "apple_not_signed_in")
+                self.assertIn("登录", str(e.exception))
+                self.assertNotIn("AltStore", str(e.exception))
+                self.assertIsNone(install.deliver_identity(c, ph), "推游戏顺带交：没有就跳过、不报错")
+
+
+if __name__ == "__main__":
+    unittest.main()

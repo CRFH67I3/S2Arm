@@ -184,7 +184,11 @@ test: $(OUT)/tests/t_nvn_m3 $(OUT)/tests/t_nvn_helper $(OUT)/nvn_helpers/.stamp
 	# 直连库打包容器的读法（lib_pack.inc）：两个小 metallib 现编，测试按格式手造容器；客体输入（种类 56）用 zlib 库压块、读端用 Foundation 解
 	xcrun -sdk macosx metal tests/t_lib_pack_a.metal -o $(OUT)/tests/t_lib_pack_a.metallib && xcrun -sdk macosx metal tests/t_lib_pack_b.metal -o $(OUT)/tests/t_lib_pack_b.metallib
 	clang $(PFX) $(S2A_TESTLINK) -std=gnu11 -O1 -g -fobjc-arc -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET) -Wall -o $(OUT)/tests/t_lib_pack tests/t_lib_pack.m -framework Metal -framework Foundation -lz
-	timeout 60 $(OUT)/tests/t_lib_pack $(OUT)/tests/t_lib_pack_a.metallib $(OUT)/tests/t_lib_pack_b.metallib
+	# 临时目录（t_lib_pack.m tdir，12-28 之前写死 /tmp、一个不删，每跑一次漏 8 个）：源码里不许再有写死的 /tmp 路径（都得走 tdir、建在 TMPDIR 下）；
+	#   跑在自己新建的空 TMPDIR 里，退出后它必须还是空的。空目录用 rmdir 收，不空就留着并报红
+	if grep -n '"/tmp/' tests/t_lib_pack.m; then echo "✗ t_lib_pack.m 里有写死的 /tmp 路径：临时目录要走 tdir()"; exit 1; fi; \
+	d=$$(mktemp -d) || exit 1; TMPDIR=$$d timeout 60 $(OUT)/tests/t_lib_pack $(OUT)/tests/t_lib_pack_a.metallib $(OUT)/tests/t_lib_pack_b.metallib; rc=$$?; \
+	  rmdir "$$d" || { echo "✗ t_lib_pack 退出后临时目录 $$d 里还留着：$$(ls -A "$$d")"; exit 1; }; echo "✓ t_lib_pack 退出后临时目录为空"; exit $$rc
 	# 曲面细分固定核单测（tests/t_tess_triangle.m）：三角patch已知因子 → 已知点数/索引数
 	clang $(PFX) $(S2A_TESTLINK) -std=gnu11 -O1 -g -fobjc-arc -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET) -Wall $(INC) -o $(OUT)/tests/t_tess_triangle tests/t_tess_triangle.m -framework Metal -framework Foundation
 	timeout 60 $(OUT)/tests/t_tess_triangle

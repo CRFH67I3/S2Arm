@@ -101,10 +101,11 @@ mkdir -p "$mut"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut/backend_vulkan_tex_pool.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'if (tex_batch_overlaps(c, aspect, level, layer, bc->imageOffset, bc->imageExtent)) need_waw = 1;'
 new = 'if (0 && tex_batch_overlaps(c, aspect, level, layer, bc->imageOffset, bc->imageExtent)) need_waw = 1;'
-assert old in src, 'tex-upload-pool mutation anchor missing'
+need(src, old, 'tex-upload-pool mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut" "$mut/backend_vulkan.c" "$mut/test"
@@ -130,10 +131,11 @@ mkdir -p "$mut_oom"
 cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut_oom/backend_vulkan_tex_pool.inc"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_oom/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'if (rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
 new = 'if (0 && rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
-assert src.count(old) == 1, 'tex-upload-pool oom fallback mutation anchor missing'
+need(src, old, 'tex-upload-pool oom fallback mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut_oom" "$mut_oom/backend_vulkan.c" "$mut_oom/test"
@@ -160,11 +162,12 @@ cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut16/backend_vulkan
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut16/backend_vulkan.c"
 python3 - "$mut16/backend_vulkan_tex_pool.inc" <<'PY'
 import sys
+from mutate import need
 p = sys.argv[1]
 src = open(p, 'r', encoding='utf-8').read()
 old = 'return TEX_STG_MAX;   // >256KB 的统一 16MB 块：块内由 arena bump，消除精确桶碎裂'
 new = 'return cap;'
-assert old in src, 'tex-upload-pool 16MiB mutation anchor missing'
+need(src, old, 'tex-upload-pool 16MiB mutation anchor missing')
 open(p, 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut16" "$mut16/backend_vulkan.c" "$mut16/test"
@@ -189,11 +192,12 @@ cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$muttrim/backend_vulk
 cp "$repo/android/native/nvn/backend_vulkan.c" "$muttrim/backend_vulkan.c"
 python3 - "$muttrim/backend_vulkan_tex_pool.inc" <<'PY'
 import sys
+from mutate import need
 p = sys.argv[1]
 src = open(p, 'r', encoding='utf-8').read()
 old = '    if (g_seg_closed || g_tex_stg_bytes <= g_tex_stg_idle || !g_tex_stg_last_ns) return;'
 new = '    return;'
-assert old in src, 'tex-upload-pool trim mutation anchor missing'
+need(src, old, 'tex-upload-pool trim mutation anchor missing')
 open(p, 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$muttrim" "$muttrim/backend_vulkan.c" "$muttrim/test"
@@ -219,11 +223,12 @@ cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mutpre/backend_vulka
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mutpre/backend_vulkan.c"
 python3 - "$mutpre/backend_vulkan_tex_pool.inc" <<'PY'
 import sys
+from mutate import need
 p = sys.argv[1]
 src = open(p, 'r', encoding='utf-8').read()
 old = '    if (!g_tex_stg_used) return;   // 预触是给首次贴图爆传的：第一次取块之前不裁，否则 5s 空闲就把预触块放掉了'
 new = '    // mutated: guard removed'
-assert old in src, 'tex-upload-pool pretouch mutation anchor missing'
+need(src, old, 'tex-upload-pool pretouch mutation anchor missing')
 open(p, 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mutpre" "$mutpre/backend_vulkan.c" "$mutpre/test"
@@ -270,10 +275,11 @@ mkdir -p "$mut_ac"
 cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut_ac/backend_vulkan_tex_pool.inc"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_ac/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 old = 'g.commit_active == 0 && g.abort_active == 0 &&'
 new = 'g.commit_active == 0 && 1 &&'
-assert old in src, 'abort_active mutation anchor missing'
+need(src, old, 'abort_active mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
 PY
 build_bin "$mut_ac" "$mut_ac/backend_vulkan.c" "$mut_ac/test"

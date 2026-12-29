@@ -27,7 +27,7 @@ static const char *VS = "#include <metal_stdlib>\nusing namespace metal;\n"
     "vertex float4 s2a_vs(uint v [[vertex_id]]) { float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) }; return float4(p[v], 0, 1); }\n";
 
 #define ERRF(...) snprintf(err, errn, __VA_ARGS__)
-// 一例：argv[1] = 片元 MSL，其余同命令行；结果写进 out（一行四到八个十六进制字），出错写进 err 并返回非 0
+// 一例：argv[1] = 片元 MSL 或 -R 窄子组计算夹具，其余同命令行。结果写进 out，出错写进 err 并返回非 0。
 static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **argv, char *out, size_t outn, char *err, size_t errn) {
     @autoreleasepool {
         NSError *e = nil;
@@ -38,13 +38,6 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **
         id<MTLLibrary> vl = [dev newLibraryWithSource:@(VS) options:nil error:&e];
         id<MTLFunction> ff = [fl newFunctionWithName:@"main0" constantValues:[MTLFunctionConstantValues new] error:&e], vf = [vl newFunctionWithName:@"s2a_vs"];
         if (!ff || !vf) { ERRF("【红】取不到入口\n"); return 1; }
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = vf; pd.fragmentFunction = ff; pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Uint;
-        id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
-        if (!ps) { ERRF("【红】管线建不了：%s\n", e.localizedDescription.UTF8String); return 1; }
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint width:1 height:1 mipmapped:NO];
-        td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModeShared;
-        id<MTLTexture> rt = [dev newTextureWithDescriptor:td];
         id<MTLBuffer> in = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared], zero = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
         id<MTLBuffer> lens = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
         for (int i = 0; i < 64; i++) ((uint32_t *)lens.contents)[i] = 4096;
@@ -56,6 +49,34 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **
         id<MTLTexture> tex = nil; id<MTLBuffer> tbuf = nil;
         id<MTLBuffer> gmap = nil, glog = [dev newBufferWithLength:1024 options:MTLResourceStorageModeShared], gsz = [dev newBufferWithLength:64 * 4 options:MTLResourceStorageModeShared], gpool[2] = { nil, nil }; uint64_t goff[2] = { 0, 0 };
         for (int i = 0; i < 64; i++) ((uint32_t *)gsz.contents)[i] = 1u << 30;
+        // -R 客体起点:模式[:A长度:B偏移:B长度]。宿主隔开两片，短片后仍填非零哨兵。
+        enum { Piece = 65536, Table = 8192 * 32, Header = Table + 2048 };
+        int relative = 0;
+        for (int i = 2; i + 1 < argc; i++) if (!strcmp(argv[i], "-R")) {
+            unsigned long long guest; unsigned mode, lenA = Piece, offB = Piece, lenB = Piece;
+            int fields = sscanf(argv[i+1], "%llx:%u:%x:%x:%x", &guest, &mode, &lenA, &offB, &lenB);
+            if ((fields != 2 && fields != 5) || mode > 3 || !lenA || !lenB || lenA > offB ||
+                lenA > 2*Piece || lenB > Piece) { ERRF("invalid -R"); return 2; }
+            relative = 1;
+            gmap = [dev newBufferWithLength:Header + 3 * Piece options:MTLResourceStorageModeShared];
+            uint32_t *m = gmap.contents;
+            memset(m, 0, Header + 3 * Piece);
+            m[4] = Table;
+            for (int k = 1; k < 8192; k++) m[8*k] = m[8*k+1] = UINT32_MAX;
+            // 置于表的后半段，查找必须走到最高一位。
+            for (int k = 1; k < 5000; k++) {
+                m[8*k] = 4096u*k; m[8*k+1] = 0; m[8*k+2] = 4096u*(k+1);
+            }
+            for (int p = 0; p < 2; p++) {
+                if (p && mode == 2) continue;   // B 未映射
+                uint64_t start = guest + (p ? offB : 0), offset = Header + 2 * p * Piece;
+                uint64_t entry[3] = { start, start + (p ? lenB : lenA), offset - start };
+                if ((p && mode == 1) || (!p && mode == 3)) { entry[2] = entry[1]; entry[1] = start; }
+                memcpy(m + (5000+p)*8, entry, sizeof entry);
+                m[(5000+p)*8+7] = p+1;
+                for (int k = 0; k < (p ? Piece : 2*Piece)/4; k++) m[offset/4+k] = (p ? 0xb0000000u : 0xa0000000u) | k;
+            }
+        }
         unsigned pk = 0, lazy = 0; id<MTLBuffer> gbits = nil;
         for (int i = 2; i + 1 < argc; i++) if (!strcmp(argv[i], "-P")) {
             unsigned long long g; unsigned hint;
@@ -111,9 +132,35 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **
                 else if (!strcmp(kind, "log")) *e = glog.gpuAddress;
                 else if (!strcmp(kind, "sz")) *e = gsz.gpuAddress;
                 else *e = (!strcmp(kind, "len") ? lens : !strcmp(kind, "sup") ? sup : in).gpuAddress;
-            } else if (!strcmp(argv[i], "-T") || !strcmp(argv[i], "-P")) i++;
+            } else if (!strcmp(argv[i], "-T") || !strcmp(argv[i], "-P") || !strcmp(argv[i], "-R")) i++;
             else if (nin < 16384) ((uint32_t *)in.contents)[nin++] = (uint32_t)strtoul(argv[i], NULL, 16);
         }
+        if (relative && ff.functionType == MTLFunctionTypeKernel) {
+            // S2ANarrowWarp：两组 32 道，各道写两个字到第二个存储缓冲。
+            id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:ff error:&e];
+            if (!ps) { ERRF("【红】计算管线建不了：%s", e.localizedDescription.UTF8String); return 1; }
+            id<MTLCommandBuffer> cb = [cq commandBuffer];
+            id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+            [ce setComputePipelineState:ps];
+            for (int i = 0; i < 2; i++) [ce setBuffer:args[i] offset:0 atIndex:i];
+            [ce useResource:in usage:MTLResourceUsageRead];
+            [ce useResource:gmap usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            [ce useResource:glog usage:MTLResourceUsageWrite];
+            [ce dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+            [ce endEncoding]; [cb commit]; [cb waitUntilCompleted];
+            if (cb.error) { ERRF("【红】计算失败：%s", cb.error.localizedDescription.UTF8String); return 1; }
+            if (outn < 129 * 9 + 1) { ERRF("【红】读回缓冲太小"); return 1; }
+            for (int i = 0; i < 128; i++) snprintf(out + i*9, 10, "%08x ", ((uint32_t *)glog.contents)[i]);
+            snprintf(out + 128*9, 10, "%08x\n", ((uint32_t *)gmap.contents)[Table/4]);
+            return 0;
+        }
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = vf; pd.fragmentFunction = ff; pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Uint;
+        id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
+        if (!ps) { ERRF("【红】管线建不了：%s\n", e.localizedDescription.UTF8String); return 1; }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint width:1 height:1 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> rt = [dev newTextureWithDescriptor:td];
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = rt; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
@@ -123,9 +170,9 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **
         for (int i = 0; i < 30; i++) [re setFragmentBuffer:args[i] ?: in offset:0 atIndex:i];
         [re useResource:in usage:MTLResourceUsageRead stages:MTLRenderStageFragment]; [re useResource:lens usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
         [re useResource:sup usage:MTLResourceUsageRead stages:MTLRenderStageFragment]; if (tex) [re useResource:tex usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
-        if (gmap) { [re useResource:gmap usage:MTLResourceUsageRead stages:MTLRenderStageFragment]; [re useResource:glog usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
+        if (gmap) { [re useResource:gmap usage:relative ? (MTLResourceUsageRead | MTLResourceUsageWrite) : MTLResourceUsageRead stages:MTLRenderStageFragment]; [re useResource:glog usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
             [re useResource:gsz usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
-            for (int p = 0; p < 2; p++) [re useResource:gpool[p] usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
+            for (int p = 0; p < 2; p++) if (gpool[p]) [re useResource:gpool[p] usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment];
             if (gbits) [re useResource:gbits usage:MTLResourceUsageRead | MTLResourceUsageWrite stages:MTLRenderStageFragment]; }
         [re setFragmentBuffer:zero offset:0 atIndex:30];
         [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [re endEncoding];
@@ -133,7 +180,8 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> cq, int argc, char **
         if (cb.error) { ERRF("【红】GPU 执行失败：%s\n", cb.error.localizedDescription.UTF8String); return 1; }
         uint32_t px[4] = { 0 };
         [rt getBytes:px bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
-        if (gbits) { const uint32_t *lw = glog.contents; snprintf(out, outn, "%08x %08x %08x %08x %08x %08x %08x %08x\n", px[0], px[1], px[2], px[3], lw[pk >> 5], lw[(pk + 1) >> 5], ((uint32_t *)gbits.contents)[0], ((uint32_t *)((uint8_t *)gpool[1].contents + goff[1]))[16]); }
+        if (relative) snprintf(out, outn, "%08x %08x %08x %08x %08x\n", px[0], px[1], px[2], px[3], ((uint32_t *)gmap.contents)[Table/4]);
+        else if (gbits) { const uint32_t *lw = glog.contents; snprintf(out, outn, "%08x %08x %08x %08x %08x %08x %08x %08x\n", px[0], px[1], px[2], px[3], lw[pk >> 5], lw[(pk + 1) >> 5], ((uint32_t *)gbits.contents)[0], ((uint32_t *)((uint8_t *)gpool[1].contents + goff[1]))[16]); }
         else if (gmap) { const uint32_t *lw = glog.contents; snprintf(out, outn, "%08x %08x %08x %08x %08x %08x\n", px[0], px[1], px[2], px[3], lw[pk >> 5], lw[(pk + 1) >> 5]); }
         else snprintf(out, outn, "%08x %08x %08x %08x\n", px[0], px[1], px[2], px[3]);
     }
@@ -144,7 +192,7 @@ int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "用法：frag_run <片元 MSL> [-a 槽:成员号:in|len …] [输入字…]；frag_run --batch < 用例行\n"); return 2; }
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> cq = [dev newCommandQueue];
     if (!dev || !cq) { fprintf(stderr, "【红】没有 Metal 设备\n"); return 1; }
-    static char out[512], err[1024];
+    static char out[2048], err[1024];
     if (strcmp(argv[1], "--batch")) {
         out[0] = err[0] = 0; int rc = run_case(dev, cq, argc, argv, out, sizeof out, err, sizeof err);
         if (rc) fputs(err, stderr); else fputs(out, stdout);

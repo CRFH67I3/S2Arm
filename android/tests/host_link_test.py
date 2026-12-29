@@ -11,6 +11,7 @@
 ⑥ .c 不变、只改它包含的头文件（返回值 3 → 7）→ 不命中旧件，重链后退出码 7（改头文件的变异不会拿到旧目标文件）
 ⑦ 同一路径改源文件内容（返回值 5 → 6）→ 退出码 6
 ⑧ S2A_HOST_LINK_NOCACHE=1 → 不计命中
+⑨ S2A_CCDEPS_DIR（门禁按 .d 判安卓键依赖，12-28）：真编、命中各往该目录写一份 .d（共 2 份），都含被包含头文件的绝对路径
 """
 import contextlib
 import io
@@ -94,6 +95,28 @@ class HostLinkTest(unittest.TestCase):
                 self.assertEqual(host_link._OBJ_STATS['hit'] - hits2, 0)
             finally:
                 del os.environ['S2A_HOST_LINK_NOCACHE']
+
+
+    def test_ccdeps_dir(self):
+        with tempfile.TemporaryDirectory(prefix='host-link-dep-test-') as td, tempfile.TemporaryDirectory() as dd:
+            hdr = Path(td) / 'depval.h'
+            hdr.write_text('#define VAL 4\n')
+            code = '#include "depval.h"\nint main(void) { return VAL; }\n'
+            os.environ['S2A_CCDEPS_DIR'] = dd
+            try:
+                hits0 = host_link._OBJ_STATS['hit']
+                for _ in range(2):
+                    r, _, exe = self.build(td, 'dep', code)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(host_link._OBJ_STATS['hit'] - hits0, 1)
+            finally:
+                del os.environ['S2A_CCDEPS_DIR']
+            ds = sorted(os.listdir(dd))
+            want = str(hdr.resolve())
+            print('⑨ S2A_CCDEPS_DIR 里的 .d', len(ds))
+            self.assertEqual(len(ds), 2, ds)
+            for f in ds:
+                self.assertIn(want, Path(dd, f).read_text(), f)
 
 
 if __name__ == '__main__':

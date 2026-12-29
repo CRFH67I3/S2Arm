@@ -1,12 +1,12 @@
 // Derived from NX2Apple frontend/Sources/NX2Apple/LauncherView.swift (908e4e84, MIT; see ../../UPSTREAM.md).
 // S2Arm changes: one page, the Library (the Builds and Settings pages, engine sync banner, artwork editor, Manage menu, console mode
 // are not taken); the state is S2ArmLauncherModel (adapter services) instead of LauncherStores; while a game runs
-// the library gives way to JobSessionView (the launch job's events and Stop), and Back returns to the library. Second cut: the top bar
+// the library gives way to PlaySessionView (the launch job's events and Stop), and Back returns to the library. Second cut: the top bar
 // adds Add games (open panel, or drop files on the window → import job) and the environment check (EnvironmentView); the options
-// sheet is joined by the install-to-iPhone sheet (InstallView); any job (prepare, install, import) runs in JobSessionView. Export
+// sheet is joined by the install-to-iPhone sheet (InstallView); every other job is a row of TaskPage. Export
 // (11-07): a game's Export opens ExportView in place of the library (platforms, options, start), and an export runs in
 // ExportSessionView (platform queue, steps, time left, per-platform results); the free-up-space sheet (FreeSpaceView) and
-// change library (JobSessionView, setup job) sit beside them.
+// change library (setup job) sit beside them.
 // Switch 2 Pro: the top bar adds the controller button and popover (Switch2ProConnectionPopover), and the library starts the
 //   controller connection on appear when the user enabled it (NS2LauncherController).
 // Console Home: selected banners fill the window behind the titlebar; toolbar actions use compact, labeled icons.
@@ -25,33 +25,45 @@ struct LauncherView: View {
     @ObservedObject var navigation: LauncherPadNavigation
     @EnvironmentObject var loc: Localizer
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Namespace var consoleSpace   // iPhone 总控台：首位卡手机轮廓升到页顶的共享元素过渡（LauncherView+PhoneConsole）
     @StateObject var padFocus = PadFocus()
     @StateObject var covers = CoverCache()
     @State var updatePopupIsFeature = false
     @State var installFor: String?
+    /// 正在问要不要把这台手机上的 S2Arm 装回上一版（设备号）
+    @State var restoreAsk: String?
     @State var spaceFor: String?
     @State var moreFor: String?
-    @State var saveFor: String?
-    /// 拖到卡片上的存档：随存档窗口一起打开、先检查（SaveManageSheet.source）
+    /// 储存空间打开时停在哪一页
+    @State var spaceTab = FreeSpaceView.Tab.game
+    /// 拖到卡片上的存档：随存档分页一起打开、先检查
     @State var saveDrop: URL?
     /// 拖动经过的那张卡片（描边提示）
     @State var dropCard: String?
     @State var displayFor: String?
     @State var inputFor: String?
-    @State var deleteFor: GameSummary?
+    @State var clearFor: GameSummary?   // 清除缓存：先说清会连带清掉什么
+    @State var removeFor: GameSummary?   // 从 iPhone 删除：先问
     /// 「找不到游戏文件」的那款（点了卡片）：重新指定文件夹 / 从游戏库移除
     @State var missingFor: GameSummary?
     @State private var showController = false
     @State private var dropTargeted = false
     @State private var showMessages = false
+    @State private var noticeTucked: String?   // 自己收起的公告 id：这次打开不再弹
+    @State private var noticeHovered = false
+    static var noticeSeconds = 10.0
+    @State private var toastSince = Date.distantPast   // 右上那叠提示上次变化的时间
     @State private var updateErrorDismissed = false   // 更新失败 toast 按 × 关掉；状态一变（重试 / 再失败）就重置
     @State private var titlebarActionsWidth: CGFloat = 0
+    @State private var barWidth: CGFloat = 1440   // 顶栏多宽：决定胶囊写字还是收成圆图标
     @State var showHomeSearch = false
     @State var showHomeMore = false
     @State private var returnToInstallFromEnv: String?
     @State private var returnToDisplayFromInput: String?
     @State private var returnToEnvFromSpace = false
+    /// 从存档分页去设置的那款：关掉设置就回来
+    @State private var returnToSaves: String?
+    /// 导航停在顶栏的致谢名单上
+    @State private var creditsFocused = false
     let brand: String
 
     init(model: S2ArmLauncherModel, brand: String) {
@@ -62,9 +74,17 @@ struct LauncherView: View {
     /// What the host's own messages use: the launch job takes zh-Hans or en.
     var uiLanguage: String { loc.lang.sharedCode }
 
+    @State private var fullScreen = false
+
+    /// 换游戏库的两种确认：云盘同步目录、已有别的文件的文件夹
+    private var libraryConfirmKey: String { model.libraryConfirm?.code == "library_folder_not_empty" ? "s2arm.library.foreign" : "s2arm.library.cloud" }
+
     var body: some View {
-        presentedContent
+        let art = HomeBackdrop.art(backdropGame, covers)
+        LauncherGlow.current = art
+        return presentedContent
             .environment(\.padControls, navigation)
+            .environment(\.launcherGlowArt, art)
             .controllerButtonStyle(DefaultButtonStyle())
             .toggleStyle(PadToggleStyle(SwitchToggleStyle()))
     }
@@ -72,30 +92,20 @@ struct LauncherView: View {
     private var presentedContent: some View {
         VStack(spacing: 0) {
             topBar
-            if !showingHome { Divider().opacity(0.3) }
-            noticeBar
-            phoneUpdateBar
-            libraryNoticeBar
-            sideJobsBar
-            if model.batchShown {
-                BatchExportView(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let result = model.viewingResult, let run = result.export {
-                ExportSessionView(model: model, covers: covers, session: result, run: run, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let play = model.playSession, !model.playHidden {   // 一局（游戏槽）：盖在出包等主槽作业页上面，收起或关掉后露出下面那页
+            if !showingHome { Rectangle().fill(LauncherTheme.Colors.border).frame(height: 1) }
+            if let play = model.playSession, !model.playHidden {   // 一局：盖在别的页上面，收起或关掉后露出下面那页
                 PlaySessionView(model: model, covers: covers, session: play, uiLanguage: uiLanguage)
-            } else if let session = model.session, let run = session.export, !model.sessionHidden {
-                ExportSessionView(model: model, covers: covers, session: session, run: run, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
-            } else if let session = model.session, session.export == nil, !model.sessionHidden, !model.isInline(session) {
-                JobSessionView(model: model, session: session)
-            } else if let phone = model.phoneSession, phone.wholePage, !model.phoneHidden {   // 更新 iPhone 上的 S2Arm / 更新所选没走成（手机槽）：主槽没占着整页时整页显示
-                JobSessionView(model: model, session: phone)
+            } else if model.tasksOpen {
+                TaskPage(model: model, covers: covers, install: { model.openExportSheet($0) }, freeSpace: { spaceFor = $0 }, uiLanguage: uiLanguage)
+            } else if model.batchShown {
+                BatchExportView(model: model, covers: covers, uiLanguage: uiLanguage)
             } else if let id = model.exportFor, let game = model.games.first(where: { $0.id == id }) {
                 ExportView(model: model, covers: covers, game: game)
             } else {
                 libraryPage
                     .overlay {
                         if dropTargeted {
-                            RoundedRectangle(cornerRadius: 18).strokeBorder(LauncherPalette.cream, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                            RoundedRectangle(cornerRadius: LauncherTheme.Radius.large).strokeBorder(LauncherTheme.Colors.focus, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                                 .padding(16).allowsHitTesting(false)
                         }
                     }
@@ -108,7 +118,7 @@ struct LauncherView: View {
                     }
             }
         }
-        .overlay(alignment: .bottom) { updateErrorToast }
+        .overlay(alignment: .topTrailing) { toasts }
         .animation(.easeOut(duration: 0.2), value: model.updateState)
         .animation(.easeOut(duration: 0.2), value: model.checkError)
         .onChange(of: model.updateState) { _ in updateErrorDismissed = false }
@@ -117,12 +127,10 @@ struct LauncherView: View {
         .launcherDropdownHost()
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if showingHome {
-                HomeBackdrop(game: homeSelected, covers: covers).ignoresSafeArea()
-            } else if let backdropGame {
-                HomeBackdrop(game: backdropGame, covers: covers, frosted: true).ignoresSafeArea()
+            if showingHome {   // 清晰的封面只给首页；别的整页（手机作业也是）用柔光，字才看得清
+                HomeBackdrop(game: homeSelected, covers: covers, fetching: model.fetchingArtwork).ignoresSafeArea()
             } else {
-                LauncherWindowMaterial().ignoresSafeArea()
+                LauncherWindowMaterial(); DriftingGlow.quiet.ignoresSafeArea()
             }
         }
         .background(LauncherWindowChrome())
@@ -130,8 +138,10 @@ struct LauncherView: View {
         .onReceive(model.controller.$deviceCount.dropFirst()) { _ in
             DispatchQueue.main.async { navigation.source.refreshPresentation() }
         }
+        .launcherText()
         .preferredColorScheme(.dark)
         .tint(LauncherPalette.cream)
+        .launcherSystemFocusRingHidden()
         .font(LauncherTheme.TypeStyle.detail)
         .labelStyle(LauncherLabelStyle())
         .frame(minWidth: 800, minHeight: 450)
@@ -143,25 +153,29 @@ struct LauncherView: View {
         .sheet(item: $model.exportSheet) { request in   // 导出确认页（签名 → 出法 → 设备多选 → 开始；开始后同一页看结果）
             ExportSheetView(model: model, request: request).environmentObject(loc)
         }
-        .onChange(of: model.spaceRequest) { id in if let id { spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
+        .sheet(item: $model.deviceExport) { request in
+            DeviceExportSheet(model: model, request: request).environmentObject(loc)
+        }
+        .onChange(of: model.spaceRequest) { id in if let id { spaceTab = .game; spaceFor = id; model.spaceRequest = nil } }   // 设置页「磁盘空间」
         .onChange(of: model.displayRequest) { id in if let id { displayFor = id; model.displayRequest = nil } }   // 控制口打开启动设置
         .sheet(item: Binding(get: { spaceFor.map(OptionsTarget.init) }, set: {
             spaceFor = $0?.id
+            if $0 == nil { saveDrop = nil }
             if $0 == nil, returnToEnvFromSpace {
                 returnToEnvFromSpace = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.showEnvironment = true }
             }
         })) { target in
-            FreeSpaceView(model: model, gameID: target.id).environmentObject(loc)
+            FreeSpaceView(model: model, entry: target.id, tab: spaceTab, file: saveDrop, openCloudSettings: {
+                returnToSaves = target.id; spaceFor = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { model.settingsFocus = EnvironmentView.cloudFocus; model.showEnvironment = true }
+            }).environmentObject(loc)
         }
         .sheet(item: Binding(get: { displayFor.map(OptionsTarget.init) }, set: { displayFor = $0?.id })) { target in
             LaunchSettingsSheet(model: model, gameID: target.id, openInput: {
                 returnToDisplayFromInput = target.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { inputFor = target.id }
             }).environmentObject(loc)
-        }
-        .sheet(item: Binding(get: { saveFor.map(OptionsTarget.init) }, set: { saveFor = $0?.id; if $0 == nil { saveDrop = nil } })) { target in
-            SaveManageSheet(model: model, gameID: target.id, source: saveDrop).environmentObject(loc)
         }
         .sheet(item: Binding(get: { inputFor.map(OptionsTarget.init) }, set: {
             inputFor = $0?.id
@@ -177,35 +191,49 @@ struct LauncherView: View {
         }
         .background(DownstreamPromptHost(model: model))   // 下游深度方案确认页（DownstreamConfirmSheet.swift）
         .background(CrashPromptHost(model: model))
+        .background(PhoneRestoreHost(model: model, ask: $restoreAsk).background(Color.clear.signingSheet(model, host: "main")))   // 手机上的 S2Arm 装回上一版：确认框和进度弹窗
+        .background(CloudConflictHost(model: model))   // iCloud 和这台 Mac 的存档都改过：选一份
         .background(PreviousSavePromptHost(model: model))   // 上一局读存档出事：开始前问要不要回到上一份存档；回过去后提示可以换回来       // 上次开着金手指 / 补丁时异常退出：已当场关掉，开局时通知关了哪几条
-        .alert(txt("game.delete.title").replacingOccurrences(of: "{0}", with: deleteFor?.name ?? ""), isPresented: Binding(get: { deleteFor != nil }, set: { if !$0 { deleteFor = nil } })) {
-            Button(txt("game.cancel"), role: .cancel) { deleteFor = nil }
-            Button(txt("game.delete.confirm"), role: .destructive) { if let g = deleteFor { model.deleteGame(g) }; deleteFor = nil }
-        } message: { Text(txt("game.delete.body") + (deleteFor?.onPhone == true ? "\n\n" + txt("game.delete.onPhone") : "")) }
-        .alert(txt("library.missing.title").replacingOccurrences(of: "{0}", with: missingFor?.name ?? ""), isPresented: Binding(get: { missingFor != nil }, set: { if !$0 { missingFor = nil } })) {
-            Button(txt("library.missing.relink")) { if let g = missingFor { relinkGame(g) }; missingFor = nil }
-            Button(txt("library.missing.forget"), role: .destructive) { if let g = missingFor { model.forgetGame(g) }; missingFor = nil }
-            Button(txt("game.cancel"), role: .cancel) { missingFor = nil }
-        } message: { Text(txt("library.missing.body")) }
+        .sheet(item: $model.deleteFor) { game in
+            DeleteGameSheet(model: model, game: game).environmentObject(loc)
+        }
+        .alert(loc.t("home.clear.title").replacingOccurrences(of: "{0}", with: clearFor?.name ?? ""), isPresented: Binding(get: { clearFor != nil }, set: { if !$0 { clearFor = nil } }), presenting: clearFor) { game in
+            Button(txt("game.cancel"), role: .cancel) {}
+            Button(loc.t("home.clear.confirm"), role: .destructive) { model.clearCache(game) }
+        } message: { _ in Text(loc.t("home.clear.body")) }
+        .alert(txt("install.remove_title"), isPresented: Binding(get: { removeFor != nil }, set: { if !$0 { removeFor = nil } }), presenting: removeFor) { game in
+            Button(txt("game.cancel"), role: .cancel) {}
+            Button(txt("install.remove_confirm"), role: .destructive) { model.removeFromPhone(game); model.openTasks(kind: .installRemove, gameID: game.id) }
+        } message: { _ in Text(txt("install.remove_body")) }
+        .sheet(item: $missingFor) { game in
+            MissingGameSheet(
+                game: game,
+                relink: { missingFor = nil; relinkGame(game) },
+                forget: { missingFor = nil; model.forgetGame(game) },
+                cancel: { missingFor = nil }
+            )
+            .environmentObject(loc)
+        }
         // 换游戏库撞上认得出的风险（云盘同步目录 / 有别的文件的文件夹，S2ArmLauncherModel.libraryConfirmCodes）：讲清后果，玩家选「仍然继续」带上对应参数重来（v0.3.1）
-        .alert(BackendText.errorTitle(model.libraryConfirm?.code ?? "library_in_cloud", language: uiLanguage) ?? txt("install.drop_title"), isPresented: Binding(get: { model.libraryConfirm != nil }, set: { if !$0 { model.libraryConfirm = nil } })) {
+        .alert(loc.t(libraryConfirmKey + ".title"), isPresented: Binding(get: { model.libraryConfirm != nil }, set: { if !$0 { model.libraryConfirm = nil } })) {
             Button(txt("install.drop_confirm")) { if let c = model.libraryConfirm { model.libraryConfirm = nil; model.changeLibrary(to: c.url, move: c.move, accept: c.accept) } }
-            Button(txt("phone.drop.cancel"), role: .cancel) { model.libraryConfirm = nil }
-        } message: { Text(loc.backend(model.libraryConfirm?.message ?? "")) }
+            Button(txt("phone.drop.cancel"), role: .cancel) { model.declineLibraryConfirm() }
+        } message: { Text(loc.t(libraryConfirmKey + ".body")) }
+        .sheet(isPresented: $model.showCredits) { CreditsSheet().environmentObject(loc) }
         .sheet(isPresented: $model.showAddGames) { ImportSheet(model: model, kind: .games).environmentObject(loc) }
         // 打开时最多一个更新弹窗（有新版 / 这版更新了什么），只给最新一期；关掉（含 Esc）= 这一版不再弹
         .sheet(isPresented: Binding(get: { isUpdatePopupPresented }, set: { if !$0, model.updatePopup != nil { model.closeUpdatePopup() } })) {
             if updatePopupIsFeature {   // 大版本首次打开的新功能大窗（docs/site/feature.json，updater.py feature_spotlight）
                 FeatureSpotlightView(model: model, language: uiLanguage)
             } else {
-                UpdatePopupView(model: model, language: uiLanguage)
+                UpdatePopupView(model: model, language: uiLanguage).environmentObject(loc)
             }
         }
         // 关窗淡出时 updatePopup 已清空：沿用最后一次的种类，不在淡出时换成另一种弹窗
         .onReceive(model.$updatePopup) { if let next = $0 { updatePopupIsFeature = next["kind"] as? String == "feature" } }
         .alert(txt("update.gate.confirm.title"), isPresented: Binding(get: { model.updateGate != nil && model.updatePopup == nil }, set: { if !$0 { model.updateGate = nil } })) {
-            // 认得出的风险说清后让玩家选（11-18 维护者）：默认焦点在「取消」，「仍然重启」照样换版
-            Button(txt("update.gate.confirm.cancel"), role: .cancel) { model.updateGate = nil }.keyboardShortcut(.defaultAction)
+            // 认得出的风险说清后让玩家选（11-18 维护者）：默认焦点在「先不重启」，「仍然重启」照样换版
+            Button(loc.t("update.gate.notNow"), role: .cancel) { model.updateGate = nil }.keyboardShortcut(.defaultAction)
             Button(txt("update.gate.confirm.restart"), role: .destructive) { model.restartToUpdate(confirmed: true) }
         } message: { Text(model.updateRestartImpactText(txt)) }
         .sheet(isPresented: Binding(get: { model.showKeys && !model.showEnvironment }, set: { model.showKeys = $0 })) {
@@ -216,6 +244,10 @@ struct LauncherView: View {
             EnvironmentView(model: model, onOpenSpace: { returnToEnvFromSpace = true }).environmentObject(loc)
         }
         .onChange(of: model.showEnvironment) { shown in
+            if !shown, let back = returnToSaves {
+                returnToSaves = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openSaves(back) }
+            }
             if !shown, !returnToEnvFromSpace, let back = returnToInstallFromEnv {
                 returnToInstallFromEnv = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { installFor = back }
@@ -223,76 +255,139 @@ struct LauncherView: View {
         }
     }
 
+    /// 所有随时会出现 / 消失的提示都浮在右上、往下叠（首页让开搜索那排按钮）：不占版面，出现和收起都不挪动下面的内容（原先各占标题栏下一行，整页跟着跳，底色还漫进标题栏）
+    private var toasts: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            announcementToast
+            if showingHome { staleToast }
+            if !model.tasksOpen { phoneUpdateToast }
+            if !model.tasksOpen { sideJobToasts; libraryNoticeToast }   // 任务页里那一列已经写着
+            updateErrorToast
+        }
+        // 能按 × 关的，点别处、按手柄 B 也关（规则只在 closeToasts 一处；公告例外：点别处不收，到时间自己收）。点别处那一下照样交给底下的按钮
+        .background(ClickAwayDismissal(active: resultsClosable, onResign: false, inside: ToastRegion.holds) { closeToasts(click: true) })
+        .background { if toastsClosable { Color.clear.controllerBackAction("notice.back") { closeToasts(click: false) }.controllerScope("notice") } }
+        .onChange(of: toastState) { _ in toastSince = Date() }
+        .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.top, showingHome ? 140 : 68)   // 标题栏 52；首页再加筛选那一排，和封面上缘齐平
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82), value: toastState)
+    }
+
+    private var shownNotice: [String: Any]? {
+        guard let notice = model.notice, noticeTucked == nil || notice["id"] as? String != noticeTucked else { return nil }
+        return notice
+    }
+    private var updateFailed: Bool { if case .failed = model.updateState { return !updateErrorDismissed }; return false }
+    private var noticeClosable: Bool { model.libraryNotice.map { $0.kind != .running && $0.kind != .queued } ?? false }
+    private func closable(_ s: JobSession) -> Bool { if case .finished = s.phase { return !model.isInline(s) }; return false }
+
+    /// 右上有没有能关的提示：正在做的（带进度、取消）和「显示的是上次的列表」是现状，不算
+    private var toastsClosable: Bool { resultsClosable || shownNotice != nil }
+    private var resultsClosable: Bool {
+        noticeClosable || model.sideJobs.contains { closable($0.session) } || model.updatePopup == nil && (model.checkError != nil || updateFailed)
+    }
+
+    /// 点别处 / 手柄 B：把能关的都收起来。结果和错误是自己冒出来的，刚出现 1 秒内的点击多半不是冲它来的，不收；「在等谁」是刚点出来的，随时收。
+    ///   公告点别处不收；到时间或按 B 收起只到下次打开，「消息」里仍是未读，按 × 才算看过
+    private func closeToasts(click: Bool) {
+        if model.libraryNotice?.kind == .waiting { model.libraryNotice = nil }
+        guard !click || Date().timeIntervalSince(toastSince) > 1 else { return }
+        if noticeClosable { model.libraryNotice = nil }
+        for side in model.sideJobs where closable(side.session) { model.dismissSide(side.id) }
+        if !click, let id = shownNotice?["id"] as? String { noticeTucked = id }
+        if model.updatePopup == nil { model.checkError = nil; if updateFailed { updateErrorDismissed = true } }
+    }
+
+    /// 决定哪些卡片在场、各是什么状态的全部输入：一变就播滑入 / 滑出，其余卡片平顺让位（进度数字不算，免得一直在动）
+    private var toastState: [AnyHashable] {
+        var updateFailure = ""
+        if case .failed(let code) = model.updateState { updateFailure = code }
+        return [shownNotice == nil, showingHome, model.showingSnapshot, model.libraryError ?? "", model.phoneUpdatePercent == nil, model.tasksOpen,
+                model.sideJobs.map(\.id), model.libraryNotice.map { "\($0.kind)" + $0.key + $0.name } ?? "",
+                model.checkError ?? "", updateFailure, updateErrorDismissed, model.updatePopup == nil]
+    }
+
     /// 只有玩家发起更新后才显示进度。可用更新由顶栏的按钮提示。
-    @ViewBuilder private var phoneUpdateBar: some View {
+    @ViewBuilder private var phoneUpdateToast: some View {
         if let percent = model.phoneUpdatePercent {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
+            HStack(spacing: 12) {
+                LauncherSpinner(size: 18).frame(width: 24, height: 24)
                 Text(txt("phone.update.banner.progress").replacingOccurrences(of: "{0}", with: "\(percent)"))
-                    .font(.manrope(13, .semibold)).monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
+                    .font(LauncherTheme.TypeStyle.detailStrong).monospacedDigit()
+                    .launcherWrap().launcherProcessing()
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 10)
-            .background(LauncherPalette.cream.opacity(0.10))
+            .toastCard()
             .accessibilityIdentifier("notice.phoneUpdate")
         }
     }
 
     /// 删除游戏 / 清除缓存的进行中与结果。
-    @ViewBuilder private var libraryNoticeBar: some View {
-        if let n = model.libraryNotice {
-            let text = loc.t(n.key + "." + { switch n.kind { case .running: "running"; case .done: "done"; case .failed: "failed"; case .queued: "queued" } }())
+    @ViewBuilder private var libraryNoticeToast: some View {
+        if let n = model.libraryNotice, n.gameID == nil || n.kind == .queued || n.gameID != model.deleteFor?.id {   // 删除窗口开着时，那款的进度和结果写在窗口里
+            let text = n.kind == .waiting ? waitTitle(n) : loc.t(n.key + "." + { switch n.kind { case .running: "running"; case .done: "done"; case .failed: "failed"; case .queued: "queued"; case .waiting: "title" } }())
                 .replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: loc.backend(n.detail))
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 switch n.kind {
-                case .running: ProgressView().controlSize(.small)
-                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LauncherPalette.danger)
-                case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
+                case .running: LauncherSpinner(size: 18).frame(width: 24, height: 24)
+                case .done: ToastIcon("checkmark", LauncherPalette.ready)
+                case .failed: ToastIcon("xmark", LauncherPalette.danger)
+                case .queued: ToastIcon("clock", LauncherTheme.Colors.text)
+                case .waiting: ToastIcon("exclamationmark.triangle", LauncherPalette.warning)
                 }
-                Text(text).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    Text(text).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(n.kind == .running)
+                    if n.key == "s2arm.notice.already" { Text(loc.t("s2arm.notice.already.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
+                    if n.kind == .waiting { Text(loc.t(n.key + "." + n.action)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
+                }
                 if n.kind == .queued {   // 排着等出完包再删：能取消（不删了）
-                    Button(loc.t("s2arm.job.cancel")) { model.cancelQueuedDelete() }.controllerButtonStyle(.plain).foregroundStyle(.secondary)
+                    Button(loc.t("s2arm.job.cancel"), icon: "xmark") { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .accessibilityIdentifier("notice.library.cancel")
                 } else if n.kind != .running {
-                    Button { model.libraryNotice = nil } label: { Image(systemName: "xmark") }.controllerButtonStyle(.plain).foregroundStyle(.secondary)
+                    if n.kind == .failed, let id = n.gameID, model.deleteRuns[id] != nil {
+                        Button(loc.t("s2arm.import.show"), icon: "list.bullet") { model.openDelete(id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                            .accessibilityIdentifier("notice.library.open")
+                    }
+                    ToastCloseButton(label: txt("notice.close")) { model.closeLibraryNotice() }
                         .accessibilityIdentifier("notice.library.close")
                 }
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 10)
-            .background((n.kind == .failed ? LauncherPalette.danger : LauncherPalette.cream).opacity(0.10))
+            .toastCard()
             .accessibilityIdentifier("notice.library")
-            .task(id: n) { if n.kind == .done { try? await Task.sleep(nanoseconds: 6_000_000_000); if model.libraryNotice == n { model.libraryNotice = nil } } }
+            .task(id: n) {   // 提前关掉的不再清：马上又出一条一样的时会误清新的那条
+                guard n.kind == .done || n.kind == .waiting, (try? await Task.sleep(for: .seconds(6))) != nil else { return }
+                if model.libraryNotice == n { model.libraryNotice = nil }
+            }
         }
     }
 
+    /// 「示例赛车 正在出包」：哪一款、在做什么。换游戏库这类不带游戏名的作业只写在做什么
+    private func waitTitle(_ n: S2ArmLauncherModel.LibraryNotice) -> String {
+        let key = "s2arm.job.title." + n.detail, job = loc.t(key) == key ? loc.t("s2arm.job.running") : loc.t(key)
+        return n.name.isEmpty ? job : loc.t(n.key + ".title").replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: job)
+    }
+
     /// 按款作业槽（主槽出包时同时跑的别的款的搬家；删除的进度与结果走上面那条提示）：每条一行，各自的阶段、进度、取消 / 关闭，互不覆盖
-    @ViewBuilder private var sideJobsBar: some View {
+    @ViewBuilder private var sideJobToasts: some View {
         ForEach(model.sideJobs.filter { !model.isInline($0.session) }) { side in
             let s = side.session
             let running = s.phase == .running || s.phase == .stopping
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 switch s.phase {
-                case .running, .stopping: ProgressView().controlSize(.small)
-                case .finished(.completed): Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                case .finished: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LauncherPalette.danger)
+                case .running, .stopping: LauncherSpinner(size: 18).frame(width: 24, height: 24)
+                case .finished(.completed): ToastIcon("checkmark", LauncherPalette.ready)
+                case .finished: ToastIcon("xmark", LauncherPalette.danger)
                 }
-                Text(s.name + " · " + (running ? loc.t(s.phase == .stopping ? "s2arm.job.stopping" : "s2arm.job.running")
-                                       : JobSessionView.text(loc, "s2arm.job.done." + s.kind.rawValue, fallback: "s2arm.job.done"))
+                Text(s.name + " · " + (running ? loc.t(s.phase == .stopping ? "s2arm.job.stopping" : s.kind == .moveGame ? "s2arm.job.running.moveGame" : s.kind == .delete ? "s2arm.job.running.delete" : "s2arm.job.running")
+                                       : loc.t("s2arm.job.done." + (s.kind.rawValue), or: "s2arm.job.done"))
                      + (s.message.isEmpty ? "" : " · " + loc.backend(s.message)))
-                    .font(.manrope(13, .semibold)).lineLimit(2)
-                Spacer(minLength: 8)
-                if let f = s.progress.fraction, running { ProgressView(value: f).frame(width: 120) }
+                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2).launcherProcessing(running)
+                if let f = s.progress.fraction, running { LauncherProgressBar(value: f).frame(width: 120) }
                 if running {
-                    Button(loc.t("s2arm.job.cancel")) { model.stopSide(side.id) }.controllerButtonStyle(.plain).disabled(s.phase == .stopping)
+                    Button(loc.t("s2arm.job.cancel"), icon: "stop.fill") { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
                 } else {
-                    Button { model.dismissSide(side.id) } label: { Image(systemName: "xmark") }.controllerButtonStyle(.plain).foregroundStyle(.secondary)
+                    ToastCloseButton(label: txt("notice.close")) { model.dismissSide(side.id) }
                 }
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 10)
-            .background(LauncherPalette.cream.opacity(0.10))
+            .toastCard()
             .accessibilityIdentifier("side.job")
         }
     }
@@ -306,34 +401,20 @@ struct LauncherView: View {
     private var wordmark: some View {
         Image(nsImage: BrandArt.wordmark).resizable().interpolation(.high).frame(width: 108, height: 28)
     }
-    // 界面作者署名；名字带作者主页链接，不加提示，当小彩蛋
-    private var credit: some View {
-        Text(Self.uiCredit).font(.manrope(9, .medium)).foregroundStyle(.secondary).tint(.secondary)
-            .lineLimit(1).fixedSize().accessibilityIdentifier("topbar.credit")
+    private var credits: some View {
+        Button(loc.t("credits.open")) { model.showCredits = true }
+            .controllerButtonStyle(TopBarTextButtonStyle(focused: creditsFocused)).controllerRingRadius(TopBarTextButtonStyle.height / 2).controllerID("top.credits")
+            .background { LauncherFocusWatch(navigation: navigation, id: "top.credits", focused: $creditsFocused) }.accessibilityIdentifier("top.credits")
     }
     private var version: some View {
-        Text(verbatim: Self.displayVersion).font(.manrope(8.5, .medium)).monospacedDigit().foregroundStyle(.tertiary)
+        Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
             .lineLimit(1).fixedSize().textSelection(.enabled).help(Self.displayVersion).accessibilityIdentifier("topbar.version")
     }
-    /// 「UI by NX2Apple, SkyRiN & shenxianmq」：两位界面作者的名字各自链到主页，样式与正文一样（shenxianmq：11-17 首页 / 出包页 / 更新流程交互设计，#1498）。
-    static let uiCredit: AttributedString = {
-        var text = AttributedString("UI by NX2Apple, ")
-        var skyrin = AttributedString("SkyRiN")
-        skyrin.link = URL(string: "https://x.com/skyrin1008")
-        text.append(skyrin)
-        text.append(AttributedString(" & "))
-        var shen = AttributedString("shenxianmq")
-        shen.link = URL(string: "https://github.com/shenxianmq")
-        text.append(shen)
-        return text
-    }()
-
-    /// 非首页（出包页、批量出包、游玩/作业进度与结果页）复用当前游戏的高斯模糊背景，保持与首页一致的磨砂质感。
+    /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
         let id: String?
-        if model.batchShown { id = model.batchSeed }
-        else if let result = model.viewingResult, result.export != nil { id = result.gameID }
-        else if let session = model.session, !model.sessionHidden, !model.isInline(session) { id = session.gameID }
+        if model.tasksOpen { id = model.selectedTask(model.tasks)?.gameID }
+        else if model.batchShown { id = model.batchSeed }
         else if let idExport = model.exportFor { id = idExport }
         else { id = nil }
         return id.flatMap { gid in model.games.first { $0.id == gid } } ?? homeSelected
@@ -344,10 +425,11 @@ struct LauncherView: View {
             .appleLoginSheet(model, host: "main")   // 主窗口上没有别的弹层时（欢迎页、手机总控台的失败页）从这里弹登录面板
     }   // 控制口 /show install（单独一层：挂在 body 长链上编译器类型检查超时）
 
+    private static let titlebarID = "s2arm.titlebar"
     private var topBarRow: some View {
         HStack(spacing: 12) {
             // 点品牌字标回欢迎页（社区贡献者补丁 #2）
-            HStack(alignment: .center, spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: .center, spacing: LauncherTheme.Space.small) {
                 Button { installFor = nil; model.goToLibrary(); model.welcomeHome = true } label: {
                     // 字标 957×247，左边 247×247 是 S 图标：右侧按钮太宽（法语窄窗口）时只留图标，不被挤到红绿灯上
                     ViewThatFits(in: .horizontal) {
@@ -355,56 +437,39 @@ struct LauncherView: View {
                         wordmark.frame(width: 28, alignment: .leading).clipped()
                     }
                 }
-                .controllerButtonStyle(.plain).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
-                // 窄窗口先收版本号、再收署名，不压右侧按钮
+                .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: 2).controllerID("top.brand").accessibilityLabel(brand).layoutPriority(1)
+                // 窄窗口先收版本号、再收致谢名单，不压右侧按钮
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: LauncherTheme.Space.medium) { credit; version }
-                    credit
+                    HStack(spacing: LauncherTheme.Space.small) { version; credits }
+                    credits
                     Color.clear.frame(width: 0, height: 0)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, 90).padding(.trailing, max(24, titlebarActionsWidth + LauncherTheme.Space.medium))
+        .padding(.leading, fullScreen ? LauncherTheme.Metrics.libraryInset : LauncherTheme.Metrics.trafficLights).padding(.trailing, max(24, titlebarActionsWidth + LauncherTheme.Space.medium))
         .frame(height: 52)   // = a unified toolbar's title bar: the system centres the traffic lights in it, so they share this bar's midline
         .background(TitlebarDoubleClick())
+        .background { GeometryReader { g in Color.clear.onAppear { barWidth = g.size.width }.onChange(of: g.size.width) { barWidth = $0 } } }
+        // 全屏时没有红绿灯，字标回到和下面内容同一条左缘
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { if ($0.object as? NSWindow)?.toolbar?.identifier == Self.titlebarID { fullScreen = true } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { if ($0.object as? NSWindow)?.toolbar?.identifier == Self.titlebarID { fullScreen = false } }
         .background(UnifiedTitlebar(actions: topActions, actionsWidth: $titlebarActionsWidth))
     }
 
     /// 顶栏右侧的按钮放进标题栏本身：工具栏盖在窗口内容上，内容里的按钮收不到真实点击（11-08 维护者）。
     private var topActions: some View {
-        HStack(spacing: 8) {
-                if model.loading { ProgressView().controlSize(.small) }
-                exportPill
-                backgroundTaskPill
-                batchPill
-                PhoneUpdateButton(model: model, language: uiLanguage)
-                phonePill
-                updateButton
-                HStack(spacing: 4) {
-                    // 0.6.0 动态窗口（通用壳开关后面，iPhone 总控台「五」）：有和 App 相关的作业时出现一颗圆钮——外圈进度环 + 一行小字，做完闪 ✓，
-                    //   失败 / 停下留橙色「!」，点它到总控台；没有作业、开关关着：不出现（顶栏照 #1402 只留玩家 → 手柄 → 消息 → 设置 → 报修）
-                    if consoleEnabled && (model.dynamicJob != nil || model.dynamicDone || model.dynamicAlert) {
-                        Button { installFor = nil; model.openConsoleFromTopBar() } label: {
-                            HStack(spacing: 6) {
-                                ZStack {
-                                    Image(systemName: model.dynamicAlert ? "exclamationmark" : model.dynamicDone ? "checkmark" : "square.grid.2x2")
-                                        .foregroundStyle(model.dynamicAlert ? .orange : model.dynamicDone ? .green : .white)
-                                    if let job = model.dynamicJob {
-                                        Circle().trim(from: 0, to: CGFloat(job.fraction ?? 0.25)).stroke(LauncherPalette.cream, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                            .rotationEffect(.degrees(-90)).frame(width: 26, height: 26)   // 拿不到进度时显示一段静止的环
-                                    }
-                                }
-                                if let job = model.dynamicJob {
-                                    Text(job.label + (job.fraction.map { " \(Int($0 * 100))%" } ?? "")).font(.manrope(11)).monospacedDigit().lineLimit(1).frame(maxWidth: 150)
-                                }
-                            }
-                            .accessibilityLabel(loc.t("s2arm.nav.library")).accessibilityValue(model.dynamicJob?.label ?? "")
-                        }
-                        .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true)).launcherTooltip(model.dynamicJob.map(\.label) ?? loc.t("s2arm.nav.library"), placement: .below)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: model.dynamicDone)
-                        .controllerID("top.library")
-                    }
+        let pills = [playPill].compactMap { $0 }, collapsed = pillsCollapsed
+        let restartIsCapsule = restartReady && !collapsed
+        return HStack(spacing: 8) {
+                if model.loading { LauncherSpinner() }
+                ForEach(pills) { TopPillButton(pill: $0, collapsed: collapsed) }
+                PhoneUpdateButton(model: model, language: uiLanguage, title: loc.t("s2arm.pill.phoneUpdate"), collapsed: collapsed)
+                if restartIsCapsule { updateButton }
+                if collapsed, !pills.isEmpty || PhoneUpdateButton.shows(model) { Rectangle().fill(LauncherTheme.Colors.borderStrong).frame(width: 1, height: 18).accessibilityHidden(true) }
+                HStack(spacing: 4) {   // 圆图标都在这一组，排在最右；上面的胶囊一件作业一颗
+                    TaskToolbarButton(model: model, title: loc.t("task.title"))   // 最左边，每一页都在
+                    if !restartIsCapsule { updateButton }
                     PlayerToolbarButton(loc: loc)   // 标题栏另起视图树，显式传入本地化对象。
                     ControllerToolbarButton(controller: model.controller, show: $showController,
                                             lang: loc.lang.code)
@@ -418,17 +483,17 @@ struct LauncherView: View {
                         }
                     }
                     .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true))
-                    .launcherTooltip(environmentNeedsAction ? txt("nav.settings") + "：" + loc.t("s2arm.env.missing") : txt("nav.settings"), placement: .below)
+                    .launcherTooltip(environmentNeedsAction ? txt("nav.settings") + " · " + loc.t("settings.tab.environment") : txt("nav.settings"), placement: .below)
                     .accessibilityLabel(txt("nav.settings"))
                     .accessibilityValue(environmentNeedsAction ? loc.t("s2arm.env.missing") : "")
                     .controllerID("top.settings")
+                    // 报错页的 ReportHint 指向这里：所有页面保持同一个全局入口。
+                    Button { model.diagUploadFor = "" } label: {
+                        Label(txt("report.button"), systemImage: "exclamationmark.bubble")
+                    }
+                    .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true)).launcherTooltip(txt("report.button"), placement: .below)
+                    .controllerID("top.report").accessibilityIdentifier("top.report")
                 }
-                // 报错页的 ReportHint 指向这里：所有页面保持同一个全局入口。
-                Button { model.diagUploadFor = "" } label: {
-                    Label(txt("report.button"), systemImage: "exclamationmark.bubble")
-                }
-                .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true)).launcherTooltip(txt("report.button"), placement: .below)
-                .controllerID("top.report").accessibilityIdentifier("top.report")
         }
         .padding(.trailing, 6)
         .fixedSize()   // 放在标题栏里没有宽度约束，不固定的话按钮文字会被压成省略号
@@ -483,7 +548,7 @@ struct LauncherView: View {
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
                 guard let window, window.toolbar == nil else { return }
-                let toolbar = NSToolbar(identifier: "s2arm.titlebar")
+                let toolbar = NSToolbar(identifier: LauncherView.titlebarID)
                 toolbar.delegate = coordinator
                 toolbar.displayMode = .iconOnly
                 toolbar.allowsUserCustomization = false
@@ -509,23 +574,25 @@ struct LauncherView: View {
     private var environmentNeedsAction: Bool { model.environmentState == .missing }
 
     /// 顶部公告条（v0.2.3）：醒目的琥珀色底、整条宽，压在内容上方但不盖住任何按钮；× 关掉后同一条不再出现。文字取自 notice.json，代码里不写公告内容
-    @ViewBuilder private var noticeBar: some View {
-        if let notice = model.notice, let text = (notice["text"] as? [String: String])?[uiLanguage] {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LauncherPalette.building)
-                (Text(txt("notice.label") + "  ").font(.manrope(13, .bold)) + Text(text).font(.manrope(13)))
-                    .foregroundStyle(LauncherPalette.cream).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Spacer(minLength: 8)
+    @ViewBuilder private var announcementToast: some View {
+        if let notice = shownNotice, let text = (notice["text"] as? [String: String])?[uiLanguage] {
+            HStack(spacing: 12) {
+                ToastIcon("exclamationmark.triangle", LauncherPalette.warning)
+                (Text(txt("notice.label") + " · ").font(LauncherTheme.TypeStyle.detailStrong) + Text(text).font(LauncherTheme.TypeStyle.detail))
+                    .foregroundStyle(LauncherTheme.Colors.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if let link = (notice["url"] as? String).flatMap(URL.init(string:)) {
-                    Button { NSWorkspace.shared.open(link) } label: { Text(txt("notice.details")).font(.manrope(12.5, .semibold)).underline() }
+                    Button { NSWorkspace.shared.open(link) } label: { Text(txt("notice.details")).font(LauncherTheme.TypeStyle.detailStrong).underline() }
                         .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.cream)
                 }
-                Button { model.dismissNotice() } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 22, height: 22).contentShape(Rectangle()) }
-                    .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.cream.opacity(0.8)).help(txt("notice.close")).accessibilityLabel(txt("notice.close"))
+                ToastCloseButton(label: txt("notice.close")) { model.dismissNotice() }
             }
-            .padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.vertical, 10)
-            .background(LauncherPalette.building.opacity(0.16))
-            .overlay(alignment: .bottom) { Rectangle().fill(LauncherPalette.building.opacity(0.45)).frame(height: 1) }
+            .toastCard()
+            .onHover { noticeHovered = $0 }
+            .onDisappear { noticeHovered = false }   // 指着时按 × 关掉：不影响下一条计时
+            .task(id: [notice["id"] as? String ?? "", noticeHovered ? "hover" : ""]) {   // 指着的时候不计时，读完移开再收
+                guard !noticeHovered, let id = notice["id"] as? String, (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil else { return }
+                noticeTucked = id
+            }
         }
     }
 
@@ -534,26 +601,24 @@ struct LauncherView: View {
         case .working(_, let percent):
             let tip = downloadTooltip(percent: percent)
             Button { model.showUpdatePopup() } label: {
-                // 平时就是这颗 arrow.down.circle；下载中外圈调成半透明当底轨，实色进度叠在同一圈上（和头像等圆形图标一样大）
-                Image(systemName: "arrow.down.circle")
-                    .symbolRenderingMode(.palette).foregroundStyle(.white.opacity(0.95), .white.opacity(0.3))
-                    .overlay { downloadRing(percent: percent).padding(2.5).allowsHitTesting(false) }
+                downloadIcon(percent.map { Double($0) / 100 })
             }
             .controllerButtonStyle(ConsoleIconButtonStyle(backgroundless: true))
             .launcherTooltip(tip, placement: .below).accessibilityLabel(tip).controllerID("top.update")
         case .ready where model.showRestartUpdateButton:
             let title = txt("update.top.restart")
-            Button { model.restartToUpdate() } label: {
-                Text(title)
+            Group {
+                if pillsCollapsed {
+                    Button { model.restartToUpdate() } label: { Image(systemName: "arrow.down.circle").modifier(StatusDot(on: true, color: LauncherPalette.cream)) }
+                        .controllerButtonStyle(ConsoleIconButtonStyle(size: 36))
+                } else {
+                    Button { model.restartToUpdate() } label: { Label(title, systemImage: "arrow.clockwise") }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
+                }
             }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
-            .launcherTooltip(title, placement: .below).controllerID("top.update")
+            .launcherTooltip(title, placement: .below).accessibilityLabel(title).controllerID("top.update")
         case .ready:
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 16, weight: .medium))
-                .symbolRenderingMode(.palette).foregroundStyle(.white.opacity(0.95), .white.opacity(0.3))
-                .overlay { downloadRing(percent: 100).padding(2.5) }
-                .frame(width: 40, height: 40)
+            downloadIcon(1).foregroundStyle(LauncherTheme.Colors.text).frame(width: 40, height: 40)
                 .accessibilityHidden(true)
         case .idle where model.availableUpdate != nil:
             let version = model.availableUpdate?["version"] as? String ?? ""
@@ -580,29 +645,17 @@ struct LauncherView: View {
             ?? txt("update.menu.downloadingPlain")
     }
 
-    @ViewBuilder private func downloadRing(percent: Int?) -> some View {
-        if let percent {
-            downloadArc(fraction: CGFloat(min(max(percent, 0), 100)) / 100)
-                .animation(.easeOut(duration: 0.2), value: percent)
-        } else if reduceMotion {
-            downloadArc(fraction: 0.26)
-        } else {
-            TimelineView(.animation) { context in
-                let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
-                downloadArc(fraction: 0.26).rotationEffect(.degrees(turn * 360))
-            }
+    /// 下载中：箭头下面一条直的进度条，和别处的进度条同一个样子
+    private func downloadIcon(_ fraction: Double?) -> some View {
+        VStack(spacing: LauncherTheme.Space.xSmall) {
+            Image(systemName: "arrow.down").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold))
+            LauncherProgressBar(value: fraction).frame(width: LauncherTheme.IconSize.row)
         }
-    }
-
-    private func downloadArc(fraction: CGFloat) -> some View {
-        Circle().trim(from: 0, to: fraction)
-            .stroke(LauncherPalette.cream, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-            .rotationEffect(.degrees(-90))
     }
 
     private var isUpdatePopupPresented: Bool {
         model.updatePopup != nil && !model.showAddGames && !model.showKeys && !model.showEnvironment
-            && model.appleLoginHost == nil && model.installViewOpen == nil && model.exportSheet == nil   // 别的弹层开着时等它关了再弹，不顶掉（D-6DR6）
+            && model.appleLoginHost == nil && model.installViewOpen == nil && model.exportSheet == nil && model.deviceExport == nil   // 别的弹层开着时等它关了再弹，不顶掉（D-6DR6）
     }
 
     @ViewBuilder private var updateErrorToast: some View {
@@ -617,48 +670,36 @@ struct LauncherView: View {
 
     private func updateErrorToast(code: String, checkFailure: Bool) -> some View {
         VStack(alignment: .trailing, spacing: LauncherTheme.Space.small) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(LauncherPalette.danger)
-                    .padding(.top, 2).accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 8) {
+                ToastIcon("xmark", LauncherPalette.danger).frame(height: 18)   // 多行时对着第一行字居中
                 VStack(alignment: .leading, spacing: 4) {
                     if checkFailure {
-                        Text(txt("update.checkFailed.title")).font(.manrope(13, .bold)).foregroundStyle(LauncherPalette.cream)
+                        Text(txt("update.checkFailed.title")).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherPalette.cream)
                     }
-                    Text(txt("update.error." + code)).font(.manrope(13, checkFailure ? .regular : .semibold))
-                        .foregroundStyle(LauncherPalette.cream).fixedSize(horizontal: false, vertical: true)
-                    Text(txt("update.code").replacingOccurrences(of: "{0}", with: code)).font(.manrope(11.5)).foregroundStyle(.secondary)
+                    Text(txt("update.error." + code)).font(checkFailure ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.detailStrong)
+                        .foregroundStyle(LauncherPalette.cream).launcherWrap()
+                    Text(txt("update.code").replacingOccurrences(of: "{0}", with: code)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
                 }
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
+                ToastCloseButton(label: txt("notice.close")) {
                     withAnimation(.easeOut(duration: 0.2)) {
                         if checkFailure { model.checkError = nil }
                         else { updateErrorDismissed = true }
                     }
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 22, height: 22).contentShape(Rectangle())
-                }
-                .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.cream.opacity(0.8))
-                .help(txt("notice.close")).accessibilityLabel(txt("notice.close"))
+                }.frame(height: 18)
             }
             HStack(spacing: LauncherTheme.Space.small) {
-                Button(txt("update.popup.retryNow")) {
+                Button {
                     if checkFailure { model.checkForUpdatesManually() }
                     else { model.downloadUpdate() }
-                }
+                } label: { Label(txt("update.popup.retryNow"), systemImage: "arrow.clockwise") }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle())
-                Button(txt("update.download_page")) { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
+                Button { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) } label: { Label(txt("update.download_page"), systemImage: "arrow.up.right.square") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle())
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(maxWidth: 560)
-        .background(LauncherPalette.danger.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(LauncherPalette.danger.opacity(0.5), lineWidth: 1).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
-        .padding(.horizontal, 24).padding(.bottom, 24)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .toastCard()
     }
 
     func txt(_ id: String) -> String { BackendText.launcherText(id, language: uiLanguage) }
@@ -677,96 +718,21 @@ struct LauncherView: View {
         .popover(isPresented: $showMessages, arrowEdge: .bottom) { MessagesPanel(model: model, language: uiLanguage) }
     }
 
-    /// 非出包任务收起后，也保留一条可用手柄返回进度页的入口。主槽的任务和一局各一颗（两样可以同时在跑）
-    @ViewBuilder private var backgroundTaskPill: some View {
-        // 主槽的任务收起了、或被一局的页面压着：回到它的进度页（一局收起，顶栏留它自己那颗）
-        if let session = model.session, session.export == nil, !session.isPhoneJob, !model.isInline(session), model.sessionHidden || model.playVisible {
-            Button { model.sessionHidden = false; model.playHidden = true } label: {
-                Label(loc.t("home.currentTask"), systemImage: "list.bullet.rectangle")
-            }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).controllerID("top.currentTask")
-                .accessibilityLabel(loc.t("home.currentTask") + " · " + session.name)
-        }
-        // 收起的一局：回到它的页面（写游戏名，和主槽那颗「当前任务」分得清）
-        if let play = model.playSession, model.playHidden {
-            Button { model.playHidden = false } label: {
-                Label(play.name, systemImage: "gamecontroller").lineLimit(1)
-            }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).controllerID("top.playTask")
-                .accessibilityLabel(loc.t("home.currentTask") + " · " + play.name)
-        }
-        // 收起的、或被主槽整页（出包进度等）/ 一局的页面压着的「更新 iPhone 上的 S2Arm」：回到它的进度页
-        if let phone = model.phoneSession, phone.wholePage,
-           model.phoneHidden || model.playVisible || (model.session.map { !model.sessionHidden && ($0.export != nil || !model.isInline($0)) } ?? false) {
-            Button { model.phoneHidden = false; model.sessionHidden = true; model.playHidden = true } label: {
-                Label(phone.name, systemImage: "iphone").lineLimit(1)
-            }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).controllerID("top.phoneTask")
-        }
+    /// 更新下载好了、等着重启：那时是写字的胶囊，和胶囊排在一起；其余状态是圆图标
+    private var restartReady: Bool { model.updateState == .ready && model.showRestartUpdateButton }
+
+    /// 放不下就全部收成圆图标
+    private var pillsCollapsed: Bool {
+        var widths = [playPill].compactMap { $0 }.map { TopPill.estimatedWidth($0.title, trailing: $0.trailing) }
+        if PhoneUpdateButton.shows(model) { widths.append(TopPill.estimatedWidth(loc.t("s2arm.pill.phoneUpdate"))) }
+        if restartReady { widths.append(TopPill.estimatedWidth(txt("update.top.restart"))) }
+        return TopPill.collapses(window: barWidth, widths: widths, icons: 7)
     }
 
-    /// 批量出包（v0.2.4）：清单页没开着时，这批正在出 / 上次还有没出完的 → 顶部胶囊回到清单页
-    @ViewBuilder private var batchPill: some View {
-        if !model.batchShown, model.batchRunning || model.batchUnfinished > 0 {
-            Button { model.batchShown = true } label: {
-                HStack(spacing: 6) {
-                    if model.batchRunning { ProgressView().controlSize(.mini) } else { Image(systemName: "list.bullet.rectangle") }
-                    Text(model.batchRunning ? BackendText.launcherText("batch.title", language: uiLanguage)
-                         : BackendText.launcherText("batch.unfinished", language: uiLanguage).replacingOccurrences(of: "{0}", with: "\(model.batchUnfinished)"))
-                        .lineLimit(1)
-                }
-            }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).accessibilityIdentifier("top.batch")
-        }
-    }
-
-    /// 收起运行页、或还有排队时：顶部这颗胶囊回到出包页。
-    @ViewBuilder private var exportPill: some View {
-        if let session = model.session, session.export != nil, model.sessionHidden || model.playVisible {   // 被一局的页面压着也给入口
-            Button { model.sessionHidden = false; model.playHidden = true } label: {
-                HStack(spacing: 6) {
-                    if model.mainBusy { ProgressView().controlSize(.mini) } else { Image(systemName: "checkmark.circle.fill").foregroundStyle(LauncherPalette.ready) }
-                    Text(txt(model.mainBusy ? "export.pill.running" : "export.pill.done").replacingOccurrences(of: "{0}", with: session.name)).lineLimit(1)
-                    if !model.exportQueue.isEmpty {
-                        Text(txt("export.pill.queue").replacingOccurrences(of: "{0}", with: "\(model.exportQueue.count)")).font(.manrope(12)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            }
-            .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule))
-        }
-    }
-
-    /// 装机弹窗关着时：手机作业在跑 → 「正在推到 iPhone · 查看进度」，点了回到同一个作业（弹窗显示 model.session，不新起安装）；
-    /// 跑完还没回去看 → 「已装好 / 没装完 · 查看结果」（#308，Mac 与 Windows 同一套入口）。
-    @ViewBuilder private var phonePill: some View {
-        if installFor == nil {
-            if let s = model.phoneSession, S2ArmLauncherModel.phoneKinds.contains(s.kind), let id = s.gameID {
-                Button { openPhoneResult(id) } label: {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(txt(model.selfSigning && s.kind == .install ? "install.pill.exporting" : "install.pill.running").replacingOccurrences(of: "{0}", with: s.name).replacingOccurrences(of: "{1}", with: pillTarget(id))).lineLimit(1)
-                        if let f = s.progress.fraction { Text("\(Int(f * 100))%").font(.manrope(12)).monospacedDigit().foregroundStyle(.secondary) }
-                    }
-                }
-                .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).accessibilityIdentifier("install.pill")
-            } else if let r = model.phoneResult {
-                Button { openPhoneResult(r.gameID) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(r.ok ? LauncherPalette.ready : LauncherPalette.danger)
-                        Text(txt(!r.ok ? (model.selfSigning ? "install.pill.exportFailed" : "install.pill.failed") : (model.phoneOutcome?.exportFolder ?? "").isEmpty ? "install.pill.done" : "install.pill.exported").replacingOccurrences(of: "{0}", with: r.name)
-                             .replacingOccurrences(of: "{1}", with: r.ok && !model.installedTo.isEmpty ? model.installedTo : model.installTargetLabel)).lineLimit(1)
-                    }
-                }
-                .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact, shape: .capsule)).accessibilityIdentifier("install.pill")
-            }
-        }
-    }
-
-    /// 胶囊点了：这款是从导出确认页开始的 → 回到那一页看逐台结果；否则照旧开装机窗
-    private func openPhoneResult(_ id: String) {
-        if model.exportFlows[id] != nil { model.openExportSheet(id, results: true) } else { installFor = id }
-    }
-    /// 胶囊里正在导入的那台：导出确认页逐台导入时写那一行的设备，不写界面上选中的那台
-    private func pillTarget(_ id: String) -> String {
-        guard let row = model.exportFlows[id]?.rows.first(where: { $0.state == .running }) else { return model.installTargetLabel }
-        return ExportSheetView.deviceLabel(kind: row.kind, name: row.name, language: uiLanguage)
+    /// 收起的一局：回到它的页面（写游戏名，和主槽那颗分得清）
+    private var playPill: TopPill? {
+        guard let play = model.playSession, model.playHidden else { return nil }
+        return TopPill(id: "top.playTask", look: .plain, symbol: "gamecontroller", title: TopPill.short(play.name), tip: loc.t("home.currentTask") + " · " + play.name, lit: true) { model.playHidden = false }
     }
 
     /// The file URLs of a drop, delivered together on the main queue.
@@ -816,7 +782,7 @@ private struct ControllerToolbarButton: View {
         // 开着「模擬手把」面板（本地 / 自测构建的开发工具）时，点面板外面不收手柄面板，方便两个对着测；点手柄钮 / 按 B 照常收
         .background(AppKitPopover(isPresented: $show, stayOpen: { ControllerSimulatorPanel.isOpen }) {
             Switch2ProConnectionPopover(controller: controller, systems: systems, lang: lang, onClose: { show = false })
-                .environment(\.padControls, padControls)
+                .environment(\.padControls, padControls).environment(\.launcherGlowArt, LauncherGlow.current)
         })
         // 蓝牙手柄接上 / 断开：分配跟着整理（新连上的自动排进玩家位，#520 E）；HID 兜底手柄同样（#1151）
         .onReceive(systems.$pads.combineLatest(systems.$hidNames)) { pads, hid in controller.updateSystem(SystemControllers.assignmentKeys(pads: pads, hidNames: hid)) }
@@ -879,4 +845,52 @@ private struct AppKitPopover<Content: View>: NSViewRepresentable {
         }
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { if let popover = coordinator.popover { LauncherWindowPresenter.current.dismissPopover(popover) } }
+}
+
+/// 浮动提示卡片左边的状态图标：各种提示同一个大小；小字旁边的图标不带圆框
+struct ToastIcon: View {
+    let symbol: String, color: Color
+    init(_ symbol: String, _ color: Color) { self.symbol = symbol; self.color = color }
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.row, weight: .semibold)).foregroundStyle(color)
+            .frame(width: 24, height: 24).accessibilityHidden(true)
+    }
+}
+
+/// 登记每张提示卡片的范围：点在任何一张上都不算「点别处」；点在弹窗、菜单这些别的窗口里也不算
+struct ToastRegion: NSViewRepresentable {
+    @MainActor private static let all = NSHashTable<NSView>.weakObjects()
+    @MainActor static func holds(_ event: NSEvent) -> Bool {
+        let cards = all.allObjects.filter { $0.window != nil && $0.window === event.window }
+        return cards.isEmpty || cards.contains { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) }
+    }
+    final class Host: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil }; override func isAccessibilityElement() -> Bool { false } }
+    func makeNSView(context: Context) -> Host { let v = Host(); Self.all.add(v); return v }
+    func updateNSView(_ view: Host, context: Context) {}
+}
+
+private struct ToastCloseButton: View {
+    let label: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.button, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .controllerButtonStyle(.plain).foregroundStyle(LauncherTheme.Colors.text).help(label).accessibilityLabel(label)
+    }
+}
+
+extension View {
+    /// 右上的浮动提示卡片（见 toasts）：每一张同样的底和边，提醒 / 失败 / 做好了只看图标颜色
+    func toastCard() -> some View {
+        let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.card, style: .continuous)
+        return padding(.horizontal, 16).padding(.vertical, 12)
+            .background(LauncherTheme.Colors.divider, in: shape)
+            .background(ToastRegion())
+            .launcherFloatingSurface(radius: LauncherTheme.Radius.card)
+            .overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1).allowsHitTesting(false))
+            .launcherFloatingShadow()
+            .frame(maxWidth: 440, alignment: .trailing)   // 卡片跟内容走，最宽 440
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
 }

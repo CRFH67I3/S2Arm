@@ -77,9 +77,10 @@ mkdir -p "$mut"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_rp_pre.inc" "$mut/backend_vulkan_rp_pre.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 anchor = 'static void rpp_open(const char *cache_dir) {\n'
-assert anchor in src, 'rpp_open mutation anchor missing'
+need(src, anchor, 'rpp_open mutation anchor missing')
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(anchor, anchor + '    (void)cache_dir; return;\n', 1))
 PY
 build_bin "$mut" "$mut/backend_vulkan.c" "$mut/test"

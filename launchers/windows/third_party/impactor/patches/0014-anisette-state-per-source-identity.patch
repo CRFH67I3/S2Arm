@@ -1,0 +1,141 @@
+diff --git a/3rdparty/omnisette/src/lib.rs b/3rdparty/omnisette/src/lib.rs
+index 6d20455..2bce143 100755
+--- a/3rdparty/omnisette/src/lib.rs
++++ b/3rdparty/omnisette/src/lib.rs
+@@ -93,18 +93,37 @@ pub const FALLBACK_ANISETTE_URL_V3: &str = "https://ani.sidestore.io";
+ pub mod identity;
+ pub const V3_URL_FILE: &str = "anisette-v3-url";
+ 
+-/// S2Arm: provisioning state file for a v3 server and the machine identity it was provisioned under
+-/// ("state-<identity>.plist" for the default server, "state-<host>-<identity>.plist" otherwise). State provisioned under
+-/// another identity (older builds: "state.plist" / "state-<host>.plist", provisioned with the server's own client info) is
+-/// not reused: signing in with an identity that differs from the provisioning one fails with SRP -22410 (identity.rs).
+-pub fn state_file_name(url: &str) -> String {
++/// S2Arm: provisioning state file for a v3 server, the machine identity it was provisioned under, and the identity the
++/// server itself reported when it was provisioned ("state-<identity>-<source>.plist" for the default server,
++/// "state-<host>-<identity>-<source>.plist" otherwise). State provisioned under another identity (older builds:
++/// "state.plist" / "state-<host>.plist" / "state-<identity>.plist") is not reused: signing in with an identity that differs
++/// from the provisioning one fails with SRP -22410 (identity.rs), and a state provisioned while the server ran on another
++/// machine is rejected by Apple with SRP -29004 ("possible environment mismatch") once the server moves to a new machine —
++/// the server's own reported identity is part of the name, so such a move re-provisions instead of reusing the old state.
++pub fn state_file_name(url: &str, source_tag: &str) -> String {
++    format!("{}{source_tag}.plist", state_file_prefix(url))
++}
++
++/// S2Arm: the part of state_file_name shared by every state of this server and machine identity, whatever the server reported.
++pub fn state_file_prefix(url: &str) -> String {
+     let tag = identity::identity_tag();
+     if url.trim_end_matches('/') == DEFAULT_ANISETTE_URL_V3 {
+-        return format!("state-{tag}.plist");
++        return format!("state-{tag}-");
+     }
+     let host: String = url.split("://").last().unwrap_or(url).trim_end_matches('/')
+         .chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+-    format!("state-{host}-{tag}.plist")
++    format!("state-{host}-{tag}-")
++}
++
++/// S2Arm: fingerprint of the identity a v3 server reports for itself (/v3/client_info, before provisioning_identity
++/// replaces it): first 4 bytes of SHA-256 over client info and user agent, hex.
++pub fn source_tag(server_client_info: &str, server_user_agent: &str) -> String {
++    use sha2::{Digest, Sha256};
++    let mut h = Sha256::new();
++    h.update(server_client_info.as_bytes());
++    h.update(b"\n");
++    h.update(server_user_agent.as_bytes());
++    hex::encode(&h.finalize()[..4])
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -166,23 +185,33 @@ impl AnisetteConfiguration {
+         let _ = std::fs::write(self.configuration_path.join(V3_URL_FILE), FALLBACK_ANISETTE_URL_V3);
+     }
+ 
++    /// S2Arm: provisioning state files of the v3 server currently in use and this machine identity, whatever identity the
++    /// server reported when each was provisioned (state_file_prefix).
++    fn provisioning_states_v3(&self) -> Vec<PathBuf> {
++        let prefix = state_file_prefix(&self.effective_anisette_url_v3());
++        std::fs::read_dir(&self.configuration_path)
++            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path())
++                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".plist")))
++                .collect())
++            .unwrap_or_default()
++    }
++
+     /// S2Arm: true if a provisioning state file exists for the v3 server currently in use for this data folder. A kept
+-    /// state carries the machine identity provisioned earlier; Apple can later reject it with SRP -29004 ("possible
+-    /// environment mismatch") when that identity no longer matches what the server now reports for this machine.
++    /// state can be rejected by Apple with SRP -29004 ("possible environment mismatch") even though the server still
++    /// reports the same identity (e.g. the server dropped it); login.rs clears it and retries once.
+     pub fn has_provisioning_state_v3(&self) -> bool {
+-        self.configuration_path
+-            .join(state_file_name(&self.effective_anisette_url_v3()))
+-            .exists()
++        !self.provisioning_states_v3().is_empty()
+     }
+ 
+-    /// S2Arm: delete the provisioning state file for the v3 server currently in use, so the next login re-provisions from
+-    /// scratch (RemoteAnisetteProviderV3 re-provisions when no state file is present). Only this server's state is removed;
+-    /// any other server's state (e.g. the fallback's) is kept. -> true if a state file existed and was removed.
++    /// S2Arm: delete the provisioning state files for the v3 server currently in use, so the next login re-provisions from
++    /// scratch (RemoteAnisetteProviderV3 re-provisions when no state file is present). Only this server's states are
++    /// removed; any other server's state (e.g. the fallback's) is kept. -> true if a state file existed and was removed.
+     pub fn reset_provisioning_state_v3(&self) -> bool {
+-        let p = self
+-            .configuration_path
+-            .join(state_file_name(&self.effective_anisette_url_v3()));
+-        p.exists() && std::fs::remove_file(&p).is_ok()
++        let mut removed = false;
++        for p in self.provisioning_states_v3() {
++            removed |= std::fs::remove_file(&p).is_ok();
++        }
++        removed
+     }
+ 
+     /// S2Arm: use this v3 server for one login only, without writing V3_URL_FILE — so the choice is NOT remembered and the
+diff --git a/3rdparty/omnisette/src/remote_anisette_v3.rs b/3rdparty/omnisette/src/remote_anisette_v3.rs
+index 392482b..5b5a4b8 100755
+--- a/3rdparty/omnisette/src/remote_anisette_v3.rs
++++ b/3rdparty/omnisette/src/remote_anisette_v3.rs
+@@ -127,6 +127,8 @@ impl AnisetteState {
+ pub struct AnisetteClient {
+     client_info: AnisetteClientInfo,
+     url: String,
++    // S2Arm: fingerprint of the identity the server reported for itself (lib.rs source_tag), part of the state file name
++    source_tag: String,
+ }
+ 
+ #[derive(Serialize)]
+@@ -234,11 +236,12 @@ impl AnisetteClient {
+             .await?;
+         // S2Arm: provision under the same machine identity every later request to Apple carries (identity.rs), not the
+         // server's own one ("<MacBookPro13,3> <Mac OS X;10.12.6;16G29>"): a mismatch makes the sign-in after 2FA fail with -22410
++        let source_tag = crate::source_tag(&client_info.client_info, &client_info.user_agent);
+         let (info, agent) = provisioning_identity(&client_info.client_info, &client_info.user_agent);
+         log::info!("S2A_ANISETTE_IDENTITY server {:?} replaced by {:?} / {:?}", client_info.client_info, info, agent);
+         client_info.client_info = info;
+         client_info.user_agent = agent;
+-        Ok(AnisetteClient { client_info, url })
++        Ok(AnisetteClient { client_info, url, source_tag })
+     }
+ 
+     fn build_apple_request(
+@@ -515,8 +518,8 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
+ 
+         fs::create_dir_all(&self.configuration_path)?;
+ 
+-        // S2Arm: provisioning state per server and machine identity (lib.rs state_file_name)
+-        let config_path = self.configuration_path.join(crate::state_file_name(&self.client_url));
++        // S2Arm: provisioning state per server, machine identity and the server's own reported identity (lib.rs state_file_name)
++        let config_path = self.configuration_path.join(crate::state_file_name(&self.client_url, &client.source_tag));
+         if self.state.is_none() {
+             self.state = Some(if let Ok(text) = plist::from_file(&config_path) {
+                 text
+@@ -527,6 +530,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
+ 
+         let state = self.state.as_mut().unwrap();
+         if !state.is_provisioned() {
++            log::info!("S2A_ANISETTE_STATE provisioning {:?}", config_path.file_name().unwrap_or_default());
+             client.provision(state).await?;
+             plist::to_file_xml(&config_path, state)?;
+         }

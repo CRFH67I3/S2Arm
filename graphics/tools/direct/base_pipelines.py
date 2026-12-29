@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cs_pipelines   # 超时上限读模块上的现值（TT_TIMEOUT）
-from cs_pipelines import container, lib_functions, single_fn_lib, tt_command, tt_env, run_tt, MemGate, tt_timed_out, mark_timeout, clone, put_same, sdk_tool, win_args, WIN, win_tool, TOOL_STOP, TOOL_WHY   # 同一套库读法与 metal-tt 调法
+from cs_pipelines import container, lib_functions, single_fn_lib, tt_command, tt_env, run_tt, MemGate, tt_timed_out, mark_timeout, clone, put_same, sdk_tool, win_args, WIN, win_tool, TOOL_STOP, TOOL_WHY, fail_record   # 同一套库读法与 metal-tt 调法
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 from pool_workers import cores   # 核数 / 进程池路数唯一来源（tools/pool_workers.py，#1332）
@@ -82,29 +82,9 @@ def bkey(vs, fs, entry):
 
 
 def declares_constants(b):
-    """metallib 每个函数声不声明函数常量 → {函数名: bool}。公开元数据区（头偏移 0x28 / 0x30）逐函数一段：u32 长度 + 标签串，CNST 标签 = u16 个数 + 各常量；
-    顺序同函数表。设备按 functionConstantsDictionary.count 判（spec_probe_fn），这里按 CNST 个数判。读不了 → ValueError"""
-    if len(b) < 88 or b[:4] != b'MTLB':
-        raise ValueError('不是 metallib')
-    flo, _, po, ps = struct.unpack_from('<4Q', b, 24)
-    n = struct.unpack_from('<I', b, flo)[0]; p = flo + 4; names = []
-
-    def tags(q, end):
-        t = {}
-        while q + 4 <= end:
-            tag = b[q:q + 4]; q += 4
-            if tag == b'ENDT': return t
-            ln = struct.unpack_from('<H', b, q)[0]; t[tag] = b[q + 2:q + 2 + ln]; q += 2 + ln
-        raise ValueError('标签串没有 ENDT')
-    for _ in range(n):
-        sz = struct.unpack_from('<I', b, p)[0]; names.append(tags(p + 4, p + sz)[b'NAME'].rstrip(b'\0').decode('utf-8', 'replace')); p += sz
-    out, p = {}, po
-    for nm in names:
-        sz = struct.unpack_from('<I', b, p)[0]; t = tags(p + 4, p + 4 + sz)
-        out[nm] = bool(t.get(b'CNST')) and struct.unpack_from('<H', t[b'CNST'], 0)[0] > 0; p += 4 + sz
-    if p != po + ps:
-        raise ValueError('公开元数据与函数表对不上')
-    return out
+    """和设备的 spec_probe_fn 一样，只判原函数有没有声明常量。"""
+    return {name: bool(raw) and struct.unpack_from('<H', raw)[0] > 0
+            for name, raw in cs_pipelines.function_constant_tags(b).items()}
 
 
 # 单阶段程序的来源标记：同 translator/shader_split.py SINGLE_STAGE 与 pack/onphone/native_extract/split/Readers2.cs SINGLE_STAGE（单测 t_base_pipelines ⓪b 核三处一致）
@@ -221,6 +201,7 @@ def main():
     ap.add_argument('--plat', choices=('ios', 'macos'), required=True); ap.add_argument('--os', type=int, required=True)
     ap.add_argument('--arch', action='append', required=True); ap.add_argument('--cache', type=Path)
     ap.add_argument('-j', type=int, default=cores())
+    ap.add_argument('--fail-log', type=Path, help='没编成的每对完整输出追加进这个文件（出包阶段写在产物根、不进包；诊断包和完成页带上）')
     ap.add_argument('--count', type=Path, help='往这个文件追加一行「输出目录名 \\t 出 \\t 共」（出包阶段写在产物根、不进包；出包完成页读它报「只出了 x / y」）')
     a = ap.parse_args()
     archs = sorted(set(a.arch))
@@ -304,8 +285,8 @@ def main():
             ck = hashlib.sha256('\n'.join([FORMAT, vid, entry, str(vc), fid, fname, str(fc), a.plat, str(a.os), ' '.join(archs), ttver]).encode()).hexdigest()
             return a.cache / ck[:2] / f'{ck}.e'
 
-        def build(dst, vl, entry, fl, fname):
-            """一条基础管线 → dst（随包那份：iPhone 压过的）；→ 'hit' 缓存命中、'built' 现编，或 (退出码, 谁, 原因)"""
+        def build(dst, vl, entry, fl, fname, what):
+            """一条基础管线 → dst（随包那份：iPhone 压过的）；→ 'hit' 缓存命中、'built' 现编，或 (退出码, 谁, 原因)；没编成的完整输出按 what 记进 --fail-log"""
             cf = cached(vl[1], entry, vl[2], fl[1], fname, fl[2])
             if cf and cf.is_file() and cf.stat().st_size:
                 clone(cf, dst); os.utime(cf); return 'hit'
@@ -333,13 +314,16 @@ def main():
                 time.sleep(0.2 * (n + 1) + random.random() * 0.2)
             if rc == 124: mark_timeout(cf)   # 编满上限被杀：记下，下次同键不再白等（cs_pipelines 超时记账）
             if rc or not tmp.is_file() or not tmp.stat().st_size:
+                fail_record(a.fail_log, f'{what}（metal-tt）', rc, text)
                 return (rc, 'metal-tt', text.strip().splitlines()[-1][:160] if text.strip() else '无输出')
             if pack:
                 try: tmp.write_bytes(lzfse(tmp.read_bytes()))
-                except (OSError, ValueError) as e: return ('-', 'lzfse', str(e)[:160])
+                except (OSError, ValueError) as e: fail_record(a.fail_log, f'{what}（lzfse）', '-', repr(e)); return ('-', 'lzfse', str(e)[:160])
             if cf:
                 cf.parent.mkdir(parents=True, exist_ok=True); clone(tmp, cf, put_same)
             os.replace(tmp, dst); return 'built'
+
+        label = lambda job: f'拉取基础管线 {job[0]} × {job[1]}（{a.plat} {a.os}.0，{" ".join(archs)}）'
 
         def one(job):
             v, f, entry, fname = job
@@ -354,8 +338,9 @@ def main():
             vl, fl = fn_lib(v, K_BP, entry), fn_lib(f, K_B, fname)
             whole = sum(1 for x in (vl, fl) if x and x[3])
             if not vl or not fl:
+                fail_record(a.fail_log, f'{label(job)}（{"顶点" if not vl else "片元"}）', '-', f'库里没有函数 {entry if not vl else fname}（或读不出它的常量表）')
                 return ('-', '顶点' if not vl else '片元', f'库里没有函数 {entry if not vl else fname}（或读不出它的常量表）'), whole
-            return build(path(job), vl, entry, fl, fname), whole
+            return build(path(job), vl, entry, fl, fname, label(job)), whole
 
         warm_files = (a.out / f'{WARM}{ext}', a.out / f'{WARM}.metallib')
         if jobs:   # 首查预热对先出（本工具现编小库，与目标同 SDK、同最低系统版本，库与归档一起随包）
@@ -366,10 +351,11 @@ def main():
             if not p.returncode:
                 p = run(sdk_tool(sdk, 'metallib') + [str(wair), '-o', str(wlib)])
             if p.returncode:
+                fail_record(a.fail_log, f'首查预热对（{a.plat} {a.os}.0；{p.args[0]}）', p.returncode, (p.stdout or '') + (p.stderr or ''))
                 r = (p.returncode, 'metal', (p.stderr.strip().splitlines() or ['无输出'])[-1][:160])
             else:
                 h = 'w' + hashlib.sha256(wlib.read_bytes()).hexdigest()
-                r = build(warm_files[0], (wlib, h, False), 's2a_warm_v', (wlib, h, False), 's2a_warm_f')
+                r = build(warm_files[0], (wlib, h, False), 's2a_warm_v', (wlib, h, False), 's2a_warm_f', f'首查预热对（{a.plat} {a.os}.0，{" ".join(archs)}）')
             if isinstance(r, tuple):
                 warm = '没编成'
                 print(f'【黄】首查预热对没编成（{r[1]}，退出 {r[0]}）：{r[2]}；设备第一次查随包归档照旧付一次性初始化', file=sys.stderr)

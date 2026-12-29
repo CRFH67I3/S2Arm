@@ -31,8 +31,8 @@ PRODUCT = 'plumeimpactor'
 BUNDLE_DIR = 'ThirdParty/Impactor'
 IMPACTOR_EXE = 'Impactor-windows-x86_64-portable.exe'
 PLUMESIGN_EXE = 'plumesign-windows-x86_64.exe'
-BUNDLED = {IMPACTOR_EXE: 'a3b4294693533ba5c90cd68a0574174b337faf8997dcf256e26bacfcacb7d98d',   # 自编 v2.7.3-s2a9（Windows 实机，rustc 1.99.1；补丁 0001～0009；s2a9：0009 开通各步苹果回错误页时记原文、重试，#3024）
-           PLUMESIGN_EXE: 'b2a5cd93cbad2f37e5f453653a907fa9ad171158537e7fc9087bfa2c12cdb544'}   # s2a9 重编（0009 开通重试；0008 只改设备查找，Windows 照编）
+BUNDLED = {IMPACTOR_EXE: '4fd799be94d16d81453d83064c1e5dc0218d9200398e5e35244d6b1a65f534d0',   # 自编 v2.7.3-s2a11（Windows 实机，rustc 1.99.1；补丁 0001～0014；s2a11：补齐漏编的 0010/0012，加 0013 -29004 兜底、0014 开通状态按源身份分开）
+           PLUMESIGN_EXE: 'd7d7f545d7422681c3d40ff5832abb106e5061d5ee9f27dd5cd173d6ba0862f1'}   # s2a11 同批重编
 # Linux 启动器不打开 Impactor 的窗口：Apple ID 登录、签名、装机全走 plumesign 命令行（apple_login.py 的 appleLogin 作业 +
 #   install_win.install_app），窗口只留启动器自己那一个。随包因此只要 plumesign；Impactor 的 AppImage 可带可不带（带 = 诊断页的兜底出口）。
 #   自带产物同一套自编 v2.7.3-s2a9 的 Linux 目标：AppImage 构建在低 glibc 容器里从钉住的源码现编（launchers/linux/build_portable.sh），不钉二进制摘要
@@ -41,14 +41,39 @@ PLUMESIGN_LINUX = 'plumesign-linux-x86_64'
 # Mac 启动器随包同版 plumesign（0.6.0 通用壳：Mac 的 Apple ID 改用它登录、签名，自管私钥，免费团队也能签程序库）。
 #   自编 v2.7.3-s2a9 通用版（补丁 0001～0009；0006 按公钥复用证书，导入的 SideStore 证书也认，#2015；0007 多个团队时不弹选单）（Mac 实机，rustc 1.94.0，固定目标目录）；Mac 发版要公证，随包时由 sign_release.sh 用我们的开发者身份重签外层签名，内容不改
 PLUMESIGN_MAC = 'plumesign-macos-universal'
-BUNDLED_MAC = {PLUMESIGN_MAC: 'aca1d1fb1b9176a50c0847c6a222fa8d7b3c2caa4684825cb7f5df4440c6b637'}
+BUNDLED_MAC = {PLUMESIGN_MAC: 'c7e956859cf69f53ef80925b937623092c653a6812bdacbb67c8bad97494083c'}   # s2a11（补丁 0001～0014，Mac 实机 rustc 1.94.0，固定目标目录）
 PLUME_HOME_ENV = 'S2A_PLUME_HOME'   # 设了就是 plumesign 的数据目录（XDG_CONFIG_HOME，下面 PlumeImpactor/）：Mac 通用壳放启动器私有目录，不碰玩家 ~/.config
-OWN_BUILD = 's2a9'   # 自编版号（补丁或 Rust 版本变了加一，产物缓存目录 v{TESTED}-{OWN_BUILD}）
+OWN_BUILD = 's2a11'   # 自编版号（补丁或 Rust 版本变了加一，产物缓存目录 v{TESTED}-{OWN_BUILD}）
+#   s2a11（s2a10 的标签 12-21 已被一版只含 0001～0010 的产物占用、main 从未换上，不复用）：补齐 s2a9 漏编的 0010（本机 provider 不静默吞错）/ 0012（死源不持久化），加 0013（-29004 删当前源开通状态、重开通、同源重试一次，#3416），
+#   加 0014（开通状态文件按源自报身份分开：源换后端即重新开通，-29004 根修）。改补丁要同步 BUILT_PATCHES / BUILT_PATCHES_SHA256（test_impactor 核）
 SOURCE_TREE = f'https://github.com/claration/impactor/tree/v{TESTED}'
 # 自编产物的固定来源：我们公开仓的一个 Release（标签 impactor-v{TESTED}-{OWN_BUILD}，预发布、不进「最新版」，附补丁原文与许可）。
 #   打包时本机缓存没有（或哈希不对）就从这里下，按 BUNDLED / BUNDLED_MAC 钉的 SHA-256 校验，不符直接失败；缓存只是加速，任何一台机器都能打包
 OWN_RELEASE_TAG = f'impactor-v{TESTED}-{OWN_BUILD}'
 OWN_RELEASE = f'https://github.com/jhaizhou-ops/S2Arm/releases/download/{OWN_RELEASE_TAG}/'
+
+# 本 OWN_BUILD 的随包产物（BUNDLED / BUNDLED_MAC 的 SHA-256）就是用下面这组补丁编出来的。改动 patches/（增、删、改任一个）
+# 都必须：三平台重编、更新 BUNDLED / BUNDLED_MAC、bump OWN_BUILD，并把新的补丁集与内容指纹登记到这里。
+# test_impactor.BuiltPatchesRegistered 比对实际 patches/ 与这里，不符即红——杜绝「改了补丁却没重编随包二进制」
+# （s2a9 的产物只含 0001～0009，却在 patches/ 多出 0010/0012/0013 没重编，三端随包二进制都不含它们）。
+BUILT_PATCHES = (
+    '0001-anisette-v3-server.patch',
+    '0002-2fa-coherent-identity-no-loop.patch',
+    '0003-srp-password-protocol-s2k-fo.patch',
+    '0004-gui-log-file-and-login-outcome.patch',
+    '0005-provision-with-login-identity.patch',
+    '0006-reuse-cert-by-key.patch',
+    '0007-team-without-terminal.patch',
+    '0008-device-lookup-honors-usbmuxd-socket.patch',
+    '0009-anisette-apple-reply-retry.patch',
+    '0010-anisette-fallback-on-server-down.patch',
+    '0010-anisette-local-provider-err-log.patch',
+    '0012-anisette-fallback-dead-source.patch',
+    '0013-29004-reset-state-and-reprovision.patch',
+    '0014-anisette-state-per-source-identity.patch',
+)
+# sorted(BUILT_PATCHES) 各补丁内容按序拼接的 SHA-256（改任一补丁内容即变）：
+BUILT_PATCHES_SHA256 = 'eb4b6dde04cb8b25676f5584c145df60bfe49d618ed05b0751e3502980a1b26c'
 
 
 class OwnBuildError(Exception):
@@ -204,9 +229,9 @@ EXPLAIN = (
     #   11-20 定因（D-6NB2 / D-KRNJ）：这不是网络问题——苹果 GSA 边缘层拒收 X-Mme-Client-Info 系统名写 macOS; 的请求，一律 503，换网络、换 anisette 服务器都一样；
     #   随包 plumesign 补丁 0002 曾这样拼（s2a4 起改 Mac OS X;）。单列 apple_login_refused，不再叫玩家换网络 / 换 DNS
     (r'http request error 5\d\d attempting to connect to https?://[^\s]*\bapple\.com', 'apple_login_refused'),
-    # -29004「possible environment mismatch」(provisioning 层、核账号前被拒)：12-23 定因——发给苹果的 client-info 机型
-    #   ≠ 所用 anisette 源的机型(补丁 0011 (b) 已让 provisioning 跟随源机型、规整 OS token，消除此拒)。留这条分类兜底：
-    #   万一再现(如源换成 <10.13 机型)，按 apple_login_refused 给玩家普通提示，不把 SRP 英文原句上屏
+    # -29004「possible environment mismatch」(provisioning 层、核账号前被拒)：Apple 一侧的临时拒绝，和 503 同性质
+    #   (账号前被拒，换网络 / DNS 没用)，同一台电脑过一阵再试可能成功。留这条分类兜底：
+    #   按 apple_login_refused 给玩家普通提示，不把 SRP 英文原句上屏
     (r'-29004|possible environment mismatch', 'apple_login_refused'),
     # Apple ID 在多个团队里、没定下用哪个（补丁 0007 的 plumesign 说清这一句；D-QH77）：和登录过期无关，叫玩家重新登录没用
     (r's2a_team_not_chosen', 'apple_team_not_chosen'),

@@ -144,10 +144,6 @@ class ImgConsume(JobCase):
         self.assertNotIn("另一款", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ImgFullNote(unittest.TestCase):
     """#2164：写 game.img 时盘满，玩家只看到「准备这个游戏需要更多空余空间」，不知道要留多少。
     pack/img.py copy_std 写满当场打「【写满】」事实（tools/fullnote.py，行格式同 tools/clonedir.py），失败归因（errors.player_words）据此给带数字的两句。
@@ -186,3 +182,7 @@ class ImgFullNote(unittest.TestCase):
     def test_disk_full_consume_counts_what_is_left_of_the_image(self):
         line = self.note_line(consume=True, left_after=int(3.0 * (1 << 30)))   # 边写边腾：镜像已截到只剩 3.0 GB 没拷
         self.assertIn("game.img 要 3.0 GB", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

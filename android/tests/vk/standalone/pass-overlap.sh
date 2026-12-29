@@ -99,6 +99,7 @@ for mut in default-off skip-bind-flush skip-dispatch-flush skip-war-dep skip-dra
     cp "$repo/android/native/nvn/backend_vulkan_pass_overlap.inc" "$mdir/backend_vulkan_pass_overlap.inc"
     python3 - "$mdir" "$mut" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 mdir, mut = Path(sys.argv[1]), sys.argv[2]
 if mut == "default-off":
@@ -106,28 +107,28 @@ if mut == "default-off":
     s = p.read_text()
     old = 'const int po = nvn_plat_flag("nvk_pass_overlap", 2);'
     new = 'const int po = nvn_plat_flag("nvk_pass_overlap", 0);'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "skip-bind-flush":
     p = mdir / "backend_vulkan_pass_overlap.inc"
     s = p.read_text()
     old = 'if (!open_att_binds_conflict(c, p, &reason)) return 1;'
     new = 'if (1 || !open_att_binds_conflict(c, p, &reason)) return 1;'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "skip-war-dep":
     p = mdir / "backend_vulkan_pass_overlap.inc"
     s = p.read_text()
     old = ' || open_rd_att_conflict(c, d)) ? 1u : 0u;'
     new = ') ? 1u : 0u;'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "skip-drawtex-check":
     p = mdir / "backend_vulkan_pass_overlap.inc"
     s = p.read_text()
     old = '    if (k == c->open_att_n) return 1;\n    if (c->pending_pass_on) { open_att_flush(c, PO_STAT_FLUSH_BIND); return 1; }'
     new = '    return 1;\n    if (c->pending_pass_on) { open_att_flush(c, PO_STAT_FLUSH_BIND); return 1; }'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "3d-slice-overlap":
     p = mdir / "backend_vulkan_pass_overlap.inc"
@@ -143,7 +144,7 @@ elif mut == "skip-dispatch-flush":
     s = p.read_text()
     old = '    if (c->open_att_n) open_att_flush(c, PO_STAT_FLUSH_OTHER);\n    c->open_att_frag_dirty = 1;'
     new = '    (void)c->open_att_n;\n    c->open_att_frag_dirty = 1;'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 PYM
     mut_sources=()

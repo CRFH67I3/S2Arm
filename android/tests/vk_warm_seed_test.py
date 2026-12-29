@@ -2,7 +2,7 @@
 """安卓首局预热随包种子整理（android/tools/vk_warm_seed.py）单测：python3 android/tests/vk_warm_seed_test.py
 
 文件按宿主格式手写（程序清单版本 5：92 字节头 + Σ(112 字节条目头 + 两段 0x100 的 c1 + 4 + 规范输入原文补齐到 4) + 8；
-管线清单 32 + n*388，见 android/native/nvn/nvn_vk_{prog,pipe}_warm.c），期望的目录名、条数、字节由测试自己算，不调被测实现：
+ 管线清单 32 + n*452（条目 32 + DESC 416 + 4，见 android/native/nvn/nvn_vk_{prog,pipe}_warm.c），期望的目录名、条数、字节由测试自己算，不调被测实现：
   ① 一台设备一份（程序 P1 P2 + 管线 P1 P2 P9）→ 固定目录 seed/ 下：程序清单逐字节原样，管线清单只剩 P1 P2（P9 的程序不在），
      条数 2、校验和按手算 FNV-1a 重算
   ② 坏文件不收不崩：程序清单 FNV 坏、规范输入长度为 0；管线清单条目大小不符 → 程序照收、不带管线；旧名 programs-v1-*.bin 不看
@@ -11,6 +11,7 @@
   ⑦ 不论翻译器闭包都收（12-02 定）：闭包 A / B 各记一份 → 同一个 seed/、取条目多的（闭包 B 那份），不打红；工具没有按闭包筛的参数
   ⑤ 没有来源 / 来源不存在：输出目录是空的、退 0、汇总行写「空」
   ⑥ 默认来源：S2A_VK_WARM_SOURCES 没给时读 <S2A_RUN_ROOT>/s2arm/vk_warm/<程序号>/
+  ⑧ 工具手抄的宿主格式常量（管线配方字节宽、格式版本、程序清单版本 / magic / 上限、种子目录）与宿主 C 源码 #define 逐个一致
 """
 import hashlib
 import os
@@ -60,11 +61,11 @@ def prog_file(ids, profile='profile-A', closure='closure-A', corrupt=False, inpu
     return b + struct.pack('<Q', fnv(b) ^ (1 if corrupt else 0)), 'programs-v6.bin'
 
 
-DESC = 352   # nvn_vk_pipe_warm.h NVK_PW_DESC_BYTES
+DESC = 416   # nvn_vk_pipe_warm.h NVK_PW_DESC_BYTES
 ENTRY = 32 + DESC + 4
 
 
-def pipe_entry(n): return ident(n) + bytes([3]) + bytes([n]) * 351 + struct.pack('<I', 5)
+def pipe_entry(n): return ident(n) + bytes([3]) + bytes([n]) * (DESC - 1) + struct.pack('<I', 5)   # 条目 32+1+(DESC-1)+4 = ENTRY；352 时代残留 351 会让夹具 388 字节 ≠ 头上的 452，工具按条目大小不符拒收
 
 
 def pipe_file(ids, entry_size=ENTRY):
@@ -106,32 +107,32 @@ class T(unittest.TestCase):
         late[32 + DESC - 1] = 2
         records = pipe_entry(1) + late
         v3 = b'S2APW1\0\0' + struct.pack('<IIIIQ', 3, DESC, ENTRY, 2, fnv(records)) + records
-        put(src, 'pipes-v2-352.bin', pipe_file([1]))
-        put(src, 'pipes-v3-352.bin', v3)
+        put(src, 'pipes-v2-416.bin', pipe_file([1]))
+        put(src, 'pipes-v3-416.bin', v3)
         out = os.path.join(self.d, 'out-v3')
         code, log = run(out, src)
         self.assertEqual(code, 0, log)
         result = tree(out)
-        self.assertEqual(result[f'{self.dir_a}/pipes-v3-352.bin'], v3)
-        self.assertNotIn(f'{self.dir_a}/pipes-v2-352.bin', result)
+        self.assertEqual(result[f'{self.dir_a}/pipes-v3-416.bin'], v3)
+        self.assertNotIn(f'{self.dir_a}/pipes-v2-416.bin', result)
 
     def test_1_pair_and_filter(self):
         pb, pn = prog_file([1, 2]); src = os.path.join(self.d, 'src')
-        put(src, pn, pb); put(src, 'pipes-v2-352.bin', pipe_file([1, 2, 9]))
+        put(src, pn, pb); put(src, 'pipes-v2-416.bin', pipe_file([1, 2, 9]))
         rc, out = run(os.path.join(self.d, 'out'), src)
         self.assertEqual(rc, 0, out)
         got = tree(os.path.join(self.d, 'out'))
-        self.assertEqual(sorted(got), sorted([f'{self.dir_a}/{pn}', f'{self.dir_a}/pipes-v2-352.bin']))
+        self.assertEqual(sorted(got), sorted([f'{self.dir_a}/{pn}', f'{self.dir_a}/pipes-v2-416.bin']))
         self.assertEqual(got[f'{self.dir_a}/{pn}'], pb)
         body = pipe_entry(1) + pipe_entry(2)
         want = b'S2APW1\0\0' + struct.pack('<IIII', 2, DESC, ENTRY, 2) + struct.pack('<Q', fnv(body)) + body
-        self.assertEqual(got[f'{self.dir_a}/pipes-v2-352.bin'], want)
+        self.assertEqual(got[f'{self.dir_a}/pipes-v2-416.bin'], want)
         self.assertIn('程序 2 条、管线 2 条（程序不在的管线 1 条不收）', out)
 
     def test_2_bad_files_skipped(self):
         pb, pn = prog_file([1, 2]); bad, _ = prog_file([3], corrupt=True); zero, _ = prog_file([4], input_len=0)
         src = os.path.join(self.d, 'src')
-        put(src, pn, pb); put(src, 'pipes-v2-352.bin', pipe_file([1], entry_size=ENTRY + 12))
+        put(src, pn, pb); put(src, 'pipes-v2-416.bin', pipe_file([1], entry_size=ENTRY + 12))
         put(os.path.join(src, 'b'), pn, bad)                                  # 校验和坏
         put(os.path.join(src, 'c'), pn, zero)                                 # 规范输入长度 0
         put(os.path.join(src, 'd'), 'programs-v1-0000000000000000.bin', pb)   # 旧名：不看（不打行）
@@ -144,10 +145,10 @@ class T(unittest.TestCase):
     def test_3_bigger_wins_order_free(self):
         p2, pn = prog_file([1, 2]); p3, _ = prog_file([1, 2, 3])
         a, b = os.path.join(self.d, 'a'), os.path.join(self.d, 'b')
-        put(a, pn, p2); put(b, pn, p3); put(b, 'pipes-v2-352.bin', pipe_file([3]))
+        put(a, pn, p2); put(b, pn, p3); put(b, 'pipes-v2-416.bin', pipe_file([3]))
         run(os.path.join(self.d, 'o1'), a, b); run(os.path.join(self.d, 'o2'), b, a)
         x, y = os.path.join(self.d, 'x'), os.path.join(self.d, 'y')
-        put(os.path.join(x, 'zz'), pn, p2); put(os.path.join(x, 'aa'), pn, p3); put(os.path.join(x, 'aa'), 'pipes-v2-352.bin', pipe_file([3]))
+        put(os.path.join(x, 'zz'), pn, p2); put(os.path.join(x, 'aa'), pn, p3); put(os.path.join(x, 'aa'), 'pipes-v2-416.bin', pipe_file([3]))
         run(os.path.join(self.d, 'o3'), x)
         o1, o2, o3 = (tree(os.path.join(self.d, k)) for k in ('o1', 'o2', 'o3'))
         self.assertEqual(o1[f'{self.dir_a}/{pn}'], p3)
@@ -181,6 +182,42 @@ class T(unittest.TestCase):
         self.assertEqual(got[f'{self.dir_a}/{pn}'], pbb)   # 闭包 B 那份条目多：照收，不因闭包不同落选
         self.assertNotIn('【红】', out)
         self.assertNotIn('--closure', read(TOOL).decode())
+
+
+class HostConstants(unittest.TestCase):
+    """⑧ 工具手抄的宿主格式常量与宿主源码逐个一致（12-27：宿主 0effb90cfd 把 NVK_PW_DESC_BYTES 352→416，工具没跟，
+    出包从此一条管线种子都收不到也不报错）。期望值从宿主 C 源码的 #define 现读，不调被测实现的逻辑"""
+    NATIVE = os.path.join(HERE, '..', 'native')
+
+    def define(self, rel, name):
+        import re
+        with open(os.path.join(self.NATIVE, rel), encoding='utf-8') as f:
+            m = re.search(r'^#define\s+' + name + r'\s+(\S+)', f.read(), re.M)
+        self.assertIsNotNone(m, f'{rel} 里没有 #define {name}（宿主改名了，这里和工具要同批改）')
+        v = m.group(1)
+        return v.strip('"') if v.startswith('"') else int(v.rstrip('uU'), 0)
+
+    def test_8_constants_match_host(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('vk_warm_seed', TOOL)
+        tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+        pipe_c, pipe_h, prog_c, prog_h = 'nvn/nvn_vk_pipe_warm.c', 'nvn/nvn_vk_pipe_warm.h', 'nvn/nvn_vk_prog_warm.c', 'nvn/nvn_vk_prog_warm.h'
+        pairs = [('PIPE_DESC', tool.PIPE_DESC, pipe_h, 'NVK_PW_DESC_BYTES'),
+                 ('PIPE_FORMAT', tool.PIPE_FORMAT, pipe_c, 'NVK_PW_FORMAT'),
+                 ('PIPE_HDR', tool.PIPE_HDR, pipe_c, 'NVK_PW_HDR'),
+                 ('PIPE_MAX', tool.PIPE_MAX, pipe_c, 'NVK_PW_MAX_HARD'),
+                 ('PROG_MAGIC', tool.PROG_MAGIC, prog_c, 'NVK_PROG_WARM_MAGIC'),
+                 ('PROG_VERSION', tool.PROG_VERSION, prog_c, 'NVK_PROG_WARM_VERSION'),
+                 ('PROG_MAX', tool.PROG_MAX, prog_c, 'NVK_PROG_WARM_ABS_MAX'),
+                 ('PROG_C1_MIN', tool.PROG_C1_MIN, prog_h, 'NVK_PROG_REC_C1_MIN'),
+                 ('PROG_C1_MAX', tool.PROG_C1_MAX, prog_h, 'NVK_PROG_REC_C1_MAX'),
+                 ('PROG_INPUT_MAX', tool.PROG_INPUT_MAX, 'direct/input_identity.h', 'S2A_INPUT_IDENTITY_MAX')]
+        for mine, got, rel, name in pairs:
+            with self.subTest(mine):
+                self.assertEqual(got, self.define(rel, name), f'工具 {mine}={got} 与宿主 {rel} {name} 不一致')
+        seed_dir = self.define(prog_c, 'NVK_PROG_WARM_SEED_DIR')
+        self.assertEqual(tool.SEED_DIR, seed_dir.rsplit('/', 1)[-1])
+        self.assertEqual(DESC, self.define(pipe_h, 'NVK_PW_DESC_BYTES'), '本测试夹具的 DESC 也要跟宿主')
 
 
 if __name__ == '__main__':

@@ -19,6 +19,7 @@ build() {
     mkdir -p "$dir"
     python3 - "$repo/android/native/nvn" "$dir" "$kind" <<'PYM'
 from pathlib import Path
+from mutate import need
 import re
 import sys
 
@@ -49,7 +50,7 @@ if kind != 'positive':
         'rollback': ('feedback_free_list(first);', '(void)first;'),
     }
     old, new = edits[kind]
-    assert feedback.count(old) == 1, f'{kind}: mutation anchor changed'
+    need(feedback, old, f'{kind}: mutation anchor changed')
     feedback = feedback.replace(old, new)
 
 (dst / 'backend_vulkan.c').write_text(backend)

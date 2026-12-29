@@ -157,7 +157,7 @@
     <string name="pad_face_switch">Switch 布局（右键确认）</string>
     <string name="pad_face_xbox">Xbox 布局（下键确认）</string>
     <!-- #528 第 10 项：四键自定义布局。pad_face_custom / editor_title / direction / shared_* 逐字同 Mac launchers/macos/frontend/l10n 的 s2arm.controller.faceMap.*；其余安卓自己的 -->
-    <string name="pad_face_custom">自定义布局</string>
+    <string name="pad_face_custom">自定义</string>
     <string name="pad_face_editor_title">四键布局</string>
     <string name="pad_face_direction">实体按键 → Switch</string>
     <string name="pad_face_shared_nintendo">所有 Switch Pro / Joy-Con 手柄共用</string>
@@ -430,7 +430,8 @@
     <string name="library_already_installed">%1$s 已经装好了。</string>
     <string name="library_registered_in_place">%1$s 可以玩了：游戏文件留在手机原处，没有另拷一份。</string>
     <string name="in_place_progress">正在核对游戏文件：%1$s / %2$s</string>
-    <string name="mods_err_io">mod 文件读写没成功。请确认手机还有空间，再重新导入。</string>
+    <string name="mods_err_io">mod 文件读写没成功。请重新导入一次；还不行就先在手机上把 zip 解压，改用「导入 mod 文件夹…」。</string>
+    <string name="mods_err_space">手机空间不够，mod 没导进去。导入时要临时占用 zip 本身加解开后的空间，腾出空间再重新导入。</string>
     <string name="export_save_write_failed">备份没能写到选的位置。请换个位置再试一次。</string>
     <string name="export_save_other">请关闭正在运行的游戏后再试一次；还是不行，请导出诊断包发给我们。</string>
     <string name="storage_write_retry">请确认手机还有空间，再试一次。</string>

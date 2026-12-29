@@ -497,6 +497,32 @@ def ship_cheats(work, out_dir):
     return len(rows)
 
 
+def keep_outcome(work, dest):
+    """社区补丁轮的结果：cpatch.py plan / prune 在产物根逐条记的「不收」（cpatch_plan.log 多轮追加、cpatch_excluded.tsv）→ 去重的
+    [(编号, 名字, 原因)]，最终进了包的（cpatch.tsv）不算。dest 给了（电脑端出安卓包，pack/targets/android/adapter.py 经 S2A_CPATCH_RESULT 给交付目录下一处）：
+    把这几份记录与随包金手指原文拷过去，作业层按同苹果的口径（pack/jobs/patches.py outcome / record）记进游戏库、出包完成页列「没打上」"""
+    def lines(name):
+        path = os.path.join(work, name)
+        return open(path, encoding='utf-8', errors='replace').read().splitlines() if os.path.isfile(path) else []
+    got = {line.split('\t', 1)[0] for line in lines('cpatch.tsv')[1:]}
+    names = {c[1]: c[3] for c in (l.split('\t') for l in lines('cpatch_plan.log')) if c[0] == '收' and len(c) >= 4}
+    out = {}
+    for c in [l.split('\t') for l in lines('cpatch_plan.log')] + [['不收'] + l.split('\t') for l in lines('cpatch_excluded.tsv') if '\t' in l]:
+        if c[0] == '不收' and len(c) >= 5:
+            out.setdefault(c[1], (c[1], c[3], c[4]))
+        elif c[0] == '不收' and len(c) == 3:
+            out.setdefault(c[1], (c[1], names.get(c[1], c[1]), c[2]))
+    if dest:
+        os.makedirs(dest, exist_ok=True)
+        for name in os.listdir(dest):
+            os.remove(os.path.join(dest, name))
+        for name in sorted(os.listdir(work)):
+            if name in ('cpatch.tsv', 'cpatch_plan.log', 'cpatch_excluded.tsv') or (name.startswith(CHEAT_SHIP) and name != CHEAT_LIST):
+                if os.path.isfile(os.path.join(work, name)):
+                    shutil.copy2(os.path.join(work, name), os.path.join(dest, name))
+    return [v for k, v in out.items() if k not in got]
+
+
 def rewrite_community(work, community, rewrite_all, out_dir, degrade):
     """社区补丁轮（同 pack/stage_rewrite.sh / pack/orch/stages.py，按安卓改写器的缺口剔）：先按不带补丁的改写点出表，再带补丁行改写；
     补丁造成的缺口剔掉那份重来；别的缺口（及剔满 6 轮还剩的）同 iOS 降级继续（degrade）。返回进包的装载器表 <out_dir>/cpatch.tsv，没有一份进包 = None"""
@@ -533,9 +559,10 @@ def rewrite_community(work, community, rewrite_all, out_dir, degrade):
     table = os.path.join(work, 'cpatch.tsv')
     with open(table, encoding='utf-8') as f:
         n = sum(1 for line in f if line.strip()) - 1
-    with open(os.path.join(work, 'cpatch_plan.log'), encoding='utf-8', errors='replace') as f:
-        skipped = sum(1 for line in f if line.startswith('不收'))
-    print(f'社区补丁：{n} 份进包，不收 {skipped} 份')
+    skipped = keep_outcome(work, os.environ.get('S2A_CPATCH_RESULT'))
+    print(f'社区补丁：{n} 份进包，不收 {len(skipped)} 份')
+    for uid, name, why in skipped:   # 逐条说（12-27 D-JVW2：开关位用尽被舍掉的金手指原先只有一个总数，玩家不知道哪些没编进包）
+        print(f'  没编进包：{name}（{why}）')
     if n <= 0:
         return None
     out = os.path.join(out_dir, 'cpatch.tsv')

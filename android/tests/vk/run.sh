@@ -8,10 +8,8 @@
 #   bash android/tests/vk/run.sh --asan       # 追加 ASan/UBSan
 #   bash android/tests/vk/run.sh --fsr        # FSR1 EASU 专项（算法对照，不接上屏）
 #   bash android/tests/vk/run.sh --present-upscale  # 上屏 EASU 开/关夹具（独立进程）
-#   bash android/tests/vk/run.sh --index-only  # C36–C40：索引扩宽（含重启两档）、实例化与间接绘制
-#   bash android/tests/vk/run.sh --clear-capacity  # 48/60 个清除管线键、段完成/放弃与后续绘制
 #   bash android/tests/vk/run.sh --pipe-creation-feedback  # 管线创建反馈三形态
-#   bash android/tests/vk/run.sh --compute-warm-core # 计算预热缺省、显式关闭及直接/间接派发读回
+#   bash android/tests/vk/run.sh --alias-sync        # #3515 别名纹素视图先写后读：同步校验（含着色器访存启发）0 冒险；-neg 撤屏障须报
 #   bash android/tests/vk/run.sh --pipe-call-lifetime  # 在途管线调用阻止 close 拆资源，并允许超时后重试
 #   bash android/tests/vk/run.sh --feedback-core    # 附件反馈快照、VVL 与同包负控（独立夹具，见 standalone/）
 #   bash android/tests/vk/run.sh --<名>            # android/tests/vk/standalone/<名>.sh 里的任一独立夹具
@@ -33,6 +31,8 @@ vk_fixture_reds=()   # 默认档独立夹具里红了的（见下面的夹具循
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 mode=${1:-}
+# 变异（负对照改源码副本）统一过全仓共用的 tools/mutate.py need()：锚点次数不对就报「变异未打入」退 3（standalone 夹具与各 heredoc 继承这条）
+export PYTHONPATH="$(cd "$(dirname "$0")/../../../tools" && pwd)${PYTHONPATH:+:$PYTHONPATH}"
 # --tsan 档在 Linux 上关掉地址随机化把整个脚本重起一次（子进程继承）：mmap_rnd_bits 调高的内核（WSL2 / Ubuntu 24.04 为 32）上
 #   gcc 的 TSan 影子内存映射会撞上，起进程就 FATAL「unexpected memory mapping」，而且时好时坏；只改这一棵进程树，不动系统设置
 if [ "$mode" = --tsan ] && [ "$(uname -s)" = Linux ] && command -v setarch > /dev/null \
@@ -48,16 +48,16 @@ fi
 vk_fixtures=()   # 本次默认档要跑的独立夹具（文件路径）
 # 独立夹具分片：按实测耗时装箱（最长先放、每个放进当前最轻的一份；同耗时按名字，结果只由名单和用时表定）。
 #   原先按序号 % n 分：12-17 CI 一份分到的重夹具占全部用时的一半，十五档串行撞 40 分钟被掐，别的份只跑 7–12 分钟。
-#   用时表 fixture_times.tsv 由 fixture_times.py 从 CI 日志的「夹具用时表｜」行生成；表里没有的（新夹具）按表内该列中位数算。
+#   用时表 fixture_times.tsv 由 fixture_times.py 从 CI 日志的「夹具用时表｜」行生成；表里没有的（新夹具）按表内该列最大值算
+#   （12-28：原按中位数，新夹具多为重夹具，按中位数算会悄悄压垮一片；sim_shard_test ⑦ 另对表里缺的判红）。
 #   两列（12-22）：设 S2A_SIM_TIER（CI 模拟档，重夹具跳过反证段）用第 2 列模拟档平均，不设（门禁 / 单跑 / 基线）用第 3 列基线；
 #   原先一列各档平均，门禁按它装箱，libpack-ssbo-window 基线 248 秒记成 34 秒，fixtures7 一片实跑 400–1000 秒被掐
 vk_fixture_shard() {   # vk_fixture_shard <k> <n>：读标准输入的夹具名（每行一个），打出第 k 份的名字
     local tbl="$repo/android/tests/vk/fixture_times.tsv" col=3
     [ -z "${S2A_SIM_TIER:-}" ] || col=2
     awk -F '\t' -v tbl="$tbl" -v c="$col" 'BEGIN { while ((getline l < tbl) > 0) { if (l ~ /^#/ || l == "") continue; split(l, a, "\t"); t[a[1]] = a[c] + 0; v[++nv] = a[c] + 0 }
-            for (i = 2; i <= nv; i++) { x = v[i]; for (j = i - 1; j >= 1 && v[j] > x; j--) v[j + 1] = v[j]; v[j + 1] = x }
-            med = nv ? v[int((nv + 1) / 2)] : 1 }
-         { print (($1 in t) ? t[$1] : med) "\t" $1 }' | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 |
+            mx = 1; for (i = 1; i <= nv; i++) if (v[i] > mx) mx = v[i] }
+         { print (($1 in t) ? t[$1] : mx) "\t" $1 }' | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 |
     awk -F '\t' -v k="$1" -v n="$2" '{ b = 0; for (i = 1; i < n; i++) if (load[i] < load[b]) b = i; load[b] += $1; if (b == k) print $2 }'
 }
 if [ "$vk_part" != main ]; then
@@ -68,6 +68,12 @@ if [ "$vk_part" != main ]; then
     fi
 fi
 part_main() { case "$vk_part" in fixtures:*) return 1 ;; esac; }   # 本次默认档含主套件
+# 默认档收尾的分母行（12-28）：S2A_VK_PART=main 名字像全量、其实不跑独立夹具，曾被当成「vk 全绿」报出去（漏 124 个夹具里的 4 红）。
+#   报 vk 绿必须带这一行：主套件跑没跑、独立夹具共几个 / 本次跑几个 / 跳过几个。红了也先打它再退
+vk_tally() {
+    local all=("$repo"/android/tests/vk/standalone/*.sh) n=${#vk_fixtures[@]}
+    echo "【vk 分母】主套件$(part_main && echo 跑了 || echo 没跑)；独立夹具共 ${#all[@]} 个，本次跑 $((n - vk_fixture_na)) 个、不适用 ${vk_fixture_na} 个、跳过 $(( ${#all[@]} - n )) 个$([ "$vk_part" = main ] && echo "（S2A_VK_PART=main 不跑独立夹具；要全量不设 S2A_VK_PART）")"
+}
 part_has() { case " ${vk_fixtures[*]-} " in *"/standalone/$1.sh "*) return 0 ;; esac; return 1; }   # 本次默认档含这个独立夹具
 if [ "$mode" = --list ]; then
     if part_main; then echo main; fi
@@ -79,7 +85,7 @@ fi
 #   默认档主套件、调用方没指定 S2A_GS_CHAIN_OUT 时用 build/696-real-compiler.<pid>（相对仓根，容器里 /src 下同一路径），
 #   递归调起的 --gs-core / --gs-compiler 与离线容器沿用这个变量，本进程退出时删掉。模拟机型档（S2A_TBUF_REUSE=1）在自己的私有检出里连跑，照旧共用缺省目录
 gs_chain_own=
-if [ -z "$mode" ] && [ -z "${S2A_GS_CHAIN_OUT:-}" ] && [ -z "${S2A_VULKAN_IMAGE_ID:-}" ] && [ "${S2A_TBUF_REUSE:-0}" != 1 ] && part_main; then
+if { { [ -z "$mode" ] && part_main; } || [ "$mode" = --gs-compiler ]; } && [ -z "${S2A_GS_CHAIN_OUT:-}" ] && [ -z "${S2A_VULKAN_IMAGE_ID:-}" ] && [ "${S2A_TBUF_REUSE:-0}" != 1 ]; then
     export S2A_GS_CHAIN_OUT="build/696-real-compiler.$$"; gs_chain_own=1
 fi
 gs_out="$repo/${S2A_GS_CHAIN_OUT:-build/696-real-compiler}"
@@ -134,7 +140,7 @@ if { [ "$mode" = "--tbuf-compiler-core" ] || { [ -z "$mode" ] && part_main; }; }
      [ ! -f "$repo/build/tbuf-real-red/profile.json" ] || [ ! -f "$tbuf_cli" ]; }; then
     python3 "$repo/android/tests/tbuf_compiler_chain_test.py"
 fi
-if { [ "$mode" = "--shown-only" ] || [ "$mode" = "--descriptor-indexing" ] || standalone_mode || [ "$mode" = "--compute-warm-core" ] || [ "$mode" = "--compute-read-core" ] || [[ "$mode" == --feedback-read* ]] || [ "$mode" = "--compute-workgroup" ] || [[ "$mode" == --pool-table* ]] || [ -z "$mode" ] || [[ "$mode" == --tbuf-* ]]; } && [ -z "${S2A_VULKAN_IMAGE_ID:-}" ]; then
+if { [ "$mode" = "--shown-only" ] || [ "$mode" = "--descriptor-indexing" ] || standalone_mode || [[ "$mode" == --alias-sync* ]] || [ "$mode" = "--compute-read-core" ] || [ "$mode" = "--compute-workgroup" ] || [[ "$mode" == --pool-table* ]] || [ -z "$mode" ] || [[ "$mode" == --tbuf-* ]]; } && [ -z "${S2A_VULKAN_IMAGE_ID:-}" ]; then
     . "$repo/android/tools/ndk_toolchain.sh"
     ndk=$(s2a_ndk_resolve) || { echo 'NDK 29 missing' >&2; exit 2; }
     grep -q '^Pkg.Revision = 29\.0\.14206865$' "$ndk/source.properties" || { echo 'NDK 29.0.14206865 required' >&2; exit 2; }
@@ -185,9 +191,6 @@ if [ "$mode" = "--indirect-core" ] || [ "$mode" = "--zero-attr-core" ]; then
         exit 1
     fi
     exit 0
-fi
-if [ "$mode" = "--compute-read-core" ] && [ "$(uname -s)" = Linux ]; then
-    exec bash "$repo/android/tests/vk/run_compute_read.sh"
 fi
 # 下面三份夹具料与 TBUF 料同一规则：只有模拟机型档（S2A_TBUF_REUSE=1，同一检出连跑 16 遍，料与档无关）复用本检出里完整出过的那份，其余每次重出
 prep_reuse() { [ "${S2A_TBUF_REUSE:-0}" = 1 ] && [ -f "$1.done" ]; }
@@ -252,7 +255,8 @@ if [ "${S2A_VK_CC_REUSE:-1}" = 1 ] && [ -z "${S2A_VK_REAL_CC:-}" ] && [ -n "$vk_
         S2A_VK_DEPS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/s2a-vk-deps.XXXXXX") && S2A_VK_DEPS_OWNER=$$ && export S2A_VK_DEPS_DIR S2A_VK_DEPS_OWNER S2A_VK_REPO="$repo"
     fi
 fi
-if [ -z "$mode" ] && part_main && [ ! -f "$gs_out/compiled/program.json" ]; then
+# --gs-compiler 单独跑也要这份链产物（12-26：原先只有默认档出链，单独调必红「compiled Maxwell vs module exists」）
+if { { [ -z "$mode" ] && part_main; } || [ "$mode" = --gs-compiler ]; } && [ ! -f "$gs_out/compiled/program.json" ]; then
     if [ -n "$in_container" ]; then
         echo "【红】缺 ${gs_out#"$repo"/}/compiled/program.json：真编译器链要 dotnet、NDK 29、首次联网还原 NuGet，离线容器里跑不了。" >&2
         echo "     先在宿主上出链：python3 android/tests/gs_compiler_chain_test.py；或直接运行 bash android/tests/vk/run.sh（宿主出链、再进容器）。" >&2
@@ -337,7 +341,8 @@ fi
 
 # Descriptor indexing capability handshake: use real NDK 29 Vulkan core types,
 # a real device and validation; test wrappers only remove advertised capabilities.
-if [ "$mode" = "--descriptor-indexing" ]; then
+# 默认档也跑（12-26 接线）：11-16 加进来时只有 --descriptor-indexing 单独入口、没人调，12-18 起红了 8 天门禁不知道。
+if [ "$mode" = "--descriptor-indexing" ] || [ -z "$mode" ]; then
     out="$repo/build/vk-descriptor-indexing"; mkdir -p "$out"
     cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror \
         -Wno-misleading-indentation -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 \
@@ -355,16 +360,15 @@ if [ "$mode" = "--descriptor-indexing" ]; then
         echo "【红】descriptor indexing: rc=$rc or Vulkan validation error" >&2
         exit 1
     fi
-    exit 0
+    [ -z "$mode" ] || exit 0
 fi
 
 # Pool-table contract fixture shares this validated Vulkan container entry.
 # 上面 find_icd / find_layer 已按通配找到 lavapipe 与 validation 层（各发行版 ICD 文件名不一，如 lvp_icd.json / lvp_icd.x86_64.json），
 #   原样传给池表用例，只留这一处负责找（11-17：池表用例自己只认 lvp_icd.x86_64.json，CI 上找不到、退 2，contract-sim 四片全红）
 export S2A_LAVAPIPE_ICD="$icd" S2A_VK_LAYER_DIR="$layer"
-if [ "$mode" = --feedback-read-mask-repro ]; then   # 独立夹具 feedback-read 的诊断变体（带参数，不在默认档）
-    exec bash "$repo/android/tests/vk/standalone/feedback-read.sh" --mask-repro
-fi
+# 计算写 → 间接读夹具要上面找到的 lavapipe 与 validation 层（12-26：原先在找之前就 exec，单独调必挂「lavapipe required」，没人调所以没人发现）
+if [ "$mode" = "--compute-read-core" ]; then exec bash "$repo/android/tests/vk/run_compute_read.sh"; fi
 # 负对照段（【负对照开始】…【负对照结束】）里打出来的是「故意打坏的变异被抓到」的预期输出，不是红：段内以 FAIL 开头或带【红】的行
 #   改写成「负对照·预期：…」（12-12 全仓统一前缀，见 tools/test_wired_lint.py 负对照段注释），免得读日志的人把它当成本树的红（12-12 两条线被 BC 夹具负对照段的 FAIL 行误导过）。只改标准输出的段内行，
 #   段外原样；夹具自己的返回码不受影响（调用方取 PIPESTATUS[0]）。
@@ -375,13 +379,8 @@ neg_relabel() {
          { print; fflush() }'
 }
 if standalone_mode; then
-    set +e; S2A_VK_FIXTURE=${mode#--} bash "$repo/android/tests/vk/standalone/${mode#--}.sh" | neg_relabel; r=${PIPESTATUS[0]}; set -e
+    set +e; S2A_VK_FIXTURE=${mode#--} bash "$repo/android/tests/vk/standalone/${mode#--}.sh" "${@:2}" | neg_relabel; r=${PIPESTATUS[0]}; set -e
     exit "$r"
-fi
-if [ "$mode" = --copy-t2b-core ]; then
-    exec bash "$repo/android/tests/vk/run_replay_copy_t2b.sh"
-elif [ "$mode" = --clear-tex-core ]; then
-    exec bash "$repo/android/tests/vk/run_replay_clear_tex.sh"
 fi
 if [ -z "$mode" ]; then
     # 独立夹具彼此无关：一个红了记下、接着跑后面的，最后按红集合判（原先 set -e 下第一个红就整步退出，后面的夹具不跑，
@@ -392,6 +391,7 @@ if [ -z "$mode" ]; then
 fi
 if [ -z "$mode" ] && ! part_main; then   # 只跑独立夹具的那几份到此为止，主套件由 S2A_VK_PART=main 那份跑
     echo "独立夹具 ${vk_part#*:}：跑了 $((${#vk_fixtures[@]} - vk_fixture_na)) 个，红 ${#vk_fixture_reds[@]} 个$([ "$vk_fixture_na" = 0 ] || echo "，不适用 ${vk_fixture_na} 个")"
+    vk_tally
     if [ ${#vk_fixture_reds[@]} -gt 0 ]; then echo "【红】独立夹具红 ${#vk_fixture_reds[@]} 个：${vk_fixture_reds[*]}" >&2; exit 1; fi
     exit 0
 fi
@@ -551,26 +551,34 @@ case "$mode" in
     --asan) cflags+=(-fsanitize=address,undefined -fno-omit-frame-pointer) ;;
     --shown-only) cflags+=(-DS2A_C883_TEST=1) ;;
     --pipe-call-lifetime) cflags+=(-DS2A_BACKEND_PIPE_CALL_TEST=1) ;;
-    ""|--rp-dep-mode|--pipe-cache-tail|--pipe-creation-feedback|--high-binding|--index-only|--pipe-creation-feedback-neg-valid|--sampler-minmax-only|--c63-same-view|--stencil8-only|--read-texels-core|--ds-upload-only|--gpu-deswizzle|--gpu-deswizzle-neg-height|--gpu-deswizzle-neg-stride|--gpu-deswizzle-neg-barrier|--msaa-only|--msaa-neg-pick|--msaa-neg-pipe|--msaa-neg-sampled|--msaa-neg-up|--msaa-neg-attachment|--present-only|--present-upscale|--separate-core|--separate-neg-sampler|--tbuf-core|--tbuf-compiler-core|--tbuf-neg-resolve|--tbuf-neg-format|--tbuf-neg-elements|--gs-only|--gs-compiler|--gs-core|--gs-no-cap|--gs-occ|--gs-occ-neg|--gs-neg-stage|--gs-neg-flags|--gs-neg-cap|--clear-capacity|--clear-capacity-neg|--land-readback|--compute-warm-core|--cmdpool-only|--cmdpool-neg|--clear-att-only|--host-size-only|--fb-pool-only) ;;
+    ""|--rp-dep-mode|--pipe-cache-tail|--pipe-creation-feedback|--high-binding|--pipe-creation-feedback-neg-valid|--sampler-minmax-only|--gpu-deswizzle|--gpu-deswizzle-neg-height|--gpu-deswizzle-neg-stride|--gpu-deswizzle-neg-barrier|--msaa-only|--msaa-neg-pick|--msaa-neg-pipe|--msaa-neg-sampled|--msaa-neg-up|--msaa-neg-attachment|--present-only|--present-upscale|--separate-core|--separate-neg-sampler|--tbuf-core|--tbuf-compiler-core|--tbuf-neg-resolve|--tbuf-neg-format|--tbuf-neg-elements|--gs-compiler|--gs-core|--gs-no-cap|--gs-occ|--gs-occ-neg|--gs-neg-stage|--gs-neg-flags|--gs-neg-cap|--clear-capacity-neg|--land-readback|--alias-sync|--alias-sync-neg|--cmdpool-neg|--fb-pool-only) ;;
     *) echo "未知参数：${mode}（可用 --tsan / --asan）" >&2; exit 64 ;;
 esac
 # 撤改只写入临时源码副本；逐项必须红在指定行为断言。
 if [[ "$mode" == --gpu-deswizzle-neg-* ]]; then
     python3 - "$mode" "$repo" "$out" <<'PYGPU'
 import pathlib, sys
+from mutate import need
 mode, repo, out = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 backend = (repo / 'android/native/nvn/backend_vulkan.c').read_text()
 inc = (repo / 'android/native/nvn/backend_vulkan_deswizzle.inc').read_text()
+# 两条路径都变异（12-26：大片默认走 2-Phase 批解排 desw_batch_flush（1fd0ebd33e，nvk_desw_batch 缺省开），原先只改单张路径、
+#   夹具走的是批路径，三个负控变异打不到、又没人跑，一直没发现；单张路径仍留给 BC 与批关）
 changes = {
-    '--gpu-deswizzle-neg-height': ('row, rows, slices, h, d, gobs, (uint32_t)nvn_gob_switch2', 'row, rows, slices, (h ? h - 1 : h), d, gobs, (uint32_t)nvn_gob_switch2'),
-    '--gpu-deswizzle-neg-stride': ('row, rows, slices, h, d, gobs, (uint32_t)nvn_gob_switch2', 'row, rows, slices, h, d, (gobs > 1 ? gobs - 1 : gobs), (uint32_t)nvn_gob_switch2'),
-    '--gpu-deswizzle-neg-barrier': ('vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);', '(void)barrier;'),
+    '--gpu-deswizzle-neg-height': [('row, rows, slices, h, d, gobs, (uint32_t)nvn_gob_switch2', 'row, rows, slices, (h ? h - 1 : h), d, gobs, (uint32_t)nvn_gob_switch2'),
+                                   ('items[i].row, items[i].rows, items[i].slices, items[i].h, items[i].d,', 'items[i].row, items[i].rows, items[i].slices, (items[i].h ? items[i].h - 1 : items[i].h), items[i].d,')],
+    '--gpu-deswizzle-neg-stride': [('row, rows, slices, h, d, gobs, (uint32_t)nvn_gob_switch2', 'row, rows, slices, h, d, (gobs > 1 ? gobs - 1 : gobs), (uint32_t)nvn_gob_switch2'),
+                                   ('items[i].gobs, (uint32_t)nvn_gob_switch2', '(items[i].gobs > 1 ? items[i].gobs - 1 : items[i].gobs), (uint32_t)nvn_gob_switch2')],
+    '--gpu-deswizzle-neg-barrier': [('vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);', '(void)barrier;'),
+                                    ('vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &c2x, 0, NULL);', '(void)c2x;')],
 }
-before, after = changes[mode]
-assert inc.count(before) == 1
-variant = out / 'deswizzle-mutant.inc'; variant.write_text(inc.replace(before, after))
-a = '#include "backend_vulkan_deswizzle.inc"'; assert backend.count(a) == 1
+for before, after in changes[mode]:
+    need(inc, before, before)
+    inc = inc.replace(before, after)
+variant = out / 'deswizzle-mutant.inc'; variant.write_text(inc)
+a = '#include "backend_vulkan_deswizzle.inc"'; need(backend, a, mode)
 backend = backend.replace(a, '#include "' + str(variant) + '"')
+need(backend, '#include "../../../graphics/nvn/gfx/tex/nvn_deswizzle.h"', mode)
 backend = backend.replace('#include "../../../graphics/nvn/gfx/tex/nvn_deswizzle.h"', '#include "' + str(repo/'graphics/nvn/gfx/tex/nvn_deswizzle.h') + '"')
 (out/'deswizzle-mutant.c').write_text(backend)
 PYGPU
@@ -579,17 +587,16 @@ fi
 if [ "$mode" = --clear-capacity-neg ]; then
     python3 - "${src[1]}" "$out" <<'PYCLEAR'
 import pathlib, sys
+from mutate import need
 source, out = map(pathlib.Path, sys.argv[1:])
 inc = (source.parent / 'backend_vulkan_clear.inc').read_text()
 anchor = '    for (struct clr_pipe_temp *p = c->clear_pipes;'
-if inc.count(anchor) != 1:
-    raise SystemExit('clear capacity mutation anchor changed')
+need(inc, anchor, 'clear capacity mutation anchor changed')
 mutant = out / 'clear-capacity-mutant.inc'
 mutant.write_text(inc.replace(anchor, '    if (g_clr.n == CLR_MAX) return VK_NULL_HANDLE;\n' + anchor))
 backend = source.read_text()
 anchor = '#include "backend_vulkan_clear.inc"'
-if backend.count(anchor) != 1:
-    raise SystemExit('clear include anchor changed')
+need(backend, anchor, 'clear include anchor changed')
 (out / 'clear-capacity-mutant.c').write_text(backend.replace(anchor, '#include "' + str(mutant) + '"'))
 PYCLEAR
     src[1]="$out/clear-capacity-mutant.c"
@@ -597,12 +604,13 @@ fi
 if [[ "$mode" == --msaa-neg-* ]]; then
     python3 - "$mode" "${src[1]}" "$out/msaa_mutant.c" <<'PYMSAA'
 import pathlib, sys
+from mutate import need
 mode, source, target = sys.argv[1:]
 s = pathlib.Path(source).read_text()
 UP = '    if (want > 1) for (uint32_t n = want << 1; n <= 16; n <<= 1) if (available & n) return n;\n'
 changes = {
     '--msaa-neg-pick': ('uint32_t actual = samples <= 16 ? msaa_pick(samples, ip.sampleCounts) : 0;', 'uint32_t actual = 0;'),
-    '--msaa-neg-pipe': ('c->pass_natt && p->pass && p->actual_samples != c->pass_samples', 'c->pass_natt && p->pass && 0 && p->actual_samples != c->pass_samples'),
+    '--msaa-neg-pipe': ('c->in_pass && c->pass_natt && p->is_gfx && p->actual_samples != c->pass_samples', 'c->in_pass && c->pass_natt && p->is_gfx && 0 && p->actual_samples != c->pass_samples'),
     # 守卫负控要先落到 1x：一并去掉向上取档（#3078），否则宿主缺 2x 时贴图升到 4x、守卫根本不触发
     '--msaa-neg-sampled': [(UP, ''), ('if (bt && bt->samples == 1 && (bt->target', 'if (bt && 0 && bt->samples == 1 && (bt->target')],
     # #3078 负控：退回「只向下」→ 2x 落到 1x，C1072 采样用例必须红在升档断言
@@ -611,7 +619,7 @@ changes = {
 }
 edits = changes[mode]
 for a, b in (edits if isinstance(edits, list) else [edits]):
-    if s.count(a) != 1: raise SystemExit('MSAA negative control anchor changed: ' + mode)
+    need(s, a, 'MSAA negative control anchor changed: ' + mode)
     s = s.replace(a, b)
 pathlib.Path(target).write_text(s)
 PYMSAA
@@ -664,6 +672,7 @@ src+=("$repo/graphics/nvn/gfx/nvn/nvn_tex.c" "$repo/graphics/nvn/gfx/tex/nvn_des
 if [[ "$mode" == --tbuf-neg-* ]]; then
     python3 - "$mode" "${src[1]}" "$out/tbuf_mutant.c" <<'PYTBUF'
 import pathlib, sys
+from mutate import need
 mode, source, target = sys.argv[1:]
 s = pathlib.Path(source).read_text()
 changes = {
@@ -672,7 +681,7 @@ changes = {
     '--tbuf-neg-elements': ('uint64_t bytes = (uint64_t)t.d.width * base.bytes;', 'uint64_t bytes = (uint64_t)t.d.width * base.bytes * 2;'),
 }
 a, b = changes[mode]
-if s.count(a) != 1: raise SystemExit('TBUF negative control anchor changed: ' + mode)
+need(s, a, 'TBUF negative control anchor changed: ' + mode)
 pathlib.Path(target).write_text(s.replace(a, b))
 PYTBUF
     src[1]="$out/tbuf_mutant.c"
@@ -680,10 +689,11 @@ fi
 if [ "$mode" = "--separate-neg-sampler" ]; then
     python3 - "$repo/graphics/nvn/replay/rp_draw.c" "$out/rp_draw_mutant.c" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
-a = 'ts[st][i] = rp_samp_or_default((int)(sh >> 20), h ? (int)(h & 0xFFFFF) : rp_S.tex_base);'
-b = 'ts[st][i] = rp_samp_or_default((int)(h >> 20), h ? (int)(h & 0xFFFFF) : rp_S.tex_base); (void)sh;'
-if s.count(a) != 1: raise SystemExit('sampler negative control anchor changed')
+a = 'ts[st][i] = rp_samp_or_default_ctx(res_ctx, (int)(sh >> 20), h ? (int)(h & 0xFFFFF) : rp_S.tex_base);'
+b = 'ts[st][i] = rp_samp_or_default_ctx(res_ctx, (int)(h >> 20), h ? (int)(h & 0xFFFFF) : rp_S.tex_base); (void)sh;'
+need(s, a, 'sampler negative control anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b))
 PYMUT
     src[1]="$out/rp_draw_mutant.c"
@@ -693,15 +703,16 @@ case "$mode" in
     --gs-neg-stage|--gs-neg-flags|--gs-neg-cap)
         python3 - "$mode" "${src[1]}" "$out/backend_mutant.c" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 mode, source, target = sys.argv[1:]
 s = pathlib.Path(source).read_text()
 changes = {
-    '--gs-neg-stage': ('if (!d->st[st].sh) continue;', 'if (!d->st[st].sh || st == NVN_GPU_SH_GS) continue;'),
-    '--gs-neg-flags': ('if (m[i].stages & (1u << st)) b[nb].stageFlags |= vk_shader_stage((nvn_gpu_stage)st);', 'if (st != NVN_GPU_SH_GS && (m[i].stages & (1u << st))) b[nb].stageFlags |= vk_shader_stage((nvn_gpu_stage)st);'),
+    '--gs-neg-stage': ('if (st == NVN_GPU_SH_FS && d->rast_discard) continue;', 'if ((st == NVN_GPU_SH_FS && d->rast_discard) || st == NVN_GPU_SH_GS) continue;'),   # 建 pStages 的那一圈：去掉 GS 阶段
+    '--gs-neg-flags': ('if (out->m[i].stages & (1u << st)) b[nb].stageFlags |= vk_shader_stage((nvn_gpu_stage)st);', 'if (st != NVN_GPU_SH_GS && (out->m[i].stages & (1u << st))) b[nb].stageFlags |= vk_shader_stage((nvn_gpu_stage)st);'),
     '--gs-neg-cap': ('if (s->stage == NVN_GPU_SH_GS && !(g.caps.caps & NVN_GPU_CAP_GEOMETRY))', 'if (0 && s->stage == NVN_GPU_SH_GS && !(g.caps.caps & NVN_GPU_CAP_GEOMETRY))'),
 }
 a, b = changes[mode]
-if s.count(a) != 1: raise SystemExit('mutation anchor changed: ' + mode)
+need(s, a, 'mutation anchor changed: ' + mode)
 pathlib.Path(target).write_text(s.replace(a, b))
 PYMUT
         src[1]="$out/backend_mutant.c" ;;
@@ -710,10 +721,11 @@ esac
 if [ "$mode" = "--cmdpool-neg" ]; then
     python3 - "${src[1]}" "$out/cmdpool_mutant.c" <<'PYNEG'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
-a = 'if (!c->init_cb && vkAllocateCommandBuffers(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
-b = 'if (vkAllocateCommandBuffers(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
-if s.count(a) != 1: raise SystemExit('C1581 negative control anchor changed')
+a = 'if (!c->init_cb && dq_direct_alloc_cb(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
+b = 'if (dq_direct_alloc_cb(g.d, &ai, &c->init_cb) != VK_SUCCESS)'
+need(s, a, 'C1581 negative control anchor changed')
 pathlib.Path(sys.argv[2]).write_text(s.replace(a, b))
 PYNEG
     src[1]="$out/cmdpool_mutant.c"
@@ -721,10 +733,11 @@ fi
 if [ "$mode" = "--pipe-creation-feedback-neg-valid" ]; then
     python3 - "${src[1]}" "$out/pipe_creation_feedback_mutant.c" <<'PYNEG'
 from pathlib import Path
+from mutate import need
 import sys
 source = Path(sys.argv[1]).read_text()
 check = "if (!feedback || !(feedback->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT)) {"
-assert source.count(check) == 1
+need(source, check, 'run.sh')
 Path(sys.argv[2]).write_text(source.replace(check, "if (!feedback) {"))
 PYNEG
     src[1]="$out/pipe_creation_feedback_mutant.c"
@@ -796,36 +809,43 @@ if [[ "$mode" == --pipe-creation-feedback* ]]; then
         [ "$rc" -eq 1 ] &&
             grep -q 'PSO feedback bucket 0 (supported): created=2 valid=2 no_feedback=0 app_hit=2' "$log" &&
             grep -q 'PSO feedback bucket 3 (supported): created=1 valid=1 no_feedback=0' "$log" &&
-            grep -q '^PSO feedback failures=2$' "$log"
+            grep -q 'PSO feedback bucket 0 (mali): created=2 valid=2 no_feedback=0 app_hit=2' "$log" &&   # mali 臂（后加）同样把无效反馈算成有效
+            grep -q '^PSO feedback failures=3$' "$log"
         exit $?
     fi
     exit "$rc"
 fi
 
-if [ "$mode" = "--compute-warm-core" ]; then
+if [ "$mode" = "--alias-sync" ] || [ "$mode" = "--alias-sync-neg" ]; then
+    # 默认档的 VK_LAYER_ENABLES 不开 syncval_shader_accesses_heuristic，纹素视图上的写后读报不出来；这里改用设置文件（与 ENABLES 互斥）
+    unset VK_LAYER_ENABLES
+    printf "%s\n" "khronos_validation.validate_sync = true" "khronos_validation.syncval_shader_accesses_heuristic = true" > "$out/alias_sync_layer.txt"
     for dq in 0 1; do
-        log="$out/compute-warm-dq$dq.log"
-        S2A_TEST_NVK_DQ="$dq" timeout 120 "$out/t_backend_vk" "$out/shaders" "$mode" 2>&1 | tee "$log"
-        if ! grep -qx 'C55 compute warm failures=0' "$log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
-            exit 1
+        log="$out/alias-sync-${mode#--alias-sync}dq$dq.log"
+        neg_begin
+        set +e
+        VK_LAYER_SETTINGS_PATH="$out/alias_sync_layer.txt" S2A_TEST_NVK_DQ="$dq" timeout 120 "$out/t_backend_vk" "$out/shaders" "$mode" > "$log" 2>&1
+        rc=$?
+        set -e
+        cat "$log"
+        neg_end
+        hz=$(grep -a "hazard detected" "$log" | grep -ac "previously written by vkCmdFillBuffer" || true)
+        other=$(grep -aE "Validation Error|VUID-|SYNC-HAZARD-" "$log" | grep -avc "SYNC-HAZARD-READ-AFTER-WRITE" || true)
+        if [ "$mode" = "--alias-sync" ]; then
+            if [ "$rc" -ne 0 ] || ! grep -qx "C59w alias sync failures=0" "$log" || grep -qaE "Validation Error|VUID-|SYNC-HAZARD-" "$log"; then
+                echo "【红】别名纹素视图先写后读 DQ=${dq}：rc=$rc 或读回不对或校验层有报错" >&2; exit 1
+            fi
+            echo "【绿】别名纹素视图先写后读 DQ=${dq}：读回新值，同步校验（含着色器访存启发）0 条"
+        else
+            if [ "$hz" -lt 1 ] || [ "$other" -ne 0 ]; then
+                echo "【红】别名同步负对照 DQ=${dq}：撤掉传输屏障后填充写→派发读冒险 $hz 条、其余报错 $other 条（期望 ≥1 / 0）" >&2; exit 1
+            fi
+            echo "【绿】别名同步负对照 DQ=${dq}：撤掉传输屏障，校验层报填充写→别名视图读 $hz 条"
         fi
-        echo "【绿】计算预热 DQ=${dq}：缺省合并、显式关闭、直接与间接派发读回，VVL/SyncVal 零错误"
     done
     exit 0
 fi
 
-if [ "$mode" = "--index-only" ]; then
-    log="$out/index.log"
-    rc=0
-    timeout 120 "$out/t_backend_vk" "$out/shaders" "$mode" 2>&1 | tee "$log" || rc=$?
-    if [ "$rc" -ne 0 ] || ! grep -qx 'C36–C40 index failures=0' "$log" ||
-        grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
-        echo "【红】索引实绘或 Vulkan 校验失败（rc=${rc}）" >&2
-        exit 1
-    fi
-    echo "【绿】C36–C40 索引实绘，VVL/SyncVal 零错误"
-    exit 0
-fi
 
 if [ "$mode" = "--high-binding" ]; then
     timeout 120 "$out/t_backend_vk" "$out/shaders" --high-binding 2>&1 | tee "$out/high-binding.log"
@@ -847,7 +867,7 @@ if [ "$mode" = "--land-readback" ]; then
     done
     exit 0
 fi
-if [ "$mode" = "--cmdpool-only" ] || [ "$mode" = "--cmdpool-neg" ]; then
+if [ "$mode" = "--cmdpool-neg" ]; then   # 正向的 C1581 在默认档两档 DQ 里跑
     bad=0
     for dq in 0 1; do
         if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
@@ -859,12 +879,8 @@ if [ "$mode" = "--cmdpool-only" ] || [ "$mode" = "--cmdpool-neg" ]; then
         set -e
         if ! grep -q '^device: llvmpipe' "$out/cmdpool-$dq.log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/cmdpool-$dq.log"; then
             echo "【红】C1581 DQ=$dq 非 lavapipe 或校验错误" >&2; bad=1
-        elif [ "$mode" = "--cmdpool-neg" ]; then
-            if [ "$rc" -ne 1 ] || ! grep -q 'FAIL .*C1581 池内最高命令缓冲数期望 2' "$out/cmdpool-$dq.log"; then
-                echo "【红】C1581 负控 DQ=$dq 没有在预期断言处失败 rc=$rc" >&2; bad=1
-            fi
-        elif [ "$rc" -ne 0 ] || ! grep -q 'C1581 isolated failures=0' "$out/cmdpool-$dq.log"; then
-            echo "【红】C1581 DQ=$dq rc=$rc" >&2; bad=1
+        elif [ "$rc" -ne 1 ] || ! grep -q 'FAIL .*C1581 池内最高命令缓冲数期望 2' "$out/cmdpool-$dq.log"; then
+            echo "【红】C1581 负控 DQ=$dq 没有在预期断言处失败 rc=$rc" >&2; bad=1
         fi
     done
     [ "$bad" -eq 0 ] || exit 1
@@ -965,7 +981,7 @@ if [ -z "$mode" ]; then
 fi
 
 
-if [[ "$mode" == --clear-capacity* ]]; then
+if [ "$mode" = --clear-capacity-neg ]; then   # 正向的 48/60 键在默认档两档 DQ 里跑
     failed=0
     for dq in 0 1; do
         if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
@@ -976,8 +992,7 @@ if [[ "$mode" == --clear-capacity* ]]; then
         neg_end
         set -e
         log="$out/clear-capacity-dq${dq}.log"
-        expected_rc=0; expected_failures=0
-        if [ "$mode" = --clear-capacity-neg ]; then expected_rc=1; expected_failures=4; fi
+        expected_rc=1; expected_failures=4
         if [ "$rc" -ne "$expected_rc" ] || ! grep -q "C1501 clear capacity failures=${expected_failures}" "$log" ||
            ! grep -q 'C1501 keys=48 failures=0' "$log" ||
            ! grep -q "C1501 keys=60 failures=${expected_failures}" "$log" ||
@@ -985,7 +1000,7 @@ if [[ "$mode" == --clear-capacity* ]]; then
             echo "【红】清除缓存容量（DQ=${dq}）：rc=${rc}，未命中预期断言或 validation 失败" >&2
             failed=1
         fi
-        if [ "$mode" = --clear-capacity-neg ] && ! grep -q '建不出清除管线（槽 3 颜色掩码 0x4' "$log"; then
+        if ! grep -q '建不出清除管线（槽 3 颜色掩码 0x4' "$log"; then
             echo '【红】清除缓存负控没有红在第49个键' >&2; failed=1
         fi
     done
@@ -993,40 +1008,6 @@ if [[ "$mode" == --clear-capacity* ]]; then
     exit "$failed"
 fi
 
-if [ "$mode" = "--clear-att-only" ]; then
-    for dq in 0 1; do
-        log="$out/clear-att-dq$dq.log"
-        if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
-        set +e
-        timeout 120 "$out/t_backend_vk" "$out/shaders" --clear-att-only 2>&1 | tee "$log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        if [ "$rc" -ne 0 ] || ! grep -qx 'CLEAR_ATT failures=0' "$log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
-            echo "【红】通道外清 DQ=${dq}（rc=${rc}，VVL/SyncVal 或像素不符）" >&2
-            exit 1
-        fi
-        echo "【绿】通道外清 DQ=${dq}：颜色+深度模板外清→LOAD 读回，VVL/SyncVal 零错误"
-    done
-    unset S2A_TEST_NVK_DQ
-    exit 0
-fi
-if [ "$mode" = "--host-size-only" ]; then
-    for dq in 0 1; do
-        log="$out/host-size-dq$dq.log"
-        if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
-        set +e
-        timeout 120 "$out/t_backend_vk" "$out/shaders" --host-size-only 2>&1 | tee "$log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        if [ "$rc" -ne 0 ] || ! grep -qx 'HOST_SIZE failures=0' "$log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
-            echo "【红】host_w/h 存储尺寸 DQ=${dq}（rc=${rc}，VVL/SyncVal 或像素不符）" >&2
-            exit 1
-        fi
-        echo "【绿】host_w/h 存储尺寸 DQ=${dq}：按存储尺寸建图、外清读回，负对照拒绝，VVL/SyncVal 零错误"
-    done
-    unset S2A_TEST_NVK_DQ
-    exit 0
-fi
 if [ "$mode" = "--fb-pool-only" ]; then
     log="$out/fb-pool.log"
     set +e
@@ -1051,27 +1032,16 @@ if [ "$mode" = "--sampler-minmax-only" ]; then
     exit 0
 fi
 
-# C63c：同一 view 写进同一描述符数组的两个元素（合法用法），取元素 1 必须读回 128。
-# 两遍都要绿：备忘开（生产缺省）与备忘关（nvk_desc_memo=0，套件第二遍；写入跳过只在这遍生效）。
-if [ "$mode" = "--c63-same-view" ]; then
-    for pass in memo-on memo-off; do
-        if [ "${pass}" = memo-off ]; then export S2A_TEST_DESC_MEMO=0; else unset S2A_TEST_DESC_MEMO; fi
-        set +e
-        timeout 120 "$out/t_backend_vk" "$out/shaders" --c63-same-view 2>&1 | tee "$out/c63-same-view-${pass}.log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        if [ "$rc" -ne 0 ] || ! grep -q 'C63SAMEVIEW failures=0' "$out/c63-same-view-${pass}.log" ||
-           grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/c63-same-view-${pass}.log"; then
-            echo "【红】C63 同 view 双元素（${pass}）：rc=${rc}，没有 failures=0 或有 validation 报错" >&2; exit 1
-        fi
-        grep 'C63c 同 view 双元素' "$out/c63-same-view-${pass}.log" || true
-    done
-    unset S2A_TEST_DESC_MEMO
-    echo '【绿】C63 同 view 双元素：两遍（备忘开/关）都读回 128，validation 0 条'; exit 0
-fi
 
 # C1581K：D24S8 的 CPU 上传拆成深度面、模板面两个区域（一个区域只能有一个面，VUID-VkBufferImageCopy-aspectMask-09103），
 #   深度面回读低 24 位一致、上传的模板经模板测试看得见。validation 0 条才绿。
+# 解排是计算写 → 传输读：默认档的 VK_LAYER_ENABLES 不开 syncval_shader_accesses_heuristic，看不见计算着色器写，删屏障也不报冒险
+#   （12-26：--gpu-deswizzle-neg-barrier 因此从没红过）。正负两边都改用设置文件开着（与 ENABLES 互斥，同 --alias-sync）
+if [[ "$mode" == --gpu-deswizzle* ]]; then
+    unset VK_LAYER_ENABLES
+    printf "%s\n" "khronos_validation.validate_sync = true" "khronos_validation.syncval_shader_accesses_heuristic = true" > "$out/desw_sync_layer.txt"
+    export VK_LAYER_SETTINGS_PATH="$out/desw_sync_layer.txt"
+fi
 if [[ "$mode" == --gpu-deswizzle-neg-* ]]; then
     unset S2A_TEST_NVK_DQ
     set +e
@@ -1110,31 +1080,9 @@ if [ "$mode" = "--gpu-deswizzle" ]; then
     echo '【绿】GPU deswizzle 两级录制开关、关闭能力、校验层通过'; exit 0
 fi
 
-if [ "$mode" = "--ds-upload-only" ]; then
-    set +e
-    timeout 120 "$out/t_backend_vk" "$out/shaders" --ds-upload-only 2>&1 | tee "$out/ds-upload.log"
-    rc=${PIPESTATUS[0]}
-    set -e
-    if [ "$rc" -ne 0 ] || ! grep -q 'C1581K failures=0' "$out/ds-upload.log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/ds-upload.log"; then
-        echo "【红】C1581K 深度模板上传：rc=${rc}，没有 failures=0 或有 validation 报错" >&2; exit 1
-    fi
-    echo '【绿】C1581K 深度模板上传：深度面回读一致、模板面生效，validation 0 条'; exit 0
-fi
 
 # ReadTexels 读 GPU 内容的独立档（默认档里也跑）：只跑 run_replay_read_texels.sh，给红 / 绿 / 负控取证用
-if [ "$mode" = "--read-texels-core" ]; then exec bash "$repo/android/tests/vk/run_replay_read_texels.sh"; fi
 
-# C1581O：纯模板格式 STENCIL8 当模板附件：图像 / 视图的面只有模板面，管线的兼容通道按 sfmt 挂上这个附件。左绿右蓝、validation 0 条才绿。
-if [ "$mode" = "--stencil8-only" ]; then
-    set +e
-    timeout 120 "$out/t_backend_vk" "$out/shaders" --stencil8-only 2>&1 | tee "$out/stencil8.log"
-    rc=${PIPESTATUS[0]}
-    set -e
-    if [ "$rc" -ne 0 ] || ! grep -q 'C1581O failures=0' "$out/stencil8.log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/stencil8.log"; then
-        echo "【红】C1581O 纯 STENCIL8 模板附件：rc=${rc}，没有 failures=0 或有 validation 报错" >&2; exit 1
-    fi
-    echo '【绿】C1581O 纯 STENCIL8 模板附件：左绿右蓝，validation 0 条'; exit 0
-fi
 
 if [ "$mode" = "--present-only" ]; then
     for single_pass in default 0; do
@@ -1271,11 +1219,9 @@ if [ "$mode" = "--gs-neg-stage" ] || [ "$mode" = "--gs-neg-flags" ]; then
     fi
     echo '【负对照开始】'; echo "负对照·预期：$mode 命中预期「${expected}」"; echo '【负对照结束】'; exit 0
 fi
-if [ "$mode" = "--gs-only" ] || [ "$mode" = "--gs-compiler" ]; then
-    shader_dir="$out/shaders"
-    if [ "$mode" = "--gs-compiler" ]; then shader_dir="$gs_out"; fi
+if [ "$mode" = "--gs-compiler" ]; then   # --gs-only 的合成 GS 用例在默认档里跑
     set +e
-    timeout 60 "$out/t_backend_vk" "$shader_dir" "$mode" 2>&1 | tee "$out/gs-log"
+    timeout 60 "$out/t_backend_vk" "$out/shaders" "$mode" "$gs_out" 2>&1 | tee "$out/gs-log"
     rc=${PIPESTATUS[0]}
     set -e
     bad=$(grep -cE "Validation Error|VUID-" "$out/gs-log" || true)
@@ -1289,6 +1235,7 @@ fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --gs-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --separate-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --tbuf-core; fi
+if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --alias-sync; bash "$repo/android/tests/vk/run.sh" --alias-sync-neg; fi
 # 默认档上面已在宿主出过 TBUF 料（同一检出、同一次运行），递归进 --tbuf-compiler-core 复用它，不再重出一遍（12-02：一次默认档出两遍、各约 68 秒）；
 #   复用仍按三样产物都在才复用，缺一样照样重出。
 if [ "$mode" = "" ]; then S2A_TBUF_REUSE=1 bash "$repo/android/tests/vk/run.sh" --tbuf-compiler-core; fi
@@ -1352,6 +1299,17 @@ if ! grep -q "C206 段内已引用句柄备忘：重复引用只记一次 / rele
 fi
 if ! grep -q "C907 保留路径管线缓存落盘：已核对" "$out/log"; then
     echo "【红】没跑到 C907（停局保留会话时的管线缓存落盘）" >&2
+    exit 1
+fi
+# C907 写盘节流：正常速度、写盘拖 1.5 秒都要绿，且原先的 1 秒时限下负对照真读到「已开写未写完」（12-27 runner 上的连红）
+for c907_arm in "写盘拖 0 ms、等待时限 60000 ms" "写盘拖 1500 ms、等待时限 60000 ms" "写盘拖 1500 ms、等待时限 1000 ms"; do
+    if ! grep -q "C907 局中节流不写放大（${c907_arm}）" "$out/log"; then
+        echo "【红】没跑到 C907 局中节流（${c907_arm}）" >&2
+        exit 1
+    fi
+done
+if ! grep -q "C907 慢写盘负对照：时限 1000 ms 读到 saves +1 ok +0" "$out/log"; then
+    echo "【红】C907 慢写盘负对照没读到「已开写未写完」：注入的 1.5 秒写盘延迟没生效，慢写盘那遍证明不了时限够宽" >&2
     exit 1
 fi
 if ! grep -q "C205 图形管线散列表：增长 / 多次翻倍 / 增长失败沿用旧表 / 逐字节逐字段 / 先比散列 / 两条退路已核对" "$out/log"; then
@@ -1487,6 +1445,7 @@ if [ -z "$mode" ]; then
     S2A_TEST_NVK_DQ=1 bash "$repo/android/tests/vk/run.sh" --present-only
 fi
 
+if [ -z "$mode" ]; then vk_tally; fi
 if [ ${#vk_fixture_reds[@]} -gt 0 ]; then echo "【红】独立夹具红 ${#vk_fixture_reds[@]} 个：${vk_fixture_reds[*]}" >&2; exit 1; fi
 
 # 计算读回未证（见上）：其余全部跑完且没有红，整步仍按「环境验不了这一项」退 75

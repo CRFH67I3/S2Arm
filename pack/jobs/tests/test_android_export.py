@@ -346,6 +346,49 @@ class TwoPieceTests(unittest.TestCase):
         self.assertEqual(result["outputBytes"], (folder / (NAME + ".s2arm")).stat().st_size + (folder / (NAME + ".img")).stat().st_size)
         self.assertEqual(two_piece_problems(folder), [])
 
+    def test_dropped_cheats_reach_result_page(self):
+        """12-27 D-JVW2：开关位用尽被出包舍掉的金手指，安卓出包原先只在出包日志里一个总数、完成页一个字没有。现在 make_pack.keep_outcome 把
+        「收 / 不收」记录拷到 S2A_CPATCH_RESULT（经 package.py 子进程环境白名单），作业层记进 sgradeResult.android、完成页 boost 列「没打上」。
+        替身一键出包照 make_pack 社区补丁轮的样子造产物根（两轮 plan 追加 + 一份进了包），再调真 keep_outcome；期望值按记录原文手写"""
+        import importlib.util
+        import layout, cheats
+        spec = importlib.util.spec_from_file_location("make_pack_ko", ROOT / "android/tools/make_pack.py")
+        mp = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(ROOT / "android/tools"))
+        spec.loader.exec_module(mp)
+        self.assertIn("S2A_CPATCH_RESULT", self.package.BUILD_ENV_ALLOWED)
+        c = self.context()
+        inner = c.run
+        said = io.StringIO()
+
+        def run(cmd, log, env=None, cwd=None, on_line=None, ok_codes=(0,)):
+            work = self.base / "cpwork"
+            work.mkdir()
+            plan = ("收\tcheat:aa:1\tmain\t物品 (Off)\t不占位（只写填充 / 数据）\n"
+                    "不收\tcheat:aa:2\tmain\t无限金币 (On)\tmain 槽 2046 的 64 位用尽\n"
+                    "收\tfps:bb\tmain\t60 FPS\t位 0\n")
+            (work / "cpatch_plan.log").write_text(plan + plan, encoding="utf-8")   # 两轮 plan 各追加一遍
+            (work / "cpatch_excluded.tsv").write_text("", encoding="utf-8")
+            (work / "cpatch.tsv").write_text("编号\t模块\t位\t类别\t段名\nfps:bb\tmain\t0\tfps\t60 FPS\ncheat:aa:1\tmain\t-\tcheat\t物品 (Off)\n", encoding="utf-8")
+            (work / "cheat-src.x.txt").write_text("[无限金币 (On)]\n04000000 00000000 00000000\n", encoding="utf-8")
+            with contextlib.redirect_stdout(said):
+                got = mp.keep_outcome(str(work), env["S2A_CPATCH_RESULT"])
+            self.assertEqual(got, [("cheat:aa:2", "无限金币 (On)", "main 槽 2046 的 64 位用尽")])
+            return inner(cmd, log, env=env, cwd=cwd, on_line=on_line, ok_codes=ok_codes)
+        c.run = run
+        info = {}
+        with mock.patch.object(layout, "game_info", side_effect=lambda c_, gid: dict(info)), \
+             mock.patch.object(layout, "update_info", side_effect=lambda c_, gid, **kw: info.update(kw)), \
+             mock.patch.object(cheats, "listing", return_value={"items": []}), \
+             mock.patch.object(layout, "ios_kit", return_value=self.base / "no-ios-kit"):
+            result = self.build(c)
+        boost = result["boost"]
+        self.assertEqual(boost["failed"], [dict(id="cheat:aa:2", cat="cheat", name="无限金币 (On)", why="result.why.full",
+                                                detail="main 槽 2046 的 64 位用尽")])
+        self.assertEqual(boost["fps"], 1)
+        self.assertEqual([a["id"] for a in boost["applied"]], ["fps:bb"])
+        self.assertEqual(info["sgradeResult"]["android"]["failed"], boost["failed"])
+
     def test_on_line_reaches_oneclick(self):
         """作业层给的逐行认行器（milestones.OneclickLines）原样交给一键出包（c.run 的 on_line）：不交，整单进度从头到尾停在解包"""
         sink = lambda text: None
@@ -1485,13 +1528,15 @@ class ReuseTests(unittest.TestCase):
         (out / "N.img").write_bytes(b"img %d" % self.builds)
         return dict(target="android", s2arm=str(out / "N.s2arm"), img=str(out / "N.img"), folder=str(out), outputBytes=1)
 
-    def job(self, serial="SER1", sgrade=None, packed=("1.0", "abc"), fmt=None):
+    def job(self, serial="SER1", sgrade=None, packed=("1.0", "abc"), fmt=None, package=None):
         from pack.targets.android import adapter
         r = dict(gameId=self.GID)
         if serial:
             r["installSerial"] = serial
         if sgrade is not None:
             r["sgrade"] = sgrade
+        if package:
+            r["androidPackage"] = package
         c = types.SimpleNamespace(r=r, engine=ROOT, library=self.lib, begin=lambda *_: None, catalog=lambda: {"games": [self.game]},
                                   **job_attrs(self))
         with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", side_effect=self.fake_build), \
@@ -1515,6 +1560,35 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual({k: again[k] for k in ("s2arm", "img", "folder", "installedSerial")},
                          {k: first[k] for k in ("s2arm", "img", "folder", "installedSerial")})
 
+    def test_folder_only_reuses(self):
+        """不推手机、只要两个文件：没变就交回现成的，不重出、不碰手机；变了照常重出"""
+        first, _ = self.job(serial=None)
+        again, push = self.job(serial=None)
+        self.assertEqual((self.builds, again.get("reused"), again["installedSerial"]), (1, True, None))
+        self.assertEqual({k: again[k] for k in ("s2arm", "img", "folder")}, {k: first[k] for k in ("s2arm", "img", "folder")})
+        push.assert_not_called()
+        self.game["packages"][1]["version"] = 131072
+        r, _ = self.job(serial=None)
+        self.assertEqual((self.builds, r.get("reused")), (2, None))
+
+    def test_player_choice(self):
+        """导出弹窗选的：keep = 变了也交现有的包（推不推都行，记录不改）；包不在了照常出；rebuild = 没变也重出"""
+        first, _ = self.job()
+        self.game["packages"][1]["version"] = 131072
+        kept, push = self.job(package="keep")
+        self.assertEqual((self.builds, kept.get("reused"), kept["img"]), (1, True, first["img"]))
+        push.assert_called_once()
+        folder, push = self.job(serial=None, package="keep")
+        self.assertEqual((self.builds, folder.get("reused"), folder["installedSerial"]), (1, True, None))
+        push.assert_not_called()
+        r, _ = self.job()
+        self.assertEqual((self.builds, r.get("reused")), (2, None), "沿用过一次不能把旧包记成最新")
+        r, _ = self.job(package="rebuild")
+        self.assertEqual((self.builds, r.get("reused")), (3, None))
+        (self.lib / "Android" / self.GID / "N.img").unlink()
+        r, _ = self.job(package="keep")
+        self.assertEqual((self.builds, r.get("reused")), (4, None), "现有的包不在了：照常出")
+
     def test_negative_controls_rebuild(self):
         """每一项变了都要重出（同一判据：builds 加 1、没有 reused）"""
         self.job()
@@ -1530,9 +1604,7 @@ class ReuseTests(unittest.TestCase):
         changed("记录被删", lambda: (self.lib / "Android" / self.GID / android_export.RECEIPT).unlink())
         changed(".s2arm 被删", lambda: (self.lib / "Android" / self.GID / "N.s2arm").unlink())
         changed("两件套格式版本升了", fmt=android_export.PACK_FORMAT + 1)   # 放最后：之后这条记录的格式号和缺省不同，后面的用例会被它带着重出
-        n = self.builds
-        self.job(serial=None)
-        cases.append(("纯导出（不推）照常出", self.builds == n + 1))
+        self.job()
         r, _ = self.job()
         cases.append(("各项回到一致后：又只推送", r.get("reused") is True))
         self.assertEqual([name for name, ok in cases if not ok], [])
@@ -1594,6 +1666,24 @@ class CatalogStatusTests(unittest.TestCase):
         cases.append(("改回来", self.status(), []))
         self.assertEqual([(n, got["update"]) for n, got, want in cases if got is None or got["update"] != want], [])
         self.assertTrue((out / android_export.RECEIPT).is_file())
+
+    def test_settings_that_repack(self):
+        """S 级优化开没开、横图变没变：不算 update，另外给出来（界面在导出前说明会重出）"""
+        self.job(serial=None, sgrade=False)
+        got = self.status()
+        self.assertEqual((got["update"], got["sgrade"], got["bannerChanged"]), ([], False, False))
+        folder = self.lib / "one"
+        folder.mkdir()
+        (folder / "banner.jpg").write_bytes(b"new")
+        with mock.patch.object(android_export.layout, "find_game", return_value=folder):   # 出包时没有横图，后来补上了
+            got = self.status()
+        self.assertEqual((got["update"], got["bannerChanged"]), ([], True))
+        receipt = self.lib / "Android" / self.GID / android_export.RECEIPT
+        rec = json.loads(receipt.read_text(encoding="utf-8"))
+        del rec["inputs"]["sgrade"], rec["inputs"]["banner"]
+        receipt.write_text(json.dumps(rec), encoding="utf-8")
+        got = self.status()
+        self.assertEqual((got["sgrade"], got["bannerChanged"]), (None, False), "记录里没有：不猜")
 
     def test_gone_or_touched_is_none(self):
         out = self.lib / "Android" / self.GID
@@ -1857,8 +1947,10 @@ class ProgressTests(unittest.TestCase):
         _, entered, _, _ = self.job(MAC_HEAD + MAC_ANDROID_TAIL, serial="SER1", module=no_line)
         self.assertEqual(entered, ["unpack", "push"], "不交认行器：一键出包期间一段都不进")
         no_plan = mutant("android_export_no_plan", '    ms.plan(c, size_gb, "android_push" if serial else "android_dual")\n', "")
-        plans, _, _, row = self.job(MAC_HEAD + MAC_ANDROID_TAIL, module=no_plan)   # 不推：不走「两件套没变只推」那条路
+        (self.lib / "Android" / self.GID / android_export.RECEIPT).unlink()   # 上一单的记录删掉：要走重出那条路
+        plans, _, _, row = self.job(MAC_HEAD + MAC_ANDROID_TAIL, module=no_plan)
         self.assertEqual((plans, row["kind"]), ([], "build"), "没发计划：界面没有分段，记历史的 kind 也不是安卓计划")
+        (self.lib / "Android" / self.GID / android_export.RECEIPT).unlink()
         with mock.patch.dict(ms.WIN_MILESTONES, android=()), mock.patch.dict(ms.WIN_START_MILESTONES, android=()):
             _, entered, _, _ = self.job(win_android_lines())
         self.assertEqual(entered, ["unpack"], "删掉安卓步名表：Windows 一键出包期间一段都不进")
@@ -1889,10 +1981,6 @@ class AdbShellQuoteTests(unittest.TestCase):
     def test_single_command_string_passes_through(self):
         self.assertEqual(self.phone_argv("shell", 'for d in /x/*/; do echo "$d"; done'),
                          ["for", "d", "in", "/x/*/;", "do", "echo", "$d;", "done"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class DownstreamRouteTests(unittest.TestCase):
@@ -1996,3 +2084,7 @@ class DownstreamRouteTests(unittest.TestCase):
              mock.patch("pack.targets.android.adapter.build", lambda c, **k: built.append(1) or dict(target="android", s2arm="/s.s2arm", img="/s.img", folder="/f", outputBytes=1)):
             android_export.build_job(c)
         self.assertEqual(built, [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

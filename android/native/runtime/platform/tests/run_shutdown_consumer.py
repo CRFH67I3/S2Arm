@@ -14,6 +14,10 @@ from pathlib import Path
 import platform
 import subprocess
 import time
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[5] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 
 ROOT = Path(__file__).resolve().parents[5]
 PLATFORM = ROOT / "android/native/runtime/platform"
@@ -108,14 +112,14 @@ def main():
         log, _ = run([binary, mode], mode)
         assert drained in log and "vk-terminal-clean" in log and "终止清场完成" in log, log
         assert "vk-callback-parked-in-svc" not in log and "优雅退出完成" in log, log
-    log, _ = run([binary, "guest-owner"], "guest-owner")  # S2A_CORES=1 owner + concurrent non-terminal epoch
+    log, _ = run([binary, "guest-owner"], "guest-owner")  # core-holding owner + concurrent non-terminal epoch
     assert "vk-concurrent-epoch-ok" in log and drained in log and "优雅退出完成" in log, log
     log, _ = run([binary, "vk-passthrough"], "vk-passthrough", 125)  # untokened frame frozen in its callback
     assert "vk-callback-parked-in-svc" in log and "vk-terminal-busy" in log and "冻结在驱动帧里" in log, log
     assert "终止清场完成" not in log and "优雅退出完成" not in log, log
     original = lifecycle.read_text()
     marker = "int error = tracking_installed ? android_shutdown_writers_begin() : 0;"
-    assert original.count(marker) == 1
+    need(original, marker, 'run_shutdown_consumer.py')
     mutant = out / "missing-quiesce.c"
     mutant.write_text(original.replace(marker, "int error = 0;").replace(
         '"../../android/native/runtime/platform/lifecycle_android.h"',
@@ -135,19 +139,19 @@ def main():
     drain_block, without_drain = lifecycle_text[start:stop], lifecycle_text[:start] + lifecycle_text[stop:]
     def moved(after):
         anchor = '    S2A_SHUTDOWN_STAGE("' + after + '", t0);\n'
-        assert without_drain.count(anchor) == 1, after
+        need(without_drain, anchor, after)
         return without_drain.replace(anchor, anchor + drain_block).replace(*header)
     def write(name, text):
         path = out / name; path.write_text(text); return path
     guard = "    if(s2a_svc_stopping()){"
     frozen_check = "    if(frozen){"
     assert vk_text.count(guard) == 1 and vk_text.count(frozen_check) == 1
-    unguarded = write("vk-unguarded.c", vk_text.replace(guard, "    if(0 && s2a_svc_stopping()){"))
-    unchecked = write("vk-unchecked.c", vk_text.replace(frozen_check, "    if(0 && frozen){"))
+    unguarded = write("vk-unguarded.c", vk_text.replace(need(vk_text, guard, 'run_shutdown_consumer.py:149'), "    if(0 && s2a_svc_stopping()){"))
+    unchecked = write("vk-unchecked.c", vk_text.replace(need(vk_text, frozen_check, 'run_shutdown_consumer.py:150'), "    if(0 && frozen){"))
     late_svc = write("late-drain-svc.c", moved("停住系统调用"))
     late_writer = write("late-drain-writer.c", moved("停稳访存writer"))
     host_wait = "      s2a_android_guest_host_wait_begin();\n"
-    assert lifecycle_text.count(host_wait) == 1
+    need(lifecycle_text, host_wait, 'run_shutdown_consumer.py')
     no_wait = write("no-host-wait.c", lifecycle_text.replace(host_wait, "").replace(*header))
     # Reverse mutants must each be stopped, and for the reason the case models.
     log, _ = run([build(late_svc, "late-drain-svc-guarded"), "vk-svc"], "reject-late-drain-guarded", 125)

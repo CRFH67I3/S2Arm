@@ -62,7 +62,7 @@ def check(off, on):
     assert [(rs[0]["count"], rs[0]["ns"], rs[-1]["result"]) for rs in addresses[:3]] == [(2,0,0xfa01),(1,0,0xea01),(1,5000000,0xea01)]
     assert all(rs[-1]["result"] == 0 and any(r["ev"] == 3 for r in rs) and any(r["ev"] == 5 for r in rs) for rs in addresses[3:])
     assert all(rs[0]["tid"] == rs[-1]["tid"] and rs[0]["svc"] == rs[-1]["svc"] for rs in complete)
-    ledgers = re.findall(r"produced=(\d+) emitted=(\d+) dropped=(\d+) pending=(\d+) key_overflow=(\d+) cap=(\d+)", on)
+    ledgers = re.findall(r"produced=(\d+) emitted=(\d+) dropped=(\d+) pending=(\d+) objtab_overflow=(\d+) cap=(\d+)", on)
     assert ledgers
     produced, emitted, dropped, pending, keys, cap = map(int, ledgers[-1])
     assert produced == emitted + dropped + pending and emitted == len(records) and dropped == pending == keys == 0 and cap == 1024

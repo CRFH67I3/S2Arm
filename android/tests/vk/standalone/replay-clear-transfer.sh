@@ -55,12 +55,13 @@ backend="$repo/android/native/nvn/backend_vulkan.c"
 mutant="$out/backend-no-image-check.c"
 python3 - "$backend" "$mutant" <<'MUTATE'
 from pathlib import Path
+from mutate import need
 import sys
 
 source, target = map(Path, sys.argv[1:])
 text = source.read_text()
 guard = "if (items[j].view->tex->image == v->tex->image) batch = 0;"
-assert text.count(guard) == 1
+need(text, guard, 'replay-clear-transfer.sh')
 target.write_text(text.replace(guard, "if (items[j].view->tex->image == v->tex->image) break;"))
 MUTATE
 build "$out/test-no-image-check" "${src[@]/$backend/$mutant}"

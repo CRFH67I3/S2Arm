@@ -48,6 +48,10 @@ int64_t s2a_widen_stretch(int which);   // 拉伸风险累计：0 对 / 1 拉伸
 // 返回实际要建的宽（不放宽 = w；高不变）。UI / PILLAR / OFF 模式恒返回 w。
 enum { S2A_WIDEN_USE_RT = 1, S2A_WIDEN_USE_REBUILD = 2 };
 int s2a_widen_texture(uint32_t id, int w, int h, float res_scale, uint32_t usage);
+// An observed auxiliary layer of an existing screen. Register only after growing it.
+int s2a_widen_panel(uint32_t id, int w, int h, int screen_w, int screen_h, int rows);
+// A horizontally overscanned tiled surface can be narrower than the expanded screen.
+int s2a_widen_panel_width(uint32_t id, int w, int h, int screen_w, int screen_h, int width);
 // 取走上次调用以来按内容判成画布的贴图号（最多 cap 个，返回个数）：每张按 s2a_widen_texture 同一贴图号的新宽（s2a_widen_map_x 等照常可用）重建存储、
 // 旧内容按 Hor 平移 (新宽 − 旧宽) / 2 拷进中间，再对它的视图重新调 s2a_widen_view。在两次提交回放之间、同渲染路径线程调。之后同尺寸新建的贴图直接按放宽建
 int s2a_widen_promoted(uint32_t *ids, int cap);
@@ -166,6 +170,8 @@ int s2a_widen_draw_info(const s2a_widen_draw_in *in, s2a_widen_draw_out *out, s2
 int s2a_widen_draw_light(const s2a_widen_draw_in *in, s2a_widen_draw_out *out);
 
 // 视口 / 裁剪换算（x、w 原地改；y、h 不变）。mode = 本笔 s2a_widen_draw 的结果。
+// In-place x, y, width, height. Either array may be NULL.
+void s2a_widen_map_rects(int mode, float *viewport, int32_t *scissor);
 void s2a_widen_map_viewport(int mode, float *x, float *w);
 void s2a_widen_map_scissor(int mode, int32_t *x, int32_t *w);
 
@@ -233,6 +239,10 @@ size_t s2a_widen_spirv_cbuf_use(const void *spv, size_t len, const int32_t *slot
 //   返回 1 铺满（NDC x 两侧到 ±1）、0 只盖部分、−1 判不出；mnmx 可空，写 NDC 最小 / 最大
 typedef struct { int (*attr)(void *u, int location, int lane, uint32_t vid, uint32_t iid, uint32_t *bits); int (*ubo)(void *u, int binding, int offset, uint32_t *bits); void *u; } s2a_widen_geom_env;
 int s2a_widen_geom(uint64_t key, const uint8_t *slice, int len, const uint32_t *vids, int n, uint32_t inst, const s2a_widen_geom_env *env, float *mnmx);
+// Evaluate NDC x and y coverage: bit 0 = covers X [-1, 1], bit 1 = covers Y [-1, 1], -1 = unknown; mnmx writes [minX, maxX, minY, maxY] when non-NULL.
+int s2a_widen_geom_xy(uint64_t key, const uint8_t *slice, int len, const uint32_t *vids, int n, uint32_t inst, const s2a_widen_geom_env *env, float *mnmx);
+// xy: 2 × n, original NDC. Returns 1 for all finite positions, -1 if unknown.
+int s2a_widen_positions(uint64_t key, const uint8_t *slice, int len, const uint32_t *vids, int n, uint32_t inst, const s2a_widen_geom_env *env, float *xy);
 // 核心在「原尺寸居中层收缩」候选笔上回调宿主要本笔几何结论：1 / 0 / −1 同 s2a_widen_geom，−2 = 这支顶点着色器没有位置切片（照旧收缩）
 void s2a_widen_set_geom_cb(int (*cb)(void));
 char *s2a_widen_geom_why(void);     // 上一次 s2a_widen_geom 返回 −1 的原因（UTF-8）

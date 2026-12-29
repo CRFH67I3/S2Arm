@@ -16,7 +16,9 @@ S2A_WEAK_U = $(shell S2A_GATE_STEP=0 python3 tools/weak_link_decl.py flags $(1))
 ifndef S2A_UNAME   # 顶层 Makefile 已定义（只算一次）；t_present_settings / t_present_residency / t_fps_limit / tools/gate.sh 单独 make -f 本文件取 NVN_TEST_WEAK 时没有它，不补就整段 Darwin 分支落空、弱链接放行参数为空，三项上屏单测链接报未定义符号（11-15）
 S2A_UNAME := $(shell uname -s)
 endif
-NATIVE_SRCS := runtime/src/envfile.c $(filter-out runtime/src/envfile.c,$(sort $(wildcard runtime/src/*.c runtime/src/*.S)))
+# Apple 宿主源（Mac / iOS 壳与 Mac 宿主单测）：runtime/src 里 *_linux.c 是 Linux 平台（安卓等）共用的专用件（如 tdump_linux.c，
+#   /proc/self/task + tgkill），由 android/core-link/Runtime.cmake 点名收；通配不收它们，否则 Mac 上编不过（SYS_tgkill 未声明）。
+NATIVE_SRCS := runtime/src/envfile.c $(filter-out runtime/src/envfile.c runtime/src/%_linux.c,$(sort $(wildcard runtime/src/*.c runtime/src/*.S)))
 APPLE_PLAT_SRCS := platform/apple/plat_apple.c
 HOST_SRCS   := $(NATIVE_SRCS) $(APPLE_PLAT_SRCS) $(HOST_SRCS)
 NATIVE_INC  := -Iruntime/include
@@ -32,6 +34,7 @@ S2A_HOST_WEAK := $(call S2A_WEAK_U,host)   # 立即求值一次：几十条链�
 # Mac 宿主热状态 / 低电量（runtime/src/host_main.c dm_thermal_now，经 objc 运行时读 NSProcessInfo，审计 P1-80）：原生层单独构建（runtime/gate.sh）不带 graphics/build.mk 的 Foundation，这里自己链
 HOST_LIBS += -framework Foundation -framework Security   # Security：手机端自签（runtime/src/selfsign.c）
 HOST_LIBS += -lcompression   # 即时存档压缩页内容（runtime/src/snapshot.c）；不链 C# 的构建（S2A_CS=0）没有 services/nxaot.sh 带进来的那份
+HOST_SRCS += ios/wg_objc.m   # 帧间隔工作组系统调用外壳（D-5EAP）：Mac 宿主也链、工作组照常有（原 thread.c 直接调，改弱引用后不能让 Mac 悄悄丢功能）；@try/@catch 用上面的 Foundation
 endif
 
 # 依赖（全部 HOST_SRCS、头文件、构建配置戳）由顶层 Makefile 在读完所有 build.mk 之后统一写，这里只写配方（配方延迟展开，链的是完整 HOST_SRCS）
@@ -47,6 +50,7 @@ $(VAGUARD): macos/vaguard.c
 $(BUILD)/s2arm-host: platform/plat.h platform/plat_asm.h $(VAGUARD)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(NATIVE_INC) -o $@.tmp.$$$$ $(HOST_SRCS) $(HOST_LIBS) -Wl,-weak_library,$(VAGUARD) $(S2A_HOST_WEAK) && mv -f $@.tmp.$$$$ $@ && { [ ! -d $@.tmp.$$$$.dSYM ] || { rm -rf $@.dSYM && mv $@.tmp.$$$$.dSYM $@.dSYM; }; } || { rm -rf $@.tmp.$$$$ $@.tmp.$$$$.dSYM; exit 1; }   # 弱引用：链了就取，没链为空指针
+	@bash tools/hl_strong_check.sh $@ || { rm -f $@; exit 1; }   # 宿主阻塞原语慢路径要落在 thread.c 强定义上（D-E2KY）；红了删产物，下次不会当成已构建跳过
 
 # 单测：runtime/tests/t_<名>.c 编成一个可执行文件，只链被测的 runtime/src/<名>.c，跑一遍。
 # 逐个展开成显式规则（make 3.81 不对 .PHONY 目标找模式规则：写成模式规则时 `make test` 什么都不跑却报通过）
@@ -102,7 +106,8 @@ endif
 #   外接屏、手机当手柄、外接键盘改键页（含它的两层存取 keyboard_store.m）/ 分配玩家（入口在 vpad.m 齿轮菜单）、触控板 / 鼠标（指针锁定 tvOS 没有）），它们被别处调到的入口由 ios/tv_host.m 给电视版；iOS 不编 tv_host.m
 TVOS_EXCLUDE := ios/vpad.m ios/vpad_settings.m ios/vpad_mods.m ios/vpad_cheats.m ios/vpad_shell.m ios/app_settings.m ios/cpatch_settings.m \
   ios/touch_config.m ios/save_transfer.m ios/extdisplay.m ios/phone_motion.m ios/keyboard_settings.m ios/keyboard_store.m ios/mouse.m ios/player_assign.m ios/web_page.m
-IOS_SRCS   += $(HOST_SRCS) $(filter-out $(if $(filter tvos,$(S2A_APPLE_OS)),$(TVOS_EXCLUDE),ios/tv_host.m),$(sort $(wildcard ios/*.m)))
+# ios/wg_objc.m 公共 filter-out：它已随 HOST_SRCS（第 35 行）进 IOS_SRCS，再被下面 $(wildcard ios/*.m) 抓到就会链两遍（7 个 duplicate symbol）。两平台都从 wildcard 里排掉，只经 HOST_SRCS 进一次。
+IOS_SRCS   += $(HOST_SRCS) $(filter-out ios/wg_objc.m $(if $(filter tvos,$(S2A_APPLE_OS)),$(TVOS_EXCLUDE),ios/tv_host.m),$(sort $(wildcard ios/*.m)))
 IOS_LIBS   += $(if $(filter tvos,$(S2A_APPLE_OS)),,-framework WebKit)   # 离线网页小程序的网页视图（ios/web_page.m；tvOS 没有 WebKit，不编、离线网页照旧应答）
 # 桌面显示名（pack/ipa.sh 传「<游戏自带名> S2Arm[ 后缀]」，取名见 pack/display_name.py；注释单独成行：make 会把值后到 # 前的空格算进值）
 IOS_DISPLAY ?= S2Arm
@@ -235,6 +240,7 @@ ios: ios-ns2pro
 	@$(call ios_objs_cached,$(BUILD)/ios/obj_app,-fobjc-arc $(NATIVE_INC) -Iruntime/src -Iruntime/ns2pro/include,$(IOS_SRCS))
 	$(IOS_LD_REPRO) $(IOS_CC) -fobjc-arc $(IOS_LD_DET) -Wl,-oso_prefix,$(IOS_BUILD_ABS)/ -o $(IOS_APP)/S2Arm $(call ios_objlist,$(BUILD)/ios/obj_app,$(IOS_SRCS)) $(IOS_LIBS) \
 	  -framework UIKit -framework Foundation -framework CoreGraphics $(IOS_SHELLUI_LINK) $(call S2A_WEAK_U,ios) $(IOS_ONPHONE_LD) -Wl,-S
+	@bash tools/hl_strong_check.sh $(IOS_APP)/S2Arm || { rm -f $(IOS_APP)/S2Arm; exit 1; }   # 同 s2arm-host：慢路径要落在 thread.c 强定义上（D-E2KY）
 	@rm -rf $(BUILD)/ios/S2Arm.dSYM $(IOS_APP)/S2Arm.dSYM   # 主程序链接带 -Wl,-S（不留调试映射），没有调试符号包可出；函数符号表照留，atos / 宿主 dladdr 照常符号化
 	@[ "$(S2A_SHELLUI)" != 1 ] || cp -R $(SHELLUI_PRODUCTS)/S2ArmShellUI_ShellUI.bundle $(IOS_APP)/   # 游戏库界面资源包（本地化 + 字体）
 	@[ "$(S2A_SHELLUI)" != 1 ] || python3 pack/feature_bundle.py docs/site $(IOS_APP)/Feature   # 新功能介绍（iPhone 两页，和电脑共用 docs/site/feature.json 与图）

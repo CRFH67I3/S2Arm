@@ -80,6 +80,7 @@ async_dir="$out/async_dq"
 mkdir -p "$async_dir"
 python3 - "$repo/android/native/nvn/nvn_vk_dq.inc" "$async_dir/nvn_vk_dq.inc" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 if 'case OP_DQ_RESET_POOL:' not in src:
     rep = [
@@ -118,7 +119,7 @@ if 'case OP_DQ_RESET_POOL:' not in src:
          'direct: vk_dq_drain(); return vkResetCommandPool(d, p, f); }'),
     ]
     for old, new in rep:
-        assert old in src, f'async_dq patch anchor missing: {old[:60]}'
+        need(src, old, f'async_dq patch anchor missing: {old[:60]}')
         src = src.replace(old, new, 1)
 open(sys.argv[2], 'w', encoding='utf-8').write(src)
 PY
@@ -135,14 +136,15 @@ mkdir -p "$mut_nodrain"
 cp "$async_dir/nvn_vk_dq.inc" "$mut_nodrain/nvn_vk_dq.inc"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_nodrain/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 # 只在 submit_cbs 函数内撤销唯一的清队调用，不依赖提前返回的条件。
 anchor = 'static uint32_t submit_cbs('
-assert src.count(anchor) == 1, 'submit_cbs anchor missing or ambiguous'
+need(src, anchor, 'submit_cbs anchor missing or ambiguous')
 start = src.index(anchor)
 end = src.index('\n}', start)
 needle = '    vk_dq_drain();\n'
-assert src.count(needle, start, end) == 1, 'submit_cbs vk_dq_drain missing or ambiguous'
+need(src[start:end], needle, 'submit_cbs vk_dq_drain missing or ambiguous')
 pos = src.index(needle, start, end)
 out = src[:pos] + src[pos + len(needle):]
 open(sys.argv[2], 'w', encoding='utf-8').write(out)
@@ -165,9 +167,10 @@ mut="$out/mut"
 mkdir -p "$mut"
 python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c" <<'PY'
 import sys
+from mutate import need
 src = open(sys.argv[1], 'r', encoding='utf-8').read()
 anchor = 'dq_direct_barrier(c->init_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, n, bs);'
-assert anchor in src, 'submit_cbs mutation anchor missing'
+need(src, anchor, 'submit_cbs mutation anchor missing')
 mut_code = 'for (uint32_t j = 0; j < n; j++) vkCmdPipelineBarrier(c->init_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &bs[j]);'
 open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(anchor, mut_code, 1))
 PY

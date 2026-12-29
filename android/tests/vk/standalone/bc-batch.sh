@@ -112,6 +112,7 @@ for mutation in default-off restore-full-barrier skip-partial-fill drop-overlap-
     cp "$repo/android/native/nvn/backend_vulkan_bc_batch.inc" "$mdir/backend_vulkan_bc_batch.inc"
     python3 - "$mdir" "$mutation" <<'PYM'
 from pathlib import Path
+from mutate import need
 import sys
 mdir = Path(sys.argv[1])
 mut = sys.argv[2]
@@ -120,28 +121,28 @@ if mut == "default-off":
     s = p.read_text()
     old = 'g.bc_batch_on = nvn_plat_flag("nvk_bc_batch", 1) != 0;'
     new = 'g.bc_batch_on = nvn_plat_flag("nvk_bc_batch", 0) != 0;'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "restore-full-barrier":
     p = mdir / "backend_vulkan_bc_batch.inc"
     s = p.read_text()
     old = '    __atomic_fetch_add(&g_bcb_stat[BCB_FLUSHES], 1, __ATOMIC_RELAXED);'
     new = old + '\n    full_barrier(c);'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "skip-partial-fill":
     p = mdir / "backend_vulkan_bc_batch.inc"
     s = p.read_text()
     old = '        if (ucov[u] >= utex[u]->bc_shadow_total) {'
     new = '        if (1) {'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 elif mut == "drop-overlap-flush":
     p = mdir / "backend_vulkan_bc_batch.inc"
     s = p.read_text()
     old = '            if (bc_batch_item_overlaps(&b->items[i], t, level, layer, off, ext, z)) { need_flush = overlap_flush = 1; break; }'
     new = '            (void)bc_batch_item_overlaps;'
-    assert s.count(old) == 1, mut
+    need(s, old, mut)
     p.write_text(s.replace(old, new))
 PYM
     compile -I "$mdir"

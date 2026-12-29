@@ -173,10 +173,12 @@ if [ "$rc" -ne 0 ] || ! grep -q 'RESULT: PASS' "$out/run.log"; then echo "【红
 mkdir -p "$out/mut"
 python3 - "$repo/android/native/direct/spirv_fs_depth_precise.h" "$out/mut/spirv_fs_depth_precise.h" <<'PY'
 import pathlib, sys
+from mutate import need
 s = pathlib.Path(sys.argv[1]).read_text()
 a = 'case SpvOpFAdd:\n'
 b = 'p[4] == (uint32_t)GLSLstd450Fma;'
-assert s.count(a) == 1 and s.count(b) == 1, 'mutation anchor changed'
+need(s, a, 'mutation anchor changed')
+need(s, b, 'mutation anchor changed')
 s = s.replace(a, '/* mutated: dropped SpvOpFAdd */\n').replace(b, '0;')
 pathlib.Path(sys.argv[2]).write_text(s)
 PY

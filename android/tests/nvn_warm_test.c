@@ -9,7 +9,8 @@
 //   6) 没有预热线程时（开关关闭 / 线程起不来 / 本局从未 start）由一次性 saver 落盘，Stop 同样有界；
 //   7) 开关：debug.s2a.nvk_warm=0 时不起线程；
 //   8) 宿主读的进度 s2a_warm_progress（与 iOS 同口径）：phase / total / done / rate / pending_first 随闸放行逐段核对；
-//   9) 读进度与预热并发（配 TSan 跑）。
+//   9) 读进度与预热并发（配 TSan 跑）；
+//  12) 首帧门（nvk_warm_gate_wait，NVK_TEST_GATE=front|cap|skip|stop|off）：门里了结即放行、不等门外；帮手并行；到上限 / 加载页说不再等 / 停局放行；宿主没有加载页不等。
 // 各场景各跑一个进程：平台开关在进程内不变（nvn_plat.h 契约），且 Stop 之后本模块不再起线程（g_retired）。
 //   NVK_WARM_OFF=1                     → 场景 7（+ 6 的快落盘）
 //   NVK_WARM_SLOW_SAVE_US=<微秒>       → 场景 5
@@ -107,6 +108,33 @@ static char g_progress_line[1536];
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 // 场景 8 的闸：每次 build 先拿一张票，-1 = 不闸。测试按批发票，done 只能走到发出去的票数
 static atomic_int g_tokens = -1;
+// 场景 12（首帧门）：1 front / 2 cap / 3 skip / 4 stop / 5 off（宿主没有加载页）。计划：程序 g_prog_total 条，管线 g_pipe_total 条，其中前 GATE_CS 条是计算配方；
+//   门里的管线 = 前 GATE_CS + GATE_N 条。门外的管线（plan_slot > GATE_K）建的时候卡住，直到用例放行（g_gate_release）——门若要等它们就放不了行。
+//   cap / skip / stop：门里的管线也卡住（门只能靠上限 / 加载页 / 停局放行）。
+#define GATE_CS 2
+#define GATE_N 4
+#define GATE_K (GATE_CS + GATE_N)
+static int g_gate_mode;
+static atomic_int g_gate_release, g_gate_inflight, g_gate_inflight_max, g_gate_outside_built, g_front_ticks;
+static pthread_mutex_t g_take_mu = PTHREAD_MUTEX_INITIALIZER;
+// 宿主能力：off = 宿主没有加载页（如今的安卓），其余场景有加载页
+int s2a_load_front_on(void) { return g_gate_mode && g_gate_mode != 5; }
+int s2a_front_warm_tick(long done, long total) {
+    (void)done; (void)total;
+    if (!s2a_load_front_on()) return -1;
+    const int n = atomic_fetch_add(&g_front_ticks, 1);
+    return g_gate_mode == 3 && n >= 2 ? 1 : 0;   // skip：第三次问时玩家点了「先开始玩」；其余场景一直「继续等」
+}
+static void gate_build_hold(const struct nvk_pipe_rec *rec) {
+    const int in = atomic_fetch_add(&g_gate_inflight, 1) + 1;
+    for (int m = atomic_load(&g_gate_inflight_max); in > m && !atomic_compare_exchange_weak(&g_gate_inflight_max, &m, in);) {}
+    usleep(20000);   // 一条建 20 毫秒：多条线程一起建时能看到同时在建
+    const int outside = (int)rec->plan_slot > GATE_K;
+    if (outside || g_gate_mode >= 2)
+        while (!atomic_load(&g_gate_release)) usleep(1000);
+    if (outside) atomic_fetch_add(&g_gate_outside_built, 1);
+    atomic_fetch_sub(&g_gate_inflight, 1);
+}
 static void take_token(void) {
     for (;;) {
         int t = atomic_load(&g_tokens);
@@ -137,6 +165,11 @@ void nvn_vk_lane_counts(struct nvk_lane_counts *out) {
 int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_warm")) return g_flag;
     if (!strcmp(name, "nvk_warm_burst_save")) return atomic_load(&g_burst_flag);
+    if (g_gate_mode) {
+        if (!strcmp(name, "nvk_warm_threads")) return 4;
+        if (!strcmp(name, "nvk_warm_gate_n")) return GATE_N;
+        if (!strcmp(name, "nvk_warm_gate_ms")) return g_gate_mode == 2 ? 300 : 8000;   // front 正常约 50 毫秒放行；负对照「不按了结放行」靠上限 8 秒红
+    }
     if (!strcmp(name, "nvk_warm_alias_first")) {
         int ov = atomic_load(&g_alias_first_flag);
         return ov >= 0 ? ov : dflt;
@@ -359,7 +392,20 @@ void nvk_prog_warm_stats(struct nvk_prog_warm_stats *o) {
 int nvk_pipe_warm_load(void) { return g_pipe_total; }
 static atomic_int g_pipe_pending_reads;   // 预热线程读管线预算的次数：nvn_warm.c 只在开局冻结预算时读一次（紧跟程序预算之后）
 int nvk_pipe_warm_pending(void) { atomic_fetch_add(&g_pipe_pending_reads, 1); return g_pipe_total - g_pipe_taken; }
+int nvk_pipe_warm_plan_compute(void) { return g_gate_mode ? GATE_CS : 0; }
+int nvk_pipe_warm_take_upto(struct nvk_pipe_rec *out, uint32_t limit) {
+    pthread_mutex_lock(&g_take_mu);
+    if (g_pipe_taken >= g_pipe_total || (uint32_t)g_pipe_taken >= limit) { pthread_mutex_unlock(&g_take_mu); return 0; }
+    if (g_prog_taken < g_prog_total) atomic_store(&g_order_violation, 1);
+    memset(out, 0, sizeof *out);
+    const int idx = g_pipe_taken++;
+    out->prog_identity[0] = (uint8_t)(0x40 + idx);
+    out->plan_slot = (uint32_t)idx + 1;
+    pthread_mutex_unlock(&g_take_mu);
+    return 1;
+}
 int nvk_pipe_warm_take(struct nvk_pipe_rec *out) {
+    if (g_gate_mode) return nvk_pipe_warm_take_upto(out, UINT32_MAX);
     if (g_pipe_taken >= g_pipe_total) return 0;
     // 程序没走完就取管线 = 违约。「走完」按本局预热集算：开局冻结之后游戏追加的身份不在这一轮里（冻结用例追加了 50 条）
     const int prog_need = g_prog_frozen > 0 && g_prog_frozen < g_prog_total ? g_prog_frozen : g_prog_total;
@@ -377,6 +423,7 @@ int nvk_pipe_warm_take(struct nvk_pipe_rec *out) {
 static void warm_list_done_check(void) { assert(g_prog_taken == g_prog_total && g_pipe_taken == g_pipe_total && "recipes run after last session's list"); }
 int nvk_pipe_warm_build(const struct nvk_pipe_rec *rec) {
     if (retry_mode) return delayed_publish(rec->prog_identity[0]);
+    if (g_gate_mode) { gate_build_hold(rec); atomic_fetch_add(&g_pipe_built, 1); return 0; }
     take_token();
     if (getenv("NVK_TEST_ALIAS_FIRST")) {
         if (!atomic_load(&g_alias_published[rec->prog_identity[0]])) {
@@ -810,6 +857,46 @@ static void t_plc(const char *mode) {
     assert(nvk_warm_stop() == 0);
 }
 
+// 场景 12：首帧门。上屏线程（本线程）在门上等，断言放行时刻、放行原因与放行时已了结的东西
+static void t_gate(const char *mode) {
+    g_prog_total = 6; g_pipe_total = 12; g_alias_total = 0;
+    g_prog_frozen = g_prog_total; g_pipe_frozen = g_pipe_total;
+    nvk_warm_start();
+    for (int i = 0; i < 2000 && !nvk_warm_active(); i++) usleep(1000);
+    assert(nvk_warm_active());
+    pthread_t st; memset(&st, 0, sizeof st);   // 停局：另一条线程停局，上屏线程应随即放行；收尾前 join（第二次停局与它的日志要有先后，不然 TSan 报 g_stop_line 竞争）
+    if (g_gate_mode == 4) assert(!pthread_create(&st, NULL, (void *(*)(void *))(void *)nvk_warm_stop, NULL));
+    const int64_t t0 = now_ms();
+    if (g_gate_mode == 4) usleep(200000);
+    nvk_warm_gate_wait();
+    const int64_t dt = now_ms() - t0;
+    const int prog_done = atomic_load(&g_prog_built) + 1;   // 3 号固定失败（nvk_prog_warm_build 桩），计入了结
+    printf("首帧门（%s）：等了 %lld 毫秒；程序了结 %d / %d、管线建成 %d、门外建成 %d、同时在建最多 %d、问加载页 %d 次、红 %d\n", mode, (long long)dt,
+           prog_done, g_prog_total, atomic_load(&g_pipe_built), atomic_load(&g_gate_outside_built), atomic_load(&g_gate_inflight_max),
+           atomic_load(&g_front_ticks), atomic_load(&g_red_seen));
+    if (g_gate_mode == 1) {
+        assert(prog_done == g_prog_total && "gate opened before every program resolved");
+        assert(atomic_load(&g_pipe_built) >= GATE_K && "gate opened before the front pipelines resolved");
+        assert(atomic_load(&g_gate_outside_built) == 0 && "gate waited for pipelines outside the front");
+        assert(atomic_load(&g_gate_inflight_max) >= 2 && "front pipelines were not built in parallel");
+        assert(!atomic_load(&g_red_seen) && dt < 6000);
+    } else if (g_gate_mode == 2) {
+        assert(dt >= 300 && atomic_load(&g_red_seen) && "cap: red line after nvk_warm_gate_ms");
+    } else if (g_gate_mode == 3) {
+        assert(atomic_load(&g_front_ticks) == 3 && !atomic_load(&g_red_seen) && "skip: released on the loading page's word");
+    } else if (g_gate_mode == 4) {
+        assert(dt < 2000 && !atomic_load(&g_red_seen) && "stop releases the presenter");
+    } else {
+        assert(dt < 50 && !atomic_load(&g_front_ticks) && "host without a loading page: no wait");
+    }
+    nvk_warm_gate_wait();   // 放行之后只读一个标志
+    atomic_store(&g_gate_release, 1);
+    if (g_gate_mode == 4) assert(!pthread_join(st, NULL));
+    (void)nvk_warm_stop();
+    for (int i = 0; i < 5000 && nvk_warm_active(); i++) usleep(1000);
+    assert(!nvk_warm_active() && !atomic_load(&g_order_violation));
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);   // 断言跳 abort 时不丢读数行（负对照要看到真实的 Stop 耗时）
     g_nvn_diag = getenv("NVK_TEST_LONGFRAME") ? NVN_DIAG_LONGFRAME : 0;
@@ -840,6 +927,14 @@ int main(void) {
                "ready retry blocked by slot zero");
         if (retry_mode == 2) assert(retry_at[0] == (g_prog_total ? 20000 : 5000));
         printf("delayed publish first=%d attempts=%d/%d\n", retry_first, retry_count[0], retry_count[1]);
+        return 0;
+    }
+    const char *gm = getenv("NVK_TEST_GATE");
+    if (gm) {
+        g_gate_mode = !strcmp(gm, "front") ? 1 : !strcmp(gm, "cap") ? 2 : !strcmp(gm, "skip") ? 3 : !strcmp(gm, "stop") ? 4 : 5;
+        atomic_store(&g_retry_prog, 0);
+        t_gate(gm);
+        printf("nvk warm scheduler test: ok（首帧门 %s）\n", gm);
         return 0;
     }
     const char *af = getenv("NVK_TEST_ALIAS_FIRST");

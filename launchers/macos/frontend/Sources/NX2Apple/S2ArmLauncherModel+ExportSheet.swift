@@ -11,7 +11,6 @@ struct ExportSheetRequest: Identifiable, Equatable {
     /// 打开时预勾的那一台：只有续签（免费签名到期）从原来「推到 iPhone」改过来时给——续签就是把这款重新签给原来那台，玩家不用再找；其余入口一律不预勾
     var preselect: String? = nil
     /// 直接看这款这次导出的结果（顶栏胶囊点进来）；false = 确认页
-    var results = false
     var id: String { gameID }
 }
 
@@ -22,6 +21,10 @@ struct ExportPlan: Equatable {
     var devices: [Device]
     /// 出法（导出确认页 ② 选的）；nil = 按这款现在的设置（控制口 / 总控台的导出）
     var layout: String? = nil
+    /// 勾了设备又勾了「导出到文件夹」：设备都推完再导出一份
+    var alsoFolder = false
+    /// 玩家选的文件夹；nil = 游戏库里原来的位置
+    var folder: String? = nil
 }
 
 /// 导出确认页上的一台设备（phoneOverview 的一台 + 这款在它上面的状态 + 这次能不能勾）
@@ -56,7 +59,10 @@ struct ExportFlow: Equatable {
         /// 装好后在手机上还要做的几步（作业结果当场读：独立 App 的 nextSteps，或「打开 S2Arm 会自动装完」/ 信任开发者 / 免费 7 天）
         var next: [ExportFlow.Step] = []
         var id: String { device }
+        /// 这一行是「导出到文件夹」，不是设备
+        var isFolder: Bool { device == ExportFlow.folderRow }
     }
+    static let folderRow = "folder"
     /// 一句手机上的下一步：作业层原句（界面经 loc.backend 翻）或共享文案键 + 参数
     /// key(文案键, {0}, {1})：{1} 只有指代这一台的句子用（设备类型，#1962），不用的留空
     enum Step: Equatable { case backend(String), key(String, String, String = "") }
@@ -67,14 +73,16 @@ struct ExportFlow: Equatable {
     var started = Date()
     /// 这次的出法（shell / standalone）：成功页按它给独立 App 的存档说明
     var layout = "shell"
+    /// 导出到哪个文件夹（玩家选的）
+    var folderPath: String? = nil
     var folder: Bool { rows.isEmpty }
     var running: Bool { rows.contains { $0.state == .running || $0.state == .queued } }
 }
 
 extension S2ArmLauncherModel {
     /// 打开导出确认页；设备列表、签名方式、证书、Apple ID 每次打开现查一次
-    func openExportSheet(_ gameID: String, preselect: String? = nil, results: Bool = false) {
-        exportSheet = ExportSheetRequest(gameID: gameID, preselect: preselect.flatMap { $0.isEmpty ? nil : $0 }, results: results)
+    func openExportSheet(_ gameID: String, preselect: String? = nil) {
+        exportSheet = ExportSheetRequest(gameID: gameID, preselect: preselect.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     func loadExportPhones() {
@@ -129,8 +137,8 @@ extension S2ArmLauncherModel {
     }
 
     /// 导出确认页「开始」：先记这款的出法（layoutSet，同出包 / 装机读的那一份），再按计划导出
-    func startExportSheet(_ game: GameSummary, sign: String, layout: String, devices: [ExportPlan.Device]) {
-        let plan = ExportPlan(sign: sign, devices: devices, layout: layout)
+    func startExportSheet(_ game: GameSummary, sign: String, layout: String, devices: [ExportPlan.Device], alsoFolder: Bool = false, folder: String? = nil) {
+        let plan = ExportPlan(sign: sign, devices: devices, layout: layout, alsoFolder: alsoFolder, folder: folder)
         Task {
             do { layoutNotice = try await provider.layoutSet(layout, gameId: game.id) } catch { reportFailure("s2arm.fail.layoutSet", error) }
             refreshInstallMode()
@@ -144,15 +152,17 @@ extension S2ArmLauncherModel {
     ///   原先照它又起一整套出包、从解包重来（D-4V5Q：出完同一秒自动再出一遍）。真没做好由导出 / 导入作业如实报，不再出包
     func runExportPlan(_ game: GameSummary, _ plan: ExportPlan, packed: Bool = false) {
         let id = game.id
+        guard packed || !deleting(id) else { return }
         guard packed || game.iphoneExportable else {
             exportAfterPack[id] = plan
             // 出不了（缺文件 / 缺密钥…）：去出包页看原因，不悄悄没反应
             if export(game, platforms: [.ios], mode: plan.devices.isEmpty ? "export" : nil)?.stopsStart == true { exportAfterPack[id] = nil; exportFor = id }
             return
         }
-        exportFlows[id] = ExportFlow(gameID: id, sign: plan.sign, rows: plan.devices.map { ExportFlow.Row(device: $0.key, kind: $0.kind, name: $0.name) },
-                                     layout: plan.layout ?? installMode.layout(for: id))
-        if plan.devices.isEmpty { install(game, export: true, sign: plan.sign); return }
+        exportFlows[id] = ExportFlow(gameID: id, sign: plan.sign, rows: plan.devices.map { ExportFlow.Row(device: $0.key, kind: $0.kind, name: $0.name) }
+                                         + (plan.alsoFolder && !plan.devices.isEmpty ? [ExportFlow.Row(device: ExportFlow.folderRow, kind: nil, name: "")] : []),
+                                     layout: plan.layout ?? installMode.layout(for: id), folderPath: plan.folder)
+        if plan.devices.isEmpty { install(game, export: true, sign: plan.sign, folder: plan.folder); return }
         pumpExportFlow(id)
     }
 
@@ -163,6 +173,10 @@ extension S2ArmLauncherModel {
         flow.rows[i].state = .running; flow.rows[i].message = ""; flow.rows[i].suggestion = ""; flow.rows[i].code = nil
         exportFlows[id] = flow
         let row = flow.rows[i]
+        if row.isFolder {
+            install(game, ask: false, export: true, sign: flow.sign, folder: flow.folderPath) { [weak self] error in self?.exportRowEnded(id, device: row.device, error) }
+            return
+        }
         // 不带 mode（玩家亲手勾的设备，首次安装就是推给没装过的那台，不限只推装过的）；那台没连着作业层报 device_not_connected，不换装到别的设备
         install(game, device: row.device, accept: row.accept, ask: false, sign: flow.sign) { [weak self] error in self?.exportRowEnded(id, device: row.device, error) }
     }
@@ -181,7 +195,7 @@ extension S2ArmLauncherModel {
             }
         } else {
             flow.rows[i].state = .done
-            flow.rows[i].next = phoneNextSteps(sign: flow.sign, gameID: id)
+            if !flow.rows[i].isFolder { flow.rows[i].next = phoneNextSteps(sign: flow.sign, gameID: id) }
         }
         exportFlows[id] = flow
         pumpExportFlow(id)

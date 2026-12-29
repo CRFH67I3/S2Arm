@@ -37,6 +37,7 @@
 int s2a_program_resign_if_needed(const char *home, const char *game_data, const char *gid, char *module_dir, char *images, size_t n, char *why, size_t why_n);   // ios/program_resign.m
 void s2a_shell_refresh(void) __attribute__((weak_import));   // 游戏库界面（S2ArmShellBridge）：重读游戏清单
 
+uint64_t s2a_ios_free_important(const char *path);   // app.m：「重要用途」口径的可用字节（电视按 statfs；读不到 0）
 enum { K_PY, K_C };
 // prior_s：各段先验秒数（总进度按时间算，12-09：原先按固定权重，段 7 占 30/103，前 6 段两分钟走完显示 61%，段 7 还要二十几分钟）。
 //   数取一款大型 3D 游戏实测：段 1–6 合计约 2 分钟；段 7 有了着色器数就按「数 × S7_PER_KEY_S」，有了实时速度就按速度
@@ -383,8 +384,8 @@ static int ensure_python(char *why, size_t wn) {   // 编排线程调，g_mu 外
         snprintf(why, wn, "%s", S2AL(@"onphonePack.fail.python").UTF8String); return -1;
     }
     NSString *home = [bundle stringByAppendingPathComponent:@"onphone/python"], *pm = [bundle stringByAppendingPathComponent:@"onphone/s2a_py/pack/onphone/phone_pack.py"];
-    NSString *pylog = [@(G.work) stringByAppendingPathComponent:@"py.log"], *prev = [pylog stringByAppendingString:@".prev"];
-    [fm removeItemAtPath:prev error:nil]; [fm moveItemAtPath:pylog toPath:prev error:nil];
+    NSString *pylog = [@(G.work) stringByAppendingPathComponent:@"py.log"];
+    s2a_opp_rotate(pylog.fileSystemRepresentation, [pylog stringByAppendingString:@".prev"].fileSystemRepresentation, S2A_OPP_KEEP_PACKLOG);
     setenv("PYTHONHOME", home.fileSystemRepresentation, 1); unsetenv("PYTHONPATH");
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1); setenv("PYTHONUTF8", "1", 1); setenv("PYTHONUNBUFFERED", "1", 1); setenv("PYTHONNOUSERSITE", "1", 1);
     char exe[1024]; uint32_t n = sizeof exe; if (_NSGetExecutablePath(exe, &n)) snprintf(exe, sizeof exe, "%s/S2Arm", bundle.fileSystemRepresentation);   // 同探针：sys.executable 落在 App 包根
@@ -406,7 +407,7 @@ static int run_py_stage(int s, NSDictionary **res, char *why, size_t wn) {
     NSString *job = @(G.job), *bundle = NSBundle.mainBundle.bundlePath;
     NSDictionary *req = @{@"stage": @(ST[s].py), @"job": job, @"srcs": [G.srcs valueForKey:@"src"], @"keys": @(G.keys), @"progress": @(g_progress_path),
                           @"shell": [job stringByAppendingPathComponent:@"shell"], @"engine": [job stringByAppendingPathComponent:@"engine.json"],
-                          @"bundle": bundle};
+                          @"bundle": bundle, @"free": @(s2a_ios_free_important(G.job))};   // 「重要用途可用」字节（含系统可清除的缓存）：识别段据此提示要腾多少（D-M2CN，不拦）
     NSData *j = [NSJSONSerialization dataWithJSONObject:req options:0 error:nil];
     pthread_mutex_lock(&g_mu);
     g_py_has_res = 0; free(g_py_req); g_py_req = strndup(j.bytes, j.length);
@@ -668,12 +669,12 @@ static int stage_prebuild(char *why, size_t wn) {
 // 出包结束（出好 / 失败 / 取消，G.active 已清）：起装完后台编。出好的那款排最前（段 7 留下的逐对清单，种子里的对先编；没编到的运行时用基础版本顶上），
 //   其余款（出包时让路停下的）接着编
 static void bg_after_pack(const char *gid) { s2a_pipelines_bg_kick(gid && strlen(gid) == 16 ? gid : NULL); }
-// 删工作目录前留下本单的子步日志（<工作目录>/logs.last，上一单的挪成 logs.prev）：段 7 出库的路数、各计数器用时只在 job 里的
+// 删工作目录前留下本单的子步日志（<工作目录>/logs.last，之前的依次挪成 logs.prev、logs.prev2 …，留 S2A_OPP_KEEP_JOBLOGS 代：s2a_opp_rotate）：段 7 出库的路数、各计数器用时只在 job 里的
 //   shader_build.log / 出库 build.log / progress.tsv（12-09 第 10 局冷态段 7 3214 秒，出好后 job 整个删掉，拆不了账）。只拷 .log 与 progress.tsv，按相对路径放
 static void keep_job_logs(NSString *job) {
     NSFileManager *fm = NSFileManager.defaultManager; NSString *work = job.stringByDeletingLastPathComponent;
     NSString *last = [work stringByAppendingPathComponent:@"logs.last"], *prev = [work stringByAppendingPathComponent:@"logs.prev"];
-    [fm removeItemAtPath:prev error:nil]; [fm moveItemAtPath:last toPath:prev error:nil];
+    s2a_opp_rotate(last.fileSystemRepresentation, prev.fileSystemRepresentation, S2A_OPP_KEEP_JOBLOGS);
     NSDirectoryEnumerator *en = [fm enumeratorAtPath:job]; NSString *rel; int n = 0;
     while ((rel = en.nextObject)) {
         if (![rel.pathExtension isEqualToString:@"log"] && ![rel.lastPathComponent isEqualToString:@"progress.tsv"]) continue;
@@ -682,7 +683,7 @@ static void keep_job_logs(NSString *job) {
         [fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         if ([fm copyItemAtPath:src toPath:dst error:nil]) n++;
     }
-    plog("子步日志 %d 份留在 %s（上一单的在 logs.prev）", n, last.UTF8String);
+    plog("子步日志 %d 份留在 %s（之前的在 logs.prev、logs.prev2 …）", n, last.UTF8String);
 }
 
 static void *runner(void *a) {
@@ -697,8 +698,12 @@ static void *runner(void *a) {
             if (bm.length) {
                 BOOL stale = NO; NSError *e = nil;
                 NSURL *u = [NSURL URLByResolvingBookmarkData:bm options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:&e];
-                if (u && [u startAccessingSecurityScopedResource]) { [scoped addObject:u]; path = u.path; }
-                plog("原件书签：%s%s", u ? u.path.UTF8String : e.localizedDescription.UTF8String, stale ? "（书签已旧，照常用）" : "");
+                const BOOL ok = u && [u startAccessingSecurityScopedResource];
+                if (ok) { [scoped addObject:u]; path = u.path; }
+                // 取不回访问权要单独一行（D-T47B：续跑解包 0.2 秒报 io，成败同一行「原件书签：路径」，看不出是不是这一步）
+                if (ok) plog("原件书签：%s%s", u.path.UTF8String, stale ? "（书签已旧，照常用）" : "");
+                else plog("【红】原件书签取不回访问权：%s（%s）；按原路径 %s 试读，读不了就要重新选这个文件", u ? u.path.UTF8String : "解析失败",
+                          u ? "startAccessingSecurityScopedResource 返回 NO" : e.localizedDescription.UTF8String, path.UTF8String);
             }
             [srcs addObject:@{@"src": path, @"bookmark": str_of(f[@"bookmark"])}];
         }
@@ -724,6 +729,9 @@ static void *runner(void *a) {
                 snprintf(G.version, sizeof G.version, "%s", str_of(res[@"version"]).UTF8String);
                 NSArray *un = [res[@"unused"] isKindOfClass:NSArray.class] ? res[@"unused"] : @[];   // 一起选进来、但不是这款游戏的文件：照常出，点名说清
                 if (un.count) more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.unused"), [un componentsJoinedByString:@"\n"]]);
+                NSDictionary *sp = [res[@"space"] isKindOfClass:NSDictionary.class] ? res[@"space"] : nil;   // 空间可能不够：只提示、照样往下出（不拦起出包）；真写满由解包报带数字的错
+                if (sp) { double need = [sp[@"need"] doubleValue], fr = [sp[@"free"] doubleValue], gb = 1073741824.0;
+                    more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.space"), need / gb, fr / gb, ceil((need - fr) / gb * 10) / 10]); }
                 NSString *have = installed_version();   // 只提示不拦：常见于只选了本体、忘了更新文件
                 if (have.length && G.version[0] && [have compare:@(G.version) options:NSNumericSearch] == NSOrderedDescending)
                     more_locked([NSString stringWithFormat:S2AL(@"onphonePack.note.older"), have, @(G.version)]);
@@ -781,7 +789,7 @@ static void *runner(void *a) {
 
 static void open_log(const char *work, int fresh) {
     NSString *p = [@(work) stringByAppendingPathComponent:@"pack.log"];
-    if (fresh) { NSString *q = [p stringByAppendingString:@".prev"]; [NSFileManager.defaultManager removeItemAtPath:q error:nil]; [NSFileManager.defaultManager moveItemAtPath:p toPath:q error:nil]; }
+    if (fresh) s2a_opp_rotate(p.fileSystemRepresentation, [p stringByAppendingString:@".prev"].fileSystemRepresentation, S2A_OPP_KEEP_PACKLOG);
     if (g_log) fclose(g_log);
     g_log = fopen(p.fileSystemRepresentation, "a");
 }
@@ -816,6 +824,24 @@ static int launch_locked(const char *work, const char *keys, s2a_opp_cb cb, void
     notify_locked(1);
     return 0;
 }
+// 选回来的原件在系统临时收件箱里的，挪进 job/picked 并按新位置重建书签（s2a_opp_adopt_inbox，D-PAS2）；挪不动的照原样，并记一行黄
+static NSArray<NSDictionary *> *adopt_inbox_locked(NSArray<NSDictionary *> *srcs, NSString *dir) {
+    NSMutableArray *r = [NSMutableArray arrayWithCapacity:srcs.count]; int i = 0;
+    for (NSDictionary *f in srcs) {
+        NSString *p = str_of(f[@"src"]); char np[PATH_MAX];
+        int m = s2a_opp_adopt_inbox(p.UTF8String, dir.UTF8String, i++, np, sizeof np);
+        if (m == 1) {
+            NSError *e = nil; NSData *bm = [[NSURL fileURLWithPath:@(np)] bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&e];
+            if (bm) plog("原件在系统临时收件箱里（%s）：已挪进本单工作区 %s，续跑书签指新位置", p.UTF8String, np);
+            else plog("原件在系统临时收件箱里（%s）：已挪进本单工作区 %s；新位置的书签没建成（%s），续跑按路径读", p.UTF8String, np, e.localizedDescription.UTF8String);
+            [r addObject:@{@"src": @(np), @"bookmark": [bm base64EncodedStringWithOptions:0] ?: @""}];
+        } else {
+            if (m < 0) plog("【黄】原件在系统临时收件箱里（%s），挪进本单工作区没成（%s）：按原路径跑，系统先清掉这份临时副本的话解包会报找不到源文件", p.UTF8String, np);
+            [r addObject:f];
+        }
+    }
+    return r;
+}
 int s2a_onphone_pack_start(NSArray<NSDictionary *> *srcs, const char *work, const char *keys, s2a_opp_cb cb, void *ctx) {
     if (!srcs.count || !work || !*work) return -2;
     @autoreleasepool {
@@ -829,6 +855,7 @@ int s2a_onphone_pack_start(NSArray<NSDictionary *> *srcs, const char *work, cons
         snprintf(G.src_name, sizeof G.src_name, "%s", (srcs.count > 1 ? [NSString stringWithFormat:S2AL(@"onphonePack.src.many"), first, (int)srcs.count] : first).UTF8String);
         [NSFileManager.defaultManager createDirectoryAtPath:@(work) withIntermediateDirectories:YES attributes:nil error:nil];
         open_log(work, 1);
+        G.srcs = adopt_inbox_locked(srcs, [job stringByAppendingPathComponent:@"picked"]);   // 要在 launch_locked 存续跑标记之前：job.json 记的是新位置
         int r = launch_locked(work, keys, cb, ctx);
         pthread_mutex_unlock(&g_mu);
         return r;

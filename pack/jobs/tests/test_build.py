@@ -205,10 +205,6 @@ class BuildTests(JobCase):
             self.assertFalse(build.write_host_icon(self.c, app, self.root / "icon.log"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HeapLearned(unittest.TestCase):
     """D-NGH9：Mac 局非零退出时，这一局（起局时刻之后）运行时写过 <文档根>/wire/<程序号>/heap_need → 按「需要更多内存、已记下」报（game_heap_learned）。期望手写"""
     def test_heap_learned_now(self):
@@ -225,3 +221,7 @@ class HeapLearned(unittest.TestCase):
             os.utime(p, (now - 3600, now - 3600))
             self.assertFalse(build.heap_learned_now(env, "0100abcd00000000", now - 5), "上一局留下的旧记录不算")
             self.assertFalse(build.heap_learned_now({}, "0100abcd00000000", 0), "没有文档根")
+
+
+if __name__ == "__main__":
+    unittest.main()

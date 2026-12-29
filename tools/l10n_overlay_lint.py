@@ -43,6 +43,9 @@ def main(argv):
             for v in o:
                 walk(v)
     walk(spec)
+    settings = shared / "game_settings.v1.json"   # 游戏设置项的译文也按简中原句放在 text 块（表里有自己那一列的语言除外）
+    if settings.exists():
+        walk(json.loads(settings.read_text(encoding="utf-8")))
 
     bad, stale, checked = [], 0, 0
     for path in sorted((shared / "l10n").glob("*.json")) if (shared / "l10n").is_dir() else []:

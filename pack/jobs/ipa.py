@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -150,7 +151,8 @@ def bundled_shell(c):
     """随包预编壳（Windows --shell / Mac S2A_SHELL）：请求给的 shellDir > 应用资源 Shell/（发版随包，壳号与引擎相同；Mac 上 pack/shell_build.sh 出）"""
     d = Path(c.r.get("shellDir") or Path(c.r.get("resources") or c.private) / "Shell")
     if not (d / "manifest.json").is_file():
-        raise Failure("应用自带的预编壳缺失，请重新安装完整的 S2Arm。", code="tool_missing")
+        raise Failure("这份 S2Arm 没有附带 iPhone App，没法导出或装到 iPhone。", code="tool_missing",
+                      advice="下载完整版 S2Arm 覆盖安装，然后重试。")
     # 壳和引擎必须是同一版（#1043：0.3.9 → 0.3.10 应用内更新回滚不完整，Engine/engine.json 是新壳号、Shell/manifest.json 还是旧的，
     #   出包到 ship_ext 核壳编号才挂、原因看不懂）。两边都写了壳号且对不上 = 这份 S2Arm 只装了一半：开头就说清、给出路
     #   维护者 11-17：校验不过不再整个拒绝——黄字说清、照常出包（ship_ext 核壳同样只提示），出包 / 起局真失败时这条诊断还在结果里
@@ -328,6 +330,9 @@ def _build(c):
         # 出包与装机重叠（installAfter，pack/jobs/early.py）：开工前认账号与设备，旁路完成且手机上已是本版通用壳就先推大头资源，与直连库编译并行
         # Windows：出完再推，不做出包期间早推；Mac Apple ID（plumesign，install.mac_plume）目前同样出完再推（早推只在证书用户上真机验过）
         import install as _inst
+        if c.r.get("installAfter") and c.r.get("device") and os.name != "nt" and not LINUX:
+            import signing
+            signing.adopt(c, c.r["device"])   # 要装的那台自己的签署设置
         if c.r.get("installAfter") and os.name != "nt" and not LINUX and not _inst.mac_plume(c):
             from early import EarlyInstall
             early = EarlyInstall(c, gid, env, out).start()
@@ -1002,6 +1007,16 @@ def ipa_games(ipa):
         return [], ""
 
 
+def ipa_version(ipa):
+    """装机产物里 S2Arm 的版本（Info.plist 的 CFBundleShortVersionString）；读不了 → """""
+    try:
+        with zipfile.ZipFile(ipa) as z:
+            name = next(n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))
+            return str(plistlib.loads(z.read(name)).get("CFBundleShortVersionString") or "")
+    except (OSError, StopIteration, ValueError, zipfile.BadZipFile):   # 坏 plist 的 InvalidFileException 也是 ValueError
+        return ""
+
+
 def sign_container(c, app, log):
     if sys.platform == "darwin":
         c.run([os.sys.executable, "-X", "utf8", "-B", c.engine / "pack/ship_ext.py", "sign", "--app", app, "--sign", "adhoc", "--bundle-id", CONTAINER_BUNDLE], log, c.env())
@@ -1141,6 +1156,35 @@ def no_pipelines_notes(d):
     return [NO_PIPELINES, errors.RECOVERY["base_pipelines_missing"]]
 
 
+PIPELINE_FAIL = ".stage_direct_cpso.fail.log"   # 产物根：出包阶段两个管线工具的 --fail-log（pack/stage_direct_cpso.sh；Windows / Linux pack/orch/oneclick_win.py cpso）
+
+
+def pipeline_failures(c, root):
+    """随包管线没编成的每支 / 每对完整输出（出包阶段只落失败的）→ 拷进本任务日志 <任务>-pipelines-fail.log：诊断包按任务收日志目录，
+    完成页这几条提醒的「打开日志」「复制错误摘要」也指它（产物根收尾会清，诊断包不收产物根）。12-24 玩家版出包一对 metal-tt 退出 1，
+    读数只剩一行「applegpu-nt command failed」，原因要靠我们的机器复现。→ 日志路径；没有失败 / 读不出 → None"""
+    try:
+        text = (Path(root) / PIPELINE_FAIL).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if not text.strip():
+        return None
+    dest = c.logs / f"{c.task}-pipelines-fail.log"
+    try:
+        make_dirs(dest.parent); dest.write_text(text, encoding="utf-8")
+    except OSError:
+        return None
+    return dest
+
+
+def compute_failures(log):
+    """失败原文里计算管线的段数（cs_pipelines.py fail_record 段头「=== 计算管线 <键>…」）；没有原文 → 0"""
+    try:
+        return sum(1 for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines() if line.startswith("=== 计算管线 ")) if log else 0   # 非玩家句
+    except OSError:
+        return 0
+
+
 def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
     """出包收尾：这款有 Metal 直连库、包里却一份随包基础管线都没有 → 完成页明说没带上、为什么（不拦出包）；
     Windows 出包机的 Metal 工具出不了某个系统大版本（12-02：Windows 出包机的 32023.850 出不了 iOS 27）→ 明说缺了哪个大版本；
@@ -1150,7 +1194,13 @@ def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
     if (d / "runtime_only.txt").is_file() or not any(p.is_file() for p in d.glob("b-*/lib.idx") if not p.parent.name.endswith("-vk")):
         return None
     have = {p.name for p in d.glob("pipelines*") if any(p.glob("p*.mtl4archive*"))}
-    out = []
+    out, flog = [], pipeline_failures(c, root)
+    cs = compute_failures(flog)
+    flog = {"log": flog} if flog else {}   # 有失败原文才指过去：没有时照旧指本任务日志
+    if cs:   # 计算管线没编成：基础管线计数（.stage_direct_cpso.count）只记基础管线，原先只有计算管线失败时完成页一句不提
+        cs = f"这次有 {cs} 支计算管线没编成，用到它们的画面第一次遇到要手机现编"
+        c.diagnostic(cs, code="base_pipelines_partial", severity="warning", **flog)
+    cs = [cs] if cs else []
     win = os.name == "nt" if win is None else win
     try:
         rows = (Path(root) / ".stage_direct_cpso.count").read_text(encoding="utf-8").splitlines()
@@ -1161,7 +1211,7 @@ def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
     if tgts and none:
         tgts = [t for t in tgts if not {f"pipelines.ios{int(t.get('os') or 0)}", "pipelines"} & none]
         if not tgts and not have:
-            return None
+            return "；".join(cs) or None
     if tgts and (win or have):   # 要的系统大版本里有没出的（全没出走下面那几句）
         miss = sorted({int(t.get("os") or 0) for t in tgts} - {int(n[len("pipelines.ios"):]) for n in have if n[len("pipelines.ios"):].isdigit()} - {0}, reverse=True)
         if miss and (win or any(n.startswith("pipelines.ios") for n in have)):
@@ -1169,7 +1219,7 @@ def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
             whys = [f"这次没带上 {by_tool} 的随包管线：这台电脑的 Metal 开发工具还不支持这个系统版本，这些设备首次进游戏时会现编画面、卡一会儿；要完整的随包管线，请用 Mac 或 Linux 出包"] if by_tool else []
             whys += [f"这次没带上 {failed} 的随包管线：出包时没编成"] if failed else []
             for why in whys:   # 原因只认出包阶段记下的：12-13 Windows 上路径带空格、支支没编成，原先一律说成工具版本不支持
-                c.diagnostic(why, code="base_pipelines_missing", severity="warning"); out.append(why)
+                c.diagnostic(why, code="base_pipelines_missing", severity="warning", **flog); out.append(why)
     if have and src == "default":
         by = {}
         for t in tgts:
@@ -1188,17 +1238,17 @@ def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
             part.append(f"{'iOS ' + v[3:] if v.startswith('ios') else 'macOS ' + v[5:] if v.startswith('macos') else 'Mac'}: {got} / {total}")   # 不带中文标点：译文里原样嵌
     if part:
         why = f"这次随包管线只出了一部分（{' · '.join(part)}），没编成的画面第一次遇到要手机现编"
-        c.diagnostic(why, code="base_pipelines_partial", severity="warning"); out.append(why)
+        c.diagnostic(why, code="base_pipelines_partial", severity="warning", **flog); out.append(why)
     if have or out:
-        return "；".join(out) or None
+        return "；".join(out + cs) or None
     if unknown and not tgts:
         why = "这款没带上随包管线：电脑上的 Xcode 认不出要装的设备的 GPU，请把 Xcode 更新到最新版"
     elif not tgts:
         why = "这款没带上随包管线：导出时没选要装的设备，这台电脑也没连过 iPhone / iPad"
     else:
         why = NO_PIPELINES
-    c.diagnostic(why, code="base_pipelines_missing", severity="warning")
-    return why
+    c.diagnostic(why, code="base_pipelines_missing", severity="warning", **flog)
+    return "；".join([why] + cs)
 
 
 def resolve_target(c):

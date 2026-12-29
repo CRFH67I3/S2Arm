@@ -36,6 +36,7 @@ binary="$out/test"; log="$out/run.log"
 if [ -n "$mode" ]; then
     python3 - "$repo" "$out" "$mode" <<'PY'
 import pathlib, sys
+from mutate import need
 repo, out, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 if mode == '--negative-synth':
     path, name = repo / 'android/native/direct/libpack_vk.c', 'libpack_mutant.c'
@@ -50,7 +51,7 @@ else:
     path, name = repo / 'graphics/nvn/replay/rp_draw.c', 'rp_draw_mutant.c'
     before, after = 'static const int k_drv0_base[5] = {0x110, 0x510,', 'static const int k_drv0_base[5] = {0x110, 0x500,'
 s = path.read_text()
-assert s.count(before) == 1, 'mutation anchor changed: ' + mode
+need(s, before, 'mutation anchor changed: ' + mode)
 (out / name).write_text(s.replace(before, after))
 PY
     case "$mode" in

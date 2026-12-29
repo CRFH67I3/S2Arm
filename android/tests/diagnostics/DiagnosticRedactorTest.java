@@ -73,6 +73,23 @@ public final class DiagnosticRedactorTest {
             shared++;
         }
 
+        // 1b. 宿主日志里不是密钥的键（着色器键、管线键、缓存键……）源头已改名（shader= / impl= / pipe= …）：安卓规则下整行原样保留。
+        //     行由 tests/hostlog_names_test.py --emit 从源码格式串原文填合成值生成（改回 key= 这里就变红）；真密钥名照抹（期望手写）
+        if (args.length > 2) {
+            int hostLines = 0;
+            for (String line : Files.readAllLines(Paths.get(args[2]), StandardCharsets.UTF_8)) {
+                if (line.isEmpty()) continue;
+                expect("宿主日志行原样保留：" + line, line, plain.redact(line));
+                hostLines++;
+            }
+            expect("宿主日志行条数（至少 20 条）", "true", String.valueOf(hostLines >= 20));
+        }
+        String[][] secrets = {
+            {"key=1cdff916cd3c5dab", "key=[REDACTED]"}, {"token=abc123", "token=[REDACTED]"},
+            {"title_key=1cdff916cd3c5dab", "title_key=[REDACTED]"}, {"program_key=1cdff916cd3c5dab", "program_key=[REDACTED]"},
+        };
+        for (String[] c : secrets) expect("真密钥名照抹：" + c[0], c[1], plain.redact(c[0]));
+
         // 2. Path rules keep a known strerror tail (cases copied from tests/redact_cases_test.py PathReasonTests).
         String[][] reasons = {
             {"cp: /private/var/Game Disk/S2Arm 库/systemdata/fonts/a.bfttf: Operation not permitted", "cp: [PRIVATE_PATH]: Operation not permitted"},

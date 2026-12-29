@@ -212,6 +212,8 @@ BUILD_ENV_ALLOWED = frozenset({
     # 设备端出包（手机 App）没有游戏库取横图这一步（#3151 第 3 项）：package.py 按 S2A_ANDROID_FETCH_BANNER=1 补抓一张写进
     #   S2A_ANDROID_BANNER，再交给 make_pack 进包；桌面不给这个键（启动器的 library.banner_for_export 自己会取）
     'S2A_ANDROID_FETCH_BANNER',
+    # 社区补丁轮的结果记录（电脑端出安卓包：pack/targets/android/adapter.py 给交付目录下一处，make_pack.keep_outcome 拷进去，作业层记「没打上」）
+    'S2A_CPATCH_RESULT',
     # 社区补丁 / 金手指（出包作业 pack/jobs/patches.prepare 按「S 级优化」勾选给；make_pack.community_patches → pack/orch/stages.community_selection 读，
     #   同苹果改写阶段 pack/stage_rewrite.sh）。原先不在这张表里，作业层查到的补丁到不了安卓改写，包里一份都没有
     'S2A_CPATCH_DIRS', 'S2A_CPATCH', 'S2A_CHEATS_DIRS', 'S2A_COMMUNITY_SELECT',

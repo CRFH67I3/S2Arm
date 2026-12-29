@@ -261,10 +261,6 @@ class MissingPathDuringCleanupTests(unittest.TestCase):
         self.assertEqual(caught.exception.winerror, 1005)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RemoveWhileSomethingWritesTests(unittest.TestCase):
     """#369：游戏库在外置盘，删的同时访达往正在删的目录写 .DS_Store，shutil.rmtree 报 Errno 66（目录非空）。期望手写：
     ① 第一次删目标目录时被塞进一个 .DS_Store（模拟访达）→ 统一删除 library._rmtree 清掉系统文件再删，整棵删干净；
@@ -316,3 +312,7 @@ class RemoveWhileSomethingWritesTests(unittest.TestCase):
             (d / name).write_bytes(b"")
         library._rmdir_past_os_junk(str(d), OSError(E.ENOTEMPTY, "x"), wait=0)
         self.assertFalse(d.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

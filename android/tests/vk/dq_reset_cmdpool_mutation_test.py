@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools'))
+from mutate import need  # noqa: E402  全仓共用的变异锚点检查
 INC = ROOT / 'android/native/nvn/nvn_vk_dq.inc'
 RUN = ROOT / 'android/tests/vk/run.sh'
 BEGIN = '''    case OP_DQ_BEGIN_CMD: { const a_dq_begin *a = (const void *)p; VkCommandBufferBeginInfo bi; memset(&bi, 0, sizeof bi); bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO; bi.flags = a->flags;
@@ -35,8 +37,7 @@ def run():
 def main():
     src = INC.read_text(encoding='utf-8')
     for name, old, _ in MUTATIONS:
-        if src.count(old) != 1:
-            sys.exit(name + '：变异锚点必须恰好出现一次')
+        need(src, old, name + '：变异锚点必须恰好出现一次')
     try:
         pos = run()
         out = pos.stdout + pos.stderr

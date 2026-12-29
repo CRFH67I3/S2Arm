@@ -17,20 +17,19 @@ struct ConsoleIconButtonStyle: ButtonStyle {
         let activeTint = accent != nil
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: size > 44 ? 20 : 16, weight: .medium))
+            .font(.system(size: size > 44 ? 18 : 16, weight: .medium))
             .frame(width: size, height: size)
             .foregroundStyle((activeTint ? tint : .white).opacity(enabled ? 0.95 : 0.35))
             .opacity(backgroundless && configuration.isPressed ? 0.6 : 1)
             .background {
                 if !backgroundless {
-                    Circle()
-                        .fill(.thinMaterial)
-                        .overlay(Circle().fill(tint.opacity(configuration.isPressed ? (activeTint ? 0.24 : 0.12) : (hot ? (activeTint ? 0.16 : 0.06) : (activeTint ? 0.11 : 0)))))
+                    Color.clear.launcherGlass(tint.opacity(configuration.isPressed ? (activeTint ? 0.24 : 0.12) : (hot ? (activeTint ? 0.16 : 0.06) : (activeTint ? 0.11 : 0))), in: Circle(), overArt: true)
                 }
             }
             .overlay {
                 if !backgroundless { Circle().strokeBorder(tint.opacity(hot ? (activeTint ? 0.44 : 0.20) : (activeTint ? 0.30 : 0.12))) }
             }
+            .launcherHoverEdge(Circle(), on: hot && !backgroundless, tint: accent)
             .contentShape(Circle())
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }
@@ -38,8 +37,10 @@ struct ConsoleIconButtonStyle: ButtonStyle {
 }
 
 /// 首页主操作（开始游戏 / 出包 / 装到 iPhone / 查看当前任务）：奶油底胶囊，图标 + 文字（11-16 维护者：只有图标时只有 ▶ 看得懂）。
-///   高度与次要操作（ConsolePillButtonStyle）、圆钮（ConsoleIconButtonStyle size 52）同为 52，一行只差颜色不差形状
+///   高度与次要操作（ConsolePillButtonStyle）、圆钮（ConsoleIconButtonStyle）同为 `heroControlHeight`，一行只差颜色不差形状
 struct ConsolePlayButtonStyle: ButtonStyle {
+    /// 按钮上写着正在进行的百分比：不能按，但底色不调暗，柔光在底上慢慢流动，字不动
+    var working = false
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
 
@@ -52,13 +53,25 @@ struct ConsolePlayButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, spec.horizontalPadding)
             .frame(minWidth: spec.minWidth, minHeight: spec.height, maxHeight: spec.height)
-            .foregroundStyle(.black.opacity(0.85))
-            .background(LauncherPalette.cream.opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.4), in: Capsule(style: .circular))
-            .shadow(color: .black.opacity(0.18), radius: 16, y: 5)
+            .foregroundStyle(LauncherTheme.Colors.onAccent)
+            .background { Color.clear.launcherCreamGlass(in: Capsule(style: .circular), hovered: hot, pressed: configuration.isPressed).opacity(enabled || working ? 1 : 0.4).overlay { if working { ConsoleWorkingLight() } } }
+            .launcherArtShadow()
+            .launcherHoverEdge(Capsule(style: .circular), on: hot, outset: LauncherTheme.Focus.creamOutset)
             .scaleEffect(enabled && configuration.isPressed ? 0.985 : (hot ? 1.03 : 1))
             .contentShape(Capsule(style: .circular))
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }
+    }
+}
+
+/// 主按钮底上的流光：一宽一窄两道白光，快慢不同，叠在一起不会一下一下很机械
+private struct ConsoleWorkingLight: View {
+    var body: some View {
+        ZStack {
+            LauncherLoop(image: LauncherLoop.band(.white.opacity(0.7), soft: true), motion: .slide(band: 1.5), period: 3.7, decorative: false)
+            LauncherLoop(image: LauncherLoop.band(.white.opacity(0.95), soft: true), motion: .slide(band: 0.9), period: 2.3, decorative: false)
+        }
+        .clipShape(Capsule(style: .circular)).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -76,13 +89,10 @@ struct ConsolePillButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, spec.horizontalPadding)
             .frame(minHeight: spec.height, maxHeight: spec.height)
-            .foregroundStyle(.white.opacity(enabled ? 0.95 : 0.35))
-            .background {
-                Capsule(style: .circular)
-                    .fill(.thinMaterial)
-                    .overlay(Capsule(style: .circular).fill(.white.opacity(configuration.isPressed ? 0.12 : (hot ? 0.06 : 0))))
-            }
-            .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(hot ? 0.20 : 0.12)))
+            .foregroundStyle(enabled ? LauncherTheme.Colors.text : LauncherTheme.Colors.disabled)
+            .launcherGlass(configuration.isPressed ? LauncherTheme.Colors.active : (hot ? LauncherTheme.Colors.control : .clear), in: Capsule(style: .circular), overArt: true)
+            .overlay(Capsule(style: .circular).strokeBorder(LauncherTheme.Colors.border))
+            .launcherHoverEdge(Capsule(style: .circular), on: hot)
             .contentShape(Capsule(style: .circular))
             .animation(.easeOut(duration: 0.14), value: hovered)
             .onHover { hovered = $0 }
@@ -93,14 +103,14 @@ struct ConsolePillButtonStyle: ButtonStyle {
 struct ConsoleLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
-            configuration.icon.font(.system(size: 17, weight: .semibold))
+            configuration.icon.font(.system(size: LauncherTheme.IconSize.row, weight: .semibold))
             configuration.title
         }
     }
 }
 
 // 圆钮 / 胶囊：焦点框跟着画成圆 / 胶囊
-extension ConsoleIconButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity } }
+extension ConsoleIconButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity }; var padRingTint: Color? { accent } }
 extension ConsolePillButtonStyle: PadRingShaped { var padRingRadius: CGFloat { .infinity } }
 extension ConsolePlayButtonStyle: PadRingShaped {   // 白底胶囊：贴边的奶油框看不见，改外扩
     var padRingRadius: CGFloat { .infinity }

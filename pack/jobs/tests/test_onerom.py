@@ -193,10 +193,6 @@ class OneRomLooseDir(JobCase):
         self.assertEqual(onerom.dedupe(self.c, GID)[0], "done")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OneRomVirtual(JobCase):
     """12-09：iPhone 资源包是虚拟 IMG（只有描述 game.img.v，RomFS 真身是资源包 .imgsrc/romfs.std，pack/img.py VIRTUAL）。期望手写：
       V1 Mac 是 romfs.std、内容相同 → linked：Mac romfs.std 与 .imgsrc/romfs.std 同 inode，清单记 romfs.std，宿主认得；再跑 → done
@@ -253,3 +249,7 @@ class OneRomVirtual(JobCase):
         os.link(self.tgt, self.mac / "romfs.std")   # 上次换好链就断了：game.img 与旧清单还在
         self.assertEqual(onerom.dedupe(self.c, GID)[0], "linked")
         self.assertFalse((self.mac / "game.img").exists()); self.assertNotIn("game.img", self.files())
+
+
+if __name__ == "__main__":
+    unittest.main()

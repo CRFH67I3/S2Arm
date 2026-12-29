@@ -36,6 +36,7 @@ if [ "$mode" = -race ] || [[ "$mode" == -race-neg-* ]]; then
         # 变异既有改 .inc 的，也有改 backend_vulkan.c 的（视图索引的登记侧在那里），第 4 个参数是拷贝出来的 mutant.c
         python3 - "$repo/android/native/nvn/backend_vulkan_pool.inc" "$out/backend_vulkan_pool.inc" "$mode" "$out/race_mutant.c" <<'PYRACE'
 import pathlib, sys
+from mutate import need
 src, dst, mode, cpath = sys.argv[1:]
 s = pathlib.Path(src).read_text()
 mutations = {
@@ -67,12 +68,12 @@ mutations['-race-neg-view-bucket'] = ('g.pool_views[pool_view_bucket(h)]',
 mutations['-race-neg-view-released'] = ('if (v == h) return v->released ? NULL : v;', 'if (v == h) return v;')
 if mode in mutations:
     a, b = mutations[mode]
-    if s.count(a) != 1: raise SystemExit('pool race mutation anchor changed: ' + mode)
+    need(s, a, 'pool race mutation anchor changed: ' + mode)
     pathlib.Path(dst).write_text(s.replace(a, b))
 elif mode in cmutations:
     cs = pathlib.Path(cpath).read_text()
     a, b = cmutations[mode]
-    if cs.count(a) != 1: raise SystemExit('pool race mutation anchor changed: ' + mode)
+    need(cs, a, 'pool race mutation anchor changed: ' + mode)
     pathlib.Path(cpath).write_text(cs.replace(a, b))
     pathlib.Path(dst).write_text(s)
 else:
@@ -116,6 +117,7 @@ if [ -n "$mode" ]; then
     cp "$repo/android/native/nvn/backend_vulkan.c" "$out/mutant.c"
     python3 - "$repo/android/native/nvn/backend_vulkan_pool.inc" "$out/backend_vulkan_pool.inc" "$mode" "$out/mutant.c" <<'PYMUT'
 import pathlib, sys
+from mutate import need
 src, dst, mode, cpath = sys.argv[1:]
 s = pathlib.Path(src).read_text()
 mutations = {
@@ -186,12 +188,12 @@ cmutations = {
 if mode not in mutations and mode not in cmutations: raise SystemExit('unknown pool mutation: ' + mode)
 if mode in mutations:
     a, b = mutations[mode]
-    if s.count(a) != 1: raise SystemExit('pool mutation anchor changed: ' + mode)
+    need(s, a, 'pool mutation anchor changed: ' + mode)
     pathlib.Path(dst).write_text(s.replace(a, b))
 else:
     a, b = cmutations[mode]
     cs = pathlib.Path(cpath).read_text()
-    if cs.count(a) != 1: raise SystemExit('pool mutation anchor changed: ' + mode)
+    need(cs, a, 'pool mutation anchor changed: ' + mode)
     pathlib.Path(cpath).write_text(cs.replace(a, b))
     pathlib.Path(dst).write_text(s)
 PYMUT

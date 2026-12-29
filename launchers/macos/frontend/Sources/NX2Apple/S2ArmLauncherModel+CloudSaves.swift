@@ -4,6 +4,7 @@
 //   同步失败不改本地存档，照常开始游戏，原因写在出包页的错误行上。
 import AppKit
 import Foundation
+import NXLauncher
 import NXModel
 import S2ArmAppleAdapter
 import SaveSync
@@ -13,7 +14,16 @@ extension S2ArmLauncherModel {
 
     var cloudFolder: URL? { provider.settings.cloudSavesFolder.map { URL(fileURLWithPath: $0, isDirectory: true) } }
 
+    static let lastCloudFolderKey = "S2ASaveSync.lastFolder"
+    /// 关掉同步前用的文件夹：重新打开时沿用；文件夹已经不在了就当没选过
+    var lastCloudFolder: URL? {
+        guard let path = UserDefaults.standard.string(forKey: Self.lastCloudFolderKey) else { return nil }
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &folder) && folder.boolValue ? URL(fileURLWithPath: path, isDirectory: true) : nil
+    }
+
     func setCloudFolder(_ url: URL?) throws {
+        if let keep = url ?? cloudFolder { UserDefaults.standard.set(keep.path, forKey: Self.lastCloudFolderKey) }
         try provider.settings.setCloudSavesFolder(url?.path)
         objectWillChange.send()
     }
@@ -56,10 +66,16 @@ extension S2ArmLauncherModel {
     func cloudSync(_ gameID: String) async -> String? {
         guard let folder = cloudFolder else { return nil }
         let key = "S2ASaveSync.base.\(folder.lastPathComponent).\(gameID)"
+        cloudGame = gameID
+        defer { cloudGame = nil }
+        var record = cloudRecord(gameID)
+        let unkept = Unkept()
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("s2a-cloud-sync", isDirectory: true)
         let ports = SaveSyncPorts(
             export: { url in
-                guard try await self.saveStatus(gameID).hasSave else { return false }
+                let status = try await self.saveStatus(gameID)
+                await MainActor.run { self.cloudLocalSavedAt = status.savedAt }
+                guard status.hasSave else { return false }
                 _ = try await self.saveBackup(gameID, to: url); return true
             },
             inspect: { url in
@@ -73,35 +89,60 @@ extension S2ArmLauncherModel {
             restore: { url, chosen in   // 自动同步：对不上照旧拒绝，不悄悄换掉进度；chosen = 玩家在冲突弹窗亲手选了这份（#3126）→ 按手动恢复处理
                 let preview = try await self.saveInspect(gameID, source: url, sync: !chosen)
                 _ = try await self.saveRestore(gameID, preview: preview, sync: !chosen)
+            },
+            keep: { url, _ in   // 没选的云端版本收成这台 Mac 的备份；收不进去不拦同步，原因写在同步那一行
+                do { _ = try await self.saveJob("saveKeep", gameID: gameID, extra: ["path": url.path]) } catch { await unkept.add(error) }
             })
         let engine = SaveSyncEngine(folder: CloudSaveFolder(root: folder, gameID: gameID), device: Self.deviceID(),
                                     deviceName: Host.current().localizedName ?? "Mac", platform: "mac", work: work, ports: ports,
                                     loadBase: { UserDefaults.standard.string(forKey: key) }, storeBase: { UserDefaults.standard.set($0, forKey: key) })
         do {
-            let outcome = try await engine.sync { choices in await MainActor.run { self.askCloudConflict(choices) } }
+            let outcome = try await engine.sync { choices in await self.askCloudConflict(gameID, choices) }
             NSLog("S2Arm 云存档：%@ %@", gameID, String(describing: outcome))
+            record.result = outcome == .conflictSkipped ? .conflict : .fine
+            if record.result == .fine { record.at = Date() }
+            if let why = unkept.why {
+                record.result = .unkept; record.why = Localizer().t("save.cloud.unkept").replacingOccurrences(of: "{0}", with: LauncherCopy.note(SaveDesk.reason(why, Localizer())))
+            }
+            setCloudRecord(record, gameID)
             return nil
         } catch {
+            record.result = .failed
+            if case SaveSyncError.notDownloaded = error { record.why = Localizer().t("save.cloud.notDownloaded") } else { record.why = Self.cloudErrorText(error) }
+            setCloudRecord(record, gameID)
             NSLog("S2Arm 云存档：【红】%@ 同步失败：%@", gameID, error.localizedDescription)
             return Self.cloudErrorText(error)
         }
     }
 
-    /// 冲突：系统弹窗列出本机和各设备的版本，选一份；「先不处理」两边都不动
-    @MainActor func askCloudConflict(_ choices: [SaveSyncChoice]) -> SaveSyncChoice? {
-        let loc = Localizer()
-        let alert = NSAlert()
-        alert.messageText = loc.t("s2arm.cloud.conflict.title")
-        alert.informativeText = loc.t("s2arm.cloud.conflict.body")
-        let time = DateFormatter(); time.dateStyle = .short; time.timeStyle = .short
-        for c in choices.prefix(3) {
-            let size = ByteCountFormatter.string(fromByteCount: c.bytes, countStyle: .file)
-            alert.addButton(withTitle: c.isLocal ? loc.t("s2arm.cloud.conflict.local").replacingOccurrences(of: "{0}", with: size)
-                : loc.t("s2arm.cloud.conflict.remote").replacingOccurrences(of: "{0}", with: c.deviceName)
-                    .replacingOccurrences(of: "{1}", with: c.savedAt.map(time.string) ?? "").replacingOccurrences(of: "{2}", with: size))
+    /// 上次同步的时间和结果，按文件夹和游戏各记一份
+    struct CloudRecord: Codable, Equatable {
+        enum Result: String, Codable {
+            case never, fine, conflict, failed
+            /// 同步成了，没选的那份没能留成备份
+            case unkept
         }
-        alert.addButton(withTitle: loc.t("s2arm.cloud.conflict.later"))
-        let index = LauncherWindowPresenter.current.runAlert(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        return index >= 0 && index < min(3, choices.count) ? choices[index] : nil
+        var result = Result.never
+        /// 上次成功
+        var at: Date?
+        var why = ""
+    }
+    @MainActor private final class Unkept { var why: Error?; nonisolated init() {}; func add(_ e: Error) { why = e } }
+
+    private func cloudRecordKey(_ gameID: String) -> String { "S2ASaveSync.last.\(cloudFolder?.lastPathComponent ?? "").\(gameID)" }
+    func cloudRecord(_ gameID: String) -> CloudRecord {
+        UserDefaults.standard.data(forKey: cloudRecordKey(gameID)).flatMap { try? JSONDecoder().decode(CloudRecord.self, from: $0) } ?? CloudRecord()
+    }
+    func setCloudRecord(_ record: CloudRecord, _ gameID: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(record), forKey: cloudRecordKey(gameID))
+        objectWillChange.send()
+    }
+
+    /// 冲突：弹窗列出本机和各设备的版本（CloudConflictSheet），选一份；「稍后」两边都不动
+    @MainActor func askCloudConflict(_ gameID: String, _ choices: [SaveSyncChoice]) async -> SaveSyncChoice? {
+        cloudConflict?.answer(nil)   // 不该同时有两张；真撞上时前一张按「稍后」算，不让它一直等着
+        return await withCheckedContinuation { reply in
+            cloudConflict = CloudConflict(game: games.first { $0.id == gameID }?.name ?? "", choices: choices, localSavedAt: cloudLocalSavedAt, reply: reply)
+        }
     }
 }

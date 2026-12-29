@@ -49,11 +49,43 @@ int main(void) {
         REQUIRE(A.L.tileH == 0 && A.L.tileD == 0 && B.L.tileH == 0 && B.L.tileD == 0 && A.L.size == B.L.size);
         id<MTLTexture> ma = tex_mtl(&A);
         REQUIRE(ma != nil && [tex_get(A.serial) isKindOfClass:[NvPkg class]]);
+        // 同一检查期、显式布局的原尺寸贴图只解析一次。改轴长、换代和新提交必须重查。
+        REQUIRE(ma.width == 260 && ma.height == 260);
+        uint64_t start = g_tex_mtl_n;
+        CHECK(!wd_sample_larger(&A) && !wd_sample_larger(&A) && g_tex_mtl_n == start + 1,
+              "⑦ 原尺寸贴图重复采样，解析 %llu 次（期望 1）", (unsigned long long)(g_tex_mtl_n - start));
+        tex_t short_side = A;
+        short_side.d.width = 259;
+        CHECK(wd_sample_larger(&short_side), "⑦ 同序号宽度 259，存储宽 260");
+        short_side.d.width = 260; short_side.d.height = 259;
+        CHECK(wd_sample_larger(&short_side) && wd_sample_larger(&short_side),
+              "⑦ 同序号高度 259，重复采样仍需补登记");
+        start = g_tex_mtl_n;
+        g_ser_gen++;
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 存储换代后重新解析");
+        start = g_tex_mtl_n;
+        g_reg_gen++;
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 描述换代后重新解析");
+        start = g_tex_mtl_n;
+        g_ser_new_gen++;
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 新存储登记后重新解析");
+        start = g_tex_mtl_n;
+        g_pkg_epoch++;
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 队列等待换期后重新解析");
+        start = g_tex_mtl_n;
+        wd_reset_draw_state();
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 清空绘制状态后重新解析");
+        submit();
+        start = g_tex_mtl_n;
+        CHECK(!wd_sample_larger(&A) && g_tex_mtl_n == start + 1, "⑦ 新提交重新解析");
         gpw_mark(&A, 0, 0, 1, 0, 0, 0, 0);
         submit();
         nvn_be_tex_release(&A);
         settle();
         id<MTLTexture> mb = tex_mtl(&B);
+        start = g_tex_mtl_n;
+        CHECK(!wd_sample_larger(&B) && !wd_sample_larger(&B) && g_tex_mtl_n == start + 2,
+              "⑦ 无随包布局的共享贴图逐次解析");
         CHECK(mb != nil && mb == ma, "① 随包贴图被 GPU 写过后重建非随包（等价 1-GOB 布局）：复用同一张 Metal 贴图（%p / %p）", (__bridge void *)ma, (__bridge void *)mb);
 
         // ② 非随包同存储：pkg_layout=1 与 pkg_layout=0 + MINIMAL_LAYOUT 有效布局一致 → 同一张；无 MINIMAL_LAYOUT（自动块高不同）→ 另一张
@@ -96,6 +128,32 @@ int main(void) {
         CHECK(gone5, "⑤ 另一张贴图写过重叠存储后接管：A2 的共享表项退掉");
         CHECK(res5, "⑤ A2 自己的贴图仍在驻留集（只放共享表的引用）");
         CHECK(tex_mtl(&A2) == m5 && !((NvPkg *)tex_get(A2.serial))->tex_shared, "⑤ A2 再解析仍是同一张贴图，不再记为共享（日后由它自己出驻留集）");
+        // ⑥ 清理内存池的共享表时，仍可按序号使用的随包纹理要接回驻留责任。
+        // 只检查资源登记与所有权。在断言之前不提交引用该纹理的绘制。
+        static tex_t A3;
+        id<MTLTexture> m6;
+        {
+            make260(&A3, 4 << 20, NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT, 1, 1);
+            m6 = tex_mtl(&A3);
+            REQUIRE(m6 && [tex_get(A3.serial) isKindOfClass:[NvPkg class]]);
+            gpw_mark(&A3, 0, 0, 1, 0, 0, 0, 0);
+            alias_key k6; alias_key_of(&k6, &A3);
+            pthread_mutex_lock(&g_smu); int in6 = hm_get_id(&g_alias, &k6) == m6; pthread_mutex_unlock(&g_smu);
+            REQUIRE(in6 && ((NvPkg *)tex_get(A3.serial))->tex_shared);
+            nvn_be_alias_drop_pool(A3.pool);
+            settle();
+            pthread_mutex_lock(&g_smu); int gone6 = hm_get_id(&g_alias, &k6) == nil; pthread_mutex_unlock(&g_smu);
+            pthread_mutex_lock(&g_res_mu); int res6 = [g_res_objects containsObject:m6]; pthread_mutex_unlock(&g_res_mu);
+            CHECK(gone6, "⑥ 清理后共享表移除旧池的纹理");
+            CHECK(res6, "⑥ 随包纹理的序号仍存活，纹理保持驻留");
+            NvPkg *pkg6 = tex_get(A3.serial);
+            CHECK(pkg6 && pkg6->tex == m6 && !pkg6->tex_shared, "⑥ 持有原图的随包对象接回驻留责任");
+            serial_del(A3.serial);
+        }
+        settle();
+        pthread_mutex_lock(&g_res_mu); int after6 = [g_res_objects containsObject:m6]; pthread_mutex_unlock(&g_res_mu);
+        CHECK(!after6, "⑥ 最后一个持有者退役后解除驻留");
+
 #if !TARGET_OS_IPHONE
         CHECK(g_orph_lv == NULL, "④ macOS 上 alias_orphan_pass 不把私有显存贴图挂进低区账本");
 #endif

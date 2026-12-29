@@ -45,6 +45,7 @@ import S2ArmAppleAdapter
             switch b {
             case .noPlatform: return .bad("没选平台")
             case .game(let why): return .bad(why)
+            case .originals: return .bad(game().map(S2ArmLauncherModel.requirementsText) ?? "找不到原件")
             case .keys: return .bad("还没放密钥：s2armctl keys <prod.keys>")
             case .busy: return .bad("有作业在跑：等它结束或 cancel 再来", code: 409)
             case .alreadyQueued: return .bad("这款已在出包或排队，没有新建任务：等它结束再发", code: 409)
@@ -91,7 +92,7 @@ import S2ArmAppleAdapter
             guard let g = game() else { return .bad("没有这个 gameId") }
             return blocked(model.export(g, platforms: [.ios],
                                         deviceTarget: deviceTarget ?? (probe["connected"] as? [[String: Any]])?.first, spaceOverride: spaceOverride))
-        case ("POST", "/android-update"):   // 同游戏页安卓「更新这款」按钮（0.7.2）：同一个 model.updateAndroid，按钮不出 / 置灰时同样不做
+        case ("POST", "/android-update"):   // 只管「更新」（同 Windows）：没有要更新的回 409；包没变、只是再传一台手机走 /build target=android 带 serial
             guard let g = game() else { return .bad("没有这个 gameId") }
             guard case .update = model.androidUpdateButton(g) else {
                 return .bad(model.androidUpdateButton(g) == .upToDate ? "这款的安卓包无需更新" : "这款没出过安卓包（或安卓出包关着）", code: 409)
@@ -99,7 +100,7 @@ import S2ArmAppleAdapter
             if model.mainHolds(g.id) || model.phoneHolds(g.id) || model.exportQueue.contains(where: { $0.game.id == g.id }) || model.androidUpdating.contains(g.id) {
                 return .bad("这款有作业在跑或在排队：等它结束再来", code: 409)
             }
-            return .ok(["serial": await model.exportAndroid(g.id) ?? ""])   // 同按钮：现读手机列表后定推不推，回推给哪台（空 = 没连手机，只出包）
+            return .ok(["serial": await model.exportAndroid(g.id) ?? ""])   // 现读手机列表后定推不推，回推给哪台（空 = 没连手机，只出包）
         case ("POST", "/selfsign"):   // 同导出确认页都不勾设备（签名按设置里的）：能直接导出的直接导出，没出过 / 旧格式的先出 iPhone 包再导出
             guard let g = game() else { return .bad("没有这个 gameId") }
             if let b = g.iphoneExportable ? phoneBusy() : busy() { return b }
@@ -121,11 +122,14 @@ import S2ArmAppleAdapter
                 want[id] = ps
             }
             if let loc = str("location") { model.batchLocation = loc }
-            model.openBatch(rows.compactMap { $0["gameId"] as? String })
-            for i in model.batchDraft.indices { let ps = want[model.batchDraft[i].id] ?? []; model.batchDraft[i].iphone = ps.contains("iphone"); model.batchDraft[i].mac = ps.contains("mac"); model.batchDraft[i].android = ps.contains("android") }
-            let skipped = model.batchDraft.filter { $0.problem != nil }.map { ["gameId": $0.id, "reason": $0.problem ?? ""] }
+            let picked = rows.compactMap { r in model.games.first { $0.id == r["gameId"] as? String } }
+            let skipped = picked.compactMap { g -> [String: String]? in
+                let why = !g.buildable ? S2ArmLauncherModel.requirementsText(g) : g.needsKeys && model.provider.library.keysReady == false ? "keys" : nil
+                return why.map { ["gameId": g.id, "reason": $0] }
+            }
             // 一款都不能出 / 建批次失败：回 409、ok false（同 Windows），不先回成功让 s2armctl 空等或读上一批（审计 P1-166）
-            if let why = await model.createBatch() { return ControlReply(code: 409, body: ControlReply.json(["ok": false, "error": why, "skipped": skipped])) }
+            let ready = picked.filter { g in !skipped.contains { $0["gameId"] == g.id } }
+            if let why = await model.createBatch(ready.map { BatchItem(id: $0.id, name: $0.name, platforms: ["iphone", "mac", "android"].filter((want[$0.id] ?? []).contains), androidSerial: model.androidPhone ?? "") }) { return ControlReply(code: 409, body: ControlReply.json(["ok": false, "error": why, "skipped": skipped])) }
             return .object(["ok": true, "skipped": skipped])
         case ("POST", "/build"):
             guard let g = game() else { return .bad("没有这个 gameId") }
@@ -216,7 +220,7 @@ import S2ArmAppleAdapter
             guard g.iphoneRestorable else { return .bad("没有可以装回的上一版手机 S2Arm") }
             if let b = phoneBusy() { return b }
             guard let device = str("device") else { return .bad(Self.deviceRequired) }
-            model.restorePhone(g, device: device); return .ok()
+            model.restorePhone(device: device); return .ok()
         case ("POST", "/uninstall"):
             guard let g = game() else { return .bad("没有这个 gameId") }
             if let b = phoneBusy() { return b }
@@ -261,7 +265,7 @@ import S2ArmAppleAdapter
             case ("install", let g?):
                 model.install(g, teamId: rs("teamId"), device: rs("device"), ask: false, export: rs("mode") == "export", sign: rs("sign")); return .ok()
             case ("installRemove", let g?): model.removeFromPhone(g, ask: false, device: rs("device")); return .ok()
-            case ("installRestore", let g?): model.restorePhone(g, device: rs("device")); return .ok()
+            case ("installRestore", _): model.restorePhone(device: rs("device")); return .ok()
             default: return .bad("这条任务（\(t["operation"] as? String ?? "?")）不能直接重试：照原样再发一次命令（keys / games 带路径）")
             }
         case ("POST", "/update"):
@@ -386,7 +390,7 @@ import S2ArmAppleAdapter
         ["POST /ipa {gameId, spaceOverride?}", "打 iPhone 包（出 IPA + 资源包）；没装 .NET SDK 会先自动装；spaceOverride = true 同界面「仍然继续」"],
         ["POST /batch {games:[{gameId, platforms:[mac|iphone|android]}], location?}", "批量出包：一批几款、每款出哪些平台（同一款先 Mac 后 iPhone，解包只做一次；android 走安卓包），location = 一批共用的存放位置；一款接一款地出，失败不挡后面、磁盘满暂停；进度看 GET /state 的 batch（summary / items）"],
         ["POST /build {gameId, target, spaceOverride?}", "出包：spaceOverride = true 同界面「仍然继续」，磁盘预检不够也照出；target = ios（iPhone / iPad，缺省）| mac | android | harmony；安卓、鸿蒙回 409「即将上线，敬请期待」"],
-        ["POST /android-update {gameId}", "同游戏页安卓「更新这款」：重出这款的安卓包，连着唯一一台安卓手机就接着推；没出过 / 无需更新 / 这款在忙回 409"],
+        ["POST /android-update {gameId}", "同游戏页安卓「更新游戏」：重出这款的安卓包，连着唯一一台安卓手机就接着推；没出过 / 无需更新 / 这款在忙回 409"],
         ["POST /customize {gameId, name?, coverPath?}", "改游戏显示名 / 封面（JPG、PNG）；不传的不动，传空字符串恢复默认；下次装到 iPhone 时带上"],
         ["POST /installCheck {gameId}", "装机前清单（只读）：几秒后看 GET /state 的 installReadiness"],
         ["POST /install-action {gameId, id}", "点装机前清单里一项的按钮（id = 清单项 id）：按这一项的 action 打开对应的面板 / 页面（appleLogin 登录面板、pickDevice 装到哪台、trustHelp / developerModeHelp 说明、openExport 出包页、devCertSettings 设置的证书一栏）；那一项已好或没有动作回 409。打开了什么看 GET /state 的 presented"],

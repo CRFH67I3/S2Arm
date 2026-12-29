@@ -15,7 +15,6 @@ struct ExportView: View {
     @ObservedObject var covers: CoverCache
     /// 当前页面的选择；打开时恢复上次手动选择，没有时由模型选缺省位置。
     @State private var location = ""
-    @State private var hoveredPlatform: ExportPlatform?
     /// S 级优化卡片报了「这款什么都没有」的游戏号（整张卡不出）
     let game: GameSummary
 
@@ -26,6 +25,7 @@ struct ExportView: View {
                 // The patch and Mod choices stay in the setup page.
                 SGradeCard(model: model, gameID: game.id)
                 downstream
+                MissingMetalRow(model: model)
                 platformsSection
                 optionsSection
             }
@@ -38,6 +38,11 @@ struct ExportView: View {
             LauncherView.fileURLs(providers) { urls in model.batchSeed = game.id; model.importGames(urls, partialResults: true) }
             return true
         }
+        .onAppear { model.checkOriginals(); if model.missingMetal != nil || model.missingIOS != nil || model.checks.isEmpty { model.checkEnvironment() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in   // 在外面装好了切回来：不留着旧的提示
+            if model.missingMetal != nil || model.missingIOS != nil { model.checkEnvironment() }
+            model.checkOriginals()
+        }
     }
 
     // ---- 下游深度方案（#1272）：选过之后在这里看得到选的是哪套、能改。没选过不出（导出 iPhone 时确认页会问）----
@@ -48,7 +53,7 @@ struct ExportView: View {
             let current = choice.isEmpty ? (offer.text(lang)?.original ?? "") : offer.name
             CardGroup(BackendText.launcherText("export.downstream.group", language: lang), footnote: BackendText.launcherText("export.downstream.note", language: lang)) {
                 CardRow(current) {
-                    Button(BackendText.launcherText("export.downstream.change", language: lang)) { model.downstreamPromptFor = game.id }
+                    Button(BackendText.launcherText("export.downstream.change", language: lang), icon: "pencil") { model.downstreamPromptFor = game.id }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.busy).controllerID("export.downstream.change")
                 }
                 .accessibilityIdentifier("export.downstream")
@@ -59,23 +64,22 @@ struct ExportView: View {
     // ---- platforms ----
 
     private var platformsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(loc.t("s2arm.export.platforms")).font(.manrope(15, .semibold)).foregroundStyle(.secondary).padding(.leading, 2)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(loc.t("s2arm.export.platforms")).launcherLabel()
                 Spacer()
-                if game.appleTvReady {   // 已出过 Apple TV 包：直接装到 Apple TV（tvInstall 作业）
-                    Button(x("installAppleTV")) { model.installAppleTV(game) }
-                        .controllerButtonStyle(.plain).font(.manrope(12.5, .semibold)).foregroundStyle(LauncherPalette.cream.opacity(0.85))
-                        .disabled(model.busy).controllerID("export.installAppleTV")
-                    Button(x("exportAppleTV")) { model.exportAppleTV(game) }   // 导出安装包（.ipa，资源在包里）：玩家用自己的签名工具签名装（11-16）
-                        .controllerButtonStyle(.plain).font(.manrope(12.5, .semibold)).foregroundStyle(LauncherPalette.cream.opacity(0.85))
-                        .disabled(model.busy).controllerID("export.exportAppleTV")
+                if game.appleTvReady {   // 已出过 Apple TV 包：装到电视 / 导出 .ipa 都在弹窗里选
+                    Button(loc.t("export.tv.open"), icon: "appletv") { model.deviceExport = DeviceExportRequest(kind: .appleTV, gameID: game.id) }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("export.installAppleTV")
                 }
             }
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(ExportPlatform.allCases) { platform in tile(platform) }
+            ViewThatFits(in: .horizontal) {   // 窄窗口排两行，说明不挤成一长条
+                tiles(ExportPlatform.allCases)
+                VStack(spacing: 12) {
+                    tiles(Array(ExportPlatform.allCases.prefix(3)))
+                    tiles(Array(ExportPlatform.allCases.dropFirst(3)), columns: 3)
+                }
             }
-            .fixedSize(horizontal: false, vertical: true)
             .onAppear { model.loadAndroidPhones() }   // 安卓卡开不开由作业层回报（开关缺省开，S2A_ANDROID_EXPORT=0 关：关着照旧「即将推出」）
         }
     }
@@ -85,11 +89,11 @@ struct ExportView: View {
             locationRow
             if Self.showsAppleTVRows(targets: model.exportTargets, appleTvReady: game.appleTvReady) {
                 appleTVRow
-                AppleTVXcodeTeam(model: model).padding(.leading, 2)   // Apple TV 装机仍用 Xcode 团队（tvos.install_tv）：引导项目 / 手填团队号只在这里
+                AppleTVXcodeTeam(model: model)   // Apple TV 装机仍用 Xcode 团队（tvos.install_tv）：引导项目 / 手填团队号只在这里
             }
             if model.exportTargets.contains(.android) { androidRow }   // 出好推到哪台安卓手机（可选，adb 列出的）；不选 / 没连 = 只出两个文件
             if let error = model.choiceError {
-                Text(loc.backend(error)).font(.manrope(12)).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
+                Text(loc.backend(error)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
             }
         }
     }
@@ -103,83 +107,48 @@ struct ExportView: View {
         targets.contains(.tvos) || (appleTvReady && targets != [.android])
     }
 
-    /// 推到哪台安卓手机（可选）：adb 列出的手机成下拉（androidDevices 作业），加一项「不推，只出两个文件」；没连时说不连也行、要直推才需 USB 调试，推的那一步再报真原因
+    /// 推到哪台安卓手机（可选）：和批量出包、导出确认页同一行
     private var androidRow: some View {
-        let phones = model.androidPhones.compactMap { d -> (value: String, label: String)? in
-            guard let serial = d["serial"] as? String else { return nil }
-            let name = (d["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? serial
-            return (serial, d["state"] as? String == "device" ? name : x("android.unauthorized").replacingOccurrences(of: "{0}", with: name))
-        }
-        return HStack(spacing: 12) {
-            LauncherRowIcon("iphone")
-            Text(x("android.device")).font(.manrope(13)).foregroundStyle(.secondary)
-            Spacer(minLength: 12)
-            if phones.isEmpty {
-                Text(x("android.none")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                LauncherDropdown(options: phones + [("", x("android.skip"))], selection: model.androidPhone ?? "", label: x("android.device")) { model.androidPhoneChoice = $0 }
-                    .controllerID("export.android")
-            }
-            Button(x("android.refresh")) { model.loadAndroidPhones() }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
-        }
-        .onAppear { model.loadAndroidPhones() }
+        AndroidPhoneRow(model: model, language: loc.lang.sharedCode, id: "export.android")
+            .launcherRow().launcherList()
+            .onAppear { model.loadAndroidPhones() }
     }
 
     /// 装到哪台 Apple TV：配对过的电视列成下拉（tvDevices 作业）；一台都没有时说怎么配对，装的那一步再报真原因
     private var appleTVRow: some View {
-        let options = model.appleTVs.compactMap { d -> (value: String, label: String)? in
-            guard let id = d["id"] as? String else { return nil }
-            let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Apple TV"
-            return (id, d["online"] as? Bool == false ? x("appleTV.offline").replacingOccurrences(of: "{0}", with: name) : name)
-        }
+        let options = model.appleTVOptions(offline: loc.t("export.tv.offline"))
         return HStack(spacing: 12) {
             LauncherRowIcon("appletv")
-            Text(x("appleTV.device")).font(.manrope(13)).foregroundStyle(.secondary)
-            Spacer(minLength: 12)
-            if options.isEmpty {
-                Text(x("appleTV.none")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                LauncherDropdown(options: options, selection: model.appleTVDevice ?? "", label: x("appleTV.device")) { model.appleTVChoice = $0 }
-                    .controllerID("export.appleTV")
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                Text(loc.t("export.tv.pick")).font(LauncherTheme.TypeStyle.section)
+                if noTV { warning(loc.t("export.tv.none")) }
+                else { Text(loc.t("export.tv.pick.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
             }
-            Button(x("appleTV.refresh")) { model.loadAppleTVs() }.controllerButtonStyle(.plain).font(.manrope(12.5, .semibold))
+            Spacer(minLength: 12)
+            LauncherDropdown(options: options, selection: model.preferredAppleTV ?? "", label: loc.t("export.tv.pick"), none: loc.t("dropdown.none")) { model.appleTVChoice = $0 }
+                .controllerID("export.appleTV")
+            ExportRefreshButton(title: x("appleTV.refresh"), id: "export.appleTV.refresh") { model.loadAppleTVs() }
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(LauncherPalette.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
+        .launcherRow().launcherList()
         .onAppear { model.loadAppleTVs() }
+    }
+
+    /// 找过了、一台配对过的电视都没有。还在找不算
+    private var noTV: Bool { model.appleTVsLoaded && model.appleTVs.isEmpty }
+
+    /// 行里、底栏里带三角的一句：提醒用黄，出不了用红
+    private func warning(_ text: String, _ color: Color = LauncherPalette.warning) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: LauncherTheme.IconSize.tiny, weight: .semibold)).accessibilityHidden(true)
+            Text(text).font(LauncherTheme.TypeStyle.captionStrong).launcherWrap()
+        }
+        .foregroundStyle(color)
     }
 
     /// 存放位置（游戏库结构 v3，像 Steam 的库文件夹）：这款游戏的文件夹放在哪；换了位置，出包前先整个搬过去（存档跟着走）。
     private var locationRow: some View {
-        var options: [(value: String, label: String)] = model.locations.map { l in
-            let free = l.freeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-            let name = S2ArmLauncherModel.locationName(path: l.path, volume: l.volume)
-            return (l.path, l.connected ? x("location.free").replacingOccurrences(of: "{0}", with: name).replacingOccurrences(of: "{1}", with: free ?? "?")
-                                        : x("location.offline").replacingOccurrences(of: "{0}", with: name))
-        }
-        if !location.isEmpty, !options.contains(where: { $0.value == location }) {
-            options.append((location, (location as NSString).abbreviatingWithTildeInPath))
-        }
-        options.append((Self.otherFolder, x("location.other")))
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                LauncherRowIcon("externaldrive")
-                Text(x("location.title")).font(.manrope(13)).foregroundStyle(.secondary)
-                Spacer(minLength: 12)
-                LauncherDropdown(options: options, selection: location, label: x("location.title")) { value in
-                    if value == Self.otherFolder { chooseLocation() } else { selectLocation(value) }
-                }
-                .controllerID("export.location")
-            }
-            if let slack = model.locationSlackText(location, language: loc.lang.sharedCode) {   // #444：大分配单元 / 不是 APFS
-                Label(slack, systemImage: "exclamationmark.triangle").font(.manrope(12)).foregroundStyle(LauncherPalette.building)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("export.location.slack")
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(LauncherPalette.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(LauncherTheme.Colors.border, lineWidth: 1))
+        StorageLocationRow(model: model, language: loc.lang.sharedCode, id: "export.location", selection: location, choose: selectLocation)
+        .launcherRow().launcherList()
         .onAppear {
             if location.isEmpty { location = model.defaultLocation(for: game) }
             model.loadLocations()
@@ -188,92 +157,76 @@ struct ExportView: View {
         .onChange(of: model.lastLocation) { _ in if location.isEmpty { location = model.defaultLocation(for: game) } }
     }
 
-    private static let otherFolder = "__other__"
-
     private func selectLocation(_ path: String) {
         location = path
         model.rememberExportLocation(path, game: game)
     }
 
-    private func chooseLocation() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
-        panel.prompt = x("location.choose")
-        if !location.isEmpty { panel.directoryURL = URL(fileURLWithPath: location, isDirectory: true) }
-        if LauncherWindowPresenter.current.runPanel(panel) == .OK, let url = panel.url { selectLocation(url.path); model.loadLocations(probe: url.path) }
-    }
-
-
     private func note(_ platform: ExportPlatform) -> String {
         switch platform {
         case .ios: return loc.t("s2arm.export.note.ios")
-        case .tvos: return x("note.tvos")
+        case .tvos: return loc.t("export.tile.tvos")
         case .mac: return loc.t(game.playable ? "s2arm.export.note.macReady" : "s2arm.export.note.mac")
         case .android: return platform.released ? x("note.android") : loc.t("s2arm.export.soon")   // 开关后（作业层 androidDevices 回报）
         case .ohos: return loc.t("s2arm.export.soon")
         }
     }
 
+    private func tiles(_ platforms: [ExportPlatform], columns: Int = 0) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(platforms) { tile($0).frame(minWidth: 160, idealWidth: 160, maxWidth: .infinity) }
+            ForEach(platforms.count..<max(columns, platforms.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func tile(_ platform: ExportPlatform) -> some View {
-        let on = model.exportTargets.contains(platform)
-        let open = platform.released
-        let hovered = open && hoveredPlatform == platform
+        let lacking = platform == .ios ? model.missingIOS : nil   // 确定缺元件才停用；读不到不挡
+        let on = model.exportTargets.contains(platform) && lacking == nil
+        let open = platform.released && lacking == nil
         return Button { model.toggleExport(platform) } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    Image(systemName: platform.symbol).font(.system(size: 26, weight: .light))
-                        .foregroundStyle(on ? LauncherPalette.cream : .secondary)
-                        .frame(height: 30)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center) {
+                    Group {
+                        if platform == .android { AndroidGlyph() } else if platform == .tvos { AppleTVGlyph(width: LauncherTheme.IconSize.large) } else { Image(systemName: platform.symbol).font(.system(size: LauncherTheme.Metrics.statusIcon, weight: .light)) }
+                    }
+                        .foregroundStyle(on ? LauncherPalette.cream : open ? .secondary : LauncherTheme.Colors.tertiary)
+                        .frame(height: 24)
                     Spacer()
+                    if platform == .android && open {   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用）；各语言都写「Beta」；放在勾选框旁边，平台名不被挤断行
+                        LauncherBadge.beta(LauncherTheme.Colors.secondary)
+                    }
                     if open {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 5).fill(on ? LauncherPalette.cream : .clear)
-                            RoundedRectangle(cornerRadius: 5).strokeBorder(on ? LauncherPalette.cream : Color.white.opacity(0.25), lineWidth: 1.5)
-                            if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(.black) }
-                        }
-                        .frame(width: 18, height: 18)
-                    } else {
-                        Image(systemName: "lock").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.white.opacity(0.3))
+                        LauncherCheckmark(on, size: 18)
+                    } else if lacking == nil {
+                        Image(systemName: "lock").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)).foregroundStyle(LauncherTheme.Colors.tertiary)
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(platform.title(loc)).font(.manrope(16, .semibold))
-                        if platform == .android && open {   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用）；各语言都写「Beta」
-                            LauncherBadge("Beta", foreground: LauncherPalette.cream, background: .clear, border: LauncherPalette.cream.opacity(0.55),
-                                          font: .manrope(9.5, .bold), tracking: 0.6, horizontalPadding: 7, height: 18)
-                        }
+                    Text(platform.title(loc)).font(LauncherTheme.TypeStyle.card).lineLimit(1).foregroundStyle(open ? LauncherTheme.Colors.text : LauncherTheme.Colors.tertiary)
+                    if lacking != nil, let failed = model.componentFailure(.downloadIosPlatform, loc) {
+                        Text(failed).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
+                    } else {
+                        Text(lacking == nil ? note(platform) : loc.t("s2arm.export.need.ios")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(open ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.tertiary)
+                            .launcherWrap()
                     }
-                    Text(note(platform)).font(.manrope(12.5)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .padding(16).frame(maxWidth: .infinity, minHeight: 126, maxHeight: .infinity, alignment: .topLeading)
-            .background {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(LauncherPalette.surface.opacity(on ? 0.90 : (open ? (hovered ? 0.68 : 0.54) : 0.32)))
-                    .overlay {
-                        if on {
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(LauncherPalette.cream.opacity(hovered ? 0.13 : 0.08))
-                        }
-                    }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(on ? LauncherPalette.cream.opacity(hovered ? 0.95 : 0.82) : (hovered ? Color.white.opacity(0.20) : LauncherTheme.Colors.border), lineWidth: on ? 1.5 : 1))
-            .shadow(color: on ? LauncherPalette.cream.opacity(0.10) : .clear, radius: 10, y: 2)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
-            .opacity(open ? 1 : 0.5)
+            .launcherTile(selected: on, interactive: open)
         }
-        .controllerButtonStyle(.plain)
+        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.cardRadius)
         .controllerID("export.platform." + platform.rawValue)
-        .disabled(!open || model.mainBusy)
-        .busyHint(model, disabled: open)
-        .onHover { hoveredPlatform = $0 ? platform : (hoveredPlatform == platform ? nil : hoveredPlatform) }
+        .disabled(!open || model.exportBlocker(game, platforms: [platform]) == .busy)   // 出别的款时照样能勾：这一单排队，用的是点下去那一刻的勾选
+        .busyHint(model, disabled: open && model.exportBlocker(game, platforms: [platform]) == .busy)
         .accessibilityLabel(platform.title(loc))
         .accessibilityValue(open ? loc.t(on ? "s2arm.export.checked" : "s2arm.export.unchecked") : loc.t("s2arm.export.soon"))
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("export.platform." + platform.rawValue)
+        .overlay(alignment: .topTrailing) {   // 卡片本身停用了，下载要叠在上面才按得到
+            if let lacking { ComponentDownload(model: model, check: lacking, kind: .downloadIosPlatform, compact: true).padding(LauncherTheme.Space.medium) }
+        }
     }
 
     // ---- action bar ----
@@ -283,42 +236,57 @@ struct ExportView: View {
         case .noPlatform: return loc.t("s2arm.export.block.noPlatform")
         case .game(let text): return loc.backend(text)
         case .keys: return loc.t("s2arm.export.block.keys")
+        case .originals(let files, _): return files.sentence(loc)
         case .busy: return loc.t("s2arm.export.block.busy")
         case .alreadyQueued: return loc.t("s2arm.export.block.alreadyQueued")
         }
     }
 
+    /// 正在找这一款的原件，或刚找完
+    private var searching: Bool { model.relink.map { $0.export && $0.ids == [game.id.uppercased()] && ($0.running || $0.failure != nil || !$0.step.found.isEmpty) } ?? false }
+
     private var actionBar: some View {
-        let blocker = model.exportBlocker(game)
-        return HStack(spacing: 14) {
-            if let blocker {
-                Label(reason(blocker), systemImage: "info.circle").font(.manrope(13)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let targets = model.readyTargets, blocker = model.exportBlocker(game, platforms: targets), queues = model.mustQueue(game.id)
+        return HStack(spacing: LauncherTheme.Space.small) {
+            if model.missingMetal != nil {   // 上面那条已经写了缺什么、怎么补
+                EmptyView()
+            } else if searching || { if case .originals = blocker { true } else { false } }() {
+                OriginalsStatus(model: model, game: game)
+            } else if let blocker {
+                Label(LauncherCopy.note(reason(blocker)), systemImage: "info.circle").font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
+                    .launcherWrap()
                     .accessibilityIdentifier("export.reason")
                 if blocker == .keys {
-                    Button(x("fix.keys")) { model.showKeys = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button { model.showKeys = true } label: { Label(x("fix.keys"), systemImage: "key") }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                 }
                 if case .game = blocker, !game.missing.isEmpty {
-                    Button(x("fix.readd")) { model.showAddGames = true }.controllerButtonStyle(LauncherSecondaryButtonStyle())
+                    Button { model.showAddGames = true } label: { Label(x("fix.readd"), systemImage: "plus") }.controllerButtonStyle(LauncherSecondaryButtonStyle())
                 }
             } else {
-                Text(loc.t("s2arm.export.hint")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    let absent = targets.contains(.tvos) && noTV   // 出包不用连电视，照样能开始
+                    if absent { warning(loc.t("export.tv.absent")).accessibilityIdentifier("export.noTV") }
+                    let ahead = queues ? model.exportQueue.last?.game.name ?? model.mainJobs.first?.name : nil
+                    Text(ahead.map { loc.t("s2arm.export.hint.ahead").replacingOccurrences(of: "{0}", with: $0) } ?? loc.t("s2arm.export.hint")).foregroundStyle(.secondary).launcherWrap()
+                    if !absent { Text(loc.t(queues ? "s2arm.export.hint.next" : "s2arm.export.hint.batch")).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap() }
+                }
+                .font(LauncherTheme.TypeStyle.caption).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Button(loc.t("s2arm.job.cancel")) { model.exportFor = nil }
+            Button { model.exportFor = nil } label: { Label(loc.t("s2arm.job.cancel"), systemImage: "xmark") }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                 .keyboardShortcut(.cancelAction).controllerID("export.cancel").controllerShortcut(.back)
             // 出 iPhone 包只出包（0.6.4 维护者：推到设备 / 导出只走游戏详情区的「导出…」确认页，出包页不再有 iPhone 的「出完之后」）
-            Button { _ = model.export(game, location: location.isEmpty ? nil : location) } label: {
-                Label(model.mainBusy || model.phoneHolds(game.id) ? x("action.queue") : startTitle, systemImage: "shippingbox.fill")
+            Button { _ = model.export(game, platforms: targets, location: location.isEmpty ? nil : location) } label: {
+                Label(queues && model.missingMetal == nil ? loc.t("s2arm.export.queue") : startTitle, systemImage: "shippingbox.fill")
             }
             .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
-            .disabled(blocker?.stopsStart == true)   // 缺文件 / 缺 keys 只在左边提示，不置灰（作业层核实）
+            .disabled(blocker?.stopsStart == true || model.missingMetal != nil)   // 确定缺 Metal 元件什么都出不了；原件刚核对过不在也停；缺 keys 只在左边提示，不置灰（作业层核实）
             .busyHint(model, disabled: blocker == .busy)   // 别的任务（非出包）在跑：说在等谁（出包在跑时这里是「排队」，不置灰）
             .keyboardShortcut(.defaultAction)
             .controllerID("export.start").controllerShortcut(.rightTrigger)
-            .padTarget("export.start", scope: "main", radius: LauncherTheme.Metrics.controlRadius) { _ = model.export(game, location: location.isEmpty ? nil : location) }
-            .accessibilityLabel(startTitle)
+            .padTarget("export.start", scope: "main", radius: LauncherTheme.Metrics.controlRadius) { _ = model.export(game, platforms: targets, location: location.isEmpty ? nil : location) }
+            .accessibilityLabel(queues ? loc.t("s2arm.export.queue") : startTitle)
             .accessibilityIdentifier("export.start")
         }
     }
@@ -327,7 +295,7 @@ struct ExportView: View {
 extension ExportView {
     /// 开始按钮：一个平台「开始出包」，几个平台「开始出包 · N 个平台」
     var startTitle: String {
-        let count = model.exportTargets.count
+        let count = model.readyTargets.count
         return count > 1 ? String(format: loc.t("s2arm.export.startCount"), count) : loc.t("s2arm.export.start")
     }
 }
@@ -341,11 +309,11 @@ extension ExportPlatform {
     /// 平台卡上的图（同旧启动器 BuildPlatform.symbol）。
     var symbol: String {
         switch self {
-        case .ios: return "iphone"
+        case .ios: return "ipad.and.iphone"
         case .tvos: return "appletv"
         case .mac: return "laptopcomputer"
         case .android: return "apps.iphone"
-        case .ohos: return "square.stack.3d.up"
+        case .ohos: return "circle.circle"
         }
     }
 }

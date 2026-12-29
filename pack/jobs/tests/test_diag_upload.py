@@ -224,6 +224,37 @@ class DiagUploadTests(JobCase):
                     self.assertIn("logs/old-a.log", m["timeSkipped"]["skipped"])
                     self.assertEqual(m["timeSkipped"]["members"], len(m["timeSkipped"]["skipped"]))
 
+    def test_impactor_login_survives_time_up(self):
+        """⑫ #3556 D-2ZYP：玩家在 Impactor 窗口里登录（-29004），诊断里的 logs/impactor-gui.log 被打包时限挤掉（timeSkipped），定不了因。
+        Impactor 登录日志尾部 + anisette-v3-url 有没有、写的什么要先收、不受时限：时间一开始就用完也在包里；邮箱脱敏；只留尾部"""
+        plume = Path(tempfile.mkdtemp(prefix="t-plume-")); self.addCleanup(lambda: shutil.rmtree(plume, ignore_errors=True))
+        email = "real.player+x@example.com"
+        old = "OLD-HEAD-" + "x" * 200 + "\n"
+        tail = ("[2026-12-26T13:27:24.001Z INFO  omnisette::remote_anisette_v3] S2A_ANISETTE_IDENTITY server \"<Mac15,7> <macOS;27.0;26A5378j>\"\n"
+                f"[2026-12-26T13:27:30.002Z INFO  plume_core] logging in {email}\n"
+                "[2026-12-26T13:27:37.003Z ERROR plumeimpactor::screen::windows::login_window] S2A_LOGIN_FAILED two_factor=false "
+                "Authentication SRP error -29004: possible environment mismatch.\n")
+        (self.c.logs / "impactor-gui.log").write_bytes((old * 2000 + tail).encode())   # 约 420 KB：比收的尾部长，开头那段不该进包；按字节写（真日志是 LF，Windows 文本模式会换成 CRLF）
+        for url, want in (("https://ani.sidestore.io", "anisette-v3-url: https://ani.sidestore.io"), (None, "anisette-v3-url: 无")):
+            (plume / "PlumeImpactor").mkdir(exist_ok=True)
+            f = plume / "PlumeImpactor" / "anisette-v3-url"
+            f.unlink(missing_ok=True)
+            if url:
+                f.write_text(url, encoding="utf-8")
+            svc = FakeService(); self.addCleanup(svc.close)
+            with self.subTest(url), mock.patch.dict(os.environ, {"S2A_DIAG_UPLOAD_URL": svc.url, "S2A_PLUME_HOME": str(plume)}), \
+                    mock.patch.object(diag_upload, "PACK_S", -1):
+                self.assertEqual(diag_upload.upload(self.c)["code"], "D-7K3Q")
+                z = zipfile.ZipFile(io.BytesIO(svc.got[0][1]))
+                self.assertIn("logs/impactor-login.log", z.namelist())   # 时间一开始就用完（PACK_S=-1）也在
+                text = z.read("logs/impactor-login.log").decode()
+                self.assertIn(want, text)
+                self.assertIn("S2A_LOGIN_FAILED", text); self.assertIn("-29004", text); self.assertIn("S2A_ANISETTE_IDENTITY", text)
+                self.assertNotIn(email, text); self.assertNotIn("real.player", text); self.assertIn("[EMAIL]", text)
+                self.assertLess(text.count("OLD-HEAD-"), 2000)   # 只留尾部：开头的旧行有一部分没进包
+                self.assertLess(len(text), 200 << 10)
+                self.assertTrue(text.rstrip().endswith("possible environment mismatch."))
+
     def test_total_deadline(self):   # ⑩
         import library
         stall = threading.Event()

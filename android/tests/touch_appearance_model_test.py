@@ -6,6 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from mutate import need  # 全仓共用的变异锚点检查：锚点次数不对报「变异未打入」退 3
 root = Path(__file__).resolve().parents[2]
 javac = shutil.which('javac')
 if not javac:
@@ -44,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='touch-appearance-') as tmp:
         ('overall_scale_ignored', '(own.scale * all.globalScale)', '(own.scale)', 'AssertionError'),
     ]
     for name, old, new, expected in mutations:
-        assert source.count(old) == 1, 'mutation anchor changed: ' + name
+        need(source, old, 'mutation anchor changed: ' + name)
         mutant = temp / name / 'TouchLayout.java'
         mutant.parent.mkdir()
         mutant.write_text(source.replace(old, new))
@@ -53,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='touch-appearance-') as tmp:
             raise RuntimeError('negative control did not fail as intended: ' + name + '\n' + result.stderr)
         print('negative control ' + name + ': RED (' + expected + ')')
     for name, old, new, expected in pad_mutations:
-        assert pad.count(old) == 1, 'mutation anchor changed: ' + name
+        need(pad, old, 'mutation anchor changed: ' + name)
         mutant = temp / name / 'TouchPad.java'
         mutant.parent.mkdir()
         mutant.write_text(pad.replace(old, new))

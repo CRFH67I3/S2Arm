@@ -10,6 +10,7 @@ final class FakeDevice: @unchecked Sendable {
     var base: String?
     var restores = 0
     var chosen: [Bool] = []   // 每次恢复是不是玩家亲手选的（#3126）
+    var kept: [[String: String]] = []   // 没选的那几份
     let work: URL
     init(_ id: String, save: [String: String]?, work: URL) { self.id = id; self.save = save; self.work = work }
 
@@ -25,6 +26,9 @@ final class FakeDevice: @unchecked Sendable {
             },
             restore: { [self] url, picked in
                 save = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url)); restores += 1; chosen.append(picked)
+            },
+            keep: { [self] url, _ in
+                if let d = try? Data(contentsOf: url), let s = try? JSONDecoder().decode([String: String].self, from: d) { kept.append(s) }
             })
     }
 
@@ -188,4 +192,46 @@ final class Box<T>: @unchecked Sendable { var value: T; init(_ v: T) { value = v
     phone.save = ["a": "4"]
     #expect(try await phone.engine(root, clock: 8).uploadIfAhead() == nil)
     #expect(phone.save == ["a": "4"] && files(root) == before && phone.base == baseBefore)
+}
+
+/// 两边都改过：没选的云端版本先留一份，再上传 / 换上；本机那份由恢复作业自己留
+@Test func versionsNotChosenAreKeptFirst() async throws {
+    for pickLocal in [true, false] {
+        let root = try scratch(), work = try scratch()
+        let mac = FakeDevice("mac", save: ["a": "1"], work: work), phone = FakeDevice("phone", save: ["a": "2"], work: work)
+        _ = try await phone.engine(root, clock: 1).sync { _ in nil }
+        #expect(try await mac.engine(root, clock: 3).sync { _ in nil } == .conflictSkipped)
+        #expect(mac.kept.isEmpty, "稍后：什么都不留、不动")
+        _ = try await mac.engine(root, clock: 4).sync { c in c.first { $0.isLocal == pickLocal } }
+        #expect(mac.kept == (pickLocal ? [["a": "2"]] : []))
+        #expect(mac.save == ["a": pickLocal ? "1" : "2"])
+    }
+}
+
+/// 没选的那份坏了：不拦，选的照样生效
+@Test func brokenUnchosenSnapshotDoesNotStopTheChoice() async throws {
+    let root = try scratch(), work = try scratch()
+    let mac = FakeDevice("mac", save: ["a": "1"], work: work), phone = FakeDevice("phone", save: ["a": "2"], work: work)
+    _ = try await phone.engine(root, clock: 1).sync { _ in nil }
+    for f in files(root) where f.hasPrefix("snap-") { try Data("坏了".utf8).write(to: gameDir(root).appendingPathComponent(f)) }
+    #expect(try await mac.engine(root, clock: 2).sync { $0.first { $0.isLocal } } == .keptLocal)
+    #expect(mac.kept.isEmpty)
+}
+
+/// 启动器删游戏时连存档一起删：这台的存档没了、上次同步到哪也忘掉。同步文件夹里一个字节都不动，再同步一次云端那份还在
+@Test(arguments: [true, false]) func deletingLocalSavesLeavesTheCloudAlone(otherDevice: Bool) async throws {
+    let root = try scratch(), work = try scratch()
+    let mac = FakeDevice("mac", save: ["a": "1"], work: work), phone = FakeDevice("phone", save: nil, work: work)
+    _ = try await mac.engine(root, clock: 1).sync { _ in nil }
+    if otherDevice { _ = try await phone.engine(root, clock: 2).sync { _ in nil }; phone.save = ["a": "2"]; _ = try await phone.engine(root, clock: 3).sync { _ in nil } }
+    func content() -> [String: Data] { Dictionary(uniqueKeysWithValues: files(root).map { ($0, (try? Data(contentsOf: gameDir(root).appendingPathComponent($0))) ?? Data()) }) }
+    let before = content()
+    #expect(!before.isEmpty)
+    mac.save = nil; mac.base = nil
+    #expect(content() == before)
+    let result = try await mac.engine(root, clock: 4).sync { _ in nil }
+    #expect(result == (otherDevice ? .downloaded(from: "phone") : .upToDate))
+    let after = content()
+    #expect(before.keys.filter { !$0.hasPrefix("head") }.allSatisfy { after[$0] == before[$0] }, "云端的存档本身还在、没变")
+    if !otherDevice { #expect(after == before) }
 }
