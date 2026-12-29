@@ -186,7 +186,7 @@ struct FreeSpaceView: View {
             if let file { model.saveDesk(entry).take(file) }
         }
         .background(CloudConflictHost(model: model, space: true))
-        .launcherSheet(.form, height: fromSettings ? 560 : LauncherTheme.Metrics.storageHeight)
+        .launcherSheet(.form, height: LauncherTheme.Metrics.tallHeight)
         .onDisappear { model.clearSpaceFreed(); model.cloudConflictInSpace = false }
         .onExitCommand { back() }
     }

@@ -53,13 +53,13 @@ struct ImportChecklist: View {
     let checking: Bool
     /// 没读的那几款是在等密钥
     let needsKeys: Bool
-    /// `full` 露出 5 行，`short` 窗口矮时缩到至少 2 行，`flat` 全部排开、由外面整段滚
-    enum Fit { case full, short, flat }
+    /// `rows` 最多露出这么多行，`short` 窗口矮时缩到至少 2 行，`flat` 全部排开、由外面整段滚
+    enum Fit { case rows(Int), short, flat }
     let fit: Fit
     /// 点查看捲到的那一行，淡淡亮一下
     var lit: String?
     @EnvironmentObject private var loc: Localizer
-    private static let row: CGFloat = 59, most = 5
+    private static let row: CGFloat = 59
 
     var body: some View {
         let list = LazyVStack(spacing: 0) {
@@ -68,14 +68,16 @@ struct ImportChecklist: View {
                 if check.id != checks.last?.id { CardDivider(full: true) }
             }
         }
-        if fit == .flat {
-            list
-        } else {
-            let full = CGFloat(min(checks.count, Self.most)) * Self.row
-            let least = fit == .full ? full : min(full, Self.row * 2)
-            LauncherScroll { list.launcherScrollContent() }.launcherScrollGutter()
-                .frame(minHeight: least, idealHeight: least, maxHeight: full)
+        switch fit {
+        case .flat: list
+        case .rows(let most): scrolling(list, least: most, most: most)
+        case .short: scrolling(list, least: 2, most: 5)
         }
+    }
+    private func scrolling(_ list: some View, least: Int, most: Int) -> some View {
+        let height = { CGFloat(min(checks.count, $0)) * Self.row }
+        return LauncherScroll { list.launcherScrollContent() }.launcherScrollGutter()
+            .frame(minHeight: height(least), idealHeight: height(least), maxHeight: height(most))
     }
 
     private func row(_ check: ImportCheck) -> some View {

@@ -86,19 +86,17 @@ package enum LauncherTheme {
         package static let compactWidth: CGFloat = 560
         /// 弹窗上再弹的小表单（备份、恢复存档）：宽、高都固定，换步骤不跳
         package static let smallWidth: CGFloat = 520
-        /// 储存空间：清单、恢复两区都放得下
-        package static let storageHeight: CGFloat = 769
         /// 只问一句的确认窗
         package static let confirmWidth: CGFloat = 360
         package static let smallHeight: CGFloat = 360
-        /// 启动设置里的金手指子弹窗：全部、启用中两页一样高，换页不跳动
-        package static let layerHeight: CGFloat = 600
         /// 整页内容（作业进度、手机总控台）的最大宽度：大窗口里进度条和说明不拉成一整条
         package static let pageWidth: CGFloat = 860
         package static let settingsHeight: CGFloat = 700
+        /// 设置、导出、储存空间、启动设置、手柄与操作：一页内容多，比一般弹窗高；窗口或屏幕矮时照样压矮、内容可滚动
+        package static let tallHeight: CGFloat = 894
         /// 签署管理：三种签名方式、手机上的 S2Arm 和传送身份都放得下
         package static let signingHeight: CGFloat = 709
-        package static let readingPaneHeight: CGFloat = 320
+        package static let readingPaneHeight: CGFloat = 640
         package static let readingPaneMinHeight: CGFloat = 80
         /// 更新说明只有几条时，弹窗也不缩成一小条
         package static let updateNotesHeight: CGFloat = 280

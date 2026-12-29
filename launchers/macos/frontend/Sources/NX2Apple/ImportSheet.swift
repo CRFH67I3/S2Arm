@@ -84,7 +84,7 @@ struct ImportSheet: View {
             // 窗口放不下时先缩清单，还不够就整段滚：标题和底栏的按钮一直完整
             ScrollViewReader { proxy in
                 ViewThatFits(in: .vertical) {
-                    checklistBody(.full)
+                    ForEach((5...10).reversed(), id: \.self) { checklistBody(.rows($0)) }
                     checklistBody(.short)
                     LauncherScroll { checklistBody(.flat) }
                 }

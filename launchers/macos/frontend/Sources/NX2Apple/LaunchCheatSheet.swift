@@ -45,7 +45,7 @@ struct LaunchLayerPanel<Header: View, Content: View>: View {
                     }
                 }
                 .frame(width: min(LauncherTheme.Metrics.formWidth, g.size.width - LauncherTheme.Space.page * 2))
-                .frame(height: fill ? min(LauncherTheme.Metrics.layerHeight, g.size.height - LauncherTheme.Space.wide * 2) : nil)
+                .frame(height: fill ? g.size.height - LauncherTheme.Space.wide * 2 : nil)
                 .frame(maxHeight: g.size.height - LauncherTheme.Space.wide * 2)
                 .fixedSize(horizontal: false, vertical: !fill)
                 .clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.card, style: .continuous))

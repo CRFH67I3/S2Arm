@@ -96,7 +96,7 @@ struct EnvironmentView: View {
             if model.inlineFailure?.kind == .keys { model.clearInlineFailure() }
             if model.showKeys { model.showKeys = false }
         }
-        .launcherSheet(.settings)
+        .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .onExitCommand { dismiss() }
     }
 

@@ -236,7 +236,7 @@ struct LaunchSettingsSheet: View {
             }
         }
         .overlay { layerView }
-        .launcherSheet()
+        .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .alert(t(pendingMemw ? "display.cheats.memw.warn.title" : "display.cheats.shared.warn.title"),
                isPresented: Binding(get: { pendingSharedCheat != nil }, set: { if !$0 { pendingSharedCheat = nil } })) {
             Button(t("display.cheats.shared.warn.on")) {

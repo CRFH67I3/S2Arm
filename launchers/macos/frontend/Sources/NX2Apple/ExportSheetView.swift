@@ -72,7 +72,7 @@ struct ExportSheetView: View {
         .onChange(of: model.installMode) { _ in seed() }
         .onExitCommand { dismiss() }
         .appleLoginSheet(model, host: "exportSheet")   // ① 选了 Apple ID 还没登录：就地登录，不离开这页
-        .launcherSheet(.form, height: LauncherTheme.Metrics.settingsHeight)
+        .launcherSheet(.form, height: LauncherTheme.Metrics.tallHeight)
         .font(LauncherTheme.TypeStyle.detail)
         .preferredColorScheme(.dark)
         .tint(LauncherPalette.cream)

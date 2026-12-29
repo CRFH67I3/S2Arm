@@ -46,7 +46,7 @@ struct InputSettingsSheet: View {
 
     /// 弹窗高度；出图用例给高一点，整页一次看完
     let height: CGFloat
-    init(model: S2ArmLauncherModel, gameID: String, height: CGFloat = LauncherTheme.Metrics.settingsHeight) {
+    init(model: S2ArmLauncherModel, gameID: String, height: CGFloat = LauncherTheme.Metrics.tallHeight) {
         self.height = height
         self.model = model
         self.gameID = gameID
