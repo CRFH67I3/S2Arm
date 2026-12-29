@@ -576,18 +576,21 @@ out:;
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
 // ㊳b 放不放核的分支：游戏线程 try 命中 / 缺页处理里 / 惰性取核关 / 正常争用；宿主线程争用。读 s2a_test_hl_stats 的放核 / 照旧持核两个计数
-static pthread_mutex_t g_hp_m = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_hp_held, g_hp_done; static _Atomic uint64_t g_hp_d[5][2];
+static pthread_mutex_t g_hp_m = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_hp_held, g_hp_done; static _Atomic uint64_t g_hp_d[5][2], g_hp_lw[5];   // g_hp_lw：这次拿锁记进「锁」类的纳秒
 static void *hp_holder(void *a) { (void)a; pthread_mutex_lock(&g_hp_m); atomic_store(&g_hp_held, 1); usleep(30000); atomic_store(&g_hp_held, 0); pthread_mutex_unlock(&g_hp_m); return NULL; }
 static void hp_contend(int k) {   // 别的线程拿住 30 ms，本线程走 hl_mutex_lock 争用；k = 记到第几行
     void s2a_test_hl_stats(uint64_t *, uint64_t *); uint64_t r0, k0, r1, k1; pthread_t h;
     pthread_create(&h, NULL, hp_holder, NULL); while (!atomic_load(&g_hp_held)) usleep(100);
+    unsigned long long w0[S2A_HLW_N], w1[S2A_HLW_N]; s2a_hl_wait_read(w0);
     s2a_test_hl_stats(&r0, &k0); hl_mutex_lock(&g_hp_m); s2a_test_hl_stats(&r1, &k1); pthread_mutex_unlock(&g_hp_m); pthread_join(h, NULL);
+    s2a_hl_wait_read(w1); atomic_store(&g_hp_lw[k], w1[S2A_HLW_LOCK] - w0[S2A_HLW_LOCK]);
     atomic_store(&g_hp_d[k][0], r1 - r0); atomic_store(&g_hp_d[k][1], k1 - k0);
 }
 static void hp_guest(uint64_t arg) { (void)arg;
     void s2a_test_hl_stats(uint64_t *, uint64_t *), s2a_thread_fault_scope(int); extern int g_lazy_core;
     uint64_t r[31] = {0}; svc_thread(0x25, r);
-    { uint64_t r0, k0, r1, k1; s2a_test_hl_stats(&r0, &k0); hl_mutex_lock(&g_hp_m); s2a_test_hl_stats(&r1, &k1); pthread_mutex_unlock(&g_hp_m);
+    { uint64_t r0, k0, r1, k1; unsigned long long w0[S2A_HLW_N], w1[S2A_HLW_N]; s2a_hl_wait_read(w0); s2a_test_hl_stats(&r0, &k0); hl_mutex_lock(&g_hp_m); s2a_test_hl_stats(&r1, &k1); pthread_mutex_unlock(&g_hp_m);
+      s2a_hl_wait_read(w1); unsigned long long tw = 0; for (int i = 0; i < S2A_HLW_N; i++) tw += w1[i] - w0[i]; atomic_store(&g_hp_lw[0], tw);
       atomic_store(&g_hp_d[0][0], r1 - r0); atomic_store(&g_hp_d[0][1], k1 - k0); }        // 0 try 命中
     s2a_thread_fault_scope(1); hp_contend(1); s2a_thread_fault_scope(-1);                  // 1 缺页处理里
     int lz = g_lazy_core; g_lazy_core = 0; hp_contend(2); g_lazy_core = lz;                  // 2 惰性取核关
@@ -596,6 +599,26 @@ static void hp_guest(uint64_t arg) { (void)arg;
     uint64_t e[31] = {0}; svc_thread(0x0A, e);
 }
 static void *hp_host(void *a) { (void)a; hp_contend(4); return NULL; }                       // 4 宿主线程争用
+// ㊳c 等待拆账按类记（长帧行「waits」，s2a_hlock.h S2A_HLW_*）：新线程上依次睡 / 等条件变量（不带类、带 GPU 类）/ 睡记编译类，各记本类、别的类不动。
+//   期望值来自睡多久 / 叫醒方睡多久（≥ 设定时长：睡只会晚不会早；叫醒方在本线程进等之后才起），不看实现
+static _Atomic unsigned long long g_hw_d[4][S2A_HLW_N];
+static pthread_mutex_t g_hw_m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_hw_c = PTHREAD_COND_INITIALIZER; static int g_hw_go;
+static void *hw_waker(void *a) { (void)a; usleep(25000); pthread_mutex_lock(&g_hw_m); g_hw_go = 1; pthread_cond_broadcast(&g_hw_c); pthread_mutex_unlock(&g_hw_m); return NULL; }
+static void *hw_kinds(void *a) { (void)a;   // 条件变量那两步：截止 60 秒（不会到），25 ms 后由另一线程叫醒——时长由叫醒方的睡定，不靠墙钟超时
+    unsigned long long w0[S2A_HLW_N], w1[S2A_HLW_N];
+    for (int st = 0; st < 4; st++) {
+        s2a_hl_wait_read(w0);
+        if (st == 0) hl_usleep(20000);
+        else if (st == 3) hl_usleep_k(20000, S2A_HLW_BUILD);
+        else {
+            struct timespec at; clock_gettime(CLOCK_REALTIME, &at); at.tv_sec += 60; pthread_t wk;
+            pthread_mutex_lock(&g_hw_m); g_hw_go = 0; pthread_create(&wk, NULL, hw_waker, NULL);
+            while (!g_hw_go) { if (st == 1) hl_cond_timedwait(&g_hw_c, &g_hw_m, &at); else hl_cond_timedwait_k(&g_hw_c, &g_hw_m, &at, S2A_HLW_GPU); }
+            pthread_mutex_unlock(&g_hw_m); pthread_join(wk, NULL);
+        }
+        s2a_hl_wait_read(w1); for (int k = 0; k < S2A_HLW_N; k++) atomic_store(&g_hw_d[st][k], w1[k] - w0[k]);
+    }
+    return NULL; }
 static void sw_hi(uint64_t arg) { (void)arg;
     uint64_t r[31] = {0}; svc_thread(0x25, r);   // 取核：只能 0 号核
     atomic_store(&g_sw_hcore, s2a_test_held_core(S2A_H_CUR_THREAD));
@@ -1865,6 +1888,21 @@ int main(void) {
             printf("  ㊳b %s：放核 %llu、照旧持核 %llu\n", bn[k], (unsigned long long)rel, (unsigned long long)keep);
             CHECK(rel == (uint64_t)want[k][0] && keep == (uint64_t)want[k][1], "㊳b %s：期望放核 %d、照旧持核 %d → %llu、%llu", bn[k],
                   want[k][0], want[k][1], (unsigned long long)rel, (unsigned long long)keep);
+            // 等待拆账：try 命中不进慢路径，一纳秒不记；争用要等持锁方的 30 ms 睡完（持锁方先拿住才开始争），「锁」类 ≥ 25 ms（留 5 ms 给「看到已拿住」前的那段）
+            const double lw = atomic_load(&g_hp_lw[k]) / 1e6;
+            printf("  ㊳b %s：记进等待 %.1f ms\n", bn[k], lw);
+            if (k == 0) CHECK(lw == 0, "㊳b %s：try 命中不该记等待 → %.3f ms", bn[k], lw);
+            else CHECK(lw >= 25 && lw < 5000, "㊳b %s：争用 30 ms 的锁，「锁」类期望 25–5000 ms → %.1f ms", bn[k], lw);
+        }
+        g_case = "㊳c 等待拆账按类记";
+        { pthread_t h; pthread_create(&h, NULL, hw_kinds, NULL); pthread_join(h, NULL); }
+        static const char *hn[4] = {"hl_usleep", "hl_cond_timedwait（不带类）", "hl_cond_timedwait_k GPU", "hl_usleep_k 编译"};
+        static const int hk[4] = {S2A_HLW_SLEEP, S2A_HLW_COND, S2A_HLW_GPU, S2A_HLW_BUILD};
+        for (int st = 0; st < 4; st++) {
+            const double own = atomic_load(&g_hw_d[st][hk[st]]) / 1e6; double others = 0;
+            for (int k = 0; k < S2A_HLW_N; k++) if (k != hk[st]) others += atomic_load(&g_hw_d[st][k]) / 1e6;
+            printf("  ㊳c %s：本类 %.1f ms、别的类 %.1f ms\n", hn[st], own, others);
+            CHECK(own >= 19 && own < 5000 && others == 0, "㊳c %s：等 20 ms，期望本类 19–5000 ms、别的类 0 → 本类 %.1f、别的类 %.3f ms", hn[st], own, others);
         }
         g_lazy_core = lz;
     }

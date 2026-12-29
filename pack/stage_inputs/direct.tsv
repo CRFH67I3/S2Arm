@@ -37,6 +37,7 @@
 入	graphics/nvn/gfx/nvn/dmsh_chain.h
 入	graphics/nvn/host/dm_hl.h	图形层宿主阻塞原语（D-E2KY）：直连出库链进的宿主代码经它拿锁 / 等待
 入	runtime/include/s2a_hlock.h	dm_hl.h 包含的宿主阻塞原语头（try 不中才放核；弱缺省）
+入	runtime/include/s2a_hlw.h	s2a_hlock.h / dm_hl.h 包含的等待类名头（长帧行等待拆账）
 入	graphics/nvn/gfx/nvn/include/nvn.h
 入	graphics/nvn/gfx/nvn/nvn_obj.h
 入	graphics/nvn/gfx/nvn/nvn_pfkind.h

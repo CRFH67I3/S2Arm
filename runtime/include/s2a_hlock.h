@@ -17,39 +17,53 @@
 //   t_thread ㊳b 在同样的静态链接里核过「游戏线程争用 → 放核 1」，弱缺省顶上去那项就红。thread.c 自己不包含本头
 // 同一编译单元里已有强定义（thread.c 先定义了 S2A_HLOCK_STRONG，再被单编单元连同 t_thread.c 一起 #include：run_pause_wait_host 适配器）
 //   就只声明：弱缺省和强定义同在一个单元是重定义编译错，不是链接时覆盖
+// 等在哪类东西上（长帧行的等待拆账，graphics/nvn/gfx/nvn/hle_nvn.c）：慢路径按类记本线程真等了多久。
+//   锁 / 条件变量 / 睡 / 等线程结束按原语自动归类；等 GPU、等编译、等上屏链这些语义类由调用点用 *_k 变体标。
+//   计时在线程层强定义里（runtime/src/thread.c）：只在真要阻塞的慢路径上多读两次钟，try 就中的快路径不变
+#include "s2a_hlw.h"   // 等待类 S2A_HLW_*（单列一个头：图形层非苹果构建不引本头，也要认这些类名）
 #ifdef S2A_HLOCK_STRONG
 int s2a_core_hl_begin(void);
+int s2a_core_hl_begin_k(int kind);
 void s2a_core_hl_end(int released);
+void s2a_hl_wait_read(unsigned long long out[S2A_HLW_N]);
 #else
 __attribute__((weak)) int s2a_core_hl_begin(void) { return 0; }
+__attribute__((weak)) int s2a_core_hl_begin_k(int kind) { (void)kind; return 0; }
 __attribute__((weak)) void s2a_core_hl_end(int released) { (void)released; }
+// 本线程至今按类累计的真等待纳秒（没链线程层：全 0）
+__attribute__((weak)) void s2a_hl_wait_read(unsigned long long out[S2A_HLW_N]) { for (int i = 0; i < S2A_HLW_N; i++) out[i] = 0; }
 #endif
 
 static inline int hl_mutex_lock(pthread_mutex_t *m) {
     if (!pthread_mutex_trylock(m)) return 0;
-    int r = s2a_core_hl_begin(); int e = pthread_mutex_lock(m); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_LOCK); int e = pthread_mutex_lock(m); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 static inline int hl_rwlock_rdlock(pthread_rwlock_t *l) {
     if (!pthread_rwlock_tryrdlock(l)) return 0;
-    int r = s2a_core_hl_begin(); int e = pthread_rwlock_rdlock(l); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_LOCK); int e = pthread_rwlock_rdlock(l); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 static inline int hl_rwlock_wrlock(pthread_rwlock_t *l) {
     if (!pthread_rwlock_trywrlock(l)) return 0;
-    int r = s2a_core_hl_begin(); int e = pthread_rwlock_wrlock(l); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_LOCK); int e = pthread_rwlock_wrlock(l); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
-static inline int hl_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
-    int r = s2a_core_hl_begin(); int e = pthread_cond_wait(c, m); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+static inline int hl_cond_wait_k(pthread_cond_t *c, pthread_mutex_t *m, int kind) {
+    int r = s2a_core_hl_begin_k(kind); int e = pthread_cond_wait(c, m); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
-static inline int hl_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *at) {
-    int r = s2a_core_hl_begin(); int e = pthread_cond_timedwait(c, m, at); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+static inline int hl_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) { return hl_cond_wait_k(c, m, S2A_HLW_COND); }
+static inline int hl_cond_timedwait_k(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *at, int kind) {
+    int r = s2a_core_hl_begin_k(kind); int e = pthread_cond_timedwait(c, m, at); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+}
+static inline int hl_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *at) { return hl_cond_timedwait_k(c, m, at, S2A_HLW_COND); }
+static inline int hl_usleep_k(useconds_t us, int kind) {
+    int r = s2a_core_hl_begin_k(kind); int e = usleep(us); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 static inline int hl_usleep(useconds_t us) {
-    int r = s2a_core_hl_begin(); int e = usleep(us); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_SLEEP); int e = usleep(us); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 static inline int hl_nanosleep(const struct timespec *t, struct timespec *rem) {
-    int r = s2a_core_hl_begin(); int e = nanosleep(t, rem); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_SLEEP); int e = nanosleep(t, rem); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 static inline int hl_join(pthread_t t, void **ret) {
-    int r = s2a_core_hl_begin(); int e = pthread_join(t, ret); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
+    int r = s2a_core_hl_begin_k(S2A_HLW_JOIN); int e = pthread_join(t, ret); /* hl:raw 实现 */ s2a_core_hl_end(r); return e;
 }
 #endif
