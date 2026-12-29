@@ -7,8 +7,12 @@
 #include <sys/mman.h>
 static int bad;
 static void ck(int ok, const char *what, unsigned long long got, unsigned long long want) { printf("%s %s：%llu（期望 %llu）\n", ok ? "✓" : "✗", what, got, want); if (!ok) bad++; }
-#define CH (8ull << 20)
-#define NREC 400   // 400 条 × 8 MB = 3200 MB
+// 每条 64 MB × 50 条 = 3200 MB。条长要大于 APFS 的补零阈值：记录之间的空洞 ≤ 16 MB 时 APFS 会把空洞写满零
+//   （实测：间隔 8 MB 400 条，名义 3.12 GB 实占 3.12 GB；间隔 17 MB 起实占只剩头），原先 8 MB × 400 条每跑一次往 TMPDIR 写满 3.2 GB、
+//   mk 调四次共约 13 GB，门禁沙箱在系统盘上。64 MB 留 4 倍余量，文件真是稀疏的
+#define CH (64ull << 20)
+#define NREC 50
+#define W8 (8ull << 20)   // ④ 读线程数按每线程 8 MB 核（与记录长无关）
 static int mk(const char *p, int cut) {   // 稀疏文件：头真写，数据全零；每条数据开头写序号
     int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0600); uint64_t off = 0;
     for (int i = 0; i < NREC; i++) { uint64_t hd[3] = {0x7000000000ull + (uint64_t)i * CH, CH, CH}, tag = (uint64_t)i; pwrite(fd, hd, sizeof hd, (off_t)off); pwrite(fd, &tag, 8, (off_t)off + 24); off += 24 + CH; }
@@ -41,7 +45,7 @@ int main(void) {
         ck(r == 0 && nr == N, "⑤ 10 万条小记录：条数", (unsigned long long)nr, N); ck(raw == wsum, "⑤ 原始总长", raw, wsum); uint64_t eo = 0;
         for (int i = 0; i < nr; i++) { uint64_t n = 64 + (uint64_t)(i * 37 % 1000); if (rv[i].a != 0x100000ull + (uint64_t)i || rv[i].n != n || rv[i].cl != n - 8 || rv[i].o != eo + 24) bo++; eo += 24 + n - 8; }
         ck(bo == 0, "⑤ 地址 / 长 / 存盘长 / 偏移逐条对上（不符条数）", (unsigned long long)bo, 0); free(rv); close(fd); unlink(p); }
-    ck(s2a_memfile_workers(6, CH) == 6, "④ 6 核、每线程 8 MB", s2a_memfile_workers(6, CH), 6); ck(s2a_memfile_workers(16, CH) == 8, "④ 16 核、每线程 8 MB：合计 64 MB", s2a_memfile_workers(16, CH), 8);
+    ck(s2a_memfile_workers(6, W8) == 6, "④ 6 核、每线程 8 MB", s2a_memfile_workers(6, W8), 6); ck(s2a_memfile_workers(16, W8) == 8, "④ 16 核、每线程 8 MB：合计 64 MB", s2a_memfile_workers(16, W8), 8);
     ck(s2a_memfile_workers(6, 200ull << 20) == 1, "④ 单条超上限：1 个线程", s2a_memfile_workers(6, 200ull << 20), 1);
     printf("%s t_snap_memfile：%d 处不符（占住 %llu GB）\n", bad ? "✗" : "✓", bad, (unsigned long long)(held >> 30)); return bad != 0;
 }
