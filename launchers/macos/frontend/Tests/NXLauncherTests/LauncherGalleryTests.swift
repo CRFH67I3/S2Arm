@@ -102,7 +102,7 @@ import S2ArmAppleAdapter
         XCTFail("页面一直在发新的读取，落不定")
     }
 
-    /// 量框只量看得见的部分（12-29）：框外扩 3 点伸出滚动区（页头线在区外）→ 不量；同一条线画在滚动区里、贴着框 → 照样判红（判据没放水）
+    /// 量框只量看得见的部分（12-29）：贴着框的线在滚动区外（页头线）→ 区外取样不算、不判红；同一条线在滚动区里 → 照样判红（判据没放水）
     func testCrowdedRingsSkipOnlyWhatSpillsPastClip() throws {
         final class Lined: NSView {   // 深底、离框上沿 1.5 点处一条 1 点亮线
             override func draw(_ dirty: NSRect) {
@@ -123,7 +123,7 @@ import S2ArmAppleAdapter
         }
         let bitmap = try XCTUnwrap(TestPixels.render(host))
         XCTAssertEqual(Self.crowdedRings([target(clipTop: 100)], bitmap, host, in: window).count, 1, "线在滚动区里、贴着框：要判红")
-        XCTAssertEqual(Self.crowdedRings([target(clipTop: 66)], bitmap, host, in: window), [], "线在滚动区外（区上沿 66 点，框外扩 3 点到 68）：不量")
+        XCTAssertEqual(Self.crowdedRings([target(clipTop: 66)], bitmap, host, in: window), [], "线在滚动区外（区上沿 66 点、线在 66.5–67.5）：区外取样不算")
     }
 
     /// 指到或选中时的框（画法同 LauncherPadRing）不压到、不贴着别的内容。直接看画面：沿着框外侧 2 点那一圈取样，
@@ -137,15 +137,18 @@ import S2ArmAppleAdapter
             let p = data + y * bitmap.bytesPerRow + x * step + first
             return max(Int(p[0]), Int(p[1]), Int(p[2]))
         }
+        func look(_ x: Int, _ y: Int, _ clip: CGRect?) -> Int? {   // 只取裁切区里的点（clip 为像素框；nil = 不在滚动区里，全取）
+            clip.map { $0.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)) } == false ? nil : light(x, y)
+        }
         return targets.compactMap { t in
             // 封面自己画框；按键图照实物排，键和键本来就挨着；分段开关的选项在自己的外壳里
             guard !["card.", "input.map.", "androidsheet.use.", "welcome.platform."].contains(where: t.id.hasPrefix) || t.id.hasSuffix(".info"), let own = t.unclippedFrame, t.clippingFrame.map({ $0.insetBy(dx: -1, dy: -1).contains(own) && (own.minY - $0.minY > 12 || $0.minY <= window.frame.minY + 1) }) ?? true else { return nil }   // 滚动区最下面正在淡出的不算
             // 备份那一列的垃圾桶：停上去时大小才让开，没停的时候底下是大小那行字。整列按钮照样量
             if t.id.hasPrefix("saves.row."), own.width < 40 { return nil }
             let ring = t.ringRadius == nil ? own.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY) : t.ringFrame.insetBy(dx: -t.ringOutset, dy: -t.ringOutset)
-            // 下面最远量到框外 3 点（边缘那圈 gap 到 3、平行线射线到 2）：滚动区里的控件，框外扩 3 点要整个落在裁切区里才量。
-            //   伸出去的那段是滚动区外面的页头线 / 底栏，不是这个控件挨着的内容（12-29：按比例滚动，有的语言把一行停在页头线下 2 点内，换一台 Mac 字体度量不同，R06-X31/en 必红）
-            if let clip = t.clippingFrame, !clip.contains(ring.insetBy(dx: -3, dy: -3)) { return nil }
+            // 只量看得见的部分（12-29）：滚动区里的控件，取样点落在裁切区外就不算——那是滚动区外面的页头线 / 底栏，不是这个控件挨着的内容。
+            //   按比例滚动，有的语言把一行停在页头线下 2 点内（换一台 Mac 字体度量不同，R06-X31/en 必红）；整框跳过会让 1137 个框不再量，只丢区外取样点
+            let clipPx = t.clippingFrame.map { c in CGRect(x: (c.minX - area.minX) * scale, y: (area.maxY - c.maxY) * scale, width: c.width * scale, height: c.height * scale) }
             // 框线本身、往里 1 点、往外 2~3 点都要干净
             var hits = 0, seen = 0
             for gap in [CGFloat(-1), 0, 2, 3] {
@@ -153,8 +156,8 @@ import S2ArmAppleAdapter
                 let box = CGRect(x: (r.minX - area.minX) * scale, y: (area.maxY - r.maxY) * scale, width: r.width * scale, height: r.height * scale)
                 let corner = Int(min(t.ringRadius ?? 8, r.height / 2) * scale) + 4   // 圆角那一段不量
                 var lines: [[Int]] = []
-                for y in [Int(box.minY), Int(box.maxY)] { lines.append(stride(from: Int(box.minX) + corner, to: Int(box.maxX) - corner, by: 1).compactMap { light($0, y) }) }
-                for x in [Int(box.minX), Int(box.maxX)] { lines.append(stride(from: Int(box.minY) + corner, to: Int(box.maxY) - corner, by: 1).compactMap { light(x, $0) }) }
+                for y in [Int(box.minY), Int(box.maxY)] { lines.append(stride(from: Int(box.minX) + corner, to: Int(box.maxX) - corner, by: 1).compactMap { look($0, y, clipPx) }) }
+                for x in [Int(box.minX), Int(box.maxX)] { lines.append(stride(from: Int(box.minY) + corner, to: Int(box.maxY) - corner, by: 1).compactMap { look(x, $0, clipPx) }) }
                 for line in lines where line.count > 3 {
                     seen += 1
                     let near = 3   // 相隔 3 像素亮度差很多：有东西的边缘
@@ -167,7 +170,7 @@ import S2ArmAppleAdapter
             for (dx, dy) in [(CGFloat(1), CGFloat(0)), (-1, 0), (0, 1), (0, -1)] {
                 let out = dx == 0 ? half.height : half.width, side = (dx == 0 ? half.width : half.height) / 2
                 let close = [-side, 0, side].filter { shift in
-                    let ray = stride(from: out + 3, through: out + 2 * scale, by: 1).compactMap { light(Int(mid.x + dx * $0 + (dx == 0 ? shift : 0)), Int(mid.y + dy * $0 + (dx == 0 ? 0 : shift))) }
+                    let ray = stride(from: out + 3, through: out + 2 * scale, by: 1).compactMap { look(Int(mid.x + dx * $0 + (dx == 0 ? shift : 0)), Int(mid.y + dy * $0 + (dx == 0 ? 0 : shift)), clipPx) }
                     return (ray.max() ?? 0) - (ray.min() ?? 0) > 8
                 }
                 if close.count > 1 { hits += 100 }
