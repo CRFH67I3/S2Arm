@@ -39,7 +39,10 @@ if ! { [ -n "$out" ] && [ $srcs -ge 2 ] && [ "${S2A_VK_CCACHE:-1}" = 1 ] && comm
             dd=$(mktemp "${TMPDIR:-/tmp}/s2a-vk-dep.XXXXXX"); "$real" "$@" -MMD -MF "$dd"; r=$?
             [ $r = 0 ] && deps_add < "$dd"; rm -f "$dd"; exit $r
         fi
-        for a in "$@"; do case $a in *.c) [ -f "$a" ] && echo "$a" ;; esac; done | deps_add
+        # 链接成功才记（与拆编那支一致）：先记后 exec 的话，链接失败也留下记录，门禁会按失败那次取依赖
+        "$real" "$@"; r=$?
+        [ $r = 0 ] && for a in "$@"; do case $a in *.c) [ -f "$a" ] && echo "$a" ;; esac; done | deps_add
+        exit $r
     fi
     exec "$real" "$@"
 fi
