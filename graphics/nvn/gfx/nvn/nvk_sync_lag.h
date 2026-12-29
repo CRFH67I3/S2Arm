@@ -20,7 +20,7 @@
 //   平台构建可以自己定缺省（编译时 -DNVK_LWB_READWAIT_DEFAULT=<字节>）：缺省跨帧重叠、又有缺页入口与共享池别名映射的平台按需打开，
 //   这里不再按平台名分支。
 #ifndef NVK_LWB_READWAIT_DEFAULT
-#if defined(__ANDROID__) || defined(S2A_TEST_ANDROID_SPLIT)
+#if defined(__ANDROID__) || defined(S2A_TEST_ANDROID_SPLIT)   // 只给安卓：按安卓实测定的缺省
 #  define NVK_LWB_READWAIT_DEFAULT 128
 #else
 #  define NVK_LWB_READWAIT_DEFAULT 0

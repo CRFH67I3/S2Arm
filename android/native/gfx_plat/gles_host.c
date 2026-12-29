@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
 #include <android/hardware_buffer.h>
 #elif defined(__OHOS__)
 #include <native_buffer/native_buffer.h>
@@ -35,7 +35,7 @@ static void host_log(const char *line) {
     __android_log_print(strstr(line, "【红】") ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, TAG, "%s", line);
 }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：AHardwareBuffer 是 NDK 接口，别的宿主另有分支
 static void *(*g_client_of)(const void *);   // eglGetNativeClientBufferANDROID
 static int (*g_ahb_alloc)(const AHardwareBuffer_Desc *, AHardwareBuffer **);   // 同鸿蒙按名取：链这个文件的单测不必多链 libandroid
 static void (*g_ahb_release)(AHardwareBuffer *);

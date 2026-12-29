@@ -122,10 +122,10 @@ for rel in files:
 # ② loader.c: NRO reload has no linux leg (nn::ro never runs in tool mode) — refuse
 p = root / "runtime/src/loader.c"
 s = p.read_text(encoding="utf-8")
-old = "#elif defined(__ANDROID__)\n        if ((rc = nro_reset_android(m, e))) { pthread_mutex_unlock(&g_nro_mu); return rc; }"
+old = "#elif defined(__ANDROID__)   // 只给安卓：另一 Linux 宿主走签名映射、不装 NRO（见 #else 支）\n        if ((rc = nro_reset_android(m, e))) { pthread_mutex_unlock(&g_nro_mu); return rc; }"
 new = (f"#elif defined({MACRO})\n"
        "        die(\"nn::ro 重装 NRO：工具宿主没有这条路径（工具模式不跑 nn::ro）\");\n"
-       "#elif defined(__ANDROID__)\n"
+       "#elif defined(__ANDROID__)   // 只给安卓：另一 Linux 宿主走签名映射、不装 NRO（见 #else 支）\n"
        "        if ((rc = nro_reset_android(m, e))) { pthread_mutex_unlock(&g_nro_mu); return rc; }")
 assert old in s, "loader.c NRO-reload anchor not found"
 assert new not in s
@@ -134,8 +134,8 @@ p.write_text(s, encoding="utf-8")
 # ③ svc_mem.c: loader_store64 (RELRO 补绑写) takes the android leg (/proc/self/maps 保护读)
 p = root / "runtime/src/svc_mem.c"
 s = p.read_text(encoding="utf-8")
-old2 = "#elif defined(__ANDROID__)\n// 安卓同一语义"
-new2 = f"#elif defined({MACRO}) || defined(__ANDROID__)\n// 安卓同一语义"
+old2 = "#elif defined(__ANDROID__)   // 只给安卓：nn::ro 补绑导入，只有安卓装 NRO\n// 安卓同一语义"
+new2 = f"#elif defined({MACRO}) || defined(__ANDROID__)   // 只给安卓：nn::ro 补绑导入，只有安卓装 NRO\n// 安卓同一语义"
 assert old2 in s, "svc_mem.c loader_store64 anchor not found"
 assert new2 not in s
 s = s.replace(old2, new2, 1)

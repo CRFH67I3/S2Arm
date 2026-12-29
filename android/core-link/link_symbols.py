@@ -523,6 +523,7 @@ class Defines:
     def __init__(self, mode):
         self.values = {
             "__ANDROID__": "1",
+            "S2A_LINUX_HOST": "1",   # runtime/include/s2a_linux_host.h：安卓为 1（本扫描不跟 #include，这里照头里的值放）
             "ANDROID": "1",
             "__aarch64__": "1",
             "__linux__": "1",

@@ -201,6 +201,7 @@ def msbuild_implicit(repo, rows):
 #   表若与真出壳不符，门禁「iOS 全量编译」的出壳闭包（check）照样兜住，只是晚一步
 SHELL_MACROS = {'__APPLE__': 1, '__ANDROID__': 0, '__OHOS__': 0, '_WIN32': 0, '_MSC_VER': 0, '__linux__': 0, 'S2A_CV_NO_VT': 0,
                 'SPIRV_CROSS_C_API_MSL': 1, 'SPIRV_CROSS_C_API_GLSL': 1, 'SPIRV_CROSS_C_API_HLSL': 0, 'SPIRV_CROSS_C_API_CPP': 0, 'SPIRV_CROSS_C_API_REFLECT': 0}
+SHELL_MACROS['S2A_LINUX_HOST'] = 0   # runtime/include/s2a_linux_host.h：苹果为 0
 
 
 def pp_value(expr):

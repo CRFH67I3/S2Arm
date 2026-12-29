@@ -105,7 +105,7 @@ int nvn_plat_flag(const char *name, int dflt);
 // 跨局首用贴图双指纹验证预算预上传（nvk_tex_pre，rp_tex_pre.inc）：安卓缺省 1（录制+预上传）；
 //   0 = 全关（零指纹/零录制/零写盘，供纯净 ABBA 对照且保留既有 tex_pre.tsv）；2 = 仅录制不预上传。
 //   非安卓平台缺省 0，不干扰 iOS/macOS/鸿蒙。
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：按安卓实测定的缺省
 #define NVK_TEX_PRE_DEFAULT 1
 #else
 #define NVK_TEX_PRE_DEFAULT 0

@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1   // process_vm_readv (rp_cpu_peek.h)
 #endif
+#include "../../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "rp_res.h"
 #include <stddef.h>
 #include "rp_exec.h"
@@ -135,7 +136,7 @@ struct rp_res_tls {
 _Alignas(64) static _Thread_local struct rp_res_tls g_rtls;
 static inline struct rp_res_tls *res_tls(void) {
     struct rp_res_tls *tl = &g_rtls;
-#if defined(__ANDROID__) && defined(__aarch64__)
+#if S2A_LINUX_HOST && defined(__aarch64__)
     // 保留同一 SSA 基址，避免 Clang 在不同分支重新发 TLSDESC。空模板不增加指令。
     __asm__ volatile("" : "+r"(tl));
 #endif

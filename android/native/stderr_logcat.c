@@ -17,7 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)
+#if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)   // 只给安卓：stderr 转 logcat
 #include <android/log.h>
 #else
 #define ANDROID_LOG_WARN 5
@@ -38,7 +38,7 @@ static void emit(char *line, size_t n) {
     int priority = strstr(line, "【红】") ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN;
 #ifdef S2A_UNIT_TEST
     if (s2a_stderr_test_writer) (void)s2a_stderr_test_writer(priority, "S2Arm", text);
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：stderr 转 logcat
     (void)__android_log_write(priority, "S2Arm", text);
 #else
     (void)priority;
@@ -89,7 +89,7 @@ int s2a_stderr_logcat_install(int target_fd) {
     return err;
 }
 
-#if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)
+#if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)   // 只给安卓：stderr 转 logcat
 __attribute__((constructor(102))) static void stderr_logcat_init(void) {
     int err = s2a_stderr_logcat_install(STDERR_FILENO);
     if (err)

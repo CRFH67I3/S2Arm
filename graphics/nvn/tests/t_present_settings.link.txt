@@ -154,6 +154,7 @@ hdr runtime/include/s2a_input_config.h
 hdr runtime/include/s2a_lan_discovery.h
 hdr runtime/include/s2a_lan_elect.h
 hdr runtime/include/s2a_launch_ctx.h
+hdr runtime/include/s2a_linux_host.h
 hdr runtime/include/s2a_loadprog.h
 hdr runtime/include/s2a_lowva.h
 hdr runtime/include/s2a_mac_focus.h

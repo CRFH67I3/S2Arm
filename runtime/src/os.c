@@ -202,7 +202,7 @@ done:
     }
     if (fd >= 0) close(fd);
     for (size_t i = 0; i < sizeof saved / sizeof saved[0]; i++) if (saved[i] >= 0) close(saved[i]);
-#if defined(__ANDROID__)
+#if defined(__ANDROID__)   // 只给安卓：安卓 logd 吞应用日志的机型补救（logpull.c）
     // 宿主日志直取口（android/native/logpull.c）：有的机型 logd 整局吞掉应用日志，测量 / 诊断经本机套接字直接取这份文件。
     //   弱引用：只编本文件的会话日志单测夹具没有它；起不来只打一行，不影响起局
     { extern int s2a_android_logpull_start(void) __attribute__((weak)); if (!error && s2a_android_logpull_start) (void)s2a_android_logpull_start(); }

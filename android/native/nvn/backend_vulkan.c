@@ -19,7 +19,7 @@
 //      因为失败终止用 F = 0 表示「没有失败」，无信号段一旦失败无法表达。等契约属主定稿后同批改。
 
 #define _POSIX_C_SOURCE 200809L
-
+#include "../../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "../../../runtime/include/s2a_mono_wait.h"
 #include <assert.h>
 #include <errno.h>
@@ -33,7 +33,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：NDK 系统属性头
 #include <sys/system_properties.h>
 #endif
 
@@ -3556,7 +3556,7 @@ static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
 // ---------------------------------------------------------------- worker
 
 static uint32_t g_occl_declared_miss;   // 宿主用例（nvn_gpu_vk_test_occl_declared_miss）：声明槽那一段读回时当作没回来；0 = 不干预
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 static int g_gsocc_no_force;   // 宿主用例负控（nvn_gpu_vk_test_gsocc_no_force）：读回不做「强制可见至少 1」（#3033）
 void nvn_gpu_vk_test_gsocc_no_force(int on);
 void nvn_gpu_vk_test_gsocc_no_force(int on) { g_gsocc_no_force = on; }
@@ -3825,7 +3825,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
 void nvn_vk_frame_log_gpu_segment(uint64_t gpu_ns) __attribute__((weak));
 void nvn_vk_frame_log_gpu_frame_end(void) __attribute__((weak));
 // ADPF 复用实际完成段的时钟。只链后端的夹具和其他平台可以不提供这些入口。
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
 void s2a_adpf_completion_self(int active) __attribute__((weak));
 #endif
 uint64_t s2a_adpf_gpu_session(void) __attribute__((weak));
@@ -4254,7 +4254,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
 
 static void *worker_main(void *arg) {
     struct nvn_gpu_vk *vk = arg;
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
     const int hint = s2a_adpf_completion_self && nvn_plat_flag("nvk_done_adpf", 1);
     if (hint) s2a_adpf_completion_self(1);
 #endif
@@ -4292,7 +4292,7 @@ static void *worker_main(void *arg) {
         pthread_cond_timedwait(&g_cv, &g_mu, &ts);
     }
     pthread_mutex_unlock(&g_mu);
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
     if (hint) s2a_adpf_completion_self(0);
 #endif
     return NULL;
@@ -5351,7 +5351,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     g.desc_range_bind = nvn_plat_flag("nvk_desc_range_bind", 1) != 0;
     g.vbuf_batch = nvn_plat_flag("nvk_replay_cpu_cuts", 1) != 0;
     // 鸿蒙与宿主也编译这一份后端，只有安卓默认启用收窄与段间交接。
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：收窄与段间交接只在安卓实测后默认开
     const int sync_default = 1;
 #else
     const int sync_default = 0;
@@ -6968,7 +6968,7 @@ static void pd_pass_begin(struct nvn_gpu_cmd_s *c, int occlusion) {
         pd_vertex_barrier(c, c->pd_reopen_bar ? (pend | NVK_PD_W_ATTACH) : pend); pend = 0; c->pd_reopen_bar = 0;
     }
     c->pd_begin = pend;
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     // 不变量（宿主用例守门）：遮挡通道延迟屏障时，留到通道里的只能有附件写。图像传输写（清图 / 上传）之后的
     // 通道附件 LOAD 读没有别的屏障覆盖，必须开通道前补；留着即记一次，--pd-occl-defer 的传输写档据此判定。
     if (occlusion && g.pd_occl_defer && c->feedback_on && (c->pd_begin & ~(uint32_t)NVK_PD_W_ATTACH))
@@ -12608,7 +12608,7 @@ static void pass_record_begin_impl(struct nvn_gpu_cmd_s *c, const VkRenderPassBe
     }
     if (dyn_ri) vkCmdBeginRendering(c->cb, dyn_ri);
     else        vkCmdBeginRenderPass(c->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     // 不变量（宿主用例守门）：
     // 遮挡通道延迟屏障时，留到通道里的只能有附件写。图像传输写之后的通道附件 LOAD 读必须开通道前补。
     if (d->occlusion && g.pd_occl_defer && c->feedback_on && (c->pd_begin & ~(uint32_t)NVK_PD_W_ATTACH))
@@ -13278,7 +13278,7 @@ static void occl_begin(struct nvn_gpu_cmd_s *c, VkQueryPool pool, uint32_t idx) 
 }
 static uint32_t g_occl_query_max = OCC_QUERY_SPARE_MAX;   // 一个声明槽名下最多几个续段槽；只有宿主用例（nvn_gpu_vk_test_occl_query_max）改小，免得为了碰到保险丝要画几万笔
 static uint32_t g_occl_skip_begin;   // 宿主用例（nvn_gpu_vk_test_occl_skip_begin）：每段第 N 个续段槽（从 1 数）不开，让它读回时「没回来」；0 = 不干预
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 static uint32_t g_occl_reserve_fail;   // 宿主用例：强制续段预留失败
 #endif
 // 这个查询续不下去了：记下（q_used 的 2 位）、计入 nvn_unimpl，返回 0——调用方照常拆通道，只是这个查询不再续数。
@@ -13293,7 +13293,7 @@ static int occl_spare_reserve(struct nvn_gpu_cmd_s *c, int32_t slot, struct occl
     const uint32_t j = c->qspare_used;
     k->fresh = 0;
     if (c->q_used[slot] & 2) return 0;   // 这个查询已经记过丢，不重复计
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     if (g_occl_reserve_fail) return occl_lost(c, slot);
 #endif
     if (j == 0 || c->q_owner[j - 1] != (uint32_t)slot) c->q_run_start = j;   // 换了查询：新的一串
@@ -13617,7 +13617,7 @@ uint32_t nvn_gpu_vk_test_push_capacity(nvn_gpu_cmd ch, nvn_gpu_stage st) {
 uint32_t nvn_gpu_vk_test_occl_chunk(void) { return OCC_CHUNK; }
 uint32_t nvn_gpu_vk_test_occl_query_max(uint32_t n) { const uint32_t old = g_occl_query_max; g_occl_query_max = n ? n : OCC_QUERY_SPARE_MAX; return old; }
 uint32_t nvn_gpu_vk_test_occl_skip_begin(uint32_t n) { const uint32_t old = g_occl_skip_begin; g_occl_skip_begin = n; return old; }
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 void nvn_gpu_vk_test_occl_reserve_fail(uint32_t n) { g_occl_reserve_fail = n; }
 #endif
 uint32_t nvn_gpu_vk_test_occl_declared_miss(uint32_t on) { const uint32_t old = g_occl_declared_miss; g_occl_declared_miss = on; return old; }

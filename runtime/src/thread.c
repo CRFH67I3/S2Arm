@@ -1068,7 +1068,7 @@ static void set_qos(qos_class_t want) {
     pthread_get_qos_class_np(pthread_self(), &got, &rp);
     if (rc || got != want) { static _Atomic int n; if (!atomic_fetch_add(&n, 1)) LOG("【红】游戏线程 QoS 设 %#x 失败：rc=%d 读回 %#x", want, rc, got); }
 }
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
 int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 #endif
 #if defined(__APPLE__)
@@ -1117,7 +1117,7 @@ static void *thread_main(void *p) {
     thr_t *t = p;
 #if defined(__APPLE__)
     set_qos(guest_qos(0, t->mask));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->mask == (1ull << 3) ? 4 : 2);
 #endif
     thread_bind_host(t);
@@ -1421,7 +1421,7 @@ uint32_t s2a_thread_main_init(void) {
     set_qos(guest_qos(1, 7));
     atomic_store(&g_main_mach, pthread_mach_thread_np(pthread_self()));   // 心跳读它的调度档 / 当前优先级（s2a_guest_main_sched）
     if (wg_on() && g_wg_mode != 2) s2a_wg_member_tick("游戏主线程");   // 1 / 3 档当场进组；4 档按读数（线程类系统调用入口再看）
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(0);
 #endif
     thread_bind_host(t);
@@ -3164,7 +3164,7 @@ static void *snap_thread_main(void *arg) {
     snap_thr_rec *r = &g_snap_thr[(uintptr_t)arg]; thr_t *t = g_snap_t[(uintptr_t)arg];
 #if defined(__APPLE__)
     set_qos(guest_qos(t->is_main, t->mask));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->is_main ? 0 : (t->mask == (1ull << 3) ? 4 : 2));
 #endif
     if (pthread_setspecific(g_keythr, t)) die("恢复线程 TSD 失败");
