@@ -259,13 +259,14 @@ package struct LauncherRadioRow<Label: View>: View {
     package let action: () -> Void
     package let label: Label
     let note: String, noteColor: Color
+    let tooltip: String, tooltipShown: Bool
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
     /// 圆圈占的宽，加上和标题之间的空：说明从这里开始，和标题对齐
     package static var indent: CGFloat { side + LauncherTheme.Space.small }
     private static var side: CGFloat { 16 }
-    package init(selected: Bool, note: String = "", noteColor: Color? = nil, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
-        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary
+    package init(selected: Bool, note: String = "", noteColor: Color? = nil, tooltip: String = "", tooltipShown: Bool = false, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
+        self.selected = selected; self.action = action; self.label = label(); self.note = note; self.noteColor = noteColor ?? LauncherTheme.Colors.secondary; self.tooltip = tooltip; self.tooltipShown = tooltipShown
     }
     package var body: some View {
         let lit = hovered && enabled && !selected
@@ -280,6 +281,7 @@ package struct LauncherRadioRow<Label: View>: View {
                 }
                 .controllerButtonStyle(.launcherSteady)
                 .controllerRingRadius(.infinity, outset: LauncherTheme.Focus.radioOutset)
+                .launcherTooltip(tooltip, placement: .above, shown: tooltipShown && !tooltip.isEmpty, delay: 0.5)
                 label
                 Spacer(minLength: 0)
             }
@@ -518,9 +520,19 @@ extension LauncherSecondaryButtonStyle: PadRingShaped {
     package var padRingTint: Color? { accent }
 }
 
-extension Button where Label == SwiftUI.Label<Text, Image> {
+package struct LauncherButtonIcon: View {
+    let systemName: String
+    package init(_ systemName: String) { self.systemName = systemName }
+    package var body: some View {
+        // SF Symbols 的 checkmark 视觉占比大于 xmark，在按钮里缩放到 0.8 对齐邻近图标
+        Image(systemName: systemName)
+            .scaleEffect(systemName == "checkmark" ? 0.8 : 1)
+    }
+}
+
+extension Button where Label == SwiftUI.Label<Text, LauncherButtonIcon> {
     /// 弹窗和页面里的按钮都带图标（使用者 12-28）；系统自带的同款要 macOS 14
     package init(_ title: String, icon: String, action: @escaping () -> Void) {
-        self.init(action: action) { SwiftUI.Label(title, systemImage: icon) }
+        self.init(action: action) { SwiftUI.Label { Text(title) } icon: { LauncherButtonIcon(icon) } }
     }
 }

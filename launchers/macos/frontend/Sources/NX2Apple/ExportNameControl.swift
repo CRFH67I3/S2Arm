@@ -46,7 +46,7 @@ struct ExportNameControl: View {
         }
         .onHover { hovered = $0 }
         .controllerControl(id: "export.name", activate: editFromController, keyboardRing: false)
-        .help(loc.t("s2arm.custom.name.help"))
+        .launcherTooltip(loc.t("s2arm.custom.name.help"))
         .contextMenu {
             if custom { Button(loc.t("s2arm.custom.name.reset")) { editing = false; focused = false; save("") } }
         }

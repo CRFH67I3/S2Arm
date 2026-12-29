@@ -336,6 +336,11 @@ import S2ArmAppleAdapter
                 }
             } else {
                 navigation.handle(.submit)
+                XCTAssertEqual(fixture.model.playSession?.phase, phase, "停止游戏不自动落焦：进页面直接按不会停掉")
+                if phase == .running {
+                    navigation.handle(.right); XCTAssertEqual(navigation.focusedID, "play.stop", "手柄一动就落到停止上")
+                    navigation.handle(.confirm)   // R2 不绑停止，要停住再按确认
+                }
                 XCTAssertEqual(fixture.model.playSession?.phase, .stopping)
             }
             XCTAssertFalse(fixture.runner.requests.contains { $0["operation"] as? String == "launch" }, "底栏操作不能意外重启游戏")

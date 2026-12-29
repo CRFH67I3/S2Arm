@@ -134,7 +134,7 @@ struct DevCertDetailsSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(k).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
             Text(v.isEmpty ? "-" : v).font(LauncherTheme.TypeStyle.detailStrong).textSelection(.enabled)
-                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherWrap().help(v)
+                .lineLimit(wraps ? nil : 1).truncationMode(.middle).launcherWrap().launcherTooltip(v)
         }
     }
 }
@@ -272,7 +272,7 @@ struct DevCertSheet: View {
                 .font(LauncherTheme.TypeStyle.detail)
             }
             .controllerButtonStyle(CertFileStyle(targeted: dropping.contains(id), empty: empty)).disabled(working)
-            .help(path.wrappedValue)
+            .launcherTooltip(path.wrappedValue)
             .accessibilityLabel(title).accessibilityValue(name)
             .controllerID("export.sign.sheet.choose." + id).accessibilityIdentifier("export.sign.sheet.choose." + id)
         }
@@ -403,28 +403,43 @@ struct DevCertChooseSheet: View {
     }
 
     private func row(_ c: DevCertEntry) -> some View {
-        let on = c.entry == picked
-        return Button { picked = c.entry } label: {
+        DevCertChoiceRow(entry: c, on: c.entry == picked) { picked = c.entry }
+    }
+}
+
+private struct DevCertChoiceRow: View {
+    let entry: DevCertEntry
+    let on: Bool
+    let select: () -> Void
+    @EnvironmentObject var loc: Localizer
+    @Environment(\.padControls) private var padControls
+    @State private var focused = false
+
+    var body: some View {
+        let id = "export.sign.choose.row." + entry.entry
+        Button(action: select) {
             HStack(spacing: 12) {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).frame(width: 16, height: 16)
                     .foregroundStyle(on ? LauncherPalette.cream : .secondary)
+                    .launcherTooltip(entry.bundleId, placement: .above, shown: focused && !entry.bundleId.isEmpty, delay: 0.5)
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    Text([c.teamName.isEmpty ? c.teamId : c.teamName, c.profileName].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([entry.teamName.isEmpty ? entry.teamId : entry.teamName, entry.profileName].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(LauncherTheme.TypeStyle.section).lineLimit(1)
-                    Text(c.profileExpires.isEmpty ? c.bundleId : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: c.profileExpires))
+                    Text(entry.profileExpires.isEmpty ? entry.bundleId : loc.t("s2arm.cert.expires").replacingOccurrences(of: "{0}", with: entry.profileExpires))
                         .font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: LauncherTheme.Space.small)
-                if c.deviceListed == false && !c.allDevices {
+                if entry.deviceListed == false && !entry.allDevices {
                     LauncherStateTag(loc.t("s2arm.cert.notListed"), warning: true).fixedSize()
-                } else if c.installedHere {
+                } else if entry.installedHere {
                     LauncherStateTag(sx(loc, "choose.installed")).fixedSize()
                 }
             }
             .launcherRow(interactive: true)
         }
         .controllerButtonStyle(.launcherRow)
-        .controllerID("export.sign.choose.row." + c.entry).help(c.bundleId)
+        .controllerID(id)
+        .background { if !entry.bundleId.isEmpty, let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }
     }
 }
 

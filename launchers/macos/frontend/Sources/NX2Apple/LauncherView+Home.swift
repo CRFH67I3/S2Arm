@@ -28,7 +28,7 @@ extension LauncherView {
                 if consoleEnabled && model.consoleSelected {
                     consolePanel(size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, size.height < 740 ? 24 : 40)
                 } else if let game = homeSelected {
-                    homePreview(game, size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, LauncherTheme.Space.wide * 2)   // 底下留出一条浮动提示的高度，提示出现时不压住按钮
+                    homePreview(game, size: size).padding(.horizontal, LauncherTheme.Metrics.libraryInset).padding(.bottom, size.height < 740 ? 24 : 40)
                 }
             }
             homeFooter
@@ -108,7 +108,7 @@ extension LauncherView {
             Text(game.name).font(compact ? LauncherTheme.TypeStyle.hero : LauncherTheme.TypeStyle.display)
                 .lineLimit(1).minimumScaleFactor(0.62)
                 .launcherArtShadow()
-                .help(game.id).padding(.bottom, LauncherTheme.Space.xSmall)
+                .launcherTooltip(game.id).padding(.bottom, LauncherTheme.Space.xSmall)
             LauncherFlowRow {
                 status(game).lineLimit(2)
                 HeroUpdateHint(model: model, game: game)
@@ -306,7 +306,7 @@ extension LauncherView {
                                     updateBadge { Text(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode)).font(LauncherTheme.TypeStyle.coverBadge).lineLimit(1).fixedSize() }
                                     updateBadge { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
                                 }
-                                    .help(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
+                                    .launcherTooltip(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .accessibilityLabel(BackendText.launcherText("update.hint.badge", language: loc.lang.sharedCode))
                                     .contentShape(Capsule(style: .circular))
                                     .highPriorityGesture(TapGesture().onEnded { focusUpdate(game) })
@@ -329,7 +329,7 @@ extension LauncherView {
                         if game.androidReady {
                             AndroidGlyph().scaleEffect(14.0 / 19).frame(width: 24, height: 24).foregroundStyle(LauncherPalette.ready)
                                 .launcherCoverBadge(LauncherPalette.ready, in: Circle())
-                                .help(loc.t("home.android.done")).accessibilityElement().accessibilityLabel(loc.t("home.android.done"))
+                                .launcherTooltip(loc.t("home.android.done")).accessibilityElement().accessibilityLabel(loc.t("home.android.done"))
                                 .padding(LauncherTheme.Space.small).accessibilityIdentifier("card.android." + game.id)
                         }
                     }
@@ -341,7 +341,7 @@ extension LauncherView {
                     }
             }
         }.controllerButtonStyle(.launcherSteady)
-            .help(game.name + " · " + statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
+            .launcherTooltip(game.name + " · " + statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
             .accessibilityLabel(game.name).accessibilityValue(statusLine(game).text + (game.integritySkipped ? "\n" + loc.backend(Self.integritySkippedNote) : ""))
             .accessibilityAddTraits(selected ? .isSelected : []).controllerID("card." + game.id)
             .contextMenu { cardMenu(game) }
@@ -422,6 +422,14 @@ extension LauncherView {
     private func homeCloudBlocked(_ game: GameSummary) -> Bool {
         model.cloudSyncing && game.playable && homeReturnSlot(game) == nil
     }
+    /// 主按钮停用时的悬停说明（同步 iCloud / 升级 S 级优化 / 删除或搬移）：nil = 可点，不盖透明层
+    private func homePrimaryBlockHint(_ game: GameSummary) -> String? {
+        if homeCloudBlocked(game) { return loc.t("s2arm.cloud.syncing") }
+        if model.sgradeQueued(game.id) { return loc.t("s2arm.sgrade.queuedHint") }
+        if model.sgradeUpgrading(game.id) { return loc.t("s2arm.sgrade.upgradingHint") }
+        if homeSideBlocked(game) { return model.busyHint(loc) }
+        return nil
+    }
     /// 主按钮：排着队的款是次要样式的「取消排队」，其余是奶油色主动作
     @ViewBuilder private func homePrimaryButton(_ game: GameSummary) -> some View {
         if model.exportQueued(game.id) {
@@ -437,8 +445,7 @@ extension LauncherView {
             }
                 .controllerButtonStyle(ConsolePlayButtonStyle(working: working || syncing)).layoutPriority(2)   // 0.7.3：窄窗先保主按钮整句，「更新这款」（1）其次，放不下的收成图标
                 .disabled(homePrimaryBlocked(game))
-                .busyHint(model, disabled: homeSideBlocked(game))
-                .launcherTooltip(syncing ? loc.t("s2arm.cloud.syncing") : "", placement: .above)
+                .blockHint(homePrimaryBlockHint(game))
                 .keyboardShortcut(.return, modifiers: [])
                 .accessibilityLabel(homePrimaryTitle(game))
                 .controllerID(Self.homePrimaryID(game)).controllerShortcut(.rightTrigger).controllerShortcutHintHidden()

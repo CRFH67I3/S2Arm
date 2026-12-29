@@ -541,7 +541,7 @@ struct InputSettingsSheet: View {
             .disabled(saving).launcherTooltip(t("preset.help"))
             Spacer(minLength: 0)
             status()
-            Button(t("cancel"), icon: "xmark") { cancel() }
+            Button(changes(all: true) > 0 ? t("cancel") : loc.t("action.close"), icon: "xmark") { cancel() }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(saving).controllerShortcut(.back)
             let changed = changes(all: false)
             Button(changed > 0 ? count("input.save.count", changed) : t("save"), icon: "checkmark") { save() }
@@ -774,7 +774,7 @@ struct InputControllerMap: View {
                     .font(.system(size: right ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .medium)).foregroundStyle(LauncherTheme.Colors.text)
                     .frame(width: 20, height: 20)
                     .background(JoyConGeometry.ink, in: right ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4)))
-                    .opacity(0.65).contentShape(Rectangle()).help(text(right ? "map.home" : "map.capture"))
+                    .opacity(0.65).contentShape(Rectangle()).launcherTooltip(text(right ? "map.home" : "map.capture"))
                     .position(x: right ? 38 : w - 38, y: JoyConGeometry.auxiliaryY).accessibilityHidden(true)
             }
             .frame(width: w, height: h)
@@ -822,7 +822,7 @@ struct InputControllerMap: View {
         .controllerID("input.map." + target)
         .accessibilityLabel(names.target(target)).accessibilityValue(names.short(config, target))
         .accessibilityAddTraits(active ? [.isSelected] : [])
-        .help(names.target(target) + " · " + names.short(config, target))
+        .launcherTooltip(names.target(target) + " · " + names.short(config, target))
     }
 
     private func key(_ target: String, wide: Bool = false, onStick: Bool = false, auxiliary: Bool = false) -> some View {
@@ -860,6 +860,6 @@ struct InputControllerMap: View {
                     .contentShape(Rectangle()).onTapGesture { pick(target) }.launcherHandCursor().accessibilityHidden(true)
             }
         }
-        .help(names.target(target) + " · " + names.short(config, target))
+        .launcherTooltip(names.target(target) + " · " + names.short(config, target))
     }
 }

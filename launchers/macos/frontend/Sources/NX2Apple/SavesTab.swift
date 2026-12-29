@@ -632,8 +632,8 @@ struct SaveChooseSheet: View {
                         let inside = app.source == .liveContainer
                         SigningOption(selected: pick == app.bundleId, title: loc.t(S2ArmLauncherModel.installedKey(app.source, mode: S2ArmLauncherModel.signMode(desk.phone(choice.device)))),
                                       note: [S2ArmLauncherModel.gamesText(desk.choiceGames[app.bundleId.lowercased()], loc), inside ? loc.t("sign.app.noSaves") : ""].filter { !$0.isEmpty }.joined(separator: " · "),
-                                      color: inside ? LauncherTheme.Colors.secondary.opacity(0.45) : nil, id: "saves.choose." + app.bundleId, strong: true) { pick = app.bundleId }
-                            .disabled(inside).help(app.displayName ?? app.bundleId)
+                                      color: inside ? LauncherTheme.Colors.secondary.opacity(0.45) : nil, id: "saves.choose." + app.bundleId, strong: true, tooltip: app.displayName ?? app.bundleId) { pick = app.bundleId }
+                            .disabled(inside)
                     }
                 }
                 .disabled(desk.choosing)

@@ -157,11 +157,11 @@ struct DeviceSigningSheet: View {
                     S2ArmLauncherModel.gamesText(app.games, loc),
                     app.using ? loc.t("sign.app.using") : "", inside ? loc.t("sign.app.noSaves") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         let title = loc.t(S2ArmLauncherModel.installedKey(app.source, mode: S2ArmLauncherModel.signMode(phone)))
+        let tip = app.name.isEmpty ? app.bundleId : app.name
         return Group {
-            if only { SigningLine(title: title, note: note) { if !inside { deleteButton(app) } } }
-            else { SigningOption(selected: state.app == app.bundleId, title: title, note: note, id: "sign.app." + app.bundleId, strong: true, action: { state.app = app.bundleId }) { if !inside { deleteButton(app) } } }
+            if only { SigningLine(title: title, note: note, tooltip: tip) { if !inside { deleteButton(app) } } }
+            else { SigningOption(selected: state.app == app.bundleId, title: title, note: note, id: "sign.app." + app.bundleId, strong: true, tooltip: tip, action: { state.app = app.bundleId }) { if !inside { deleteButton(app) } } }
         }
-        .help(app.name.isEmpty ? app.bundleId : app.name)
     }
 
     private func deleteButton(_ app: DeviceSigning.App) -> some View {
@@ -220,7 +220,7 @@ struct DeviceSigningSheet: View {
                            noteTip: none ? LauncherInfoTip(text: text("sign.identity.none.info"), id: id + ".none", placement: .above) : nil) {
             Button { model.phoneIdentity(device: target.id, bundleId: state.app, account: account) } label: {
                 if sending { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("sign.identity.sending")).launcherProcessing() } }
-                else { Label(loc.t(retry ? "sign.fail.retry" : "sign.identity.send"), systemImage: retry ? "arrow.clockwise" : "paperplane") }
+                else { Label(loc.t(retry ? "sign.fail.retry" : "sign.identity.send"), systemImage: retry ? "arrow.clockwise" : "iphone.and.arrow.forward") }
             }
             .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID(id).disabled(offline || model.phoneBusy).fixedSize()
         }
@@ -268,22 +268,26 @@ struct DeviceSigningSheet: View {
 struct SigningOption<Trailing: View>: View {
     static var indent: CGFloat { LauncherRadioRow<Text>.indent }
     let selected: Bool, title: String, note: String
-    let color: Color?, id: String, strong: Bool
+    let color: Color?, id: String, strong: Bool, tooltip: String
     let action: () -> Void
     let trailing: Trailing
-    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, action: @escaping () -> Void, @ViewBuilder trailing: () -> Trailing) {
-        self.selected = selected; self.title = title; self.note = note; self.color = color; self.id = id; self.strong = strong; self.action = action; self.trailing = trailing()
+    @Environment(\.padControls) private var padControls
+    @State private var focused = false
+    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, tooltip: String = "", action: @escaping () -> Void, @ViewBuilder trailing: () -> Trailing) {
+        self.selected = selected; self.title = title; self.note = note; self.color = color; self.id = id; self.strong = strong; self.tooltip = tooltip; self.action = action; self.trailing = trailing()
     }
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
-            LauncherRadioRow(selected: selected, note: note, noteColor: color, action: action) { Text(title).font(strong ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body) }.controllerID(id)
+            LauncherRadioRow(selected: selected, note: note, noteColor: color, tooltip: tooltip, tooltipShown: focused, action: action) { Text(title).font(strong ? LauncherTheme.TypeStyle.section : LauncherTheme.TypeStyle.body) }
+                .controllerID(id)
+                .background { if !tooltip.isEmpty, let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }
             trailing
         }
     }
 }
 extension SigningOption where Trailing == EmptyView {
-    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, action: @escaping () -> Void) {
-        self.init(selected: selected, title: title, note: note, color: color, id: id, strong: strong, action: action) { EmptyView() }
+    init(selected: Bool, title: String, note: String, color: Color? = nil, id: String, strong: Bool = false, tooltip: String = "", action: @escaping () -> Void) {
+        self.init(selected: selected, title: title, note: note, color: color, id: id, strong: strong, tooltip: tooltip, action: action) { EmptyView() }
     }
 }
 
@@ -293,11 +297,12 @@ struct SigningLine<Trailing: View>: View {
     var color: Color?
     /// 标题后面、小字后面的 ⓘ
     var tip: LauncherInfoTip?, noteTip: LauncherInfoTip?
+    var tooltip = ""
     @ViewBuilder let trailing: Trailing
     var body: some View {
         HStack(spacing: LauncherTheme.Space.medium) {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                HStack(spacing: LauncherTheme.Space.info) { Text(title).font(LauncherTheme.TypeStyle.section).launcherGroupLine(); tip.frame(height: 20) }
+                HStack(spacing: LauncherTheme.Space.info) { Text(title).font(LauncherTheme.TypeStyle.section).launcherGroupLine().launcherTooltip(tooltip); tip.frame(height: 20) }
                 HStack(spacing: LauncherTheme.Space.info) {
                     Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(color ?? LauncherTheme.Colors.secondary).launcherWrap()
                     noteTip.frame(height: 16)

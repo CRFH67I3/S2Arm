@@ -33,7 +33,7 @@ package struct CardPageHeading: View {
         LauncherHeadingLine {
             Text(title).font(LauncherTheme.TypeStyle.display)
         } subtitle: {
-            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).help(note)
+            Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).launcherTooltip(note)
         }
     }
 }
@@ -182,13 +182,13 @@ package struct CardRow<Trailing: View>: View {
                             PathLink(detail, help: help)
                         } else {
                             Text(LauncherCopy.note(detail)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone)
-                                .launcherWrap().help(LauncherCopy.note(help.isEmpty ? detail : help))
+                                .launcherWrap().launcherTooltip(help.isEmpty ? "" : LauncherCopy.note(help))
                         }
                     }
                     if let path { ShortPath(path) }
                     if !detail2.isEmpty {
                         if detail2.hasPrefix("/") || detail2.hasPrefix("~") { PathLink(detail2) }
-                        else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(detail2) }
+                        else { Text(detail2).font(.mono(12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).launcherTooltip(detail2) }
                     }
                     if !ready.isEmpty { note(ready, "checkmark", LauncherPalette.ready) }
                     if !warning.isEmpty { note(warning, "exclamationmark.triangle", LauncherPalette.warning) }
@@ -199,7 +199,7 @@ package struct CardRow<Trailing: View>: View {
     }
 
     private var cut: some View {
-        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).help(detail)
+        Text(detail).font(LauncherTheme.TypeStyle.caption).foregroundStyle(tone).lineLimit(1).truncationMode(.middle).launcherTooltip(detail)
     }
     private func line(_ status: CardRowStatus) -> some View {
         let word = Text(status.text).font(LauncherTheme.TypeStyle.captionStrong).foregroundColor(status.color), dot = Text(verbatim: " · ").font(LauncherTheme.TypeStyle.caption).foregroundColor(tone)
@@ -244,10 +244,10 @@ package struct PathLink: View {
             }
             .buttonStyle(.plain).launcherKeyboardFocus(radius: nil).controllerExcluded("path.link")   // 只给鼠标点：同一行右边有按钮，手柄不用在路径上多停一下
             .onHover { hovering = $0 }.launcherHandCursor()
-            .help(help.isEmpty ? path : help)
+            .launcherTooltip(help.isEmpty ? path : help)
             .accessibilityHint(Text(path))
         } else {
-            text.foregroundStyle(.secondary).help(help.isEmpty ? path : help)
+            text.foregroundStyle(.secondary).launcherTooltip(help.isEmpty ? path : help)
         }
     }
 }
@@ -267,7 +267,7 @@ package struct ShortPath: View {
             ForEach(Array(choices.enumerated()), id: \.offset) { _, text in line(text).fixedSize() }
             line(choices.last ?? "").truncationMode(.tail)
         }
-        .help(parts.joined(separator: " › ")).accessibilityLabel(parts.joined(separator: " › "))
+        .launcherTooltip(parts.joined(separator: " › ")).accessibilityLabel(parts.joined(separator: " › "))
     }
     private func line(_ text: String) -> some View { Text(text).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).lineLimit(1) }
     /// 从写全到只剩头尾，一层一层省

@@ -121,7 +121,7 @@ private struct BlockHintModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             if let hint {   // 只在置灰时盖（hint 非空 = 置灰），不挡可点时的点击
-                Color.clear.contentShape(Rectangle()).help(hint)
+                Color.clear.contentShape(Rectangle()).launcherTooltip(hint, placement: .above)
                     .accessibilityElement().accessibilityLabel(hint).accessibilityIdentifier("block.hint")
             }
         }
@@ -135,7 +135,7 @@ private struct BusyHintModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             if disabled, let hint = model.busyHint(loc) {   // 忙时仍能点的按钮（如出包排队）不盖，免得挡住点击
-                Color.clear.contentShape(Rectangle()).help(hint)
+                Color.clear.contentShape(Rectangle()).launcherTooltip(hint, placement: .above)
                     .accessibilityElement().accessibilityLabel(hint).accessibilityIdentifier("busy.hint")
             }
         }

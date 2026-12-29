@@ -84,7 +84,7 @@ struct ImportChecklist: View {
         let problem = check.state == .failed ? check.problem(loc) : ""
         let reason = check.state == .failed ? LauncherCopy.note(loc.backend(check.reason)) : ""
         let name = VStack(alignment: .leading, spacing: 2) {
-            Text(check.fileName).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).help(check.fileName)
+            Text(check.fileName).font(LauncherTheme.TypeStyle.section).lineLimit(1).truncationMode(.middle).launcherTooltip(check.fileName)
             Text(check.size).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).lineLimit(1)
         }
         return HStack(spacing: LauncherTheme.Space.medium) {

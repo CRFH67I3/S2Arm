@@ -401,8 +401,8 @@ enum LauncherPadSpatial {
         }
         if !targets.contains(where: { $0.id == focusedID }) && !(window === self.window && focusedID?.hasPrefix("card.") == true) {
             let registeredDefault = known.first { $0.preferred && $0.enabled && $0.view.window === window && !$0.view.visibleRect.isEmpty }?.id
-            // 没指定时，焦点先落在这页的确认钮（ZR 那颗，界面显示 A）：进页面直接按 A 就是确认（单只 Joy-Con 没有 ZR）
-            let submit = known.first { $0.shortcuts.contains(.rightTrigger) && !$0.shortcutsRequireFocus && $0.enabled
+            // 没指定时，焦点先落在这页的确认钮（ZR 那颗，界面显示 A），但带 .back 的关闭/取消钮不自动落焦，避免误触关闭
+            let submit = known.first { $0.shortcuts.contains(.rightTrigger) && !$0.shortcuts.contains(.back) && !$0.shortcutsRequireFocus && $0.enabled
                 && $0.view.window === window && !$0.view.visibleRect.isEmpty }?.id
             // 原生提示框（没注册的控件）：焦点先落在它的确认钮，按 A 就是确认
             let nativeSubmit = known.contains(where: { $0.view.window === window }) ? nil
@@ -410,9 +410,12 @@ enum LauncherPadSpatial {
                     targets.first { ($0.element as? NSView) === pair.1 || ($0.element as? NSCell)?.controlView === pair.1 }?.id }
             let preferred = registeredDefault ?? (window === self.window ? defaultFocus() : nil) ?? submit ?? nativeSubmit
             let content = window === self.window ? targets.filter { $0.frame.maxY < window.frame.maxY - 64 } : targets
-            // 原来停着的控件没了、或刚打开还没有焦点：不自己落到 ⓘ 上（它常常是最上面那个），不然说明会突然弹出来，方向键也像被它抢走
-            let landable = content.filter { !$0.id.hasSuffix(".info") }
-            focusedID = preferred.flatMap { id in targets.first(where: { $0.id == id })?.id } ?? landable.first?.id ?? content.first?.id ?? targets.first?.id
+            // 原来停着的控件没了、或刚打开还没有焦点：不自己落到 ⓘ、停止/取消游戏、或关闭/取消类按钮上，避免误触；等手柄移动再落焦
+            let backIDs = Set(known.filter { $0.view.window === window && $0.shortcuts.contains(.back) }.map(\.id))
+            let autoSafe: (LauncherPadTarget) -> Bool = { !$0.id.hasSuffix(".info") && $0.id != "play.stop" && $0.id != "play.cancel" && !backIDs.contains($0.id) }
+            let landable = content.filter(autoSafe)
+            let fallbackSafe = targets.filter(autoSafe)
+            focusedID = preferred.flatMap { id in targets.first(where: { $0.id == id })?.id } ?? landable.first?.id ?? fallbackSafe.first?.id
         }
         return targets
     }
@@ -471,6 +474,11 @@ enum LauncherPadSpatial {
                 else { currentWindow.close() }
             }
         case .left, .right, .up, .down:
+            if selected == nil {
+                // 刚打开时若刻意留空（如只有关闭/停止按钮），手柄一移动就落焦到第一个可操作按钮
+                if let first = all.first(where: { !$0.id.hasSuffix(".info") }) ?? all.first { focus(first.id) }
+                break
+            }
             let step = action == .left ? -1 : 1
             if action == .left || action == .right,
                let control = known.first(where: { $0.id == focusedID && $0.enabled && $0.view.window === currentWindow }), let adjust = control.adjust { adjust(step); break }

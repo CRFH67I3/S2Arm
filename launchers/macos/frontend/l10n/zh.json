@@ -2025,6 +2025,8 @@
   "s2arm.cloud.error.writeBack": "已使用 {0} 的进度，写回 iCloud 失败（{1}），下次同步会重试",
   "s2arm.cloud.failed": "iCloud 存档没有同步：{0}",
   "s2arm.cloud.syncing": "正在同步 iCloud 存档…",
+  "s2arm.sgrade.queuedHint": "排队等待升级 S 级优化",
+  "s2arm.sgrade.upgradingHint": "正在升级 S 级优化",
   "s2arm.cloud.busyAfterSync": "同步期间启动了其他任务，请等它完成再点开始游戏",
   "s2arm.install.titlePad": "装到 iPad",
   "s2arm.fail.locations": "读不到存放位置",

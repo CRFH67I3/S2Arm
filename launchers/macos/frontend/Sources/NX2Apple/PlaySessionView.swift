@@ -88,7 +88,7 @@ struct PlaySessionView: View {
         let clock = max(0, Int(end.timeIntervalSince(start)))
         let played = total > session.playedBefore ? min(clock, total - session.playedBefore) : clock   // 累计由运行时记（切到别的窗口不算）；还没读到时先按起止时刻
         return HStack(alignment: .top, spacing: LauncherTheme.Space.page) {
-            fact("s2arm.play.session", duration(played)).help(timeRange(start, end)).accessibilityIdentifier("play.summary.session")   // 几点到几点：停上去看
+            fact("s2arm.play.session", duration(played)).launcherTooltip(timeRange(start, end)).accessibilityIdentifier("play.summary.session")   // 几点到几点：停上去看
             if total > 0 { fact("s2arm.play.total", duration(total)) }
         }
         .padding(.leading, ResultLayout.indent)   // 和标题「已结束」的字同一条左缘
@@ -284,11 +284,11 @@ struct PlaySessionView: View {
             if checking {
                 Button { model.stopPlay() } label: { Label(loc.t("task.cancel"), systemImage: "xmark") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
-                    .keyboardShortcut(".", modifiers: .command).controllerID("play.cancel").controllerShortcut(.rightTrigger)
+                    .keyboardShortcut(".", modifiers: .command).controllerID("play.cancel")
             } else if finished == nil {
                 Button { model.stopPlay() } label: { Label(loc.t("s2arm.play.stop"), systemImage: "stop.fill") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(session.phase == .stopping)
-                    .keyboardShortcut(".", modifiers: .command).controllerID("play.stop").controllerShortcut(.rightTrigger)
+                    .keyboardShortcut(".", modifiers: .command).controllerID("play.stop")
             } else {
                 if !failed, let game {   // 失败时「再玩一次」在上面的失败说明里；这里是次要按钮，确认键仍是回游戏库，不会误开
                     Button { model.play(game, uiLanguage: uiLanguage) } label: { Label(loc.t("s2arm.play.again"), systemImage: "play.fill") }

@@ -49,7 +49,7 @@ struct AppleLoginSheet: View {
                     Text(lx(loc, "working")).font(LauncherTheme.TypeStyle.detail).launcherProcessing()
                 } else if !isDone, !isCode {
                     if refusedHere, cooling == nil {
-                        CopyReportButton(model: model, gameID: nil, operations: ["appleLogin"], fallback: failure?.text ?? "").help(loc.reportHint)
+                        CopyReportButton(model: model, gameID: nil, operations: ["appleLogin"], fallback: failure?.text ?? "").launcherTooltip(loc.reportHint)
                     } else { LauncherSheetNote(lx(loc, "privacy")) }
                 }
                 Spacer()

@@ -1320,13 +1320,14 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
             navigation.focus("androidsheet.folder"); navigation.handle(.right)
             XCTAssertEqual(navigation.focusedID, "androidsheet.folder.info", "手柄从「导出到文件夹」往右先到 ⓘ")
             func tip() -> NSWindow? { UIStage.shared.children(of: window).first { $0.identifier?.rawValue == "launcher.tooltip" && UIStage.shared.isShown($0) } }
+            navigation.handle(.confirm)
             try await waitForUI { tip() != nil }
             navigation.handle(.right)
             XCTAssertEqual(navigation.focusedID, "androidsheet.folder.choose", "再往右是「选择…」")
             try await waitForUI { tip() == nil }
             navigation.focus("androidsheet.folder.info"); navigation.handle(.left)
             XCTAssertEqual(navigation.focusedID, "androidsheet.folder", "往左回到勾选")
-            navigation.handle(.right)
+            navigation.handle(.right); navigation.handle(.confirm)
             try await waitForUI { tip() != nil }
         }, android)
         m.androidPhoneChoice = "a3"

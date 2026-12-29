@@ -117,10 +117,10 @@ struct LocalPlayersPanel: View {
                 }.controllerButtonStyle(.launcherSteady).accessibilityIdentifier("players.row." + (p.isFirst ? "first" : p.uid))
                     .padding(.trailing, LauncherTheme.Space.medium)   // 名字的选中框往外让开一圈，不压到铅笔
                 Button { start(.renaming(p.uid), p.name) } label: { Image(systemName: "pencil") }
-                    .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).help(loc.t("s2arm.players.rename")).accessibilityLabel(loc.t("s2arm.players.rename"))
+                    .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).launcherTooltip(loc.t("s2arm.players.rename")).accessibilityLabel(loc.t("s2arm.players.rename"))
                 if !p.isFirst {
                     Button { start(.removing(p.uid), "") } label: { Image(systemName: "trash") }
-                        .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).help(loc.t("s2arm.players.remove")).accessibilityLabel(loc.t("s2arm.players.remove"))
+                        .controllerButtonStyle(ConsoleIconButtonStyle(size: 32, backgroundless: true)).launcherTooltip(loc.t("s2arm.players.remove")).accessibilityLabel(loc.t("s2arm.players.remove"))
                 }
             }
             .padding(.trailing, -LauncherTheme.Space.small)

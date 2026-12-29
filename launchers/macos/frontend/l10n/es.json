@@ -2024,6 +2024,8 @@
   "s2arm.cloud.error.writeBack": "Se usa el progreso de {0}, pero no se pudo escribir en iCloud: {1}\nSe reintentará en la próxima sincronización",
   "s2arm.cloud.failed": "Las partidas guardadas de iCloud no se sincronizaron: {0}",
   "s2arm.cloud.syncing": "Sincronizando partidas guardadas de iCloud…",
+  "s2arm.sgrade.queuedHint": "En cola para mejorar a nivel S",
+  "s2arm.sgrade.upgradingHint": "Mejorando optimización de nivel S",
   "s2arm.cloud.busyAfterSync": "Otra tarea empezó durante la sincronización, así que el juego no arrancó. Haz clic en Jugar de nuevo cuando termine",
   "s2arm.install.titlePad": "Instalar en el iPad",
   "s2arm.fail.locations": "No se pudieron leer las ubicaciones de almacenamiento",

@@ -41,7 +41,7 @@ struct TaskDetail: View {
             TaskArtwork(covers: covers, game: game).frame(width: 164, height: 164 / 1.8).clipShape(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control))
                 .overlay(RoundedRectangle(cornerRadius: LauncherTheme.Radius.control).strokeBorder(LauncherTheme.Colors.border)).launcherArtShadow().accessibilityHidden(true)
             VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                Text(text.name(task)).font(LauncherTheme.TypeStyle.page).lineLimit(2).help(text.name(task))
+                Text(text.name(task)).font(LauncherTheme.TypeStyle.page).lineLimit(2).launcherTooltip(text.name(task))
                 Text(text.sub(task)).font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap()
                 if let game {
                     HStack(spacing: LauncherTheme.Space.small) {
@@ -358,7 +358,7 @@ struct TaskDetail: View {
             let operation = s?.export?.failed.first.map(ExportSessionText.reportOperation) ?? task.kind.rawValue
             CopyErrorButton(model: model, platform: s?.export?.failed.first?.title(loc) ?? task.device?.kind, gameID: task.gameID, operation: operation,
                             fallback: S2ArmLauncherModel.reportUnavailable(loc.backend(message), code: code))
-            CopyReportButton(model: model, gameID: task.gameID, operations: [operation], fallback: loc.backend(message), capsule: true).help(loc.reportHint)
+            CopyReportButton(model: model, gameID: task.gameID, operations: [operation], fallback: loc.backend(message), capsule: true).launcherTooltip(loc.reportHint)
         }
         if pushOnly, task.device == nil { androidSteps }
     }

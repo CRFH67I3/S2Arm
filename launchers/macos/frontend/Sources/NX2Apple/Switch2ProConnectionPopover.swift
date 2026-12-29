@@ -136,7 +136,7 @@ struct Switch2ProConnectionPopover: View {
                                                             right: controller.allDevices.first { $0.kind == 3 }.flatMap { ns2Tint($0.id) }))
                         .frame(width: 48, height: 36)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).help(title)   // 太长一行截断（同蓝牙那块），悬停看全名
+                        Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail).launcherTooltip(title)   // 太长一行截断（同蓝牙那块），悬停看全名
                         StatusLine(color: NS2LauncherController.dotColor(status), text: NS2LauncherController.statusText(status, lang: lang, bluetoothDenied: controller.bluetoothDenied), busy: status == .searching)
                     }
                 }
@@ -156,7 +156,7 @@ struct Switch2ProConnectionPopover: View {
                         .controllerExcluded("controller.main-action")
                     Button { setSettings(!showSettings) } label: { Image(systemName: "gearshape").font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)) }
                         .controllerButtonStyle(LauncherIconButtonStyle(lit: showSettings))   // 方钮，高度同左边主按钮
-                        .help(t("settings"))
+                        .launcherTooltip(t("settings"))
                         .accessibilityLabel(t("settings"))
                         .controllerID("controller.settings")
                         .anchorPreference(key: GearAnchorKey.self, value: .bounds) { $0 }
@@ -187,7 +187,7 @@ struct Switch2ProConnectionPopover: View {
                         ControllerIcon(glyph: glyph, colors: colors).frame(width: 48, height: 36)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(LauncherTheme.TypeStyle.panelTitle).lineLimit(1).truncationMode(.tail)   // 蓝牙手柄名字太长照截断（缩字太小），悬停看全名
-                                .help(names.isEmpty ? title : names.joined(separator: "\n"))
+                                .launcherTooltip(names.isEmpty ? title : names.joined(separator: "\n"))
                             StatusLine(color: NS2LauncherController.dotColor(state), text: NS2LauncherController.statusText(state, lang: lang))
                         }
                     }
@@ -290,7 +290,7 @@ struct Switch2ProConnectionPopover: View {
                                                 .frame(width: 28, height: 28).contentShape(Rectangle())
                                         }
                                         .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small)   // 平时只有图标，指到时才有亮框
-                                        .help(faceMapTitle)
+                                        .launcherTooltip(faceMapTitle)
                                         .accessibilityLabel("P\(index + 1) \(faceMapTitle)")
                                         .controllerID("controller.player.\(index).faceMap")
                                         .anchorPreference(key: FaceMapAnchorKey.self, value: .bounds) { index == currentPlayer ? $0 : nil }
@@ -655,7 +655,7 @@ private struct PlayerRow: View {
             }
             ControllerIcon(glyph: glyph, colors: colors).frame(width: 32, height: 24)
             HStack(spacing: 0) {
-            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).help(name)   // 列表里的名称太长照截断（悬停看全名）
+            Text(name).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).truncationMode(.tail).launcherTooltip(name)   // 列表里的名称太长照截断（悬停看全名）
                 .foregroundStyle(flashing ? Self.ledOn : Color.primary)
                 .animation(.easeOut(duration: flashing ? 0.05 : 0.35), value: flashing)
             Spacer(minLength: 0)
@@ -685,7 +685,7 @@ private struct PlayerRow: View {
                         .frame(width: 20, height: 20).contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.launcherGlyph)
-                .help(clearLabel)
+                .launcherTooltip(clearLabel)
                 .accessibilityLabel(clearLabel)
             }
             if reserve > 0 { Color.clear.frame(width: reserve - 4, height: 1).accessibilityHidden(true) }

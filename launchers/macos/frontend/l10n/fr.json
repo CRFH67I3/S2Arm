@@ -2024,6 +2024,8 @@
   "s2arm.cloud.error.writeBack": "La progression de {0} est utilisée, mais l’écriture dans iCloud a échoué : {1}\nNouvel essai à la prochaine synchronisation",
   "s2arm.cloud.failed": "Les sauvegardes iCloud n'ont pas été synchronisées : {0}",
   "s2arm.cloud.syncing": "Synchronisation des sauvegardes iCloud…",
+  "s2arm.sgrade.queuedHint": "En attente de mise à niveau S-Grade",
+  "s2arm.sgrade.upgradingHint": "Mise à niveau S-Grade en cours",
   "s2arm.cloud.busyAfterSync": "Une autre tâche a démarré pendant la synchronisation, le jeu n'a pas démarré. Cliquez à nouveau sur Jouer une fois qu'elle sera terminée.",
   "s2arm.install.titlePad": "Installer sur l'iPad",
   "s2arm.fail.locations": "Impossible de lire les emplacements de stockage",

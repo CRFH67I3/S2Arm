@@ -2024,6 +2024,8 @@
   "s2arm.cloud.error.writeBack": "Progress from {0} is in use; the next sync will retry writing it to iCloud after error {1}",
   "s2arm.cloud.failed": "iCloud saves didn't sync: {0}",
   "s2arm.cloud.syncing": "Syncing iCloud saves…",
+  "s2arm.sgrade.queuedHint": "Queued for S-Grade upgrade",
+  "s2arm.sgrade.upgradingHint": "Upgrading S-Grade optimization",
   "s2arm.cloud.busyAfterSync": "Click Play after the task started during sync finishes",
   "s2arm.install.titlePad": "Install on iPad",
   "s2arm.fail.locations": "Couldn't read storage locations",

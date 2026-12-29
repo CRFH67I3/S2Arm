@@ -31,12 +31,13 @@ struct GameSizesList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             ForEach(Self.rows(sizes), id: \.id) { row in
-                HStack {
+                let note = Self.note(row.id, sizes, language: loc.lang.sharedCode)
+                HStack(spacing: LauncherTheme.Space.info) {
                     Text(t(row.id)).foregroundStyle(.secondary)
+                    if !note.isEmpty { LauncherInfoTip(text: note, id: "menu.size." + row.id) }
                     Spacer(minLength: 8)
                     Text(row.bytes > 0 ? size(row.bytes) : "-").monospacedDigit()
                 }
-                .help(Self.note(row.id, sizes, language: loc.lang.sharedCode))
             }
         }
         .font(LauncherTheme.TypeStyle.caption)
@@ -84,10 +85,11 @@ struct GameUsageSection: View {
             if !sizes.measured { CardRow(loc.t("s2arm.space.unmeasured")) { EmptyView() } }
             else {
                 ForEach(rows, id: \.id) { row in
-                    CardRow(BackendText.launcherText("library.sizes." + row.id, language: language)) {
+                    let note = GameSizesList.note(row.id, sizes, language: language)
+                    CardRow(BackendText.launcherText("library.sizes." + row.id, language: language),
+                            accessory: note.isEmpty ? nil : AnyView(LauncherInfoTip(text: note, id: "space.size." + row.id))) {
                         Text(size(row.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
                     }
-                    .help(GameSizesList.note(row.id, sizes, language: language))
                     if row.id != rows.last?.id { CardDivider() }
                 }
             }

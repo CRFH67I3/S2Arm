@@ -450,6 +450,7 @@ private struct LauncherHighlight: ViewModifier {
     let interactive: Bool
     let radius: CGFloat
     var rest: Color = .clear
+    var edge: Bool = true
     @Environment(\.isEnabled) private var enabled
     @Environment(\.launcherPressed) private var pressed
     @State private var hovered = false
@@ -458,7 +459,7 @@ private struct LauncherHighlight: ViewModifier {
         let hot = hovered && interactive && enabled
         content
             .background(selected || pressed && interactive ? LauncherTheme.Colors.active : hot ? LauncherTheme.Colors.hover : rest, in: shape)
-            .launcherHoverEdge(shape, on: hot)
+            .launcherHoverEdge(shape, on: edge && hot)
             .contentShape(shape)
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.12), value: hovered)
@@ -466,13 +467,13 @@ private struct LauncherHighlight: ViewModifier {
 }
 
 package extension View {
-    /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的亮框往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
+    /// 列表里的一行：文字、分隔线和标题共用同一条左右缘，只有指到时的底色往两侧伸出去。放在 `launcherList()` 里；行与行之间放 `CardDivider()`。
     ///   选中由行里的勾选框 / 圆点表示，不垫底色：底色比分隔线宽，看起来就是没对齐
     ///   `interactive`：整行就是一个按钮（展开、勾选）时才给；右边有按钮、下拉、开关的行不给，亮框在那个控件上
     func launcherRow(interactive: Bool = false, vertical: CGFloat = LauncherTheme.Space.medium) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, vertical)
-            .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius))
+            .modifier(LauncherHighlight(selected: false, interactive: interactive, radius: LauncherTheme.Focus.rowRadius, edge: false))
     }
 
     /// 不在 `launcherList()` 里的展开收合标题：上下留白是真的占位，框不会压到前后内容。展开的内容再隔 `Space.medium`。
@@ -609,7 +610,7 @@ package struct LauncherTabs: View {
                 .launcherWideClick(LauncherTheme.Space.small) { withAnimation(.easeOut(duration: 0.15)) { choose(o.value) } }   // 到下划线为止整格都点得到
                 .overlay(alignment: .bottom) { LauncherTabUnderline(on).allowsHitTesting(false) }
                 .controllerID(idPrefix + o.value).accessibilityIdentifier(idPrefix + o.value)
-                .accessibilityLabel(o.label).help(compact ? o.label : "")
+                .accessibilityLabel(o.label).launcherTooltip(compact ? o.label : "")
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .onHover { hovered = $0 ? o.value : (hovered == o.value ? nil : hovered) }
             }
@@ -686,7 +687,7 @@ package struct LauncherPickField: View {
             .opacity(enabled ? 1 : 0.55)
         }
         .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Metrics.controlRadius).controllerID(id)
-        .help(full.isEmpty ? value : full)
+        .launcherTooltip(full.isEmpty ? value : full)
         .accessibilityLabel([title, value, action].joined(separator: ", ")).accessibilityIdentifier(id)
     }
 }
@@ -703,7 +704,7 @@ package struct LauncherStateTag: View {
         .foregroundStyle(warning ? LauncherPalette.warning : LauncherTheme.Colors.text)
         .padding(.horizontal, LauncherTheme.Space.medium).frame(height: 26)
         .background(LauncherTheme.Colors.control, in: Capsule(style: .circular))
-        .help(text).accessibilityElement(children: .combine)
+        .launcherTooltip(text).accessibilityElement(children: .combine)
     }
 }
 

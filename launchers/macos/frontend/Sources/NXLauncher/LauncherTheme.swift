@@ -541,13 +541,13 @@ package struct LauncherSheetHeading: View {
         VStack(alignment: .leading, spacing: 2) {   // 副标题贴着标题、小得多：两行是一件事
             HStack(spacing: LauncherTheme.Space.medium) {   // 字号不同的中文按基线对会一高一低，这里上下居中
                 Group {
-                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).help(title) } }
+                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).launcherTooltip(title) } }
                     else { Text(title).launcherWrap() }
                 }
                 .font(LauncherTheme.TypeStyle.panelTitle).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 badge
                 if !game.isEmpty {
-                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(game)
+                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).launcherTooltip(game)
                 }
             }
             if !subtitle.isEmpty {   // 自成一行、放不下就折行：不和标题抢宽度，也不截断
@@ -1136,7 +1136,7 @@ package struct LauncherWebLink: View {
             .font(font).contentShape(Rectangle())
         }
         .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: LauncherTheme.Space.xSmall).launcherHandCursor()   // 框和字隔开
-        .accessibilityAddTraits(.isLink).accessibilityRemoveTraits(.isButton).help(url.absoluteString)
+        .accessibilityAddTraits(.isLink).accessibilityRemoveTraits(.isButton).launcherTooltip(url.absoluteString)
     }
 }
 

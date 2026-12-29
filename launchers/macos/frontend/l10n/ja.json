@@ -2024,6 +2024,8 @@
   "s2arm.cloud.error.writeBack": "{0} の進行状況に切り替えましたが、iCloud に書き戻せませんでした：{1}\n次回の同期で再試行します",
   "s2arm.cloud.failed": "iCloud セーブデータを同期できませんでした：{0}",
   "s2arm.cloud.syncing": "iCloud セーブデータを同期中…",
+  "s2arm.sgrade.queuedHint": "S 級最適化のアップグレード待機中",
+  "s2arm.sgrade.upgradingHint": "S 級最適化をアップグレード中",
   "s2arm.cloud.busyAfterSync": "同期中に別のタスクが開始されたため、ゲームを起動できませんでした。完了したら再度プレイをクリックしてください。",
   "s2arm.install.titlePad": "iPad にインストール",
   "s2arm.fail.locations": "保存場所を読み込めませんでした",

@@ -406,7 +406,7 @@ struct LauncherView: View {
     }
     private var version: some View {
         Text(verbatim: Self.displayVersion).font(LauncherTheme.TypeStyle.micro).monospacedDigit().foregroundStyle(.tertiary)
-            .lineLimit(1).fixedSize().textSelection(.enabled).help(Self.displayVersion).accessibilityIdentifier("topbar.version")
+            .lineLimit(1).fixedSize().textSelection(.enabled).launcherTooltip(Self.displayVersion, placement: .below).accessibilityIdentifier("topbar.version")
     }
     /// 非首页（出包页、批量出包、游玩/作业进度与结果页）的柔光取自正在处理的那款游戏；其余取首页选中的那款。
     private var backdropGame: GameSummary? {
@@ -874,7 +874,7 @@ private struct ToastCloseButton: View {
         Button(action: action) {
             Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.button, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .controllerButtonStyle(.plain).foregroundStyle(LauncherTheme.Colors.text).help(label).accessibilityLabel(label)
+        .controllerButtonStyle(.plain).foregroundStyle(LauncherTheme.Colors.text).launcherTooltip(label).accessibilityLabel(label)
     }
 }
 
