@@ -58,7 +58,7 @@ package struct CardGroup<Content: View>: View {
 
     package var body: some View {
         Group {
-            if let labelWidth {
+            if let labelWidth, !label.isEmpty {
                 HStack(alignment: .launcherGroupLine, spacing: LauncherTheme.Space.section) {
                     LauncherGroupTitle(label, accessory: accessory).frame(width: labelWidth, alignment: .leading)
                     VStack(alignment: .leading, spacing: 0) {

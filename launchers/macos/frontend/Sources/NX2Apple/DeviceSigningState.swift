@@ -65,6 +65,9 @@ final class DeviceSigningState: ObservableObject {
             do {
                 let now = try await model.provider.signingInfo(device: target.device.id, tv: target.tv, account: account, teamId: typed, online: true)
                 guard id == loadID else { return }
+                if !target.tv, target.fresh || now.account == model.appleAccount?.account {
+                    model.appleSessionExpired = now.problem == "apple_session_expired"
+                }
                 take(now, account: account)
                 if account != nil, now.teams.count > 1 { step = .team }
             } catch { if id == loadID, info == nil { problem = error.localizedDescription } }
@@ -92,6 +95,14 @@ final class DeviceSigningState: ObservableObject {
     }
     private var appChanged: Bool { !app.isEmpty && app != info?.apps.first(where: \.using)?.bundleId }
     var changed: Bool { appChanged || signChanged }
+    /// 选好的这种签法现在用得了：账号登录着，或证书选好了；自签不用准备
+    private var ready: Bool {
+        guard let draft else { return false }
+        if target.tv || draft.mode == .appleId { return !draft.account.isEmpty && draft.problem != "apple_session_expired" }
+        return draft.mode != .devCert || draft.certs.contains { $0.entry == draft.cert }
+    }
+    /// 没有改动也能按（按了就关），只有还没准备好、又没改过什么时才停用（12-29）
+    var canApply: Bool { !saving && (changed || ready) }
     private var signChanged: Bool { info.map { a in draft.map { choice($0) != choice(a) } ?? false } ?? false }
 
     /// 选好的这种签法是哪个团队；自签不知道

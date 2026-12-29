@@ -42,6 +42,21 @@ import S2ArmAppleAdapter
         XCTAssertTrue(sent(f, "phoneChooseApp").isEmpty, "没换 S2Arm 就不发")
     }
 
+    /// 没有改动、也没有问题：「应用」照样能按，按了就关，什么都不发；登录过期又没改过才停用
+    func testApplyStaysAvailableWithoutChanges() async throws {
+        let f = try fixture()
+        f.model.signingFor = SigningTarget(device: TaskDevice(id: "P1", name: "示例", kind: "iPhone"), host: "main")
+        let s = try await state(f)
+        XCTAssertFalse(s.changed); XCTAssertTrue(s.canApply)
+        s.apply()
+        try await waitForUI { f.model.signingFor == nil }
+        XCTAssertTrue(sent(f, "signingSet").isEmpty); XCTAssertTrue(sent(f, "phoneChooseApp").isEmpty)
+        f.runner.overrides["signingInfo"] = Self.phone.merging(["problem": "apple_session_expired"]) { $1 }
+        let expired = try await state(f)
+        XCTAssertFalse(expired.canApply)
+        expired.draft?.mode = .external; XCTAssertTrue(expired.canApply, "换成用得了的签法就能按")
+    }
+
     func testAnotherTeamAsksFirst() async throws {
         let f = try fixture(), s = try await state(f)
         s.draft?.team = "FGHIJ67890"; s.draft?.teamName = "Example Studio"

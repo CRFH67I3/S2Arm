@@ -164,6 +164,7 @@ extension S2ArmLauncherModel {
                 if let version = result["version"] as? String, !version.isEmpty {
                     availableUpdate = result
                     activateWindow?()
+                    if appleLoginHost == nil { showEnvironment = false }   // 正在设置里登录 Apple ID：不收，等玩家关了再弹
                     showUpdatePopup()
                     return
                 }

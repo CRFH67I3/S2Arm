@@ -64,7 +64,7 @@ struct DeviceSigningSheet: View {
                     .controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back).controllerID("sign.cancel")
                 Button(loc.t("sign.apply"), icon: "checkmark") { state.apply() }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
-                    .controllerID("sign.apply").disabled(!state.changed || state.saving)
+                    .controllerID("sign.apply").disabled(!state.canApply)
             }
         }
         .sheet(item: $state.step) { step in

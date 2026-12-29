@@ -512,6 +512,11 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "settings-iphone", title: "设置：iPhone 与同步") { s in s.model.showEnvironment = true; try await s.press("settings.tab.iphone") },
         Scenario(id: "settings-env", title: "设置：执行环境") { s in s.model.showEnvironment = true; try await s.press("settings.tab.environment") },
         Scenario(id: "settings-updates", title: "设置：更新与高级") { s in s.model.showEnvironment = true; try await s.press("settings.tab.updates") },
+        Scenario(id: "settings-login-update", title: "设置：登录 Apple ID 时查到新版", data: signedOut) { s in
+            s.model.showEnvironment = true; try await s.press("settings.tab.updates")
+            s.model.openAppleLogin(host: "settings"); try await s.until("登录弹窗") { s.window?.attachedSheet?.attachedSheet != nil }
+            s.model.checkForUpdatesManually(); try await s.until("查到新版") { s.model.updatePopup != nil }; s.tick()
+        },
         Scenario(id: "launch", title: "启动设置", figma: "R06-02") { $0.model.displayRequest = "fixture" },
         Scenario(id: "panel-messages", title: "消息面板") { try await $0.press("top.messages"); try await $0.pause(500) },
         Scenario(id: "panel-players", title: "玩家面板") { try await $0.press("top.player"); try await $0.pause(500) },

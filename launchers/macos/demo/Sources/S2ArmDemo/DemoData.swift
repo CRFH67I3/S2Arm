@@ -173,7 +173,18 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         case "phoneOverview": return work { end("", ["phones": self.scene.phones.map { p in p.merging(["signing": self.signingBrief(p["device"] as? String ?? "")]) { a, b in a is [String: Any] ? a : b } }]) }
         case "signingInfo":
             return work { try? await Task.sleep(for: .milliseconds(r["online"] as? Bool == true ? self.tick * 5 : 10)); end("", self.signingInfo(r)) }
-        case "signingSet": return work { self.scene.signing[r["device"] as? String ?? ""] = r; end("", ["pending": true]) }
+        case "signingSet": return work {
+            let device = r["device"] as? String ?? "", fresh = r["default"] as? Bool == true || device.isEmpty
+            self.scene.signing[device] = r
+            if fresh, let m = r["mode"] as? String {
+                self.scene.signMode = m
+                if m == "appleId", let team = r["team"] as? String, !team.isEmpty {
+                    self.scene.account["team"] = team
+                    if let name = r["teamName"] as? String, !name.isEmpty { self.scene.account["teamName"] = name }
+                }
+            }
+            end("", ["pending": !fresh])
+        }
         case "tvSaveBackup": return work { try? await Task.sleep(for: .milliseconds(self.tick * 10)); if self.scene.tvBackup == "done" { self.scene.tvs[0]["backupAt"] = Date().timeIntervalSince1970 }; end("", ["state": self.scene.tvBackup]) }
         case "phoneRemoveApp", "deviceForget":
             return work {
@@ -498,7 +509,7 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
     }
 
     private func signingBrief(_ device: String) -> [String: Any] {
-        let s = scene.signing[device] ?? [:], mode = s["mode"] as? String ?? (device == "D2" && scene.cert != nil ? "devCert" : "appleId")
+        let s = scene.signing[device] ?? [:], mode = s["mode"] as? String ?? (device.isEmpty ? scene.signMode : device == "D2" && scene.cert != nil ? "devCert" : "appleId")
         return ["mode": mode, "account": s["account"] ?? scene.account["account"] ?? "", "team": s["team"] ?? "TEAMFIXA", "teamName": mode == "devCert" ? "示例开发者" : s["teamName"] ?? "示例团队", "certExpires": mode == "devCert" ? "2027-08-14" : "", "pending": !s.isEmpty]
     }
     private func signingInfo(_ r: [String: Any]) -> [String: Any] {

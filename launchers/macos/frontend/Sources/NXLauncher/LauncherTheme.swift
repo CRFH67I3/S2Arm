@@ -350,6 +350,8 @@ private struct LauncherSheetPresentation: ViewModifier {
             .launcherSystemFocusRingHidden()
             .labelStyle(LauncherLabelStyle())
             .launcherDropdownHost()
+            .environment(\.launcherGroupLabelWidth, nil)
+            .environment(\.launcherPlainRows, false)
         if #available(macOS 13.3, *) {
             page.presentationBackground { LauncherSheetGlass() }
         } else {   // 换不掉系统的弹窗底：沿用不透明的柔光底

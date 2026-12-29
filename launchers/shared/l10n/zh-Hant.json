@@ -539,7 +539,7 @@
   "update.settings.btn.now": "現在更新",
   "update.settings.btn.downloading": "下載中…",
   "update.settings.btn.checking": "檢查中…",
-  "update.settings.btn.view": "查看新版",
+  "update.settings.btn.view": "查看更新",
   "update.settings.btn.check": "檢查更新",
   "update.popup.skip": "略過這個版本",
   "update.hint.badge": "建議更新",
