@@ -52,6 +52,8 @@ import S2ArmAppleAdapter
     func testBackupWithoutIndexStaysOnItsDevice() async throws {
         await ready(indexed: false)
         XCTAssertFalse(desk.fits(.phone("p1"), SaveDesk.mac)); XCTAssertFalse(desk.fits(.phone("p1"), "D2")); XCTAssertTrue(desk.fits(.phone("p1"), "D1"))
+        XCTAssertTrue(desk.canPickBackup(.phone("p1")))
+        XCTAssertFalse(desk.canPickBackup(.phone("p3")))
         desk.pick(.phone("p1")); XCTAssertEqual(desk.target, "D1")
         desk.aim(SaveDesk.mac); desk.start(from: "", to: ""); XCTAssertNil(desk.restore)
     }
@@ -128,13 +130,29 @@ import S2ArmAppleAdapter
         desk.aim("D1"); XCTAssertNil(desk.fileProblem)
     }
 
-    /// 删除：两边分开交；有没删掉的要说
+    func testOnlyReadableBackupsCanBePicked() async throws {
+        await ready()
+        var bad = backup("bad", 100); bad["readable"] = false
+        set("saveList", ["current": NSNull(), "folder": "", "backups": [backup("ok", 200), bad]])
+        await desk.load()
+        XCTAssertTrue(desk.canPickBackup(.mac("ok")))
+        XCTAssertFalse(desk.canPickBackup(.mac("bad")))
+        XCTAssertFalse(desk.canPickBackup(.mac("gone")))
+    }
+
+    /// 每次只删一份，失败时给出提示
     func testDeleteReportsWhatIsLeft() async throws {
         await ready()
-        set("saveDelete", ["deleted": 1, "phoneDeleted": 0, "failed": ["p1"]])
-        desk.delete(mac: ["old"], phone: ["p1"])
+        set("saveDelete", ["deleted": 1, "phoneDeleted": 0, "failed": []])
+        desk.delete("old", mac: true)
         try await wait { !desk.deleting }
-        XCTAssertEqual(sent("saveDelete").last?["backups"] as? [String], ["old"]); XCTAssertEqual(sent("saveDelete").last?["phoneBackups"] as? [String], ["p1"])
+        XCTAssertEqual(sent("saveDelete").last?["backups"] as? [String], ["old"])
+        XCTAssertEqual(sent("saveDelete").last?["phoneBackups"] as? [String], [])
+        XCTAssertNil(desk.deleteProblem)
+        set("saveDelete", ["deleted": 0, "phoneDeleted": 0, "failed": ["p1"]])
+        desk.delete("p1", mac: false)
+        try await wait { !desk.deleting }
+        XCTAssertEqual(sent("saveDelete").last?["backups"] as? [String], []); XCTAssertEqual(sent("saveDelete").last?["phoneBackups"] as? [String], ["p1"])
         XCTAssertNotNil(desk.deleteProblem)
     }
 

@@ -215,6 +215,16 @@ enum SaveSource: Hashable {
     /// 能选来当目标的设备
     var targets: [SaveDevice] { devices.filter { $0.online != false && $0.hasGame } }
 
+    /// 备份列和恢复选单共用同一条可选规则。
+    func canPickBackup(_ s: SaveSource) -> Bool {
+        guard restore?.live != true else { return false }
+        switch s {
+        case .mac(let id): return shelf?.backups.contains { $0.id == id && $0.readable } == true
+        case .phone: return exists(s) && (fits(s, Self.mac) || targets.contains { fits(s, $0.id) })
+        default: return false
+        }
+    }
+
     func pick(_ s: SaveSource) {
         source = s; chosen = true; fileProblem = nil
         guard !fits(s, target) || pointless(s, target) else { return }
@@ -282,12 +292,12 @@ enum SaveSource: Hashable {
 
     // ---- 删除 ----
 
-    func delete(mac: Set<String>, phone: Set<String>) {
+    func delete(_ id: String, mac: Bool) {
         guard !deleting else { return }
         deleting = true; deleteProblem = nil
         Task {
             do {
-                let r = try await model.saveJob("saveDelete", gameID: gameID, extra: ["backups": mac.sorted(), "phoneBackups": phone.sorted()])
+                let r = try await model.saveJob("saveDelete", gameID: gameID, extra: ["backups": mac ? [id] : [], "phoneBackups": mac ? [] : [id]])
                 if let left = r["failed"] as? [String], !left.isEmpty { deleteProblem = loc.t("save.delete.left").replacingOccurrences(of: "{0}", with: "\(left.count)") }
             } catch { deleteProblem = LauncherCopy.note(Self.reason(error, loc)) }
             await load()

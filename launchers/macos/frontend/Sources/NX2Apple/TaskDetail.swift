@@ -103,16 +103,22 @@ struct TaskDetail: View {
                     }
                 }
             }
-            // 上次前进 N 秒前（#1770 / 8ac5f62d56）：计数停着、这个数一直涨 = 真卡住；隔几秒就归零 = 后台在走
-            if let s, task.state == .running, let since = s.progress.sinceAdvance(at: now) {
-                Text(x("step.advanced").replacingOccurrences(of: "{0}", with: TaskFigure.exact(max(1, since), loc)))
-                    .font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary).accessibilityIdentifier("tasks.advanced")
-            }
             if let run = s?.export { VStack(alignment: .leading, spacing: LauncherTheme.Space.small) { ForEach(run.platforms, id: \.self) { platform($0, run) } } }
             if let s, s.export == nil || task.device != nil, let stage = s.stages.last { Text(JobRunningView.short(loc.backend(stage))).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).launcherProcessing(task.moving) }
+            // 上次前进 N 秒前（#1770 / 8ac5f62d56）：计数停着、这个数一直涨 = 真卡住；隔几秒就归零 = 后台在走
+            if let s, task.state == .running, let since = s.progress.sinceAdvance(at: now) {
+                advanced(TaskFigure.exact(max(1, since), loc))
+                    .font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary).accessibilityIdentifier("tasks.advanced")
+            }
             if s?.progress.keychainPrompt == true { LauncherWarning(loc.t("s2arm.job.action"), loc.t("s2arm.job.keychain")) }
             keepUnlocked
         }
+    }
+
+    /// 时长用主文字色，前后的字跟着外层的次要色
+    private func advanced(_ time: String) -> Text {
+        let parts = x("step.advanced").components(separatedBy: "{0}")
+        return Text(parts[0]) + Text(time).foregroundColor(.primary) + Text(parts.dropFirst().joined())
     }
 
     /// 装置要保持解锁；停下来等的时候同一行改成怎么接上
@@ -181,18 +187,17 @@ struct TaskDetail: View {
     @ViewBuilder private var completed: some View {
         let s = task.session
         headline("checkmark", LauncherPalette.ready, text.about("task.done.verb", task))
+        if let s, let ended = s.ended { TaskFigure(loc.t("task.time"), TaskFigure.exact(ended.timeIntervalSince(s.started), loc)) }
         if let run = s?.export, task.device == nil {
             VStack(alignment: .leading, spacing: LauncherTheme.Space.small) { ForEach(run.platforms, id: \.self) { platform($0, run) } }
             if run.platforms == [.android], let o = run.outcomes[.android] { androidNext(o) }
             if run.outcomes[.ios]?.state == .completed, let s, let key = Self.afterBuildKey(s, afterPack: model.exportAfterPack[s.gameID ?? ""], flow: model.exportFlows[s.gameID ?? ""]) {
-                note(BackendText.launcherText(key, language: uiLanguage)).accessibilityIdentifier("tasks.afterBuild")
+                note(loc.t(key)).accessibilityIdentifier("tasks.afterBuild")
             }
             boosts(run)
-            exportActions(run)
         } else if let steps = s.map({ $0.next.filter(\.trusts) + $0.next.filter { !$0.trusts } }).map({ $0.compactMap(guide) }), !steps.isEmpty {   // 没信任开发者之前打不开 App
             LauncherGuideSteps(steps).accessibilityIdentifier("tasks.steps")
         }
-        if let s, let ended = s.ended { TaskFigure(loc.t("task.time"), TaskFigure.exact(ended.timeIntervalSince(s.started), loc)) }
         if let o = s?.outcome {
             if !o.skipped.isEmpty { note(BackendText.launcherText("phone.fact.skipped", language: uiLanguage).replacingOccurrences(of: "{0}", with: o.skipped.joined(separator: loc.t("task.and")))) }
             SGradeResultView(results: o.sgrade, text: { BackendText.launcherText($0, language: uiLanguage) })
@@ -204,6 +209,7 @@ struct TaskDetail: View {
             if tv.free { note(loc.t("tvjob.free")).accessibilityIdentifier("tasks.tv.free") }
         }
         if let tv = tvRun { ForEach(tv.notes, id: \.self) { note($0) } }
+        if let run = s?.export, task.device == nil { exportActions(run) }
         if let reveal = s?.reveal {
             Button { revealInFinder(reveal) } label: { Label(loc.t("task.reveal"), systemImage: "folder") }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle(capsule: true)).controllerID("tasks.reveal")
@@ -241,10 +247,10 @@ struct TaskDetail: View {
         }
     }
 
-    /// 出好 iPhone 版后下一步（a8024e2054）：单独出的包告诉玩家点「导出…」选签名和设备。导出确认页要接着装 / 导出的不写——
+    /// 出好 iPhone 版后下一步（a8024e2054）：单独出的包告诉玩家点页底的「导出」选签名和设备。导出确认页要接着装 / 导出的不写——
     ///   接着做的那一单在任务里自己一件（旧版「进度在右上角」那两句指的是已经没有的胶囊）
     static func afterBuildKey(_ session: JobSession, afterPack: ExportPlan?, flow: ExportFlow?) -> String? {
-        afterPack == nil && flow.map({ $0.started >= session.started }) != true ? "exportsheet.afterBuild" : nil
+        afterPack == nil && flow.map({ $0.started >= session.started }) != true ? "task.afterBuild" : nil
     }
 
     /// 安卓成功后（abd8474860）：写清拿到的两个文件；推到手机了只说打开 S2Arm 自动导入，没推列「怎么装到手机」三步

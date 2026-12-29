@@ -2191,12 +2191,11 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     /// 存档位置（services/S2A.Services/SaveFolder.cs）：这款游戏文件夹里的 SaveData/，没有就建出来
     ///   本地玩家（#623）：当前玩家的那个（第一个玩家 SaveData，其他人 SaveData-<名字>，同 iOS）
-    /// 在访达里同时选中存档和备份两个文件夹（两个放在同一层）
-    func revealSaves(_ game: GameSummary, backups: String) {
+    func revealSaves(_ game: GameSummary) {
         guard !game.location.folder.isEmpty, FileManager.default.fileExists(atPath: game.location.folder) else { explainMissing("s2arm.reveal.folderMissing"); return }
         let save = URL(fileURLWithPath: game.location.folder).appendingPathComponent(Self.launchPlayer()?.folder ?? LocalPlayers.firstFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
-        NSWorkspace.shared.activateFileViewerSelecting([save] + (backups.isEmpty ? [] : [URL(fileURLWithPath: backups)]).filter { FileManager.default.fileExists(atPath: $0.path) })
+        NSWorkspace.shared.open(save)
     }
     /// 存档位置里放的存档上次起局没读进来的原因（服务层写在数据根 saves/savedata-problem.txt，读进来后删掉）；没有 = nil
     func saveFolderProblem(_ game: GameSummary) -> String? {

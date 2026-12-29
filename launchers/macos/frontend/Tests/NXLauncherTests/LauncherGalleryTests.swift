@@ -101,7 +101,7 @@ import S2ArmAppleAdapter
         return targets.compactMap { t in
             // 封面自己画框；按键图照实物排，键和键本来就挨着；分段开关的选项在自己的外壳里
             guard !["card.", "input.map.", "androidsheet.use.", "welcome.platform."].contains(where: t.id.hasPrefix) || t.id.hasSuffix(".info"), let own = t.unclippedFrame, t.clippingFrame.map({ $0.insetBy(dx: -1, dy: -1).contains(own) && (own.minY - $0.minY > 12 || $0.minY <= window.frame.minY + 1) }) ?? true else { return nil }   // 滚动区最下面正在淡出的不算
-            // 备份那一列的垃圾桶：停上去时大小才让开，没停的时候底下是大小那行字。选取时是整列一颗，照样量
+            // 备份那一列的垃圾桶：停上去时大小才让开，没停的时候底下是大小那行字。整列按钮照样量
             if t.id.hasPrefix("saves.row."), own.width < 40 { return nil }
             let ring = t.ringRadius == nil ? own.insetBy(dx: -LauncherTheme.Focus.plainPaddingX, dy: -LauncherTheme.Focus.plainPaddingY) : t.ringFrame.insetBy(dx: -t.ringOutset, dy: -t.ringOutset)
             // 框线本身、往里 1 点、往外 2~3 点都要干净
@@ -403,20 +403,33 @@ import S2ArmAppleAdapter
         try await page("4-failed")
     }
 
-    /// 一份备份：平常只有垃圾桶能按，在读写时没有；选取时整列能勾
+    /// 整列选为恢复来源；右键停到垃圾桶再确认才删。
     func testOnlyTheTrashDeletesABackup() async throws {
         let fixture = try SettingsFixture(); defer { fixture.remove() }
         let row = SavesTab.Row(id: .init(mac: true, backup: "b0"), at: Date(), bytes: 20_480, tag: "")
-        var acts = 0
-        func open(_ name: String, checked: Bool?, enabled: Bool = true, act: @escaping (CGRect?) -> Void) async throws {
-            try await show("R41-" + name, fixture, size: CGSize(width: 480, height: 60), act: { window in
+        let pad = fixture.navigation, id = SaveBackupRow.controlID(row.id)
+        var picked = 0, deleted = 0
+        func open(_ name: String, canPick: Bool, canDelete: Bool) async throws {
+            try await show("R41-" + name, fixture, size: CGSize(width: 480, height: 64), act: { window in
                 try await Task.sleep(for: .milliseconds(60))
-                let all = fixture.navigation.controlTargets(in: window); XCTAssertLessThanOrEqual(all.count, 1); act(all.first?.frame)
-            }) { AnyView(SaveBackupRow(row: row, title: "12-24 09:12", checked: checked, enabled: enabled, navigation: fixture.navigation) { acts += 1 }.padding(LauncherTheme.Space.large)) }
+                let all = pad.controlTargets(in: window)
+                XCTAssertEqual(all.contains { $0.id == id }, canPick)
+                XCTAssertEqual(all.contains { $0.id == id + ".trash" }, canDelete)
+                if canPick && canDelete {
+                    XCTAssertGreaterThan(try XCTUnwrap(all.first { $0.id == id }).frame.width, 400)
+                    XCTAssertEqual(try XCTUnwrap(all.first { $0.id == id + ".trash" }).frame.width, 24, accuracy: 0.5)
+                    picked = 0; deleted = 0
+                    pad.focus(id); pad.handle(.confirm)
+                    XCTAssertEqual(picked, 1); XCTAssertEqual(deleted, 0)
+                    pad.handle(.right); XCTAssertEqual(pad.focusedID, id + ".trash")
+                    pad.handle(.confirm); XCTAssertEqual(picked, 1); XCTAssertEqual(deleted, 1)
+                }
+            }) { AnyView(SaveBackupRow(row: row, title: "12-24 09:12", canPick: canPick, canDelete: canDelete, navigation: pad,
+                                       pick: { picked += 1 }, delete: { deleted += 1 }).padding(LauncherTheme.Space.large)) }
         }
-        try await open("trash", checked: nil) { XCTAssertEqual($0?.width ?? 0, 24, accuracy: 0.5); acts = 0; fixture.navigation.focus("saves.row.mac.b0"); fixture.navigation.handle(.confirm); XCTAssertEqual(acts, 1) }
-        try await open("held", checked: nil, enabled: false) { XCTAssertNil($0, "正在备份、恢复时不能删") }
-        try await open("pick", checked: true) { XCTAssertGreaterThan($0?.width ?? 0, 400); acts = 0; fixture.navigation.focus("saves.row.mac.b0"); fixture.navigation.handle(.confirm); XCTAssertEqual(acts, 1) }
+        try await open("pick", canPick: true, canDelete: true)
+        try await open("damaged", canPick: false, canDelete: true)
+        try await open("held", canPick: false, canDelete: false)
     }
 
     /// 任务清单：确认键停在列上只看详情，停在右边那颗才会问；停止一直看得到
@@ -1544,20 +1557,24 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
         try await show("R06-S01-many", fixture, size: tall, page)
         try await show("R06-S01-short", fixture, size: CGSize(width: 900, height: 500), page)
         try await show("R06-S02-device", fixture, size: tall, act: press("saves.place.mac", "saves.place.D1"), page)
-        // 平常：一列里只有右边 24 见方的垃圾桶能按，上下键在各列的垃圾桶之间走；选取时整列都能勾
         try await show("R06-S07-trash", fixture, size: tall, act: { window in
             let pad = fixture.navigation
             try await waitForUI { pad.controlTargets(in: window).contains { $0.id == "saves.row.mac.b1" } }
-            let row = try XCTUnwrap(pad.controlTargets(in: window).first { $0.id == "saves.row.mac.b0" }).frame
-            XCTAssertEqual(row.width, 24, accuracy: 0.5); XCTAssertEqual(row.height, 24, accuracy: 0.5)
-            pad.focus("saves.row.mac.b0"); pad.handle(.down); XCTAssertEqual(pad.focusedID, "saves.row.mac.b1"); pad.handle(.up); XCTAssertEqual(pad.focusedID, "saves.row.mac.b0")
+            pad.focus("saves.row.mac.b0"); pad.handle(.down); XCTAssertEqual(pad.focusedID, "saves.row.mac.b1")
+            pad.handle(.confirm); XCTAssertEqual(desk.source, .mac("b1")); XCTAssertNil(desk.restore)
+            pad.handle(.up); XCTAssertEqual(pad.focusedID, "saves.row.mac.b0")
+            pad.handle(.right); XCTAssertEqual(pad.focusedID, "saves.row.mac.b0.trash")
+            pad.handle(.down); XCTAssertEqual(pad.focusedID, "saves.row.mac.b1")
+            pad.handle(.right); XCTAssertEqual(pad.focusedID, "saves.row.mac.b1.trash")
             try await Task.sleep(for: .milliseconds(150))
         }, page)
-        try await show("R06-S03-wide", fixture, size: tall, act: { window in
-            try await press("saves.select", "saves.row.mac.b0")(window)
-            XCTAssertGreaterThan(try XCTUnwrap(fixture.navigation.controlTargets(in: window).first { $0.id == "saves.row.mac.b0" }).frame.width, 300)
+        try await show("R06-S03-offline", fixture, size: tall, act: { window in
+            let pad = fixture.navigation
+            try await press("saves.place.mac")(window)
+            pad.focus("saves.folder.D1"); pad.handle(.down); XCTAssertEqual(pad.focusedID, "saves.place.D2")
+            pad.handle(.right); XCTAssertEqual(pad.focusedID, "saves.offline.D2")
+            pad.handle(.right); XCTAssertEqual(pad.focusedID, "saves.folder.D2")
         }, page)
-        try await show("R06-S03-select", fixture, size: tall, act: press("saves.select", "saves.row.mac.b0", "saves.row.mac.b2"), page)
         try await show("R06-S04-source", fixture, size: tall, act: press("saves.source"), page)
         try await show("R06-S04-target", fixture, size: tall, act: press("saves.target"), page)
         // 备份：不弹窗，写在那一列
@@ -1599,7 +1616,7 @@ func fill() { m.clearFinishedTasks(); for (i, name) in ["a", "b", "c"].enumerate
             set(op, nil)
             if desk.restore != nil { XCTFail("恢复弹窗没有收掉：" + name) }
         }
-        try await show("R06-S09-delete", fixture) { AnyView(SaveDeleteSheet(rows: [.init(id: .init(mac: true, backup: "b0"), at: Date(), bytes: 20_480, tag: ""), .init(id: .init(mac: true, backup: "b1"), at: Date(), bytes: 20_480, tag: "")], place: "我的 iPhone") { _ in }) }
+        try await show("R06-S09-delete", fixture) { AnyView(SaveDeleteSheet(row: .init(id: .init(mac: false, backup: "p0"), at: Date(), bytes: 20_480, tag: ""), place: "我的 iPhone") { _ in }) }
         set("saveList", nil); set("phoneSaves", nil); set("phoneOverview", nil); m.phoneOverview = nil
     }
 

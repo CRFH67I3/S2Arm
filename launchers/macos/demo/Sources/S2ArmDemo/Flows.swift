@@ -162,12 +162,12 @@ extension Stage {
             try s.expect("内容一样，没有多一份", d.phoneBackups("D1").count == once.count)
             try await s.press("saves.backup.mac"); try await s.until("Mac 备份好") { if case .done = d.backing["mac"] { true } else { false } }
         },
-        Flow(id: "save-delete", title: "存档：选两份，先取消，再删除", data: cloud("fine")) { s in
+        Flow(id: "save-delete", title: "存档：选一份，先取消，再删除", data: cloud("fine")) { s in
             try await saves(s); let n = s.runner.scene.saves.mac.count
-            for id in ["saves.select", "saves.row.mac.m1", "saves.row.mac.m2", "saves.delete"] { try await s.press(id) }
+            try await s.press("saves.row.mac.m1.trash")
             try await s.opened(2); try await s.press("saves.delete.cancel"); try await s.shut(1); try s.expect("取消后都还在", s.runner.scene.saves.mac.count == n)
-            try await s.press("saves.delete"); try await s.opened(2); try await s.press("saves.delete.confirm"); try await s.shut(1)
-            try await s.until("删掉两份") { s.runner.scene.saves.mac.count == n - 2 }
+            try await s.press("saves.row.mac.m1.trash"); try await s.opened(2); try await s.press("saves.delete.confirm"); try await s.shut(1)
+            try await s.until("删掉一份") { s.runner.scene.saves.mac.count == n - 1 }
         },
         Flow(id: "save-to-phone", title: "存档：Mac 备份恢复到 iPhone，原来的先留一份", data: cloud("fine")) { s in
             try await saves(s); try await restore(s, .mac("m1"), "D1"); try await s.until("恢复好", seconds: 30) { s.model.saveDesk("fixture").restore?.live == false }

@@ -415,8 +415,8 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "save-many", title: "很多备份", figma: "24:67225", data: { d in
             cloud("fine")(&d); d.saves.mac += (3..<24).map { .init(id: "m\($0)", kind: "manual", at: Date().addingTimeInterval(-Double($0) * 190_000), bytes: 18_432, content: "m\($0)") }
         }) { try await openSaves($0) },
-        Scenario(id: "save-select", title: "选取多份", figma: "24:67573", data: cloud("fine")) { try await openSaves($0, "saves.select", "saves.row.mac.m1", "saves.row.mac.m2") },
-        Scenario(id: "save-delete", title: "删除前确认", figma: "24:67875", data: cloud("fine")) { try await openSaves($0, "saves.select", "saves.row.mac.m1", "saves.row.mac.m2", "saves.delete") },
+        Scenario(id: "save-select", title: "选一份恢复", figma: "34:44759", data: cloud("fine")) { try await openSaves($0, "saves.row.mac.m1") },
+        Scenario(id: "save-delete", title: "删除前确认", figma: "24:67875", data: cloud("fine")) { try await openSaves($0, "saves.row.mac.m1.trash") },
         Scenario(id: "save-focus", title: "导航停在一台上", figma: "24:68194", data: cloud("fine")) { s in try await openSaves(s); try await land(s, "saves.place.D1") },
         Scenario(id: "save-focus-row", title: "导航停在一份备份上：大小换成垃圾桶", figma: "24:71404", data: cloud("fine")) { s in try await openSaves(s); try await land(s, "saves.row.mac.m1") },
         Scenario(id: "save-twin", title: "以前留下的重复备份", figma: "24:71404", data: { d in cloud("fine")(&d); d.saves.mac[2].content = "m1" }) { try await openSaves($0) },

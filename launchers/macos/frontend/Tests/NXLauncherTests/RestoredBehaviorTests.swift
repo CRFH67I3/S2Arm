@@ -119,10 +119,14 @@ import S2ArmAppleAdapter
         XCTAssertTrue(has(kept, "How to install"), "没推：列怎么装到手机：\(kept.text)")
     }
 
-    // a8024e2054：单独出好的 iPhone 版，结果里写下一步「点导出…」；导出确认页要接着装的不写这句（接着做的那一单在任务里自己一件）
+    // a8024e2054：单独出好的 iPhone 版，结果里写下一步「点导出」；导出确认页要接着装的不写这句（接着做的那一单在任务里自己一件）
     func testIphoneBuildResultSaysWhatHappensNext() async throws {
-        let built = exported(.ios) { $0.ipa = "/tmp/lib/S2Arm.ipa" }
+        var built = exported(.ios) { $0.ipa = "/tmp/lib/S2Arm.ipa" }
+        built.ended = built.started.addingTimeInterval(728)
         let alone = try await screen(detail(task(built, .completed)))
+        let total = try XCTUnwrap(alone.text.range(of: "totaltime"), alone.text)
+        let ready = try XCTUnwrap(alone.text.range(of: "ready"), alone.text)
+        XCTAssertLessThan(total.lowerBound, ready.lowerBound, alone.text)
         XCTAssertTrue(has(alone, "Next: click Export"), alone.text)
         model.exportAfterPack["fixture"] = ExportPlan(sign: "appleId", devices: [.init(key: "U1", kind: "iPhone", name: "My iPhone")])
         let follow = try await screen(detail(task(built, .completed)))

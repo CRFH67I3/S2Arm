@@ -125,6 +125,7 @@ struct LauncherInfoTip: View {
     /// 第一行是标题（推荐理由）；平常整段都是说明句
     var titled = false
     var content: LauncherTipContent?
+    var placement: LauncherTooltipPlacement = .automatic
     @Environment(\.padControls) private var padControls
     @State private var hovered = false
     @State private var focused = false
@@ -138,7 +139,7 @@ struct LauncherInfoTip: View {
         }
         .controllerButtonStyle(.plain).controllerRingRadius(.infinity, outset: -2)   // 点按范围比图标大，框收紧一点，不贴着旁边的字
         .onHover { hovered = $0; if !$0 { clicked = false } }
-        .launcherTooltip(text, shown: focused || clicked, note: !titled, content: content)
+        .launcherTooltip(text, placement: placement, shown: focused || clicked, note: !titled, content: content)
         .background { if let navigation = padControls as? LauncherPadNavigation { TooltipFocusWatch(navigation: navigation, id: id, focused: $focused) } }
         .accessibilityLabel(text).controllerID(id)
     }

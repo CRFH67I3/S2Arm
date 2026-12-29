@@ -287,7 +287,7 @@ struct TaskPage: View {
                 .modifier(MainButton(main == .tvos)).controllerID("result.tvos.install")
         }
         if done.contains(.ios), let id = t.gameID {
-            Button { install(id) } label: { Label(loc.t("task.verb.install"), systemImage: "iphone") }
+            Button { install(id) } label: { Label(loc.t("task.exportButton"), systemImage: "iphone") }
                 .modifier(MainButton(main == .ios)).controllerID("result.ios.install")
         }
     }
