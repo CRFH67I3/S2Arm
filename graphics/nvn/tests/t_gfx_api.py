@@ -4,7 +4,7 @@
 # 用法：python3 graphics/nvn/tests/t_gfx_api.py
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
-from gfx_api import classify, features, vk_lookup, gl_driver, nvn_module, gl_also, vk_also, romfs_glsl, RO_LOOKUP
+from gfx_api import classify, features, vk_lookup, gl_driver, nvn_module, gl_also, vk_also, romfs_glsl, manifest_line, RO_LOOKUP
 import struct, tempfile
 
 def F(**k):
@@ -243,5 +243,31 @@ with tempfile.TemporaryDirectory() as d:
     want_tail = '、ExeFS 模块 main main.npdm、本体解出共 20.00 MB'
     ok = got_api == 'unknown' and got_why.endswith(want_tail) and '只剩外壳' not in got_why; fails += not ok; CASES.append(None)
     print(f'  {"过" if ok else "败"} main 导入 0 个、本体 20 MB：依据尾部期望 {want_tail!r}、不带「只剩外壳」，得 {got_why[-80:]!r}')
+# 包内能力清单 gl_guest 行（#3594，安卓运行时直接认它）：按那款的真实判定输入走 features()——main 导入 nvnBootstrapLoader、eglCreateWindowSurface、
+#   eglGetProcAddress，不导入 glShaderSource、映像里只有 glShaderSource 名字串，37 段 #version（12-29 在 0.8.5 出的包上读 main 动态符号表与映像所得）。
+#   期望手写：gl 款 → gl_guest 1；NVN / Vulkan 款 → 0；判不出 → 不写（运行时回退现场判）。行要在宿主读行缓冲内，不带换行 / 制表进原因
+with tempfile.TemporaryDirectory() as d:
+    ex = os.path.join(d, 'exefs'); os.mkdir(ex)
+    open(os.path.join(ex, 'main.npdm'), 'wb').write(b'META' + bytes(8) + struct.pack('<I', 1) + bytes(0x70))
+    open(os.path.join(ex, 'main'), 'wb').write(b'NSO0' + bytes(60))
+    img = b'glShaderSource\0' + b''.join(b'#version 430 core\n\0' for _ in range(37))
+    imps = [('nvnBootstrapLoader', 0, 1), ('eglCreateWindowSurface', 0, 1), ('eglGetProcAddress', 0, 1), ('_ZN2nn2os10SleepThreadE', 0, 1)]
+    keep = sys.modules.get('nso_syms')
+    sys.modules['nso_syms'] = types.SimpleNamespace(load=lambda p: img, dynsyms=lambda i: imps)
+    try:
+        f3594 = features(ex, None)
+    finally:
+        if keep is None: sys.modules.pop('nso_syms', None)
+        else: sys.modules['nso_syms'] = keep
+    line = manifest_line(f3594)
+    ok = line.startswith('gl_guest\t1\t# gfx_api.py 判 gl：') and line.endswith('\n') and line.count('\n') == 1 and line.count('\t') == 2 \
+        and 'main 里 37 处 #version' in line and len(line.encode()) < 256
+    fails += not ok; CASES.append(None)
+    print(f'  {"过" if ok else "败"} 清单行：#3594 那款真实输入 → 期望 gl_guest 1、原因带 37 处 #version、一行 < 256 字节，得 {line!r}')
+for name, f, want in (('纯 NVN 款', F(nvn=True), 'gl_guest\t0\t# gfx_api.py 判 nvn：main 导入 nvnBootstrapLoader\n'),
+                      ('Vulkan 款（main 静态导入 vk*）', F(vk=100), 'gl_guest\t0\t# gfx_api.py 判 vulkan：main 导入 100 个 vk*、不导入 nvnBootstrapLoader\n'),
+                      ('判不出', F(), ''), ('不是 NSO', None, ''), ('32 位', {'arm32': True}, '')):
+    got = manifest_line(f); ok = got == want; fails += not ok; CASES.append(None)
+    print(f'  {"过" if ok else "败"} 清单行：{name} → 期望 {want!r}，得 {got!r}')
 print(f'✓ t_gfx_api：{len(CASES)} 例全过' if not fails else f'✗ t_gfx_api：{fails} 例不符')
 sys.exit(1 if fails else 0)

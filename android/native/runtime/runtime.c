@@ -46,6 +46,7 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *, const char *con
 int s2a_loader_source_guest_vk(const struct s2a_loader_source *, const char *const *, int, unsigned *, int *, char *, size_t) __attribute__((weak));
 int s2a_android_vk_guest_derived(unsigned, const char *) __attribute__((weak));   // direct_session.c
 void s2a_caps_apply(const char *);   // runtime/src/caps.c
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n);   // runtime/src/caps.c：清单里一项出包结论，旧包没有 → -1
 void s2a_game_defaults_apply(const char *, const char *);   // runtime/src/gdefaults.c：逐款测过的缺省（11-27）
 const char *s2a_module_dir(void);   // runtime/src/loader.c
 void s2a_fps_start(const char *);    // runtime/src/fps.c
@@ -287,8 +288,15 @@ static int run_common(const struct s2a_android_runtime_request *r,
         // 判 OpenGL 的读面：读面起局用宿主给的 module_source；按目录起局（鸿蒙）用模块目录的只读探针，两种宿主同一判法
         struct s2a_loader_source dir_probe = { .context = (void *)r->module_dir, .read_at = dir_probe_read_at, .size = dir_probe_size };
         const struct s2a_loader_source *gl_probe = r->module_source ? r->module_source : r->module_dir ? &dir_probe : NULL;
-        int gl_guest = !vk_guest && !vk_generic && gl_probe && s2a_loader_source_guest_gl
-            && s2a_loader_source_guest_gl(gl_probe, r->module_names, (int)r->module_count, gl_why, sizeof gl_why);
+        // OpenGL 款以出包结论为准（#3594）：出包按 gfx_api.py 判成 gl 已写进包内能力清单 gl_guest（android/tools/make_pack.py），这里直接读；
+        //   运行时另判一遍是第二份实现，两份会漂：guest_gl.c 见 main 导入 nvnBootstrapLoader 而不导入 glShaderSource 就判否，
+        //   gfx_api ① 不看 NVN、glShaderSource 认名字串，一款 main 两样都带的 GL 款于是被冻结进 NVN 直连，自带 GL 驱动的提交没人接、0 帧。
+        //   清单没有这一行（这一行之前出的旧包）才现场判。
+        const int gl_pack = !vk_guest && !vk_generic ? s2a_caps_value(data_dir, "gl_guest", gl_why, sizeof gl_why) : -1;
+        int gl_guest = !vk_guest && !vk_generic && (gl_pack >= 0 ? gl_pack
+            : gl_probe && s2a_loader_source_guest_gl
+              && s2a_loader_source_guest_gl(gl_probe, r->module_names, (int)r->module_count, gl_why, sizeof gl_why));
+        if (gl_pack >= 0) fprintf(stderr, "[s2a] graphics selection: 包内能力清单 gl_guest=%d（出包判定：%s）\n", gl_pack, gl_why[0] ? gl_why : "-");
         // B′ GL 直通：EGL 层链着就定直连的 GL 一种（设备 + 上屏器，帧经外部图入口上屏）；准备不成报红停，不退通用——
         //   通用 GPU 路径画不了这类款（#3283 / #3284），退回去只是把报红换成黑屏。层没链（还没接上的构建）照旧通用。
         const int gl_direct = gl_guest && s2a_gles_egl_entry != NULL;
