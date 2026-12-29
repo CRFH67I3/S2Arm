@@ -554,7 +554,7 @@ void main() {{
             (pipe, '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) goto done;',
              '(fi.kind == NVN_FMT_SINT) != !!(draw->sint_slots & bit)) continue;',
              'conflict', 'contradictory numeric classes invalidate all matching recipes'),
-            (original, '} else libpack_mark_bad(rec->identity,', '    libpack_mark_bad(rec->identity, NULL);\n        } else libpack_mark_bad(rec->identity,',
+            (original, '} else libpack_mark_bad_why(rec->identity,', '    libpack_mark_bad(rec->identity, NULL);\n        } else libpack_mark_bad_why(rec->identity,',
              'incompatible', 'first draw retries the library after warm rejection'),
             (original, 'return lib_check_outputs(e, writes, types, 0);', 'return lib_check_outputs(e, writes, types, 1);',
              'incompatible', 'warm rejection does not report a foreground output mismatch'),
@@ -1052,8 +1052,8 @@ void main() {{
             ('reflect-code-unmapped', '    case S2A_LIBPACK_WHY_REFLECT: return CSN_REFLECT;\n', '', 'SPIR-V capability refusal is remembered as a reflection refusal'),
             ('hit-keeps-note', '    if (lrc == S2A_LIBPACK_HIT) return CSN_NONE;\n', '    if (lrc == S2A_LIBPACK_HIT) return CSN_UNALIGNED;\n', 'a library hit clears the remembered reason'),
             ('mark-bad-no-note', '    if (ckey) cs_note_set(ckey, CSN_BUILD);', '    (void)ckey;', 'a marked-bad library program is remembered as a build failure'),
-            ('bad-hit-no-note', '    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD ? CSN_BUILD : CSN_REJECT);\n', '', 'a bad-table hit is reported as a build failure'),
-            ('bad-reason-dropped', '(void *)(uintptr_t)LPBAD_BUILD);', '(void *)(uintptr_t)99);', 'a bad-table hit is reported as a build failure'),
+            ('bad-hit-no-note', '    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD || (uintptr_t)bad == LPBAD_LANES ? CSN_BUILD : CSN_REJECT);\n', '', 'a bad-table hit is reported as a build failure'),
+            ('bad-reason-dropped', 'nvn_hm_put(&g_lp_bad, identity, (void *)why);', 'nvn_hm_put(&g_lp_bad, identity, (void *)(uintptr_t)99);', 'a bad-table hit is reported as a build failure'),
         ):
             need(code, old, (name, 'mutation anchor'))
             path = out / ('cs-libpack-mutant-' + name + '.c')

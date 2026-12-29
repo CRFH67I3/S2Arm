@@ -35,6 +35,7 @@
 #include "direct/jv.h"
 #include "dmsh_chain.h"
 #include "direct/libpack_vk.h"
+#include "nvn_vk_warp_lanes.h"
 #include "nvn_vk_gfx_warm.h"
 #include "nvn_vk_driver_cache.h"
 #include "nvk_session.h"
@@ -1044,13 +1045,46 @@ done:
     close_session("graphics Canon recipes");
 }
 
+uint32_t nvn_vk_subgroup_size(void);   // backend_vulkan.c
+// 给模块添一条「某个新 id 是车道号输入」的装饰（插在第一条 OpDecorate 之前）：只供核宽度判定，这份模块从不装进设备。
+static uint8_t *with_lane_id(const struct vsrc *s, size_t *n) {
+    for (size_t i = 20; i + 4 <= s->spv_n;) {
+        uint32_t w; memcpy(&w, s->spv + i, 4);
+        const size_t step = (size_t)(w >> 16) * 4;
+        if (!step || step > s->spv_n - i) return NULL;
+        if ((w & 0xffffu) == 71) {
+            uint8_t *o = malloc(s->spv_n + 16); if (!o) return NULL;
+            uint32_t bound; memcpy(&bound, s->spv + 12, 4);
+            const uint32_t deco[4] = {4u << 16 | 71u, bound, 11u /* BuiltIn */, 41u /* SubgroupLocalInvocationId */};
+            memcpy(o, s->spv, i); memcpy(o + i, deco, 16); memcpy(o + i + 16, s->spv + i, s->spv_n - i);
+            bound++; memcpy(o + 12, &bound, 4);
+            *n = s->spv_n + 16;
+            return o;
+        }
+        i += step;
+    }
+    return NULL;
+}
+
 // 只要绑定反射（rp_shader_reflect_compute，张量核网络顶替）：同 cs-old-unaligned 的局面（旧库无窗口合同 + 非对齐基址，执行取库必拒）。
 //   反射只要绑定表，库里这份记录就该给出绑定：返回 0、不现编、库命中 +1、不派发（客体逐字节不变）、绑定表里有 NVN 存储槽 0（夹具绑的那个槽）。
 //   failed_first：反射之前先走一次执行解析（rp_shader_resolve_compute：拒库 → 现编被拒 → 发布失败项进 g_progs），同真机上
 //   推演取库线程抢先现编这份网络层被拒（#3130：张量程序带 HMMA，现编译不出）。失败项是「本设备执行不了」，不是「没有绑定表」：反射照样要从库里拿到。
-static void run_cs_reflect_case(const char *tag, uint32_t dev_align, uint32_t rem, int failed_first) {
+//   native_lanes：库件带原生车道号（按 32 道编的便携库件），设备子组窄于 32（Mali 为 16、lavapipe 为 4 / 8）。执行照旧拒库，反射照样给出绑定。
+static void run_cs_reflect_case(const char *tag, uint32_t dev_align, uint32_t rem, int failed_first, int native_lanes) {
     if (!open_session(tag, dev_align, dev_align)) return;
-    make_library_cs(tag, &csrc, V_OLD_ABI);
+    struct vsrc lanes = csrc;
+    if (native_lanes) {
+        const uint32_t host = nvn_vk_subgroup_size();
+        CHECK(host > 0 && host < 32, "%s: device subgroup narrower than 32 lanes (%u)", tag, host);
+        lanes.spv = with_lane_id(&csrc, &lanes.spv_n);
+        CHECK(lanes.spv && nvn_vk_spirv_native_lanes(lanes.spv, lanes.spv_n) && !nvn_vk_spirv_native_lanes(csrc.spv, csrc.spv_n),
+              "%s: only the edited module reads a native lane id", tag);
+        if (!lanes.spv) { close_session(tag); return; }
+    }
+    // 窄子组这一档用带窗口合同的库：执行被拒只能是因为车道宽度
+    make_library_cs(tag, &lanes, native_lanes ? V_WINDOW : V_OLD_ABI);
+    if (native_lanes) free(lanes.spv);
     const uint64_t B_off = SB_BASE + dev_align + rem, gbase = (uint64_t)(uintptr_t)guest;
     for (unsigned i = 0; i < GUEST_BYTES; i += 4) word_put(i, rnd());
     static uint8_t before[GUEST_BYTES]; memcpy(before, guest, sizeof before);
@@ -1380,8 +1414,9 @@ int main(int argc, char **argv) {
         struct result b = run_cs_case("cs-old-unaligned", 64, 4, V_OLD_ABI);
         CHECK(b.hit == 0 && b.mismatches != 0 && compile_calls == 1, "old CS library, unaligned base: library refused, live compile requested (hit %d compiles %d)", b.hit, compile_calls);
     }
-    run_cs_reflect_case("cs-old-unaligned-reflect", 64, 4, 0);
-    run_cs_reflect_case("cs-reflect-after-failed", 64, 4, 1);
+    run_cs_reflect_case("cs-old-unaligned-reflect", 64, 4, 0, 0);
+    run_cs_reflect_case("cs-reflect-after-failed", 64, 4, 1, 0);
+    run_cs_reflect_case("cs-reflect-narrow-subgroup", 64, 4, 1, 1);
     // 门：旧库（无窗口合同）。对齐基址照旧用库；非对齐基址必须拒库、走现编（现编桩无结果 = 不画），不返回成功兜底
     {
         compile_calls = 0;
