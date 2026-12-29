@@ -47,6 +47,13 @@ int main(void) {
         {MTLPixelFormatRGBA8Unorm,            MTLPixelFormatRGBA8Unorm_sRGB, 0, "RGBA8 的 sRGB 孪生"},
         {MTLPixelFormatR32Float,              MTLPixelFormatRGBA8Unorm,      0, "同为 4 B/px"},
         {MTLPixelFormatDepth32Float_Stencil8, MTLPixelFormatX32_Stencil8,    0, "深度模板的模板视图"},
+        {MTLPixelFormatDepth32Float,          MTLPixelFormatR32Float,        1, "崩溃现场：Depth32Float → R32Float（D-9EX6，iPhone17,2，程序号 0100DBF01000A000）"},
+        {MTLPixelFormatDepth32Float,          MTLPixelFormatR32Uint,         1, "深度 → 同字节数整数颜色"},
+        {MTLPixelFormatDepth16Unorm,          MTLPixelFormatR16Unorm,        1, "16 位深度 → R16Unorm"},
+        {MTLPixelFormatDepth32Float_Stencil8, MTLPixelFormatDepth32Float,    1, "深度模板 → 纯深度"},
+        {MTLPixelFormatR32Float,              MTLPixelFormatDepth32Float,    1, "颜色 → 深度"},
+        {MTLPixelFormatStencil8,              MTLPixelFormatR8Uint,          1, "模板 → 颜色"},
+        {MTLPixelFormatDepth32Float,          MTLPixelFormatDepth32Float,    0, "深度同格式"},
         {MTLPixelFormatRG8Unorm,              MTLPixelFormatRG8Unorm,        0, "同格式"},
     };
     for (size_t i = 0; i < sizeof aborts / sizeof *aborts; i++) {

@@ -444,6 +444,57 @@ static void test_x32_stencil_swizzle_and_override(void) {
     API(nvnTextureFinalize)(&dtex);
 }
 
+// ㉑ D-9EX6（iPhone17,2，0100DBF01000A000，每局第 2 帧 SIGABRT）：游戏给 Depth32Float 深度贴图配 R32Float 颜色视图来采样。Metal 不能把深度格式转成颜色视图，
+//   newTextureViewWithPixelFormat 当场 abort。期望（按 Metal 视图规则与 NVN 视图语义手写）：贴图 ID 解析得到能采样的贴图、格式是 Depth32Float 本身（同一份 IEEE 浮点），
+//   不崩；把深度清成 0.375 后以 texture2d<float> 读出 0.375（逐位）。改前：进程在 tex_by_id_ptr 里 abort（信号 6），这条单测整体红
+static void test_depth_r32f_view(void) {
+    size_t off = 10 << 20;
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+    API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&b, 4, 4);
+    API(nvnTextureBuilderSetLevels)(&b, 1);
+    API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_DEPTH32F);
+    API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)off);
+    NVNtexture dtex = {0}; REQUIRE(API(nvnTextureInitialize)(&dtex, &b));
+    NVNtextureView fview; API(nvnTextureViewSetDefaults)(&fview);
+    API(nvnTextureViewSetFormat)(&fview, NVN_FORMAT_R32F);
+    nvn_be_reg_tex(35, (const tex_t *)&dtex, (const view_t *)&fview);
+
+    begin_cmd();
+    API(nvnCommandBufferSetRenderTargets)(&commands, 0, NULL, NULL, &dtex, NULL);
+    API(nvnCommandBufferSetScissor)(&commands, 0, 0, 4, 4);
+    API(nvnCommandBufferClearDepthStencil)(&commands, 0.375f, 1, 0, 0);
+    submit_cmd();
+
+    nvn_be_sub_begin();
+    os_unfair_lock_lock(&g_rmu);
+    id<MTLTexture> v = (__bridge id<MTLTexture>)tex_by_id_ptr(35);
+    os_unfair_lock_unlock(&g_rmu);
+    uint64_t fe = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fe, 10000000000ull));
+    float got = -1;
+    if (v) {
+        NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void rd(texture2d<float, access::read> t [[texture(0)]], device float *out [[buffer(0)]]) { out[0] = t.read(uint2(1, 2)).r; }\n";
+        NSError *err = nil;
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&err]; REQUIRE(lib);
+        id<MTLComputePipelineState> cps = [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&err]; REQUIRE(cps);
+        id<MTLBuffer> ob = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared]; memset(ob.contents, 0xff, 16);
+        id<MTLCommandQueue> q = [g_dev newCommandQueue];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> c1 = [cb computeCommandEncoder];
+        [c1 setComputePipelineState:cps]; [c1 setTexture:v atIndex:0]; [c1 setBuffer:ob offset:0 atIndex:0];
+        [c1 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [c1 endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+        got = ((const float *)ob.contents)[0];
+    }
+    CHECK(v && v.pixelFormat == MTLPixelFormatDepth32Float,
+          "㉑a Depth32Float 贴图的 R32F 视图：期望 能采样、格式 %lu (Depth32Float) → 真结果 %s、格式 %lu",
+          (unsigned long)MTLPixelFormatDepth32Float, v ? "能采样" : "空槽", (unsigned long)(v ? v.pixelFormat : 0));
+    CHECK(got == 0.375f, "㉑b 深度清成 0.375 后经该视图读：期望 0.375 → 真结果 %.9g", got);
+    API(nvnTextureFinalize)(&dtex);
+}
+
 static void test_tbuf_atomic_and_ghost_view_reuse(void) {
     size_t off = 11 << 20;
     NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
@@ -1350,6 +1401,7 @@ int main(void) { @autoreleasepool {
     test_storage_upload_gpw_and_nvpkg_ph();
     test_draw_img_prescan_int_as_float();
     test_x32_stencil_swizzle_and_override();
+    test_depth_r32f_view();
     test_tbuf_atomic_and_ghost_view_reuse();
     test_overlap_gpu_content();
     test_depth_fresh_storage();

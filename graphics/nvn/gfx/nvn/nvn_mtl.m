@@ -13226,6 +13226,13 @@ static void *tex_by_id_ptr(int tid) {   // Caller holds g_rmu
         uint32_t pf = (uint32_t)base.pixelFormat; uint8_t swz[4];
         if (r.v.set_format && !(nvn_fmt_to_mtl(r.v.format, &pf, swz) && pf)) pf = (uint32_t)base.pixelFormat;
         { uint32_t upf; int ubpp; if (r.v.set_format && fmt_unpack(r.v.format, &upf, &ubpp)) pf = upf; }   // a view in a format stored differently (fmt_unpack) is switched to that format like its base texture
+        // A colour view of a depth texture (D-9EX6, iPhone17,2, 0100DBF01000A000: Depth32Float through R32Float, which Metal cannot cast and aborts on at frame 2): sample the depth
+        //   format itself, which reads the very values the colour view names (nvn_pfview.h mtl_pfv_depth_read); pairs with no such equivalent are an empty slot below (mtl_view_fmt_ok)
+        if (r.v.set_format && (uint32_t)mtl_pfv_depth_read(base.pixelFormat, (MTLPixelFormat)pf) != pf) {
+            static _Atomic uint64_t n; uint64_t c = atomic_fetch_add(&n, 1) + 1;
+            if (c == 1 || c == 100 || c % 100000 == 0) MLOG("colour view %u of a depth texture (format %lu, texture ID %d) sampled in the depth format itself: %llu so far",
+                                                          pf, (unsigned long)base.pixelFormat, tid, (unsigned long long)c);
+            pf = (uint32_t)base.pixelFormat; }
         if (stv) pf = MTLPixelFormatX32_Stencil8;
         if (r.v.set_format && nvn_fmt_bc(rp->t.d.format) && !nvn_fmt_bc(r.v.format)) {   // the raw blocks of a BC texture through an uncompressed view (see rt_view_fmt): Metal has no such view
             RED_ONCE(86, "Metal cannot create the raw-block view of a compressed texture (NVN format %#x → view %#x): treated as an empty slot", rp->t.d.format, r.v.format);
