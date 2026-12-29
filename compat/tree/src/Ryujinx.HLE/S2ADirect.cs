@@ -16,7 +16,7 @@ namespace Ryujinx.HLE
         /// <summary>
         /// 起局定一次。managedGpu：平台组装声明本局有没有托管 GPU 在跑（取走 GPFIFO 执行、把 vi 帧出图）。没有托管 GPU 时游戏提交的命令
         /// 没人执行、同步点永远不推进，等栅栏的线程就卡死（#3594：安卓 NVN 直连会话托管 GPU 不建，原生 s2a_gfx_mode 却只在 vk 直连时为 1）。
-        /// null = 平台没声明（iOS / Mac / 鸿蒙），照旧问原生层 s2a_gfx_mode
+        /// null = 平台没声明（安卓以外），照旧问原生层 s2a_gfx_mode
         /// </summary>
         public static void BeginSession(bool? managedGpu = null)
         {

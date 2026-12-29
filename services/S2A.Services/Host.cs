@@ -376,7 +376,7 @@ namespace S2A.Services
 
         public static Switch Device { get; private set; }
         // 平台组装声明本局有没有托管 GPU 在跑（取 GPFIFO 执行、给 vi 帧出图），Boot 时交给 S2ADirect 定直连判定。
-        //   安卓每局在选渲染器的同一处设：NVN 直连 / vk 直连 = false，通用 = true（#3594）；null = 没声明（iOS / Mac / 鸿蒙照旧问原生 s2a_gfx_mode）
+        //   安卓每局在选渲染器的同一处设：NVN 直连 / vk 直连 = false，通用 = true（#3594）；null = 没声明（安卓以外照旧问原生 s2a_gfx_mode）
         public static bool? ManagedGpu { get; set; }
         private static bool _loggerInstalled;
 
