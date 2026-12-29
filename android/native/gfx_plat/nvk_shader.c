@@ -2941,7 +2941,7 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
     //   spill 派发行会报「没有出库记录」）。按记坏原因归类，不是按文本。
     void *bad = nvn_hm_get(&g_lp_bad, identity);
     if ((uintptr_t)bad == LPBAD_LANES && ckey && t_cs_refl) bad = NULL;
-    if (bad && ckey) cs_note_set(ckey, CSN_BUILD);
+    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD || (uintptr_t)bad == LPBAD_LANES ? CSN_BUILD : CSN_REJECT);
     struct s2a_libpack *lp = bad ? NULL : libpack_for_locked(root);
     if (lp) {
         nvn_gpu_caps caps;
