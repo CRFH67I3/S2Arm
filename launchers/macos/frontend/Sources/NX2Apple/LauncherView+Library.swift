@@ -53,16 +53,17 @@ extension LauncherView {
 
     /// 显示的是上次的列表（刷新失败）：标明是上次的、说原因、给重试。后台正常刷新时只在顶栏转轻菊花，避免首屏横幅占位导致封面排下移再上跳。
     @ViewBuilder var staleToast: some View {
-        if model.showingSnapshot && !model.games.isEmpty && model.libraryError != nil {
-            HStack(spacing: 12) {
-                ToastIcon("exclamationmark.arrow.triangle.2.circlepath", LauncherPalette.danger)
-                Text(txt("library.stale.failed").replacingOccurrences(of: "{0}", with: loc.backend(model.staleLibraryError ?? ""))).font(LauncherTheme.TypeStyle.section)
-                    .launcherWrap()
-                Spacer(minLength: 12)
-                Button { model.refresh() } label: { Label(txt("library.stale.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.retry")
+        if let error = model.staleLibraryError, !model.staleHidden {
+            let title = loc.t("s2arm.notice.library.failed"), reason = loc.backend(error)
+            ToastLayout(title: title, reason: reason, note: loc.t("s2arm.notice.library.note"),
+                        close: ToastCloseButton(label: txt("notice.close"), id: "library.stale.close") { model.staleHidden = true }) {
+                ToastIcon("xmark", LauncherPalette.danger)
+            } below: {
+                ToastCopyButton(text: title + "\n" + reason)
+                Button(txt("library.stale.retry"), icon: "arrow.clockwise") { model.refresh() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).accessibilityIdentifier("library.stale.retry")
                 if model.libraryOffline {   // 游戏库离线：直接打开选库面板（同设置里「选择游戏库」），选了就换库、照常读新库
-                    Button { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } } label: { Label(txt("library.stale.chooseFolder"), systemImage: "folder") }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.chooseFolder")
+                    Button(loc.t("s2arm.notice.library.folder"), icon: "folder") { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).accessibilityIdentifier("library.stale.chooseFolder")
                 }
             }
             .toastCard()

@@ -93,6 +93,13 @@ extension Stage {
             try await s.press("export.download.metal"); try await s.until("装好", seconds: 30) { s.model.missingMetal == nil && !s.model.checking }
             try await s.press("export.start"); try await s.idle(); try s.expect("完成", s.model.tasks.contains { $0.kind == .export && $0.state == .completed })
         },
+        Flow(id: "metal-ios", title: "两个组件都缺：一起点，iOS 排队，Metal 好了自动接着下载") { s in
+            s.platforms([.ios]); s.model.exportFor = "fixture-3"; try await s.until("发现缺组件") { s.model.missingMetal != nil && s.model.missingIOS != nil && !s.model.checking }
+            try await s.press("export.download.metal"); try await s.press("export.download.ios_platform")
+            try s.expect("iOS 排队", s.model.repairQueue.map(\.id) == ["ios_platform"])
+            try await s.until("自动接着下载 iOS", seconds: 30) { s.model.missingMetal == nil && s.model.componentJob(.downloadIosPlatform) != nil }
+            try await s.until("都装好", seconds: 30) { s.model.missingIOS == nil && !s.model.checking }
+        },
         Flow(id: "delete", title: "还有任务时删除游戏：选先停下，再删", data: ready) { s in
             s.platforms([.ios]); s.model.exportFor = "fixture-3"; try await s.pause(400); s.hold(0.4); try await s.press("export.start"); try await s.until("出包到一半") { s.runner.holding }
             s.model.closeTasks(); try await s.select("fixture-3"); try await s.press("hero.more"); try await s.press("more.delete"); try await s.opened()

@@ -107,18 +107,12 @@ struct TaskDetail: View {
             if let s, s.export == nil || task.device != nil, let stage = s.stages.last { Text(JobRunningView.short(loc.backend(stage))).font(LauncherTheme.TypeStyle.detailStrong).lineLimit(1).launcherProcessing(task.moving) }
             // 上次前进 N 秒前（#1770 / 8ac5f62d56）：计数停着、这个数一直涨 = 真卡住；隔几秒就归零 = 后台在走
             if let s, task.state == .running, let since = s.progress.sinceAdvance(at: now) {
-                advanced(TaskFigure.exact(max(1, since), loc))
+                TaskFigure.inline(x("step.advanced"), TaskFigure.exact(max(1, since), loc))
                     .font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary).accessibilityIdentifier("tasks.advanced")
             }
             if s?.progress.keychainPrompt == true { LauncherWarning(loc.t("s2arm.job.action"), loc.t("s2arm.job.keychain")) }
             keepUnlocked
         }
-    }
-
-    /// 时长用主文字色，前后的字跟着外层的次要色
-    private func advanced(_ time: String) -> Text {
-        let parts = x("step.advanced").components(separatedBy: "{0}")
-        return Text(parts[0]) + Text(time).foregroundColor(.primary) + Text(parts.dropFirst().joined())
     }
 
     /// 装置要保持解锁；停下来等的时候同一行改成怎么接上
@@ -385,6 +379,11 @@ struct TaskFigure: View {
             Text(value).font(LauncherTheme.TypeStyle.section).monospacedDigit()
         }
         .accessibilityElement(children: .combine)
+    }
+    /// 句子里的 {0} 换成时长：时长用主文字色，前后的字跟着外层的次要色
+    static func inline(_ sentence: String, _ time: String) -> Text {
+        let parts = sentence.components(separatedBy: "{0}")
+        return Text(parts[0]) + Text(time).foregroundColor(.primary) + Text(parts.dropFirst().joined())
     }
     @MainActor static func exact(_ seconds: Double, _ loc: Localizer) -> String { ExportSessionText.duration(seconds: max(0, Int(seconds.rounded())), exact: true, language: loc.lang.sharedCode) }
     /// 一分钟以上只写到分：倒数时不跳秒

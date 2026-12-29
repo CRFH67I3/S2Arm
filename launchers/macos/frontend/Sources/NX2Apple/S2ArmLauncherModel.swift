@@ -235,6 +235,8 @@ public final class S2ArmLauncherModel: ObservableObject {
     /// 原件在不在是刚核对过的（checkOriginals 起到读完之间是 false；上次的快照不算）
     @Published var originalsChecked = false
     /// 刷新没成、库页仍显示上次的列表：这时的失败原因（没能刷新提示用；第一次就没读成、列表是空的走欢迎页的报错）。
+    /// 玩家按 × 收起了「读不到游戏库」；再读一次还是不成时重新出来
+    @Published var staleHidden = false
     var staleLibraryError: String? { showingSnapshot && !games.isEmpty ? libraryError : nil }
     @Published var selectedID: String?
     /// 出包平台的勾选没能写盘。
@@ -459,6 +461,9 @@ public final class S2ArmLauncherModel: ObservableObject {
     @Published var lastPhoneSession: JobSession?
     /// 欢迎页上排着队的一键下载（作业同一时刻只有一个）。
     @Published private(set) var repairQueue: [ToolCheck] = []
+    /// 这次打开出包页以来装好的组件：那条提示留在原位写已装好（收起来下面整页会跳），下次打开才不显示
+    @Published private(set) var componentsReady: Set<JobSession.Kind> = []
+    func forgetReadyComponents() { if !componentsReady.isEmpty { componentsReady = [] } }
     /// 新手流程这次选的几款：欢迎页留着，可以接着添加、拿掉，或一键出包。
     @Published var welcomeGameIDs: [String] = []
     /// 欢迎页「Apple / Android」那一页；记住上次选的，一键出包按它勾平台
@@ -923,7 +928,7 @@ public final class S2ArmLauncherModel: ObservableObject {
                     self.selectedID = games.first?.id
                 }
             case .failure(let error):
-                self.libraryError = error.message
+                self.libraryError = error.message; self.staleHidden = false
                 if error.message == LibraryProvider.noLibraryMessage {   // 没配游戏库：回欢迎页
                     self.games = []; self.selectedID = nil; self.showingSnapshot = false
                 } else if error.code == LibraryProvider.libraryOfflineCode {
@@ -2658,6 +2663,7 @@ public final class S2ArmLauncherModel: ObservableObject {
             closeImport()
         }
         if Self.repairKinds.contains(session.kind) {
+            if state == .completed { componentsReady.insert(session.kind) }
             if state == .completed, !repairQueue.isEmpty { repair(repairQueue.removeFirst()) } else if state != .completed { repairQueue = [] }
         }
         pumpQueuedDeletes()   // 出包结束（成 / 败 / 取消）或占着的库类作业做完：排着删的款接着删

@@ -78,6 +78,14 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
 
     // MARK: 出包
 
+    /// 在出包页下载一个组件，等它没下成或装好
+    private static func download(_ s: Stage, _ id: String, _ kind: JobSession.Kind, fails: Bool) async throws {
+        s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"
+        try await s.until("检查") { (kind == .downloadMetal ? s.model.missingMetal : s.model.missingIOS) != nil && !s.model.checking }
+        try await s.press("export.download." + id)
+        try await s.until(fails ? "没下成" : "装好", seconds: 30) { fails ? s.model.inlineFailure?.kind == kind : s.model.componentsReady.contains(kind) }
+        try await s.pause(700)
+    }
     private static func pack(_ s: Stage, _ p: [ExportPlatform], fail: String? = nil, done: Bool = true) async throws {
         s.runner.scene.fail["export"] = fail; s.platforms(Set(p))
         _ = s.model.export(s.game("fixture-3"), platforms: p)
@@ -94,6 +102,24 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
             s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"; try await s.until("检查") { s.model.missingMetal != nil && !s.model.checking }
             s.hold(0.4); try await s.press("export.download.metal"); try await s.until("下载到一半") { s.runner.holding }
         },
+        Scenario(id: "pack-download-quiet", title: "正在下载 Metal，苹果没报进度（停住）", figma: "N77-3") { s in
+            s.runner.quietDownload = true
+            s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"; try await s.until("检查") { s.model.missingMetal != nil && !s.model.checking }
+            s.hold(0.4); try await s.press("export.download.metal"); try await s.until("下载到一半") { s.runner.holding }
+        },
+        Scenario(id: "pack-download-queue", title: "正在下载 Metal，iOS 平台组件排队（停住）", figma: "N77-1") { s in
+            s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"; try await s.until("检查") { s.model.missingMetal != nil && s.model.missingIOS != nil && !s.model.checking }
+            s.hold(0.4); try await s.press("export.download.metal"); try await s.press("export.download.ios_platform"); try await s.until("下载到一半") { s.runner.holding }
+        },
+        Scenario(id: "pack-download-ios", title: "正在下载 iOS 平台组件（停住）", figma: "N77-2", data: { $0.iosMissing = true }) { s in
+            s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"; try await s.until("检查") { s.model.missingIOS != nil && !s.model.checking }
+            s.hold(0.4); try await s.press("export.download.ios_platform"); try await s.until("下载到一半") { s.runner.holding }
+        },
+        Scenario(id: "pack-metal-failed", title: "Metal 没下成，重试", figma: "N79", data: { $0.fail["downloadMetal"] = "metal_download_unreachable" }) { try await download($0, "metal", .downloadMetal, fails: true) },
+        Scenario(id: "pack-metal-failed-long", title: "Metal 没下成，原因很长", figma: "N79", data: { $0.fail["downloadMetal"] = "disk_full" }) { try await download($0, "metal", .downloadMetal, fails: true) },
+        Scenario(id: "pack-ios-failed", title: "iOS 平台组件没下成，原因很长", figma: "N79", data: { $0.iosMissing = true; $0.fail["downloadIosPlatform"] = "disk_full" }) { try await download($0, "ios_platform", .downloadIosPlatform, fails: true) },
+        Scenario(id: "pack-metal-ready", title: "Metal 装好了，提示留在原位", figma: "N79") { try await download($0, "metal", .downloadMetal, fails: false) },
+        Scenario(id: "pack-ios-ready", title: "iOS 平台组件装好了", figma: "N79", data: { $0.iosMissing = true }) { try await download($0, "ios_platform", .downloadIosPlatform, fails: false) },
         Scenario(id: "pack-missing-ios", title: "只缺 iOS 平台组件", figma: "R4", data: { $0.iosMissing = true }) { s in
             s.platforms([.ios, .mac]); s.model.exportFor = "fixture-3"; try await s.until("检查") { s.model.missingIOS != nil }
         },
@@ -382,6 +408,14 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         Scenario(id: "batch-busy", title: "一批正在出，又打开这页", figma: "23:30933", data: batchGames) { s in
             try await openBatch(s, ["b1", "b8"]); s.hold(0.4); try await s.press("batch.start"); try await s.until("出包中") { s.runner.holding }; s.model.openBatchSetup(); try await s.until("读设备") { !s.model.batchReading }
         },
+        Scenario(id: "batch-relink", title: "选择新位置：正在找原件（停住）", data: { d in
+            batchGames(&d)
+            for i in d.games.indices.prefix(3) { d.games[i]["missingFiles"] = [["name": "示例原件\(i + 1).nsp", "folder": "/Demo/下载"]] }
+        }) { s in
+            try await openBatch(s); try await s.until("缺原件") { s.model.batchDraft.filter { !$0.originals.isEmpty }.count == 3 }
+            s.hold(0.5); s.model.findOriginals(s.model.batchDraft.filter { !$0.originals.isEmpty }.map(\.id), in: [URL(fileURLWithPath: "/Demo/新位置")])
+            try await s.until("找到一半") { s.runner.holding }
+        },
         Scenario(id: "batch-started", title: "按开始之后：出包（停住）", figma: "R31", data: batchGames) { s in
             try await openBatch(s); for id in mixed { try await s.press(id) }; s.hold(0.4); try await s.press("batch.start"); try await s.until("出包中") { s.runner.holding }
         },
@@ -501,6 +535,22 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
         },
     ])
 
+    private static func sideMove(_ s: Stage, hold: Double = 0.3) async throws {
+        s.hold(hold); try await pack(s, [.ios], done: false); try await s.until("出包到一半") { s.runner.holding }
+        s.model.closeTasks(); s.model.moveGame(s.game("fixture-1"), to: URL(fileURLWithPath: "/Demo/Second"))
+        try await s.until("开始搬") { s.model.sideJobs.first?.session.progress.fraction != nil }
+        s.model.closeTasks(); try await s.pause(900)
+    }
+    /// 有一件正在出包，导航停在它那一列（prefix = task.）或右边的停止（task.end.）
+    private static func runningTask(_ s: Stage, _ prefix: String) async throws {
+        s.hold(0.3); try await pack(s, [.ios, .android], done: false); try await s.until("出包到一半") { s.runner.holding }
+        guard let id = s.model.tasks.first(where: { $0.state == .running })?.id else { throw Wrong(description: "没有正在做的任务") }
+        s.model.gamepad.handle(.down); try await land(s, prefix + id); try await s.pause(500)
+    }
+    /// 右上角的一条提示
+    private static func notice(_ id: String, _ title: String, _ show: @escaping @MainActor (S2ArmLauncherModel) -> Void) -> Scenario {
+        Scenario(id: "notice-" + id, title: "右上角提示：" + title, figma: "N81", data: ready) { s in show(s.model); try await s.pause(700) }
+    }
     static let others = ScenarioGroup(id: "其他页面", items: [
         Scenario(id: "credits", title: "致谢名单", figma: "N35") { $0.model.showCredits = true },
         Scenario(id: "welcome", title: "首次使用", figma: "R10-01", data: { $0.games = []; $0.keys = false; signedOut(&$0); $0.phones = []; $0.android = false; $0.tvs = []; $0.hints = [:] }) { _ in },
@@ -511,6 +561,43 @@ struct ScenarioGroup: Identifiable { let id: String; let items: [Scenario] }
             s.hold(0.75, "wrote"); s.model.updateSelected(ids: ["FIXTURE-2"], device: "D1"); s.model.updateSelected(ids: ["FIXTURE-2"], device: "D2"); s.model.updateSelected(ids: ["FIXTURE-3"], device: "D2")
             try await s.until("更新到一半") { s.runner.holding }
             if let t = s.model.tasks.last(where: { $0.state == .queued }) { s.model.endTask(t.id) }; s.model.openTasks()
+        },
+        Scenario(id: "tasks-row-focus", title: "任务清单：导航停在一列（停住）", figma: "N78", data: ready) { try await runningTask($0, "task.") },
+        Scenario(id: "tasks-stop-focus", title: "任务清单：导航停在停止（停住）", figma: "N78", data: ready) { try await runningTask($0, "task.end.") },
+        Scenario(id: "side-move", title: "出包时搬另一款游戏：游戏库上方的提示（停住）", figma: "N80", data: ready) { try await sideMove($0) },
+        Scenario(id: "side-move-focus", title: "同上，导航停在 ×（停住）", figma: "N80", data: ready) { s in
+            try await sideMove(s); guard let id = s.model.sideJobs.first?.id else { throw Wrong(description: "没有正在搬的") }
+            let close = "side.close." + id.uuidString
+            s.model.gamepad.handle(.up); try await land(s, close)
+            s.model.gamepad.handle(.left); try await s.pause(200)
+            guard s.model.gamepad.focusedID != close else { throw Wrong(description: "按左没有离开 ×") }
+            s.model.gamepad.handle(.right); try await s.until("按右回到 ×") { s.model.gamepad.focusedID == close }; try await s.pause(500)
+        },
+        Scenario(id: "side-move-long", title: "同上，游戏名很长", figma: "N80", data: { d in
+            ready(&d); d.games[1]["name"] = "示例海洋：失落群岛的漫长旅程与最后的守护者 完全版＋追加内容合集"
+        }) { try await sideMove($0) },
+        Scenario(id: "side-move-failed", title: "同上，没搬成", figma: "N80", data: { ready(&$0); $0.fail["moveGame"] = "disk_full" }) { s in
+            try await sideMove(s, hold: 0.7); try await s.until("没搬成") { s.model.sideJobs.first?.session.phase == .finished(.failed) }; try await s.pause(500)
+        },
+        Scenario(id: "side-move-done", title: "同上，搬好了", figma: "N80", data: ready) { s in
+            try await sideMove(s); s.resume(); try await s.until("搬好", seconds: 20) { s.model.sideJobs.first?.session.phase == .finished(.completed) }; try await s.pause(500)
+        },
+        notice("announcement", "公告") { $0.notice = ["id": "demo", "url": "https://example.com", "text": Dictionary(uniqueKeysWithValues: ["zh-Hans", "zh-Hant", "zh", "en", "ja", "es", "fr"].map { ($0, "Demo: 0.8.6 fixes controller disconnects") })] },
+        notice("check-failed", "检查更新失败") { $0.checkError = "update_network" },
+        notice("update-failed", "下载更新失败") { $0.updateState = .failed("update_download_failed") },
+        notice("update-failed-long", "更新失败，原因很长") { $0.updateState = .failed("update_rollback_failed") },
+        notice("delete-wait", "等任务完成再删") { $0.libraryNotice = .init(kind: .queued, key: "s2arm.notice.delete", name: "示例赛车") },
+        notice("delete-failed", "删除失败") { $0.libraryNotice = .init(kind: .failed, key: "s2arm.notice.delete", name: "示例赛车", detail: "磁盘空间不够") },
+        Scenario(id: "notice-delete-part", title: "右上角提示：只删掉一部分", figma: "N81", data: ready) { s in
+            let game = s.game("fixture-1"); var run = DeleteRun(game: game, options: .init(sources: true, saves: true)); run.running = false
+            for item in run.items { run.steps[item] = item == run.items.first ? .done : .failed }
+            s.model.deleteRuns[game.id] = run
+            s.model.libraryNotice = .init(kind: .failed, key: "s2arm.notice.delete.part", name: game.name, detail: "\(run.failed.count)", gameID: game.id); try await s.pause(700)
+        },
+        notice("cache-failed", "清除缓存失败") { $0.libraryNotice = .init(kind: .failed, key: "s2arm.notice.clearCache", name: "示例赛车", detail: "磁盘空间不够") },
+        Scenario(id: "notice-library", title: "右上角提示：读不到游戏库", figma: "N81", data: ready) { s in
+            s.runner.scene.fail["catalog"] = "library_offline"; s.model.refresh()
+            try await s.until("读不到游戏库") { s.model.staleLibraryError != nil }; try await s.pause(700)
         },
         Scenario(id: "tasks-empty", title: "目前没有任务", figma: "R31") { $0.model.openTasks() },
         Scenario(id: "settings", title: "设置", figma: "R05-01") { $0.model.showEnvironment = true },

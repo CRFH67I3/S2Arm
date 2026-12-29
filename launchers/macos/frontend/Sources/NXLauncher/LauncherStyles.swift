@@ -168,6 +168,26 @@ private struct LauncherRowControlFrame: ViewModifier {
     }
 }
 
+/// 清单行右边的小按钮：停止是有圆框的方块，取消和清掉是没有框的 ×，指到才有底
+package struct LauncherRowEndStyle: ButtonStyle, PadRingShaped {
+    /// 停止和别的红色按钮同一套：平常淡红框，滑过加红底和流光，焦点只有红框。叉是白的，因为取消会先问、清除不删文件
+    let stops: Bool
+    let lit: Bool
+    let dim: Bool
+    package init(stops: Bool, lit: Bool, dim: Bool) { self.stops = stops; self.lit = lit; self.dim = dim }
+    package var padRingRadius: CGFloat { .infinity }
+    package var padRingTint: Color? { stops ? LauncherPalette.danger : nil }
+    package func makeBody(configuration: Configuration) -> some View {
+        let danger = LauncherPalette.danger, colors = LauncherTheme.Colors.self, pressed = configuration.isPressed
+        configuration.label.font(.system(size: stops ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
+            .foregroundStyle(stops ? danger : colors.text.opacity(dim ? 0.45 : 1)).frame(width: 28, height: 28)
+            .background(stops ? pressed ? colors.tintActive(danger) : lit ? colors.tintHover(danger) : colors.control : lit ? colors.hover : .clear, in: Circle())
+            .overlay { if stops { Circle().strokeBorder(colors.tintBorder(danger)) } }
+            .launcherHoverEdge(Circle(), on: stops && lit, tint: danger)
+            .opacity(pressed && !stops ? 0.6 : 1).contentShape(Circle())
+    }
+}
+
 package struct LauncherSecondaryButtonStyle: ButtonStyle {
     package init(accent: Color? = nil, fill: Bool = false, prominent: Bool = false, capsule: Bool = false,
                  size: LauncherTheme.ButtonSize? = nil, shape: LauncherTheme.ButtonShape? = nil) {

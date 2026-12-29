@@ -270,7 +270,7 @@ struct OriginalsStatus: View {
         Button { if busy { model.stopRelink() } else { model.chooseOriginals(missing, message: loc.t("relink.panel"), export: game != nil) } } label: {
             if icon { Image(systemName: busy ? "stop.fill" : "folder") } else { Label(title, systemImage: busy ? "stop.fill" : "folder") }
         }
-        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).controllerID("originals.pick").fixedSize()
+        .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: busy ? LauncherPalette.danger : nil, size: .compact)).controllerID("originals.pick").fixedSize()
         .launcherTooltip(icon ? title : "").accessibilityLabel(title).accessibilityIdentifier("originals.pick")
     }
 }

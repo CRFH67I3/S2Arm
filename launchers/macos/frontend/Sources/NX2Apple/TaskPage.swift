@@ -328,7 +328,7 @@ private struct TaskRow: View {
     private var rowID: String { "task." + task.id }
     private var endID: String { "task.end." + task.id }
     private func holds(_ part: Part) -> Bool { key == part || navigation.visible && navigation.focusedID == (part == .row ? rowID : endID) }
-    /// 亮的那一块就是按下去会执行的：在右边那颗上时只亮它，列不亮；在列上时右边那颗变暗
+    /// 亮的那一块就是按下去会执行的：在右边那颗上时只亮它，列不亮；在列上时右边的叉变暗，停止不变
     private var onEnd: Bool { overEnd || holds(.end) }
     private var onRow: Bool { !onEnd && (over || holds(.row)) }
 
@@ -374,7 +374,7 @@ private struct TaskRow: View {
         .accessibilityActions { if let end { Button(end.title, action: end.run) } }
         .overlay(alignment: .trailing) {
             if let end {
-                Button(action: end.run) { Image(systemName: end.symbol) }.controllerButtonStyle(TaskRowButtonStyle(stops: stops, lit: onEnd, dim: onRow))
+                Button(action: end.run) { Image(systemName: end.symbol) }.controllerButtonStyle(LauncherRowEndStyle(stops: stops, lit: stops ? overEnd : onEnd, dim: onRow))
                     .onHover { overEnd = $0 }.controllerID(endID).focused($key, equals: .end).launcherTooltip(end.title).accessibilityLabel(end.title + " · " + text.name(task))
                     .opacity(onRow || onEnd || stops ? 1 : 0).padding(.trailing, LauncherTheme.Space.small)
             }
@@ -452,24 +452,6 @@ private struct PlatformPill: View {
         }
         .padding(.horizontal, LauncherTheme.Space.small).frame(height: 18)
         .background(color.map { $0.opacity(0.22) } ?? LauncherTheme.Colors.control, in: Capsule(style: .circular))
-    }
-}
-
-/// 清单行右边的小按钮：停止是有圆框的方块，取消和清掉是没有框的 ×，指到才有底
-private struct TaskRowButtonStyle: ButtonStyle, PadRingShaped {
-    /// 停止用危险色，一直看得到；叉是白的，因为取消会先问、清除不删文件
-    let stops: Bool
-    let lit: Bool
-    let dim: Bool
-    var padRingRadius: CGFloat { .infinity }
-    var padRingTint: Color? { stops ? LauncherPalette.danger : nil }
-    func makeBody(configuration: Configuration) -> some View {
-        let tint = stops ? LauncherPalette.danger : LauncherTheme.Colors.text
-        configuration.label.font(.system(size: stops ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .semibold))
-            .foregroundStyle(tint.opacity(dim ? 0.45 : 1)).frame(width: 28, height: 28)
-            .background(lit ? stops ? tint.opacity(0.18) : LauncherTheme.Colors.hover : stops && !dim ? LauncherTheme.Colors.control : .clear, in: Circle())
-            .overlay { if stops, !dim { Circle().strokeBorder(lit ? tint : LauncherTheme.Colors.border) } }
-            .opacity(configuration.isPressed ? 0.6 : 1).contentShape(Circle())
     }
 }
 

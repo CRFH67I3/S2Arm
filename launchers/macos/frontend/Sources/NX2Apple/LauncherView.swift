@@ -49,6 +49,8 @@ struct LauncherView: View {
     @State private var dropTargeted = false
     @State private var showMessages = false
     @State private var noticeTucked: String?   // 自己收起的公告 id：这次打开不再弹
+    /// 还在做、玩家按 × 收起了的搬移提示
+    @State private var sideHidden: Set<UUID> = []
     @State private var noticeHovered = false
     static var noticeSeconds = 10.0
     @State private var toastSince = Date.distantPast   // 右上那叠提示上次变化的时间
@@ -278,7 +280,7 @@ struct LauncherView: View {
     private var noticeClosable: Bool { model.libraryNotice.map { $0.kind != .running && $0.kind != .queued } ?? false }
     private func closable(_ s: JobSession) -> Bool { if case .finished = s.phase { return !model.isInline(s) }; return false }
 
-    /// 右上有没有能关的提示：正在做的（带进度、取消）和「显示的是上次的列表」是现状，不算
+    /// 右上有没有能关的提示：正在做的（带进度、取消）和「读不到游戏库」是现状，不算：只有按 × 才收起
     private var toastsClosable: Bool { resultsClosable || shownNotice != nil }
     private var resultsClosable: Bool {
         noticeClosable || model.sideJobs.contains { closable($0.session) } || model.updatePopup == nil && (model.checkError != nil || updateFailed)
@@ -299,8 +301,8 @@ struct LauncherView: View {
     private var toastState: [AnyHashable] {
         var updateFailure = ""
         if case .failed(let code) = model.updateState { updateFailure = code }
-        return [shownNotice == nil, showingHome, model.showingSnapshot, model.libraryError ?? "", model.phoneUpdatePercent == nil, model.tasksOpen,
-                model.sideJobs.map(\.id), model.libraryNotice.map { "\($0.kind)" + $0.key + $0.name } ?? "",
+        return [shownNotice == nil, showingHome, model.showingSnapshot, model.libraryError ?? "", model.staleHidden, model.phoneUpdatePercent == nil, model.tasksOpen,
+                model.sideJobs.map(\.id), sideHidden, model.libraryNotice.map { "\($0.kind)" + $0.key + $0.name } ?? "",
                 model.checkError ?? "", updateFailure, updateErrorDismissed, model.updatePopup == nil]
     }
 
@@ -321,9 +323,9 @@ struct LauncherView: View {
     /// 删除游戏 / 清除缓存的进行中与结果。
     @ViewBuilder private var libraryNoticeToast: some View {
         if let n = model.libraryNotice, n.gameID == nil || n.kind == .queued || n.gameID != model.deleteFor?.id {   // 删除窗口开着时，那款的进度和结果写在窗口里
-            let text = n.kind == .waiting ? waitTitle(n) : loc.t(n.key + "." + { switch n.kind { case .running: "running"; case .done: "done"; case .failed: "failed"; case .queued: "queued"; case .waiting: "title" } }())
-                .replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: loc.backend(n.detail))
-            HStack(spacing: 12) {
+            let t = noticeText(n)
+            ToastLayout(title: t.title, reason: t.reason, note: t.note, working: n.kind == .running,
+                        close: n.kind == .running || n.kind == .queued ? nil : ToastCloseButton(label: txt("notice.close"), id: "library.notice.close") { model.closeLibraryNotice() }) {
                 switch n.kind {
                 case .running: LauncherSpinner(size: 18).frame(width: 24, height: 24)
                 case .done: ToastIcon("checkmark", LauncherPalette.ready)
@@ -331,21 +333,13 @@ struct LauncherView: View {
                 case .queued: ToastIcon("clock", LauncherTheme.Colors.text)
                 case .waiting: ToastIcon("exclamationmark.triangle", LauncherPalette.warning)
                 }
-                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                    Text(text).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(n.kind == .running)
-                    if n.key == "s2arm.notice.already" { Text(loc.t("s2arm.notice.already.note")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
-                    if n.kind == .waiting { Text(loc.t(n.key + "." + n.action)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).launcherWrap() }
-                }
+            } side: {
                 if n.kind == .queued {   // 排着等出完包再删：能取消（不删了）
-                    Button(loc.t("s2arm.job.cancel"), icon: "xmark") { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                    Button(loc.t("s2arm.job.cancel")) { model.cancelQueuedDelete() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                         .accessibilityIdentifier("notice.library.cancel")
-                } else if n.kind != .running {
-                    if n.kind == .failed, let id = n.gameID, model.deleteRuns[id] != nil {
-                        Button(loc.t("s2arm.import.show"), icon: "list.bullet") { model.openDelete(id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
-                            .accessibilityIdentifier("notice.library.open")
-                    }
-                    ToastCloseButton(label: txt("notice.close")) { model.closeLibraryNotice() }
-                        .accessibilityIdentifier("notice.library.close")
+                } else if n.kind == .failed, let id = n.gameID, model.deleteRuns[id] != nil {   // 删除窗口里逐项写着没删掉的原因，也能再试
+                    Button(loc.t("s2arm.notice.delete.why"), icon: "list.bullet") { model.openDelete(id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+                        .accessibilityIdentifier("notice.library.open")
                 }
             }
             .toastCard()
@@ -357,15 +351,37 @@ struct LauncherView: View {
         }
     }
 
+    /// 标题说哪一款怎么了；没做成的原因、补充说明各占一行
+    private func noticeText(_ n: S2ArmLauncherModel.LibraryNotice) -> (title: String, reason: String?, note: String?) {
+        func fill(_ key: String) -> String { loc.t(key).replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: n.detail) }
+        switch n.kind {
+        case .running: return (fill(n.key + ".running"), nil, nil)
+        case .done: return (fill(n.key + ".done"), nil, n.key == "s2arm.notice.already" ? loc.t("s2arm.notice.already.note") : nil)
+        case .queued: return (fill(n.key + ".waiting"), nil, loc.t(n.key + ".waiting.note"))
+        case .waiting: return (waitTitle(n), nil, loc.t(n.key + "." + n.action))
+        case .failed: return (fill(n.key + ".failed"), n.key == "s2arm.notice.delete.part" ? fill(n.key + ".note") : loc.backend(n.detail), nil)
+        }
+    }
+
     /// 「示例赛车 正在出包」：哪一款、在做什么。换游戏库这类不带游戏名的作业只写在做什么
     private func waitTitle(_ n: S2ArmLauncherModel.LibraryNotice) -> String {
         let key = "s2arm.job.title." + n.detail, job = loc.t(key) == key ? loc.t("s2arm.job.running") : loc.t(key)
         return n.name.isEmpty ? job : loc.t(n.key + ".title").replacingOccurrences(of: "{0}", with: n.name).replacingOccurrences(of: "{1}", with: job)
     }
 
+    private func sideState(_ s: JobSession) -> String {
+        switch s.phase {
+        case .stopping: return loc.t("s2arm.job.stopping")
+        case .running: return loc.t(s.kind == .moveGame ? "s2arm.job.running.moveGame" : s.kind == .delete ? "s2arm.job.running.delete" : "s2arm.job.running")
+        case .finished(.completed): return loc.t("s2arm.job.done." + s.kind.rawValue, or: "s2arm.job.done")
+        case .finished(.cancelled): return loc.t("s2arm.job.cancelled")
+        case .finished: return loc.t("s2arm.job.failed." + s.kind.rawValue, or: "s2arm.job.failed")
+        }
+    }
+
     /// 按款作业槽（主槽出包时同时跑的别的款的搬家；删除的进度与结果走上面那条提示）：每条一行，各自的阶段、进度、取消 / 关闭，互不覆盖
     @ViewBuilder private var sideJobToasts: some View {
-        ForEach(model.sideJobs.filter { !model.isInline($0.session) }) { side in
+        ForEach(model.sideJobs.filter { !model.isInline($0.session) && !(sideHidden.contains($0.id) && !model.isFinished($0.session)) }) { side in   // 收起的做完了再出来说结果
             let s = side.session
             let running = s.phase == .running || s.phase == .stopping
             HStack(spacing: 12) {
@@ -374,19 +390,31 @@ struct LauncherView: View {
                 case .finished(.completed): ToastIcon("checkmark", LauncherPalette.ready)
                 case .finished: ToastIcon("xmark", LauncherPalette.danger)
                 }
-                Text(s.name + " · " + (running ? loc.t(s.phase == .stopping ? "s2arm.job.stopping" : s.kind == .moveGame ? "s2arm.job.running.moveGame" : s.kind == .delete ? "s2arm.job.running.delete" : "s2arm.job.running")
-                                       : loc.t("s2arm.job.done." + (s.kind.rawValue), or: "s2arm.job.done"))
-                     + (s.message.isEmpty ? "" : " · " + loc.backend(s.message)))
-                    .font(LauncherTheme.TypeStyle.detailStrong).lineLimit(2).launcherProcessing(running)
-                if let f = s.progress.fraction, running { LauncherProgressBar(value: f).frame(width: 120) }
-                if running {
-                    Button(loc.t("s2arm.job.cancel"), icon: "stop.fill") { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
-                } else {
-                    ToastCloseButton(label: txt("notice.close")) { model.dismissSide(side.id) }
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {   // 哪一款、在做什么；下面是走到哪一步，进度条垫在最下面
+                    Text(s.name + " " + sideState(s))
+                        .font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(running)
+                    let part = running ? s.progress.fraction : nil, failed = [.finished(.failed), .finished(.interrupted)].contains(s.phase)
+                    if running || failed, !s.message.isEmpty || part != nil {
+                        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.medium) {
+                            Text(loc.backend(s.message)).lineLimit(2).launcherWrap()
+                            Spacer(minLength: 0)
+                            if let part { Text("\(Int(part * 100))%").monospacedDigit() }
+                        }
+                        .font(LauncherTheme.TypeStyle.caption).foregroundStyle(running ? LauncherTheme.Colors.secondary : LauncherPalette.danger)
+                    }
+                    if let part { LauncherProgressBar(value: part).padding(.top, LauncherTheme.Space.xSmall) }
                 }
+                if running {
+                    Button(loc.t("s2arm.job.cancel")) { model.stopSide(side.id) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).disabled(s.phase == .stopping)
+                }
+                ToastCloseButton(label: txt("notice.close"), id: "side.close." + side.id.uuidString) { if running { sideHidden.insert(side.id) } else { model.dismissSide(side.id) } }   // 还在做：只收起提示，任务页里照样看得到
             }
             .toastCard()
             .accessibilityIdentifier("side.job")
+            .task(id: s.phase) {
+                guard s.phase == .finished(.completed), (try? await Task.sleep(for: .seconds(6))) != nil else { return }
+                model.dismissSide(side.id)
+            }
         }
     }
 
@@ -574,15 +602,13 @@ struct LauncherView: View {
     /// 顶部公告条（v0.2.3）：醒目的琥珀色底、整条宽，压在内容上方但不盖住任何按钮；× 关掉后同一条不再出现。文字取自 notice.json，代码里不写公告内容
     @ViewBuilder private var announcementToast: some View {
         if let notice = shownNotice, let text = (notice["text"] as? [String: String])?[uiLanguage] {
-            HStack(spacing: 12) {
+            ToastLayout(title: txt("notice.label"), note: text,
+                        close: ToastCloseButton(label: txt("notice.close"), id: "announcement.close") { model.dismissNotice() }) {
                 ToastIcon("exclamationmark.triangle", LauncherPalette.warning)
-                (Text(txt("notice.label") + " · ").font(LauncherTheme.TypeStyle.detailStrong) + Text(text).font(LauncherTheme.TypeStyle.detail))
-                    .foregroundStyle(LauncherTheme.Colors.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            } side: {
                 if let link = (notice["url"] as? String).flatMap(URL.init(string:)) {
-                    Button { NSWorkspace.shared.open(link) } label: { Text(txt("notice.details")).font(LauncherTheme.TypeStyle.detailStrong).underline() }
-                        .controllerButtonStyle(.plain).foregroundStyle(LauncherPalette.cream)
+                    Button(txt("notice.details"), icon: "arrow.up.right.square") { NSWorkspace.shared.open(link) }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
                 }
-                ToastCloseButton(label: txt("notice.close")) { model.dismissNotice() }
             }
             .toastCard()
             .onHover { noticeHovered = $0 }
@@ -667,35 +693,22 @@ struct LauncherView: View {
     }
 
     private func updateErrorToast(code: String, checkFailure: Bool) -> some View {
-        VStack(alignment: .trailing, spacing: LauncherTheme.Space.small) {
-            HStack(alignment: .top, spacing: 8) {
-                ToastIcon("xmark", LauncherPalette.danger).frame(height: 18)   // 多行时对着第一行字居中
-                VStack(alignment: .leading, spacing: 4) {
-                    if checkFailure {
-                        Text(txt("update.checkFailed.title")).font(LauncherTheme.TypeStyle.detailStrong).foregroundStyle(LauncherPalette.cream)
-                    }
-                    Text(txt("update.error." + code)).font(checkFailure ? LauncherTheme.TypeStyle.detail : LauncherTheme.TypeStyle.detailStrong)
-                        .foregroundStyle(LauncherPalette.cream).launcherWrap()
-                    Text(txt("update.code").replacingOccurrences(of: "{0}", with: code)).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                }
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ToastCloseButton(label: txt("notice.close")) {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        if checkFailure { model.checkError = nil }
-                        else { updateErrorDismissed = true }
-                    }
-                }.frame(height: 18)
+        let title = loc.t("s2arm.notice.update." + (checkFailure ? "check" : "failed"))
+        let short = "s2arm.notice.update." + code, said = loc.t(short), reason = said == short ? LauncherCopy.note(txt("update.error." + code)) : said   // 常见的断网写短句，其余照共用表
+        let note = txt("update.code").replacingOccurrences(of: "{0}", with: code)
+        return ToastLayout(title: title, reason: reason, note: note, close: ToastCloseButton(label: txt("notice.close"), id: "update.error.close") {
+            withAnimation(.easeOut(duration: 0.2)) {
+                if checkFailure { model.checkError = nil }
+                else { updateErrorDismissed = true }
             }
-            HStack(spacing: LauncherTheme.Space.small) {
-                Button {
-                    if checkFailure { model.checkForUpdatesManually() }
-                    else { model.downloadUpdate() }
-                } label: { Label(txt("update.popup.retryNow"), systemImage: "arrow.clockwise") }
-                .controllerButtonStyle(LauncherSecondaryButtonStyle())
-                Button { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) } label: { Label(txt("update.download_page"), systemImage: "arrow.up.right.square") }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle())
-            }
+        }) { ToastIcon("xmark", LauncherPalette.danger) } below: {
+            ToastCopyButton(text: [title, reason, note].joined(separator: "\n"))
+            Button(txt("update.popup.retryNow"), icon: "arrow.clockwise") {
+                if checkFailure { model.checkForUpdatesManually() }
+                else { model.downloadUpdate() }
+            }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
+            Button(loc.t("s2arm.notice.update.page"), icon: "arrow.up.right.square") { NSWorkspace.shared.open(S2ArmLauncherModel.downloadPage) }
+                .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact))
         }
         .toastCard()
     }
@@ -817,14 +830,83 @@ struct ToastRegion: NSViewRepresentable {
     func updateNSView(_ view: Host, context: Context) {}
 }
 
-private struct ToastCloseButton: View {
+/// 右上提示的共用版面：第一行标题，下面红字原因、次要色说明。一颗按钮放右边（side），几颗放文字下面排一行（below）
+struct ToastLayout<Icon: View, Side: View, Below: View>: View {
+    let title: String
+    var reason: String?, note: String?, working = false
+    let close: ToastCloseButton?
+    let icon: Icon, side: Side, below: Below
+
+    init(title: String, reason: String? = nil, note: String? = nil, working: Bool = false, close: ToastCloseButton?,
+         @ViewBuilder icon: () -> Icon, @ViewBuilder side: () -> Side = { EmptyView() }, @ViewBuilder below: () -> Below = { EmptyView() }) {
+        self.title = title; self.reason = reason; self.note = note; self.working = working; self.close = close
+        self.icon = icon(); self.side = side(); self.below = below()
+    }
+
+    private var stacked: Bool { Below.self != EmptyView.self }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: LauncherTheme.Space.medium) {
+            HStack(alignment: stacked ? .top : .center, spacing: 12) {
+                icon
+                VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                    Text(title).font(LauncherTheme.TypeStyle.detailStrong).launcherWrap().launcherProcessing(working)
+                    if let reason, !reason.isEmpty { Text(reason).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap() }
+                    if let note { Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap() }
+                }
+                .textSelection(.enabled)
+                .frame(minHeight: 24).frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+                side
+                close
+            }
+            if stacked { HStack(spacing: LauncherTheme.Space.small) { below }.fixedSize().padding(.leading, LauncherTheme.Space.section + LauncherTheme.Space.medium) }   // 最左只到文字那一列（图标 24 + 间距 12），不伸到图标下面
+        }
+    }
+}
+
+/// 复制提示上写着的错误；复制好了在按钮上说一声，按钮不变宽
+struct ToastCopyButton: View {
+    @EnvironmentObject var loc: Localizer
+    let text: String
+    @State private var copied = 0
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+            copied += 1
+        } label: {
+            ZStack {
+                Label(loc.t("exportsheet.read.copy"), systemImage: "doc.on.doc").opacity(copied > 0 ? 0 : 1).accessibilityHidden(copied > 0)
+                Label(loc.t("diag.copied"), systemImage: "checkmark").opacity(copied > 0 ? 1 : 0).accessibilityHidden(copied == 0)
+            }
+        }
+        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).accessibilityIdentifier("notice.copy")
+        .task(id: copied) {
+            guard copied > 0, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            copied = 0
+        }
+    }
+}
+
+/// 提示卡片的宽度：跟内容走，最宽 440；下面那排按钮一行放不下时整张变宽，按钮不换行、不截字
+private struct ToastWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let card = subviews.first else { return .zero }
+        let fit = card.sizeThatFits(.init(width: min(proposal.width ?? 440, 440), height: nil))
+        return fit.width > 440 ? card.sizeThatFits(.init(width: fit.width, height: nil)) : fit
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+    }
+}
+
+struct ToastCloseButton: View {
     let label: String
+    let id: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.button, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle())
-        }
-        .controllerButtonStyle(.plain).foregroundStyle(LauncherTheme.Colors.text).launcherTooltip(label).accessibilityLabel(label)
+        Button(action: action) { Image(systemName: "xmark").font(.system(size: LauncherTheme.IconSize.small, weight: .semibold)) }
+            .controllerButtonStyle(LauncherRowIconStyle(hoverFill: true)).controllerID(id).launcherTooltip(label).accessibilityLabel(label)
     }
 }
 
@@ -832,13 +914,12 @@ extension View {
     /// 右上的浮动提示卡片（见 toasts）：每一张同样的底和边，提醒 / 失败 / 做好了只看图标颜色
     func toastCard() -> some View {
         let shape = RoundedRectangle(cornerRadius: LauncherTheme.Radius.card, style: .continuous)
-        return padding(.horizontal, 16).padding(.vertical, 12)
+        return ToastWidth { padding(.horizontal, 16).padding(.vertical, 12)
             .background(LauncherTheme.Colors.divider, in: shape)
             .background(ToastRegion())
             .launcherFloatingSurface(radius: LauncherTheme.Radius.card)
             .overlay(shape.strokeBorder(LauncherTheme.Colors.borderStrong, lineWidth: 1).allowsHitTesting(false))
-            .launcherFloatingShadow()
-            .frame(maxWidth: 440, alignment: .trailing)   // 卡片跟内容走，最宽 440
+            .launcherFloatingShadow() }
             .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 }

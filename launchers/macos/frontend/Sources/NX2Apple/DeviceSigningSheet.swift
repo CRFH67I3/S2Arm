@@ -555,7 +555,7 @@ struct DeviceRemovalSheet: View {
                 LauncherSheetNote(loc.t(state.locked ? "sign.run.locked" : "sign.run.keep"))
                 Spacer()
                 Button(loc.t("task.stop"), icon: "stop.fill") { state.stop() }
-                    .controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sign.run.stop").disabled(state.locked || state.stopping)
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("sign.run.stop").disabled(state.locked || state.stopping)
             } else {
                 Spacer()
                 SigningCancel { state.step = nil }.disabled(state.removing)

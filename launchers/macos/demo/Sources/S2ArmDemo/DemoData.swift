@@ -113,6 +113,14 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
     static func diagnostic(_ code: String) -> [String: Any] {
         let e = errors[code] ?? [:]; return ["code": code, "severity": "error", "summary": e["detail"] ?? code, "message": e["detail"] ?? code, "suggestion": e["next"] ?? ""]
     }
+    /// 一条作业事件。有进度的带上时刻（同作业层 advancedAt），界面才有「上次前进 N 秒前」；停在半路时不送，秒数一直涨
+    static func event(_ task: Any, _ d: [String: Any]) -> [String: Any] {
+        var e: [String: Any] = ["schema": 1, "taskId": task]
+        if ["stage", "progress"].contains(d["type"] as? String) { e["advancedAt"] = Date().timeIntervalSince1970 }
+        return e.merging(d) { $1 }
+    }
+    /// 苹果的下载工具有时整段不报进度：只送阶段，不送百分比
+    var quietDownload = false
     init(_ scene: DemoScene) { self.scene = scene }
 
     /// 要跑一段时间的动作 → 各阶段（用后端真的会送的句子，介面才翻得出来）
@@ -123,7 +131,7 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         "installUpdate": ["找签名账号与 iPhone", "用你的 Apple ID 签名", "装到 iPhone"], "installRestore": ["找签名账号与 iPhone", "装回上一版 S2Arm"],
         "installRemove": ["找 iPhone", "备份这款的存档", "删除手机上这款"], "pushSelected": ["找 iPhone", "把游戏资源推进 iPhone（只推变了的文件；第一次要几分钟）"],
         "tvInstall": ["找签名账号与 Apple TV", "装到 Apple TV", "把游戏资源推进 Apple TV（只推变了的文件；第一次大游戏要几分钟）"], "tvExport": ["组装 Apple TV 版 S2Arm（未签名）", "把游戏资源打进安装包（.ipa）"],
-        "moveGame": ["把游戏库拷到新位置"], "delete": [""], "spaceFree": [""], "clean": [""], "appleLogin": [""], "diagnostics": [""], "downloadMetal": ["下载 Metal 编译组件"], "downloadIosPlatform": ["下载 iOS 平台组件"], "phoneSaveBackup": ["备份这款的存档"], "saveInspect": ["检查备份"], "phoneSaveRestore": ["找 iPhone", "备份这款的存档"], "saveBackup": [""], "saveRestore": [""],
+        "moveGame": ["把游戏库拷到新位置"], "delete": [""], "spaceFree": [""], "clean": [""], "appleLogin": [""], "diagnostics": [""], "downloadMetal": ["下载 Metal 编译组件"], "downloadIosPlatform": ["下载 Xcode 的 iOS 平台组件（约 8 GB）"], "phoneSaveBackup": ["备份这款的存档"], "saveInspect": ["检查备份"], "phoneSaveRestore": ["找 iPhone", "备份这款的存档"], "saveBackup": [""], "saveRestore": [""],
     ]
 
     func start(executable: URL, arguments: [String], environment: [String: String], onLine: @escaping (Data) -> Void,
@@ -137,7 +145,8 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         guard let last = arguments.last, let raw = try? Data(contentsOf: URL(fileURLWithPath: last)), let r = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { onExit(1); return h }
         let op = r["operation"] as? String ?? "", id = r["taskId"] ?? "", game = r["gameId"] as? String ?? ""
         FileHandle.standardError.write("[demo] \(op) \(game)\n".data(using: .utf8)!)
-        func send(_ d: [String: Any]) { onLine(try! JSONSerialization.data(withJSONObject: ["schema": 1, "taskId": id].merging(d) { $1 })) }
+        let began = Date()   // 作业时钟：界面按它算速度和还剩多久。下载只演几秒，时钟走快 40 倍，剩余时间才像真的有几分钟
+        func send(_ d: [String: Any]) { onLine(try! JSONSerialization.data(withJSONObject: Self.event(id, d.merging(["elapsed": Date().timeIntervalSince(began) * (op.hasPrefix("download") ? 40 : 1)]) { a, _ in a }))) }
         func end(_ code: String = "", _ result: [String: Any] = [:]) {
             send(["type": "result", "state": code.isEmpty ? "succeeded" : "failed", "result": result, "message": code.isEmpty ? "" : Self.errors[code]?["detail"] ?? code, "code": code, "diagnostics": code.isEmpty ? [] : [Self.diagnostic(code)]])
             onExit(code.isEmpty ? 0 : 1)
@@ -145,7 +154,7 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
         func cancelled() { send(["type": "result", "state": "cancelled", "result": [:]]); onExit(130) }
         /// 逐阶段送进度；false＝玩家按了取消。failing：停在大约六成
         @MainActor func run(_ names: [String], failing: Bool, _ emit: ([String: Any]) -> Void) async -> Bool {
-            let steps = 20, total = 6_200_000_000
+            let steps = 20, download = op.hasPrefix("download"), total = op == "downloadMetal" ? 1_000_000_000 : op == "downloadIosPlatform" ? 8_990_000_000 : 6_200_000_000
             for (k, name) in names.enumerated() {
                 for i in 0...steps {
                     if h.stop { return false }
@@ -153,14 +162,15 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
                     if failing, overall >= 0.6 { return true }
                     var e: [String: Any] = ["type": i == 0 ? "stage" : "progress", "stage": name, "message": name, "stageIndex": k + 1, "stageCount": names.count, "overall": overall]
                     e["done"] = total / steps * i; e["total"] = total; e["unit"] = "B"
+                    if download { e["overall"] = nil; e["stageIndex"] = nil; e["stageCount"] = nil; if self.quietDownload { e["done"] = nil; e["total"] = nil; e["unit"] = nil } }   // 真后端的下载没有步数
                     if op.hasPrefix("phoneSave") || op.hasPrefix("save") { e = ["type": "progress", "message": "", "done": i, "total": steps, "unit": "files"] }   // 存档的作业没有阶段
                     if op == "phoneSaveRestore", k == 1, i == 0 {   // 那台现在的备份好了，接着就写
                         if r["kept"] == nil { self.safety = self.scene.saves.keep(r["device"] as? String ?? "D1", before: true) }
                         send(["type": "message", "message": "", "safetyBackup": r["kept"] as? String ?? self.safety?.id ?? "", "safetyAt": Date().timeIntervalSince1970])
                     }
-                    emit(e)
+                    if !(download && self.quietDownload && i > 0) { emit(e) }
                     await self.hold(overall, h, emit)
-                    try? await Task.sleep(for: .milliseconds(self.tick))
+                    try? await Task.sleep(for: .milliseconds(download ? self.tick * 3 : self.tick))   // 下载慢一点，看得到剩余时间
                 }
             }
             return !h.stop
@@ -169,7 +179,7 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
 
         // 读数据：一律从目前的 scene 产生
         switch op {
-        case "catalog": return work { end("", ["keys": ["ready": self.scene.keys], "games": self.scene.games]) }
+        case "catalog": return work { end(self.scene.fail[op] ?? "", ["keys": ["ready": self.scene.keys], "games": self.scene.games]) }
         case "phoneOverview": return work { end("", ["phones": self.scene.phones.map { p in p.merging(["signing": self.signingBrief(p["device"] as? String ?? "")]) { a, b in a is [String: Any] ? a : b } }]) }
         case "signingInfo":
             return work { try? await Task.sleep(for: .milliseconds(r["online"] as? Bool == true ? self.tick * 5 : 10)); end("", self.signingInfo(r)) }
@@ -231,6 +241,17 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
             let games = scene.games.map { ["gameId": $0["id"]!, "name": $0["name"]!, "parts": [["id": "shaders", "title": "着色器与出包缓存", "rebuild": "下次出包会重新翻译着色器（大游戏要多花较长时间）", "bytes": 840_000_000],
                                                                                           ["id": "mac", "title": "Mac 运行版本", "rebuild": "下次在 Mac 上玩之前会重新准备", "bytes": 5_800_000_000]], "kept": [["id": "saves", "bytes": 12_000_000]]] as [String: Any] }
             return work { end("", ["games": games]) }
+        case "relink":   // 选择新位置：一款一款找到，找到的就不再缺原件
+            return work {
+                let ids = r["gameIds"] as? [String] ?? []; var found: [String] = []
+                for (i, id) in ids.enumerated() {
+                    await self.hold(Double(i) / Double(ids.count), h, send); if h.stop { return cancelled() }
+                    try? await Task.sleep(for: .milliseconds(self.tick * 4))
+                    found.append(id.uppercased()); self.edit(id, ["missingFiles": [Any]()])
+                    send(["type": "message", "message": "", "relink": ["found": found]])
+                }
+                end("", ["found": found])
+            }
         case "installMode": return work { end("", self.installMode()) }
         case "layoutSet":
             return work {
@@ -598,7 +619,7 @@ final class DemoRunner: JobProcessRunner, @unchecked Sendable {
             let child = "\(task)-\(k + 1)", place: [String: Any] = ["gameId": id, "platform": platform, "task": child, "index": k + 1, "count": count]
             send(["type": "step", "message": "", "step": place])
             let code = scene.fail["export@" + id.lowercased()] ?? scene.fail["export"]
-            let inner: ([String: Any]) -> Void = { send(["type": "child", "event": ["schema": 1, "taskId": child].merging($0) { $1 }]) }
+            let inner: ([String: Any]) -> Void = { send(["type": "child", "event": Self.event(child, $0)]) }
             guard await run(keep ? ["把游戏资源推进 iPhone（只推变了的文件；第一次要几分钟）"] : ["提取并核对着色器", "转换并编译 Metal 着色器"], code != nil, inner) else { return nil }
             var outcome: [String: Any] = ["state": "completed", "message": "", "outputPath": DemoPaths.fakePackage(), "ipaBytes": 96_000_000, "packBytes": 6_200_000_000]
             if let code {

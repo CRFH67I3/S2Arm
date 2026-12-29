@@ -38,7 +38,7 @@ struct ExportView: View {
             LauncherView.fileURLs(providers) { urls in model.batchSeed = game.id; model.importGames(urls, partialResults: true) }
             return true
         }
-        .onAppear { model.checkOriginals(); if model.missingMetal != nil || model.missingIOS != nil || model.checks.isEmpty { model.checkEnvironment() } }
+        .onAppear { model.forgetReadyComponents(); model.checkOriginals(); if model.missingMetal != nil || model.missingIOS != nil || model.checks.isEmpty { model.checkEnvironment() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in   // 在外面装好了切回来：不留着旧的提示
             if model.missingMetal != nil || model.missingIOS != nil { model.checkEnvironment() }
             model.checkOriginals()
@@ -184,13 +184,15 @@ struct ExportView: View {
         let lacking = platform == .ios ? model.missingIOS : nil   // 确定缺元件才停用；读不到不挡
         let on = model.exportTargets.contains(platform) && lacking == nil
         let open = platform.released && lacking == nil
+        let job = lacking == nil ? nil : model.componentJob(.downloadIosPlatform), failed = lacking == nil ? nil : model.componentFailure(.downloadIosPlatform, loc)
+        let lit = open || job != nil || failed != nil   // 正在下载、没下成的卡片不压暗，进度和原因要看得清
         return Button { model.toggleExport(platform) } label: {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center) {
                     Group {
                         if platform == .android { AndroidGlyph() } else if platform == .tvos { AppleTVGlyph(width: LauncherTheme.IconSize.large) } else { Image(systemName: platform.symbol).font(.system(size: LauncherTheme.Metrics.statusIcon, weight: .light)) }
                     }
-                        .foregroundStyle(on ? LauncherPalette.cream : open ? .secondary : LauncherTheme.Colors.tertiary)
+                        .foregroundStyle(on ? LauncherPalette.cream : lit ? .secondary : LauncherTheme.Colors.tertiary)
                         .frame(height: 24)
                     Spacer()
                     if platform == .android && open {   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用）；各语言都写「Beta」；放在勾选框旁边，平台名不被挤断行
@@ -203,11 +205,19 @@ struct ExportView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(platform.title(loc)).font(LauncherTheme.TypeStyle.card).lineLimit(1).foregroundStyle(open ? LauncherTheme.Colors.text : LauncherTheme.Colors.tertiary)
-                    if lacking != nil, let failed = model.componentFailure(.downloadIosPlatform, loc) {
-                        Text(failed).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
+                    Text(platform.title(loc)).font(LauncherTheme.TypeStyle.card).lineLimit(1).foregroundStyle(lit ? LauncherTheme.Colors.text : LauncherTheme.Colors.tertiary)
+                    if let job {
+                        Text(loc.t("s2arm.export.getting.ios")).font(LauncherTheme.TypeStyle.caption).launcherProcessing().launcherWrap()
+                        ComponentProgressNote(session: job, gigabytes: 8)
                     } else {
-                        Text(lacking == nil ? note(platform) : loc.t("s2arm.export.need.ios")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(open ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.tertiary)
+                        // 刚装好、没下成：先写结果，原本的说明留在下面。下完了只差重新检查时，原因里已经写了，不说下载失败
+                        if platform == .ios, open, model.componentsReady.contains(.downloadIosPlatform) {
+                            Text(loc.t("s2arm.export.ready.ios")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.ready).launcherWrap()
+                        } else if let failed {
+                            Text(lacking?.action == "recheck" ? failed : loc.t("s2arm.export.failed.ios").replacingOccurrences(of: "{0}", with: failed))
+                                .font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.danger).launcherWrap()
+                        }
+                        Text(lacking == nil ? note(platform) : loc.t("s2arm.export.need.ios")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(lit ? LauncherTheme.Colors.secondary : LauncherTheme.Colors.tertiary)
                             .launcherWrap()
                     }
                 }
@@ -216,7 +226,7 @@ struct ExportView: View {
             .padding(16).frame(maxWidth: .infinity, minHeight: 126, maxHeight: .infinity, alignment: .topLeading)
             .launcherTile(selected: on, interactive: open)
         }
-        .controllerButtonStyle(.launcherTile)
+        .controllerButtonStyle(.launcherTile(disabledOpacity: job == nil && failed == nil ? 0.5 : 1))
         .controllerID("export.platform." + platform.rawValue)
         .disabled(!open || model.exportBlocker(game, platforms: [platform]) == .busy)   // 出别的款时照样能勾：这一单排队，用的是点下去那一刻的勾选
         .busyHint(model, disabled: open && model.exportBlocker(game, platforms: [platform]) == .busy)
@@ -266,7 +276,7 @@ struct ExportView: View {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
                     let absent = targets.contains(.tvos) && noTV   // 出包不用连电视，照样能开始
                     if absent { warning(loc.t("export.tv.absent")).accessibilityIdentifier("export.noTV") }
-                    let ahead = queues ? model.exportQueue.last?.game.name ?? model.mainJobs.first?.name : nil
+                    let ahead = queues ? model.exportQueue.last?.game.name ?? model.mainJobs.first.map { loc.backend($0.name) } : nil
                     Text(ahead.map { loc.t("s2arm.export.hint.ahead").replacingOccurrences(of: "{0}", with: $0) } ?? loc.t("s2arm.export.hint")).foregroundStyle(.secondary).launcherWrap()
                     if !absent { Text(loc.t(queues ? "s2arm.export.hint.next" : "s2arm.export.hint.batch")).foregroundStyle(LauncherTheme.Colors.tertiary).launcherWrap() }
                 }
