@@ -39,7 +39,7 @@ int s2a_iml_app(void);           // ios/iml_text.m：独立 App（一 App 一游
 static int g_iml_ent = -2;
 static int iml_ent(void) {
 #if TARGET_OS_TV
-    // tvOS 没有这项权限（Xcode 能力表 Increased Memory Limit 只列 iOS / visionOS）：不适用，按「读不到」不判，
+    // 电视上不提示（27.3 前系统没有这项；27.3 起有了，但电视上怎么补签的口径还没定，首启复核只照实记日志，见 s2a_iml_probe_check），按「读不到」不判，
     //   库顶提示条、游戏里提示条、诊断询问都不出（#1456：电视上提示「重新签名带上权限」是一条做不到的路）
     g_iml_ent = -1;
 #endif
@@ -99,10 +99,15 @@ void s2a_iml_probe_check(void) {
     @autoreleasepool {
         int ent = proc_ent_has(IML_KEY), from_proc = ent >= 0;
         if (!from_proc) ent = s2a_ent_has(&_mh_execute_header, IML_KEY);   // 进程权限读不到才退回读主程序签名
+        int say = ent;   // 拿去提示玩家的那份（iml_ent 同口径）
 #if TARGET_OS_TV
-        ent = -1;   // tvOS 没有这项权限：不判、不提示（同 iml_ent）
+        // 12-30 Apple 权限文档：IML 从 tvOS 27.3 起可用（之前的系统没有这项，照旧按「读不到」不判）。27.3 起照实读、照实记日志与 iml_probe.json：
+        //   电视诊断（D-ZYWB / D-JVRR / D-9BCE，27.3–27.4）全是上限 454 GB、最大一块 6 GB，与 iOS 27 丢了 IML 那组一致，读不到就分不清是没签上还是系统不给。
+        //   提示玩家照旧不出（iml_ent）：电视上怎么补签的口径还没定
+        if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}]) ent = -1;
+        say = -1;
 #endif
-        g_iml_ent = ent;
+        g_iml_ent = say;
         uint64_t need = 0, fit = 0, top = s2a_va_top(); s2a_window_need(&need, &fit);
         int jumbo = s2a_va_jumbo(top);
         s2a_prov_iml_t pv; NSString *pp = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
@@ -124,7 +129,7 @@ void s2a_iml_probe_check(void) {
                 IML_KEY, va, top / GIB, fit / GIB);
         // 玩家也要知道（审计 P2-3：原先只写日志）：不挡操作（dprompt.m 顶部提示条，起局 3 秒后）。单款壳没有游戏库，每次打开都在游戏里提示（11-16 维护者：别永久静默）；
         //   到点再定：这次已有别处说过（库顶提示条 / 自检提示页 / 诊断询问）或诊断询问还要问，就不弹
-        if (s2a_iml_notice_show(ent, 0))   // 到点再按「别处已说过」定（s2a_iml_claim）
+        if (s2a_iml_notice_show(say, 0))   // 到点再按「别处已说过」定（s2a_iml_claim）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                 if (diag_will_ask() || !s2a_iml_claim()) return;
                 void s2a_dprompt_notice(NSString *title, NSString *body, double delay, double seconds);
