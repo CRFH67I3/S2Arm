@@ -33,7 +33,7 @@ def npdm(pid):   # 最小 META：0x70 处 ACI0 偏移 / 大小，ACI0+0x10 程�
     return bytes(b)
 
 
-def build(path, pkgs, corrupt=False):
+def build(path, pkgs, corrupt=False, pad_esz=False):   # pad_esz：zstd 文件的存储长度把帧后补到 16 字节对齐的 0 也算进去（有的打包工具这样写，D-A88J）
     """pkgs = [(kind, title_id, version, flags, exefs{名: 字节} 或 None, romfs{相对路径: 字节} 或 None, meta{类型: 字节})]；
     romfs 里名字以 .z 结尾的文件用 zstd 存（存进容器时去掉 .z 后缀）。"""
     dirs, files, slots_of = [], [], {}   # dirs: [名字, 子项列表]；files: [名字, 原始字节, 编码]
@@ -108,7 +108,11 @@ def build(path, pkgs, corrupt=False):
             data.extend(b'\0' * pad)
             eoff = blob_start + len(data)
             data.extend(stored)
-            frecs.append((o, n, len(raw), eoff, len(stored), hashlib.sha256(raw).digest(), codec))
+            esz = len(stored)
+            if pad_esz and codec:
+                tail = (-(blob_start + len(data))) % 16 or 16   # 帧后至少补一段 0：已对齐的也补满 16，测得到「帧后有余」
+                data.extend(b'\0' * tail); esz += tail
+            frecs.append((o, n, len(raw), eoff, esz, hashlib.sha256(raw).digest(), codec))
         else:
             frecs.append((o, n, 0, 0, 0, hashlib.sha256(b'').digest(), 0))
     toc = bytearray(TOC.pack(b'TOC\x01', len(recs), ndirs, nfiles, pool_off, len(pool), 0))

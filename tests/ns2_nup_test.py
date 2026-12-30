@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory() as t:
 # ⑪ 镜像形态（缺省；S2A_ROMFS_IMAGE=1 同，pack/ns2_nup.py + pack/ns2_dump.py + nx_unpack --romfs-image）：
 #   期望 = 目录形态（S2A_ROMFS_IMAGE=0，照旧展开散文件）出的 romfs/ 交 services/romfs_index.sh --std（旧路径的建镜像工具）建的镜像；镜像形态的 romfs.std 与它逐字节相同，
 #   其余产物（exefs / ctl / aoc / unpack.tsv）逐字节相同、文件集合相同；展开目录里没有 romfs 散文件（只有 romfs.nupmap）；
-#   全量更新 / 差量更新 / 无本体三种都核；容器里 romfs 文件的数据坏一个字节 → 报红、不留产物（SHA-256 在 nx_unpack 写镜像时核）。
+#   全量更新 / 差量更新 / 无本体 / zstd 存储长度含帧后补齐四种都核；容器里 romfs 文件的数据坏一个字节 → 报红、不留产物（SHA-256 在 nx_unpack 写镜像时核）。
 #   要真 nx_unpack 与 romfs_index：tests/ns2_nup_test.sh 编好后经 S2A_TEST_NXU / S2A_TEST_ROMFS_INDEX 给；没给 = 不通（不静默跳过）
 NXU, RIDX = os.environ.get('S2A_TEST_NXU'), os.environ.get('S2A_TEST_ROMFS_INDEX')
 if not (NXU and RIDX):
@@ -249,7 +249,9 @@ else:
                       (1, APP | 0x800, 131072, 0, {'main': MAIN_U, 'main.npdm': npdm(APP)}, {'a.bin': b'upd-a', 'new/n.bin': b'N' * 33}, {2: NACP})])
         nobase = os.path.join(t, 'nobase.nup')
         build(nobase, [(1, APP | 0x800, 131072, 1, {'main': MAIN_U, 'main.npdm': npdm(APP)}, {'a.bin': b'upd-a', 'z/e.bin': b''}, {})])
-        for name, s in (('全量', src), ('差量', delta), ('无本体', nobase)):
+        padded = os.path.join(t, 'padded.nup')   # D-A88J：zstd 文件的存储长度含帧后补齐的 0 → 两种形态都出得来、镜像同参照（改前镜像形态报 Unknown frame descriptor）
+        build(padded, pk, pad_esz=True)
+        for name, s in (('全量', src), ('差量', delta), ('无本体', nobase), ('zstd 长度含补齐', padded)):
             a, b = os.path.join(t, name + '-dir'), os.path.join(t, name + '-img')
             ra, rb = extract(s, a, False), extract(s, b, True)
             ref = os.path.join(t, name + '-ref.std')
