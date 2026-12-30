@@ -201,8 +201,9 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *source, const cha
                                    has_glsrc ? "glShaderSource" : "eglGetProcAddress", names[drv]);
         return 1;
     }
-    // ① GLSL 在主程序映像里：只需在可能靠它成立时扫映像（NVN 且不导入 glShaderSource 的款不扫，避免全量读大映像）
-    if (mainm->main_nvn && !has_glsrc) return 0;
+    // ① GLSL 在主程序映像里：同 gfx_api.py ①，不看 main 导入不导入 NVN，glShaderSource 认导入也认名字串。
+    //   #3594：main 导入 nvnBootstrapLoader、经 eglGetProcAddress 按名取 glShaderSource 的 OpenGL 款，原先在这里跳过不扫，
+    //   出包判 gl（不出直连库）、运行时却冻结成 NVN 直连，游戏自己的 GL 驱动提交没人接，0 帧
     int has_glsrc_str = 0, has_glsl = 0;
     if (!scan_main_image(source, &has_glsrc_str, &has_glsl)) return 0;
     if (!has_glsrc && has_glsrc_str) has_glsrc = 1;

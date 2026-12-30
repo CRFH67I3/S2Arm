@@ -225,6 +225,15 @@ def classify(f):
         tail += '、nn 命名空间 %s、其余导入（前 30）%s' % (' '.join('%s×%d' % x for x in e.get('ns') or []) or '无', ' '.join(e.get('others') or []) or '无')
     return 'unknown', '没有 NVN / Vulkan / OpenGL 任一接口的证据' + tail
 
+def manifest_line(f):
+    """f：features() 的结果 → 包内能力清单 gl_guest 那一行（含换行；判不出接口 → ''）。安卓出包（android/tools/make_pack.py）写进 s2a_caps.tsv，
+    安卓运行时（android/native/runtime/runtime.c，经 runtime/src/caps.c s2a_caps_value）直接认它选图形路径，不再自己另判一遍（#3594：
+    两份判法会漂）。没有这一行的旧包运行时才回退 runtime/src/guest_gl.c 现场判。原因截到 150 字节内：宿主按行读，行太长会被拆开"""
+    api, why = classify(f)
+    if api not in ('nvn', 'vulkan', 'gl'): return ''
+    why = f'gfx_api.py 判 {api}：{why}'.replace('\n', ' ').replace('\t', ' ').encode('utf-8')[:150].decode('utf-8', 'ignore')
+    return f'gl_guest\t{1 if api == "gl" else 0}\t# {why}\n'
+
 def gl_also(f):
     """f：features() 的结果 → (0 / 1, 依据)：判成 nvn 的款是否另带 GL（模块头注释「NVN 款另带 GL」三条）"""
     if classify(f)[0] != 'nvn': return 0, '主类别不是 nvn'

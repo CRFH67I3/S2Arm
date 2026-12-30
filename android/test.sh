@@ -1017,6 +1017,7 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.SessionExitEvidenceTest
 s2a_gate_step "$PY" "$android_dir/tests/job_contract_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/sysdata_pack_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/pack_layout_test.py"
+s2a_gate_step "$PY" "$android_dir/tests/caps_gl_guest_test.py"   # #3594：进包清单带出包的 gl_guest 结论
 s2a_gate_step "$PY" "$android_dir/tests/direct_pack_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/direct_library_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/shader_pack_test.py"

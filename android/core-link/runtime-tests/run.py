@@ -34,7 +34,7 @@ cases = ["invalid", "long-path", "window", "selfcheck", "signals", "writers-init
          "v2-frontend-missing", "v2-manual-direct-no-descriptor", "v2-bad-descriptor", "v2-manual-bad-descriptor",
          "v2-title-mismatch", "v2-manual-title-mismatch", "v2-closure-stale", "v2-closure-same", "v2-program",
          "v2-source-gl", "v2-source-gl-direct", "v2-source-vk-old", "v2-source-vk-old-direct",
-         "v2-source-vk-generic", "v2-source-vk-generic-direct", "v2-dir-gl"]
+         "v2-source-vk-generic", "v2-source-vk-generic-direct", "v2-dir-gl", "v2-source-gl-pack", "v2-source-nvn-pack"]
 results = []
 for case in cases:
     r = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=10)
@@ -44,7 +44,7 @@ for case in cases:
 glexe = out / "runtime_test_gles"
 subprocess.run(base + ["-DS2A_TEST_GLES_LAYER"] + [str(test), str(runtime), str(guest)] + [str(p) for p in direct] + ["-o", str(glexe)], check=True)
 for fail in ("0", "1"):
-    for case in ("v2-source-gl", "v2-source-gl-direct", "v2-dir-gl"):
+    for case in ("v2-source-gl", "v2-source-gl-direct", "v2-dir-gl", "v2-source-gl-pack"):
         r = subprocess.run([str(glexe), case], capture_output=True, text=True, timeout=10, env={**os.environ, "S2A_TEST_GL_PREPARE_FAIL": fail})
         name = f"{case}+gles{'-prepare-fail' if fail == '1' else ''}"
         results.append(dict(case=name, returncode=r.returncode, stdout=r.stdout, stderr=r.stderr))

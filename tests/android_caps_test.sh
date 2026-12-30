@@ -119,7 +119,10 @@ root, stage = fixture('plat\tandroid')
 with unittest.mock.patch.object(mp, 'rewrite', return_value=None), unittest.mock.patch.object(mp, 'stage_address_requirements', return_value='n'), \
      unittest.mock.patch.object(mp, 'stage_system_data', return_value=None):
     entries = mp.entries_from_root(root, stage)
-assert ('s2a_caps.tsv', root + '/s2a_caps.tsv') in entries, '安卓清单没进包'
+caps_in = [src for name, src in entries if name == 's2a_caps.tsv']   # #3594 起进包的是重写过的一份（原清单 + 出包 gl_guest 结论行），不再是产物根那份原件
+assert len(caps_in) == 1, '安卓清单没进包'
+got = open(caps_in[0], encoding='utf-8').read().splitlines()
+assert got[:3] == ['plat\tandroid', 'widen\t1', 'fps60\t1'] and all(l.startswith('gl_guest\t') for l in got[3:]), f'进包清单丢了原清单的行：{got}'
 assert not os.path.exists(stage + '/widen_verified.tsv'), '只含 apple 行的标记被拷进安卓包'
 open(root + '/widen_verified.tsv', 'w').write('0100000000000F00\t' + 'a' * 32 + '\tmk7\tandroid\t2026-11-01\tx\n')
 os.makedirs(t + '/pmods2')

@@ -24,5 +24,9 @@ int s2a_caps_fps60_verified(const char *val, const char *why);
 //   档位梯子压回时（ios/app.m、macos/front_mac.m s2a_ios_fps_capped）据此不给「再试 60 帧」：点了游戏就加速，是给玩家一个坏选项
 int s2a_caps_fps60_speeds_up(const char *why);
 int s2a_caps_fps_fast(void);
+// 读清单里一项出包结论（不设环境变量、不经补丁）：<dir>/s2a_caps.tsv 里 <cap> 那行的值 1 / 0，原因（# 之后）写进 why；
+//   没有清单或没有这行（旧包）→ -1，调用方自己判。现有一项：gl_guest（出包按 graphics/nvn/tools/gfx_api.py 判成 OpenGL 款 = 1，
+//   android/tools/make_pack.py 写；安卓运行时 runtime.c 选图形路径时先认它，旧包才回退 runtime/src/guest_gl.c 现场判）
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n);
 
 #endif

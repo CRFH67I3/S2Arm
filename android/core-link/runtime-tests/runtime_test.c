@@ -35,6 +35,15 @@ int s2a_android_vk_session_prepare(const struct s2a_wsi_api *api, const char *ga
 int s2a_android_vk_skip_module(const char *name) { assert(name); return 0; }
 void s2a_nro_table_load(const char *dir) { assert(dir); }
 void s2a_caps_apply(const char *dir) { assert(dir); data_dir_is(dir); }
+// 包内能力清单 gl_guest（出包 gfx_api 的结论，#3594）：只有两例写了这一行，其余例是没有这一行的旧包（-1，runtime 照旧现场判）。
+//   gl-pack：清单 1、现场判法回 0（#3594 那款：main 导入 nvnBootstrapLoader、glShaderSource 只是名字串）→ 必须走 OpenGL；
+//   nvn-pack：清单 0、现场判法回 1 → 按清单不当 OpenGL 款，照描述进 NVN 直连。期望值手写
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n) {
+    assert(dir && !strcmp(cap, "gl_guest")); data_dir_is(dir);
+    if (!is("v2-source-gl-pack") && !is("v2-source-nvn-pack")) return -1;
+    if (why && why_n) snprintf(why, why_n, "fixture pack conclusion");
+    return is("v2-source-gl-pack");
+}
 void s2a_game_defaults_apply(const char *dir, const char *caps) { (void)dir; (void)caps; }
 void s2a_fps_start(const char *dir) { assert(dir); }
 // 12-02 补齐 runtime.c 后来接上的外部件（原先这里没有替身，本单测在 main 上链接不过）：一律回中性值、不加行为
@@ -89,7 +98,7 @@ void load_modules(const char *dir, const char **names, int n) {
     record("load"); if (is("stop-load")) assert(!s2a_android_runtime_request_stop(session));
 }
 void load_modules_from_source(const struct s2a_loader_source *source, const char **names, int count) {
-    assert((is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct")) &&
+    assert((is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct") || is("v2-source-gl-pack") || is("v2-source-nvn-pack")) &&
            source==(const struct s2a_loader_source *)0x789 && count==2 && !strcmp(names[0],"main"));
     record("load");
 }
@@ -112,7 +121,7 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *source, const cha
         if (why && why_n) snprintf(why, why_n, "fixture OpenGL guest from module dir");
         return 1;
     }
-    if (!is("v2-source-gl") && !is("v2-source-gl-direct")) return 0;
+    if (!is("v2-source-gl") && !is("v2-source-gl-direct") && !is("v2-source-nvn-pack")) return 0;
     if (why && why_n) snprintf(why, why_n, "fixture OpenGL guest");
     return 1;
 }
@@ -143,7 +152,7 @@ int s2a_android_vk_guest_derived(unsigned skip_mask, const char *why) {
 }
 unsigned s2a_unresolved_count(void) { return is("unresolved"); }
 uint64_t s2a_mem_init(const char *npdm) {
-    assert(!strcmp(npdm, (is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct"))
+    assert(!strcmp(npdm, (is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct") || is("v2-source-gl-pack") || is("v2-source-nvn-pack"))
                          ? "/verified/input/main.npdm" : !strcmp(g_mod_dir, "/frozen/modules") ? "/frozen/modules/main.npdm" : g_dir_npdm));
     record("memory"); return is("stack") ? 3 : 0x10000;
 }
@@ -358,6 +367,26 @@ int main(int argc,char **argv) {
             expect_gl = 1; g_frontend_ready = 0;
             { const char *f = getenv("S2A_TEST_GL_PREPARE_FAIL"); g_v2_seen_direct = !(f && *f == '1'); }
 #endif
+        } else if (is("v2-source-gl-pack")) {
+            // 清单说 OpenGL 款、现场判法说不是（#3594）：以清单为准，不冻结 NVN 直连
+            r2.module_dir = NULL; r2.module_source = (const struct s2a_loader_source *)0x789;
+            r2.npdm_path = "/verified/input/main.npdm";
+            r2.graphics.json = (const uint8_t *)descriptor_json;
+            r2.graphics.bytes = descriptor_bytes;
+            g_provider_available = 1; g_frontend_ready = 1;
+            expect_generic = 1; g_v2_seen_direct = 0;
+#ifdef S2A_TEST_GLES_LAYER
+            expect_gl = 1; g_frontend_ready = 0;
+            { const char *f = getenv("S2A_TEST_GL_PREPARE_FAIL"); g_v2_seen_direct = !(f && *f == '1'); }
+#endif
+        } else if (is("v2-source-nvn-pack")) {
+            // 清单说不是 OpenGL 款、现场判法说是：以清单为准，照描述进 NVN 直连
+            r2.module_dir = NULL; r2.module_source = (const struct s2a_loader_source *)0x789;
+            r2.npdm_path = "/verified/input/main.npdm";
+            r2.graphics.json = (const uint8_t *)descriptor_json;
+            r2.graphics.bytes = descriptor_bytes;
+            g_provider_available = 1; g_frontend_ready = 1;
+            expect_generic = 0; g_v2_seen_direct = 1;
         } else if (is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct")) {
             // vk-generic：Vulkan 款但驱动换不掉（混 EGL / 驱动带非图形导出）。同样不许冻结 NVN 直连（游戏自带驱动的 nvgpu 通道只有托管 GPU 接得住），
             //   也不登记 vk 直连，选通用 GPU。手动直连同样。

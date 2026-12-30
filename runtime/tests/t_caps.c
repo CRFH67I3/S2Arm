@@ -196,6 +196,26 @@ int main(void) {
           expect(what, dc[i].want ? "1" : "0", WIFEXITED(ws) ? (WEXITSTATUS(ws) ? "1" : "0") : "崩");
       } }
 
+    // ⑭ s2a_caps_value（#3594：出包结论 gl_guest，安卓运行时选图形路径前读）：值 1 / 0 原样回、原因是第一个 # 之后（原因里自己带 #version 不截断）；
+    //   没这一行 / 值不是 0、1 / 没有清单 → -1（旧包，调用方现场判）。期望手写
+    { char why[192]; char buf[32];
+      f = fopen(path, "w");
+      fputs("plat\tandroid\nwiden\t0\t# 16:9\ngl_guest\t1\t# gfx_api.py 判 gl：main 导入 eglCreateWindowSurface、有 glShaderSource、带 GLSL 源码（main 里 37 处 #version）\n", f); fclose(f);
+      int v = s2a_caps_value(T, "gl_guest", why, sizeof why); snprintf(buf, sizeof buf, "%d", v);
+      expect("⑭a gl_guest 1 的值", "1", buf);
+      expect("⑭a gl_guest 1 的原因", "gfx_api.py 判 gl：main 导入 eglCreateWindowSurface、有 glShaderSource、带 GLSL 源码（main 里 37 处 #version）", why);
+      v = s2a_caps_value(T, "gl", why, sizeof why); snprintf(buf, sizeof buf, "%d", v);
+      expect("⑭b 只认整个键名（gl 不匹配 gl_guest）", "-1", buf);
+      f = fopen(path, "w"); fputs("plat\tandroid\ngl_guest\t0\t# gfx_api.py 判 nvn\n", f); fclose(f);
+      v = s2a_caps_value(T, "gl_guest", why, sizeof why); snprintf(buf, sizeof buf, "%d", v);
+      expect("⑭c gl_guest 0", "0", buf);
+      f = fopen(path, "w"); fputs("plat\tandroid\nwiden\t1\t# 有表\ngl_guest\t2\t# 坏值\n", f); fclose(f);
+      v = s2a_caps_value(T, "gl_guest", why, sizeof why); snprintf(buf, sizeof buf, "%d", v);
+      expect("⑭d 值不是 0 / 1：当没写", "-1", buf);
+      unlink(path);
+      v = s2a_caps_value(T, "gl_guest", why, sizeof why); snprintf(buf, sizeof buf, "%d", v);
+      expect("⑭e 没有清单（旧包）", "-1", buf); }
+
     unlink(path);
     if (fails) { printf("✗ %d 项失败\n", fails); return 1; }
     printf("✓ t_caps\n");
