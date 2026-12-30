@@ -16437,24 +16437,44 @@ static uint64_t g_warm_mps;   // task / mesh pipelines the prewarm built (M line
 static id mtk_warm(const pso_skey *sk, NSString *mkey, NSString *fkey, NSString *tkey, uint32_t pad, NSData **key);   // nvn_geometry.inc
 static void mtk_warm_claim(NSData *key, id ps);
 static void warm_task(WarmTask *t) { atomic_fetch_add(&g_warm_busy, 1); par_write_in_place = 1; warm_hold_begin(); warm_task_(t); warm_hold_end(); par_write_in_place = 0; atomic_fetch_sub(&g_warm_busy, 1); }   // the prewarm writes what it compiles into the archive (pso_archive.h)
+// 逐键追踪：DM_PSO_TRACE=<键,键,…>（程序键前 16 位十六进制，逗号 / 空格分隔）时，预热里这些键的着色器行（S 行、C 行）各打一行结局：
+//   建好 / 库里没有、跳过 / 载入失败（计算行再报管线建没建成）。不设不打。预热建成功本不打逐键日志、库里没有时只计数，
+//   要核「点名的这几条在机上建出来了没有」只能看总数，分不到键（一次着色器修复的真机验证就卡在这里）
+static int warm_traced(NSString *key) {
+    static NSSet<NSString *> *keys; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableSet<NSString *> *s = [NSMutableSet set]; const char *e = getenv("DM_PSO_TRACE");
+        for (NSString *k in [@(e ? e : "") componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@", \t"]])
+            if (k.length >= 16) [s addObject:[k substringToIndex:16].lowercaseString];
+        keys = s;
+        if (s.count) MLOG("pipeline prewarm trace: %lu shader keys named in DM_PSO_TRACE, each one's prewarm outcome is logged", (unsigned long)s.count);
+    });
+    return keys.count && key.length >= 16 && [keys containsObject:[key substringToIndex:16].lowercaseString];
+}
+static const char *warm_trace_miss(int had) { return had ? "【红】 its library failed to load" : "not in the shader library: skipped"; }
 static void warm_task_(WarmTask *t) {
     @autoreleasepool {
         if (t->kind == 0) {
+            int tr = warm_traced(t->key), had = tr && shader_loadable(t->key);
             NvShader *sh = warm_shader(t->key, t->stage);
+            if (tr) MLOG("pipeline prewarm trace: shader %s stage %d: %s", t->key.UTF8String, t->stage, sh ? "built" : warm_trace_miss(had));
             if (sh) { WarmItem *item = [WarmItem new]; item->kind = 0; item->key = t->key; item->shader = sh; warm_enqueue(item); g_warm_shaders++; }
             g_warm_done++; return;
         }
         // 出包预建（g_pb_only）不判这道线：建完即放、什么都不常驻，按「建了没认领」记数会把覆盖面砍掉（预编覆盖面不缩），还把没活着的条数写进地址额度（g_pb_unclaimed）
-        if ((t->kind == 1 || t->kind == 2) && !g_pb_only && pb_warm_full((g_warm_rps + g_warm_cps) - (g_warm_claim_rps + g_warm_claim_cps))) { g_warm_done += t->kind == 1 ? (long)t->rs.count : 1; return; }   // 管线额度：到预热线就停，剩下的首遇时建
+        if ((t->kind == 1 || t->kind == 2) && !g_pb_only && pb_warm_full((g_warm_rps + g_warm_cps) - (g_warm_claim_rps + g_warm_claim_cps))) { if (t->kind == 2 && warm_traced(t->key)) MLOG("pipeline prewarm trace: compute shader %s: not built, the prewarm pipeline budget is used up", t->key.UTF8String); g_warm_done += t->kind == 1 ? (long)t->rs.count : 1; return; }   // 管线额度：到预热线就停，剩下的首遇时建
         if (t->kind == 2) {
+            int tr = warm_traced(t->key), had = tr && shader_loadable(t->key);
             NvShader *cs = warm_shader(t->key, 5); NSError *e = nil;
-            if (cs && cs->tensor == 1) { g_warm_skip_fz++; g_warm_done++; return; }   // a tensor-core network program: never dispatched (nvn_tensor.inc), no pipeline
+            if (tr && !cs) MLOG("pipeline prewarm trace: compute shader %s: %s", t->key.UTF8String, warm_trace_miss(had));
+            if (cs && cs->tensor == 1) { if (tr) MLOG("pipeline prewarm trace: compute shader %s: built, a tensor-core program: no pipeline", t->key.UTF8String); g_warm_skip_fz++; g_warm_done++; return; }   // a tensor-core network program: never dispatched (nvn_tensor.inc), no pipeline
             id<MTLFunction> fn = cs && t->fc ? se_warm(cs, t->fc) : cs ? cs->fn : nil;   // S2Arm #800: a C line's emulation bits (warm_parse): the variant a run before made, else made at its first use
-            if (cs && !fn) { g_warm_skip_fz++; g_warm_done++; return; }
+            if (cs && !fn) { if (tr) MLOG("pipeline prewarm trace: compute shader %s: built, its sampler-emulation variant is made at first use: no pipeline yet", t->key.UTF8String); g_warm_skip_fz++; g_warm_done++; return; }
             t_par_msl_note = !cs ? NULL : (t->fc ? [@"sampler-emulation variant of " stringByAppendingString:cs->mslnote ?: @"?"] : cs->mslnote).UTF8String; t_par_msl_src = cs && !t->fc ? cs->mslsrc.fileSystemRepresentation : NULL;
             id ps = fn ? par_compute(fn, par_ckey(cs, t->fc), &e) : nil;
             t_par_msl_note = t_par_msl_src = NULL;
             if (cs && !ps) MLOG("【红】 background compute pipeline creation failed: %s", e.localizedDescription.UTF8String);
+            if (tr && cs) MLOG("pipeline prewarm trace: compute shader %s: %s", t->key.UTF8String, ps ? "built, compute pipeline built" : "built, 【红】 compute pipeline creation failed (see above)");
             if (ps) { WarmItem *item = [WarmItem new]; item->kind = 2; item->fc = t->fc; item->key = t->key; item->shader = cs; item->object = ps; warm_enqueue(item); g_warm_cps++; }
             g_warm_done++; return;
         }
