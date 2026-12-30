@@ -83,6 +83,10 @@ struct s2a_vk_device {
     PFN_vkCmdDrawIndirectCountKHR draw_indirect_count;
     PFN_vkCmdDrawIndexedIndirectCountKHR draw_indexed_indirect_count;
     int shader_draw_parameters_enabled;
+    // 驱动不容忍「在 supportedStages 以外的阶段用子组」（规范不许；多数驱动实际照样跑对，后端 nvn_vk_subgroup_stage.h 在机上降成单通道）。
+    //   置位时：device caps 带上 subgroupSupportedStages，编译器在缺位阶段直接按单通道 / 片元 2×2 交换翻译；后端拒收在缺位阶段用子组的模块
+    //   （库件退回现编）。不置位的设备 caps、profile、翻译输出与不带这一位时逐字节相同。名单见 vk_device.c
+    uint8_t subgroup_stages_strict;
     // VK_KHR_sampler_mirror_clamp_to_edge 已启用：采样器可用 MIRROR_CLAMP_TO_EDGE（实例按 1.1 建，用不到 1.2 核心里的同名特性）。
     int sampler_mirror_clamp_enabled;
     // Vulkan 1.1 下显式启用 EXT；只读附件用 STORE_OP_NONE 避免隐式写。

@@ -249,6 +249,12 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateSubgroupReduce(CodeGenContext context, AstOperation operation)
         {
+            if (SingleLane(context))
+            {
+                // S2Arm: the reduction over a one-lane subgroup is the lane's own value (see SingleLane)
+                return new OperationResult(AggregateType.U32, context.Get(AggregateType.U32, operation.GetSource(0)));
+            }
+
             SpvInstruction u32 = context.TypeU32();
             SpvInstruction scope = context.Constant(u32, Scope.Subgroup);
             SpvInstruction value = context.Get(AggregateType.U32, operation.GetSource(0));
@@ -269,9 +275,276 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             return new OperationResult(AggregateType.U32, result);
         }
 
+        // S2Arm: some drivers run subgroup operations only in some stages (one mobile GPU: compute only; its compiler aborts on a fragment-stage
+        // OpGroupNonUniformShuffle). There each invocation is its own one-lane subgroup: lane id 0, ballot = the own predicate in bit 0,
+        // votes = the own predicate, shuffles return the own value. No subgroup instruction or builtin is emitted for the stage.
+        internal static bool SingleLane(CodeGenContext context) => !context.HostCapabilities.SupportsSubgroupOperations;
+
+        // S2Arm: lane id and lane masks of a one-lane subgroup (component 0 holds lane 0; Eq / Ge / Le contain the lane, Gt / Lt are empty)
+        internal static bool SingleLaneInput(CodeGenContext context, IoVariable ioVariable) => SingleLane(context) && ioVariable is
+            IoVariable.SubgroupLaneId or IoVariable.SubgroupEqMask or IoVariable.SubgroupGeMask or IoVariable.SubgroupGtMask or
+            IoVariable.SubgroupLeMask or IoVariable.SubgroupLtMask;
+
+        private static SpvInstruction SingleLaneInputValue(CodeGenContext context, IoVariable ioVariable, int component)
+        {
+            if (QuadActive(context))
+            {
+                return QuadLaneInputValue(context, ioVariable, component);
+            }
+
+            bool own = component == 0 && ioVariable is IoVariable.SubgroupEqMask or IoVariable.SubgroupGeMask or IoVariable.SubgroupLeMask;
+            return context.Constant(context.TypeU32(), own ? 1 : 0);
+        }
+
+        // S2Arm: in the fragment stage the one-lane subgroup is wrong where the shader exchanges values within its 2x2 quad: Maxwell fragment
+        // shaders read the horizontal / vertical / diagonal neighbour with SHFL (a TAA neighbourhood clamp that saw only its own colour got a zero-size
+        // box, 0 * (1 / 0) = NaN, written as 0: black specks over a flat sky, that mobile GPU). There the subgroup is the quad: lane = the pixel's position
+        // in it (x & 1 | (y & 1) << 1, the Maxwell quad layout, as Ryujinx's FSWZADD emulation), and a value moves between the lanes of a quad
+        // through fine derivatives, which every Vulkan fragment stage has: neighbour = own ± dFdxFine / dFdyFine. Exact to the bit: the 32-bit value
+        // is split into two 16-bit halves converted to float, whose differences and sums are integers below 2^17. Lanes outside the quad (a
+        // warp-wide exchange) have no source and keep the own value as before. Derivatives need the quad's lanes in uniform control flow: SHFL
+        // in a fragment shader is a quad exchange there by construction.
+        internal static bool QuadLanes(CodeGenContext context) => SingleLane(context) && context.Definitions.Stage == ShaderStage.Fragment;
+
+        private static bool QuadActive(CodeGenContext context) =>
+            QuadLanes(context) && context.Inputs.ContainsKey(new IoDefinition(StorageKind.Input, IoVariable.FragmentCoord));
+
+        internal static bool UsesSubgroup(StructuredProgramInfo info)
+        {
+            foreach (IoDefinition io in info.IoDefinitions)
+            {
+                if (io.StorageKind == StorageKind.Input && io.IoVariable is IoVariable.SubgroupLaneId or IoVariable.SubgroupEqMask or
+                    IoVariable.SubgroupGeMask or IoVariable.SubgroupGtMask or IoVariable.SubgroupLeMask or IoVariable.SubgroupLtMask)
+                {
+                    return true;
+                }
+            }
+
+            foreach (StructuredFunction function in info.Functions)
+            {
+                foreach (IAstNode node in new AstBlockVisitor(function.MainBlock).Visit())
+                {
+                    if (node is AstOperation op && op.Inst is Instruction.Shuffle or Instruction.ShuffleDown or Instruction.ShuffleUp or
+                        Instruction.ShuffleXor or Instruction.Ballot or Instruction.VoteAll or Instruction.VoteAllEqual or Instruction.VoteAny)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // The lane's position in its quad: (floor(x) & 1) | (floor(y) & 1) << 1
+        private static SpvInstruction QuadPos(CodeGenContext context)
+        {
+            SpvInstruction u32 = context.TypeU32();
+            SpvInstruction fp32 = context.TypeFP32();
+            SpvInstruction coord = context.Inputs[new IoDefinition(StorageKind.Input, IoVariable.FragmentCoord)];
+            SpvInstruction PixelBit(int component)
+            {
+                SpvInstruction ptr = context.AccessChain(context.TypePointer(StorageClass.Input, fp32), coord, context.Constant(context.TypeS32(), component));
+                return context.BitwiseAnd(u32, context.ConvertFToU(u32, context.Load(fp32, ptr)), context.Constant(u32, 1));
+            }
+
+            return context.BitwiseOr(u32, PixelBit(0), context.ShiftLeftLogical(u32, PixelBit(1), context.Constant(u32, 1)));
+        }
+
+        // The value of lane pos ^ d (d = 0..3) of the quad, bit for bit
+        private static SpvInstruction QuadFetch(CodeGenContext context, SpvInstruction value, SpvInstruction pos, SpvInstruction d)
+        {
+            SpvInstruction u32 = context.TypeU32();
+            SpvInstruction fp32 = context.TypeFP32();
+            SpvInstruction boolType = context.TypeBool();
+            SpvInstruction zero = context.Constant(u32, 0);
+            SpvInstruction one = context.Constant(fp32, 1.0f);
+            SpvInstruction minusOne = context.Constant(fp32, -1.0f);
+            // Left column / top row: the neighbour is own + difference; right / bottom: own - difference
+            SpvInstruction sx = context.Select(fp32, context.IEqual(boolType, context.BitwiseAnd(u32, pos, context.Constant(u32, 1)), zero), one, minusOne);
+            SpvInstruction sy = context.Select(fp32, context.IEqual(boolType, context.BitwiseAnd(u32, pos, context.Constant(u32, 2)), zero), one, minusOne);
+            SpvInstruction dx = context.INotEqual(boolType, context.BitwiseAnd(u32, d, context.Constant(u32, 1)), zero);
+            SpvInstruction dy = context.INotEqual(boolType, context.BitwiseAnd(u32, d, context.Constant(u32, 2)), zero);
+
+            SpvInstruction Half(SpvInstruction h)
+            {
+                SpvInstruction hx = context.FAdd(fp32, h, context.FMul(fp32, sx, context.DPdxFine(fp32, h)));
+                SpvInstruction hy = context.FAdd(fp32, h, context.FMul(fp32, sy, context.DPdyFine(fp32, h)));
+                SpvInstruction hxy = context.FAdd(fp32, hx, context.FMul(fp32, sy, context.DPdyFine(fp32, hx)));
+                SpvInstruction picked = context.Select(fp32, dx, context.Select(fp32, dy, hxy, hx), context.Select(fp32, dy, hy, h));
+                return context.ConvertFToU(u32, picked);
+            }
+
+            SpvInstruction lo = Half(context.ConvertUToF(fp32, context.BitwiseAnd(u32, value, context.Constant(u32, 0xffff))));
+            SpvInstruction hi = Half(context.ConvertUToF(fp32, context.ShiftRightLogical(u32, value, context.Constant(u32, 16))));
+            return context.BitwiseOr(u32, lo, context.ShiftLeftLogical(u32, hi, context.Constant(u32, 16)));
+        }
+
+        // Shuffle within the quad: target lane in 0..3 → its value; any other target keeps the own value (no source without subgroup operations)
+        private static OperationResult QuadShuffle(CodeGenContext context, AstOperation operation, Func<SpvInstruction, SpvInstruction, SpvInstruction> target)
+        {
+            SpvInstruction u32 = context.TypeU32();
+            SpvInstruction value = context.BitcastIfNeeded(AggregateType.U32, AggregateType.FP32, context.GetFP32(operation.GetSource(0)));
+            SpvInstruction pos = QuadPos(context);
+            SpvInstruction t = target(pos, context.GetU32(operation.GetSource(1)));
+            SpvInstruction fetched = QuadFetch(context, value, pos, context.BitwiseAnd(u32, context.BitwiseXor(u32, t, pos), context.Constant(u32, 3)));
+            SpvInstruction result = context.Select(u32, context.ULessThan(context.TypeBool(), t, context.Constant(u32, 4)), fetched, value);
+            return new OperationResult(AggregateType.FP32, context.BitcastIfNeeded(AggregateType.FP32, AggregateType.U32, result));
+        }
+
+        // Each lane's predicate as bits 0..3 of a quad ballot (bit i = lane i)
+        private static SpvInstruction QuadBallotMask(CodeGenContext context, SpvInstruction predicate)
+        {
+            SpvInstruction u32 = context.TypeU32();
+            SpvInstruction pos = QuadPos(context);
+            SpvInstruction own = context.Select(u32, predicate, context.Constant(u32, 1), context.Constant(u32, 0));
+            SpvInstruction mask = context.Constant(u32, 0);
+            for (int d = 0; d < 4; d++)
+            {
+                SpvInstruction dd = context.Constant(u32, d);
+                SpvInstruction bit = QuadFetch(context, own, pos, dd);
+                mask = context.BitwiseOr(u32, mask, context.ShiftLeftLogical(u32, bit, context.BitwiseXor(u32, pos, dd)));
+            }
+
+            return mask;
+        }
+
+        // Lane id and lane masks of the quad subgroup (component 0; lanes 0..3)
+        private static SpvInstruction QuadLaneInputValue(CodeGenContext context, IoVariable ioVariable, int component)
+        {
+            SpvInstruction u32 = context.TypeU32();
+            if (component != 0)
+            {
+                return context.Constant(u32, 0);
+            }
+
+            SpvInstruction pos = QuadPos(context);
+            SpvInstruction bit = context.ShiftLeftLogical(u32, context.Constant(u32, 1), pos);
+            SpvInstruction quad = context.Constant(u32, 0xf);
+            SpvInstruction below = context.ISub(u32, bit, context.Constant(u32, 1));
+            return ioVariable switch
+            {
+                IoVariable.SubgroupLaneId => pos,
+                IoVariable.SubgroupEqMask => bit,
+                IoVariable.SubgroupLtMask => below,
+                IoVariable.SubgroupLeMask => context.BitwiseOr(u32, below, bit),
+                IoVariable.SubgroupGeMask => context.BitwiseAnd(u32, quad, context.Not(u32, below)),
+                _ => context.BitwiseAnd(u32, quad, context.Not(u32, context.BitwiseOr(u32, below, bit))),   // SubgroupGtMask
+            };
+        }
+
+        // S2Arm: the quad ballot counts every lane of the quad, helper lanes included (a helper neighbour's predicate is fetched like any
+        //   other). In a block that helper invocations never enter, the hardware ballot holds only the covered lanes: atomic aggregation
+        //   `if (!helper) { leader = msb(ballot(true)); if (lane == leader) atomicAdd(n, popc(ballot(true))) }` reads 0xf from the quad ballot,
+        //   leader lane 3, so a partially covered quad (triangle edge) adds 0 or 4 instead of its covered pixel count. There ballot / vote see the
+        //   own lane alone (ballot = pred ? 1 << pos : 0, All / Any = pred, AllEqual = true): each covered pixel is its own leader and adds 1.
+        //   Shuffles keep the quad exchange (to the own lane it fetches d = 0, the own value, bit for bit). Elsewhere the quad semantics stay.
+        private static bool QuadOwnLaneOnly(CodeGenContext context) => QuadActive(context) && HelperExcluded(context.CurrentBlock);
+
+        // Some block from here up to the function's main block is entered only by non-helper invocations: an If / ElseIf whose condition
+        //   is false for a helper, or an Else / ElseIf after a branch of the same chain whose condition is true for a helper
+        private static bool HelperExcluded(AstBlock block)
+        {
+            for (; block != null; block = block.Parent)
+            {
+                if (block.Type is AstBlockType.If or AstBlockType.ElseIf && TruthForHelper(block.Condition, 0) == false)
+                {
+                    return true;
+                }
+
+                if (block.Type is AstBlockType.Else or AstBlockType.ElseIf)
+                {
+                    for (IAstNode node = AstHelper.Previous(block); node is AstBlock earlier; node = AstHelper.Previous(earlier))
+                    {
+                        if (earlier.Type is AstBlockType.If or AstBlockType.ElseIf && TruthForHelper(earlier.Condition, 0) == true)
+                        {
+                            return true;
+                        }
+
+                        if (earlier.Type != AstBlockType.ElseIf)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // Whether the value is non-zero (a bool: true) in a helper invocation, when it follows from IoVariable.ThreadKill (S2R SR_THREAD_KILL:
+        //   SPIR-V HelperInvocation) and constants alone; null when it depends on anything else. Locals are followed to their single assignment.
+        private static bool? TruthForHelper(IAstNode node, int depth)
+        {
+            if (depth > 8)
+            {
+                return null;
+            }
+
+            if (node is AstOperand { Type: OperandType.Constant } constant)
+            {
+                return constant.Value != 0;
+            }
+
+            if (node is AstOperand { Type: OperandType.LocalVariable, Defs.Count: 1 } local)
+            {
+                foreach (IAstNode def in local.Defs)
+                {
+                    return def is AstAssignment assignment ? TruthForHelper(assignment.Source, depth + 1) : null;
+                }
+            }
+
+            if (node is not AstOperation operation)
+            {
+                return null;
+            }
+
+            bool? Source(int index) => TruthForHelper(operation.GetSource(index), depth + 1);
+            bool IsZero(int index) => operation.GetSource(index) is AstOperand { Type: OperandType.Constant, Value: 0 };
+
+            switch (operation.Inst)   // unmasked: a floating-point compare (FP32 / FP64 flag) is not followed
+            {
+                case Instruction.Load:
+                    return operation.StorageKind == StorageKind.Input &&
+                        operation.GetSource(0) is AstOperand { Type: OperandType.Constant } io && (IoVariable)io.Value == IoVariable.ThreadKill ? true : null;
+                case Instruction.LogicalNot:
+                    return !Source(0);
+                case Instruction.LogicalAnd:
+                    return Source(0) == false || Source(1) == false ? false : Source(0) == true && Source(1) == true ? true : null;
+                case Instruction.LogicalOr:
+                    return Source(0) == true || Source(1) == true ? true : Source(0) == false && Source(1) == false ? false : null;
+                case Instruction.CompareNotEqual or Instruction.CompareEqual when IsZero(1) || IsZero(0):
+                    bool? other = Source(IsZero(1) ? 0 : 1);
+                    return operation.Inst == Instruction.CompareNotEqual ? other : !other;
+                case Instruction.ConditionalSelect:
+                    return Source(0) switch { true => Source(1), false => Source(2), _ => null };
+            }
+
+            return null;
+        }
+
         private static OperationResult GenerateBallot(CodeGenContext context, AstOperation operation)
         {
             IAstNode source = operation.GetSource(0);
+
+            if (QuadOwnLaneOnly(context))   // only the own lane of the quad: bit pos
+            {
+                SpvInstruction u32 = context.TypeU32();
+                SpvInstruction bit = operation.Index == 0 ? context.ShiftLeftLogical(u32, context.Constant(u32, 1), QuadPos(context)) : context.Constant(u32, 0);
+                return new OperationResult(AggregateType.U32, context.Select(u32, context.Get(AggregateType.Bool, source), bit, context.Constant(u32, 0)));
+            }
+
+            if (QuadActive(context))
+            {
+                SpvInstruction quadMask = QuadBallotMask(context, context.Get(AggregateType.Bool, source));
+                return new OperationResult(AggregateType.U32, operation.Index == 0 ? quadMask : context.Constant(context.TypeU32(), 0));
+            }
+
+            if (SingleLane(context))
+            {
+                SpvInstruction u32 = context.TypeU32();
+                SpvInstruction bit = operation.Index == 0 ? context.Constant(u32, 1) : context.Constant(u32, 0);
+                return new OperationResult(AggregateType.U32, context.Select(u32, context.Get(AggregateType.Bool, source), bit, context.Constant(u32, 0)));
+            }
 
             SpvInstruction uvec4Type = context.TypeVector(context.TypeU32(), 4);
             SpvInstruction execution = context.Constant(context.TypeU32(), Scope.Subgroup);
@@ -305,6 +578,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         // Reference port: the lanes of one subgroup (Metal: simdgroup_barrier), with their workgroup memory accesses ordered
         private static OperationResult GenerateSubgroupBarrier(CodeGenContext context, AstOperation operation)
         {
+            if (SingleLane(context))
+            {
+                return OperationResult.Invalid; // S2Arm: a one-lane subgroup has nothing to wait for
+            }
+
             context.ControlBarrier(
                 context.Constant(context.TypeU32(), Scope.Subgroup),
                 context.Constant(context.TypeU32(), Scope.Subgroup),
@@ -1188,7 +1466,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateShuffle(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context))
+            {
+                return QuadShuffle(context, operation, (p, i) => i);
+            }
+
             SpvInstruction value = context.GetFP32(operation.GetSource(0));
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.FP32, value);
+            }
+
             SpvInstruction index = context.GetU32(operation.GetSource(1));
 
             SpvInstruction result = context.GroupNonUniformShuffle(context.TypeFP32(), context.Constant(context.TypeU32(), (int)Scope.Subgroup), value, index);
@@ -1198,7 +1487,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateShuffleDown(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context))
+            {
+                return QuadShuffle(context, operation, (p, i) => context.IAdd(context.TypeU32(), p, i));
+            }
+
             SpvInstruction value = context.GetFP32(operation.GetSource(0));
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.FP32, value);
+            }
+
             SpvInstruction index = context.GetU32(operation.GetSource(1));
 
             SpvInstruction result = context.GroupNonUniformShuffleDown(context.TypeFP32(), context.Constant(context.TypeU32(), (int)Scope.Subgroup), value, index);
@@ -1208,7 +1508,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateShuffleUp(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context))
+            {
+                return QuadShuffle(context, operation, (p, i) => context.ISub(context.TypeU32(), p, i));
+            }
+
             SpvInstruction value = context.GetFP32(operation.GetSource(0));
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.FP32, value);
+            }
+
             SpvInstruction index = context.GetU32(operation.GetSource(1));
 
             SpvInstruction result = context.GroupNonUniformShuffleUp(context.TypeFP32(), context.Constant(context.TypeU32(), (int)Scope.Subgroup), value, index);
@@ -1218,7 +1529,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateShuffleXor(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context))
+            {
+                return QuadShuffle(context, operation, (p, i) => context.BitwiseXor(context.TypeU32(), p, i));
+            }
+
             SpvInstruction value = context.GetFP32(operation.GetSource(0));
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.FP32, value);
+            }
+
             SpvInstruction index = context.GetU32(operation.GetSource(1));
 
             SpvInstruction result = context.GroupNonUniformShuffleXor(context.TypeFP32(), context.Constant(context.TypeU32(), (int)Scope.Subgroup), value, index);
@@ -1742,6 +2064,17 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateVoteAll(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context) && !QuadOwnLaneOnly(context))   // every lane of the quad (own lane only: the one-lane vote below)
+            {
+                SpvInstruction m = QuadBallotMask(context, context.Get(AggregateType.Bool, operation.GetSource(0)));
+                return new OperationResult(AggregateType.Bool, context.IEqual(context.TypeBool(), m, context.Constant(context.TypeU32(), 0xf)));
+            }
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.Bool, context.Get(AggregateType.Bool, operation.GetSource(0)));
+            }
+
             SpvInstruction execution = context.Constant(context.TypeU32(), Scope.Subgroup);
             SpvInstruction result = context.GroupNonUniformAll(context.TypeBool(), execution, context.Get(AggregateType.Bool, operation.GetSource(0)));
             return new OperationResult(AggregateType.Bool, result);
@@ -1749,6 +2082,19 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateVoteAllEqual(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context) && !QuadOwnLaneOnly(context))   // all lanes of the quad true, or all false (own lane only: the one-lane vote below)
+            {
+                SpvInstruction m = QuadBallotMask(context, context.Get(AggregateType.Bool, operation.GetSource(0)));
+                SpvInstruction boolType = context.TypeBool();
+                SpvInstruction u32 = context.TypeU32();
+                return new OperationResult(AggregateType.Bool, context.LogicalOr(boolType, context.IEqual(boolType, m, context.Constant(u32, 0)), context.IEqual(boolType, m, context.Constant(u32, 0xf))));
+            }
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.Bool, context.ConstantTrue(context.TypeBool()));
+            }
+
             SpvInstruction execution = context.Constant(context.TypeU32(), Scope.Subgroup);
             SpvInstruction result = context.GroupNonUniformAllEqual(context.TypeBool(), execution, context.Get(AggregateType.Bool, operation.GetSource(0)));
             return new OperationResult(AggregateType.Bool, result);
@@ -1756,6 +2102,17 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateVoteAny(CodeGenContext context, AstOperation operation)
         {
+            if (QuadActive(context) && !QuadOwnLaneOnly(context))   // some lane of the quad (own lane only: the one-lane vote below)
+            {
+                SpvInstruction m = QuadBallotMask(context, context.Get(AggregateType.Bool, operation.GetSource(0)));
+                return new OperationResult(AggregateType.Bool, context.INotEqual(context.TypeBool(), m, context.Constant(context.TypeU32(), 0)));
+            }
+
+            if (SingleLane(context))
+            {
+                return new OperationResult(AggregateType.Bool, context.Get(AggregateType.Bool, operation.GetSource(0)));
+            }
+
             SpvInstruction execution = context.Constant(context.TypeU32(), Scope.Subgroup);
             SpvInstruction result = context.GroupNonUniformAny(context.TypeBool(), execution, context.Get(AggregateType.Bool, operation.GetSource(0)));
             return new OperationResult(AggregateType.Bool, result);
@@ -1895,6 +2252,13 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 }
 
                 return new OperationResult(AggregateType.U32, context.S2ALayerSel());
+            }
+
+            if (!isStore && operation.StorageKind == StorageKind.Input && operation.GetSource(0) is AstOperand single &&
+                single.Type == OperandType.Constant && SingleLaneInput(context, (IoVariable)single.Value))
+            {
+                int component = operation.SourcesCount > 1 && operation.GetSource(1) is AstOperand c && c.Type == OperandType.Constant ? c.Value : 0;
+                return new OperationResult(AggregateType.U32, SingleLaneInputValue(context, (IoVariable)single.Value, component));
             }
 
             if (!isStore && operation.StorageKind == StorageKind.Input && operation.GetSource(0) is AstOperand io0 &&
@@ -2147,6 +2511,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static SpvInstruction GetScalarInput(CodeGenContext context, IoVariable ioVariable)
         {
+            if (SingleLaneInput(context, ioVariable))
+            {
+                return SingleLaneInputValue(context, ioVariable, 0);
+            }
+
             if (LaneIdEmulated(context, ioVariable))
             {
                 return EmulatedLaneId(context);

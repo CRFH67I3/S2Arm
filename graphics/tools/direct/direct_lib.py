@@ -881,7 +881,10 @@ class Lib:
         L = f'{OS}/b-{V}-vk'; K = W + '/vk/keys'; rmtree(L); rmtree(K); os.makedirs(W + '/vk', exist_ok=True)
         brc = self.nostall([W + '/vk', OS], vcmd := [PY, R + '/graphics/tools/direct/vklib/dsh_vklib.py', 'build', '--pkg', W + '/merged/pkg', '--profile', P, '--out', K,
                                              '--lib', L, '--chain', V, '--dsx', os.environ.get('DSX_LIB') or R + '/build/dsx/libdsx.dylib', '--work', W + '/vk/work',
-                                             '--cas', self.cache_dir() + '/store', '--jobs', self.J], W + '/build.log')
+                                             '--cas', self.cache_dir() + '/store', '--jobs', self.J,
+                                             # 出库目标设备的子组阶段（在设备上出包时按本机实测给）：不在里面的阶段子组操作按单通道翻
+                                             *(['--subgroup-stages', os.environ['S2A_DIRECT_VK_SUBGROUP_STAGES']] if os.environ.get('S2A_DIRECT_VK_SUBGROUP_STAGES') else [])],
+                                    W + '/build.log')
         notes = vk_fail_notes(K + '/vk_build.tsv', W + '/merged/pkg', P + '/shader_map.tsv')
         for n in notes: say(n)
         if not (brc == 0 and os.path.isfile(K + '/vk_build.tsv') and nonempty(L + '/lib.idx')):

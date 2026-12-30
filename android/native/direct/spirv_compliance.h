@@ -21,6 +21,10 @@ struct s2a_spv_decl {
     unsigned ext_truncated;
     uint64_t push_bytes;                           // PushConstant storage-class total
     int has_push_bytes;                            // 0 = no PushConstant variable
+    // 实际用到的子组操作：OpGroupNonUniform*（333..366）、SPV_KHR 子组指令（4421/4422/4428..4432）条数 +
+    //   子组内建变量（SubgroupSize / SubgroupLocalInvocationId / Subgroup*Mask）的 BuiltIn 装饰数。只声明能力不算——
+    //   Vulkan 限制的是在 supportedStages 以外的阶段「用」子组（翻译器在每个阶段都声明能力，单通道回退的阶段不发指令）
+    unsigned subgroup_uses;
 };
 
 // Requirement classes the evaluator maps onto device fields. REQ_CORE means
@@ -122,7 +126,7 @@ static inline int s2a_spv_cap_req(uint32_t cap) {
     case SpvCapabilityGroupNonUniformShuffle: case SpvCapabilityGroupNonUniformShuffleRelative:
     case SpvCapabilityGroupNonUniformClustered: case SpvCapabilityGroupNonUniformQuad:
     case SpvCapabilitySubgroupBallotKHR: case SpvCapabilitySubgroupVoteKHR:
-        return SPV_REQ_API_1_1;   // 声明级：subgroup/device-group 是 Vulkan 1.1 核心
+        return SPV_REQ_API_1_1;   // 声明级：subgroup/device-group 是 Vulkan 1.1 核心；按阶段「用」的限制见 subgroup_uses
     case SpvCapabilityStorageBuffer16BitAccess:
     case SpvCapabilityUniformAndStorageBuffer16BitAccess:
     case SpvCapabilityStoragePushConstant16:
@@ -202,6 +206,11 @@ static inline const char *s2a_spv_scan(const void *blob, size_t bytes, struct s2
                 snprintf(d->exts[d->n_ext], S2A_SPV_EXT_NAME, "%s", name);
                 d->n_ext++;
             } else d->ext_truncated++;
+        } else if ((op >= 333u && op <= 366u) || op == 4421u || op == 4422u || (op >= 4428u && op <= 4432u)) {
+            d->subgroup_uses++;   // OpGroupNonUniformElect..QuadSwap、OpSubgroupBallot/FirstInvocation/All/Any/AllEqual/ReadInvocationKHR
+        } else if (op == SpvOpDecorate && len >= 4 && s2a_spv_wg_word(p, i + 2) == SpvDecorationBuiltIn) {
+            uint32_t b = s2a_spv_wg_word(p, i + 3);
+            if (b == SpvBuiltInSubgroupSize || b == SpvBuiltInSubgroupLocalInvocationId || (b >= 4416u && b <= 4420u)) d->subgroup_uses++;
         } else if (op == SpvOpVariable && len >= 4 && s2a_spv_wg_word(p, i + 3) == SpvStorageClassPushConstant) {
             size_t pt = s2a_spv_wg_type_def(p, n, s2a_spv_wg_word(p, i + 1));
             if (!pt || (s2a_spv_wg_word(p, pt) & 65535u) != SpvOpTypePointer || (s2a_spv_wg_word(p, pt) >> 16) != 4)

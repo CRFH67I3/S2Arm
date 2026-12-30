@@ -166,6 +166,14 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 info.IoDefinitions.Add(new IoDefinition(StorageKind.Input, IoVariable.SubgroupLaneId));
             }
 
+            // S2Arm: fragment stage without subgroup operations: the subgroup is the 2x2 quad, exchanged through fine derivatives
+            //   (Instructions.QuadLanes); the quad position comes from the fragment coordinate, declared here when the shader uses the subgroup
+            if (Instructions.QuadLanes(context) && Instructions.UsesSubgroup(info))
+            {
+                info.IoDefinitions.Add(new IoDefinition(StorageKind.Input, IoVariable.FragmentCoord));
+                context.AddCapability(Capability.DerivativeControl);
+            }
+
             Declarations.DeclareAll(context, info);
 
             for (int funcIndex = 0; funcIndex < info.Functions.Count; funcIndex++)

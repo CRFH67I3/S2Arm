@@ -854,6 +854,28 @@ static class Program
                 string.Join(" ", pmnres.Keys));
         }
         CheckMesh(root, tables, val);
+        // ⑰ 出库目标档案的子组阶段：同一段带 SHFL.IDX 的片元（SHFL 编码按 InstTable / InstShfl：B / C 立即数、谓词 PT、目的谓词 PT），
+        //   全阶段档案出库有 OpGroupNonUniformShuffle（345）；只有计算阶段（0x20，一款移动 GPU 实测 supportedStages）时片元里没有任何
+        //   OpGroupNonUniform*（333..366）——那块驱动的编译器遇到片元阶段的 shuffle 直接 abort。
+        {
+            ulong shfl = 0xEF10000000000000UL | (7UL << 48) | (0x1FUL << 34) | (1UL << 29) | (1UL << 28) | (1UL << 20) | (7UL << 16) | (0UL << 8) | 0UL;
+            var scode = Bundles(Sph(2 | (3 << 5) | (5 << 10), 15), new[] { Mov32i(0, 0x3f000000), shfl, Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, 0x3f800000), EXIT });
+            List<int> GroupOps(uint stages, byte mark)
+            {
+                var sctl = new byte[0x880]; sctl[0x10] = mark;
+                string skey = Convert.ToHexStringLower(SHA256.HashData(sctl.AsSpan(0, 0x880)))[..16], sdir = Path.Combine(root, "subgroup_" + mark);
+                DshVk.CompileWithSpv(skey, "ps", scode, sctl, sdir, xc, tables, true, root, stages);
+                byte[] sspv = File.ReadAllBytes(Path.Combine(sdir, skey + "_b.spv"));
+                var w = new uint[sspv.Length / 4]; Buffer.BlockCopy(sspv, 0, w, 0, w.Length * 4);
+                var found = new List<int>();
+                for (int i = 5; i < w.Length;) { int n = (int)(w[i] >> 16), op = (int)(w[i] & 0xffff); if (n == 0) break; if (op >= 333 && op <= 366) found.Add(op); i += n; }
+                return found;
+            }
+            var all = GroupOps(DshCompiler.AllSubgroupStages, 12);
+            var computeOnly = GroupOps(0x20, 13);
+            Check($"⑰ 全阶段档案：片元 SHFL 出 OpGroupNonUniformShuffle（{string.Join(",", all)}）", all.Contains(345));
+            Check($"⑰ 只有计算阶段的档案（0x20）：片元里没有任何子组指令（{string.Join(",", computeOnly)}）", computeOnly.Count == 0);
+        }
         Console.WriteLine(bad == 0 ? "dsh_vk: 全过" : "dsh_vk: 有不通");
         return bad;
     }

@@ -8099,6 +8099,14 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
                         s2a_spv_req_name(req), d.caps[i],
                         s->key[0], s->key[1], s->key[2], s->key[3], s->key[4], s->key[5], s->key[6], s->key[7]);
     }
+    // 按阶段「用」子组（只声明能力不算，翻译器每个阶段都声明）：设备 supportedStages 不含这个阶段时，子组指令会让驱动编译器
+    //   直接 abort（实测一款只有计算阶段的移动 GPU，片元 shuffle 实测 LLVM ERROR），不是 VK 错误码——在交给驱动之前拒收，库件退回现编
+    //   只对子组阶段严格的驱动（vk_device.h subgroup_stages_strict）；别的驱动交给下面 nvn_vk_subgroup_stage.h 在机上降单通道
+    if (d.subgroup_uses && g.dev->subgroup_stages_strict && !(g.subgroup_stages & (uint32_t)vk_shader_stage(s->stage)))
+        return spv_dev_fail(err,
+                    "spv compliance: 本机这个阶段没有子组（supportedStages %#x，阶段 %#x；用到子组 %u 处；程序键 %02x%02x%02x%02x%02x%02x%02x%02x）",
+                    g.subgroup_stages, (unsigned)vk_shader_stage(s->stage), d.subgroup_uses,
+                    s->key[0], s->key[1], s->key[2], s->key[3], s->key[4], s->key[5], s->key[6], s->key[7]);
     for (unsigned i = 0; i < d.n_ext; i++) {
         int req = s2a_spv_ext_req(d.exts[i]);
         if (req == SPV_REQ_CORE) continue;

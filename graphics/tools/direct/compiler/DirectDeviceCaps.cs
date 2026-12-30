@@ -28,6 +28,8 @@ namespace S2A.DirectCompiler
         public readonly uint MinUniformBufferOffsetAlignment, MinStorageBufferOffsetAlignment;
         public readonly uint MinTexelBufferOffsetAlignment;
         public readonly int SubgroupSize;
+        // VkPhysicalDeviceSubgroupProperties.supportedStages; missing in older v1 snapshots means every stage (the behaviour before the field)
+        public readonly uint SubgroupStages;
 
         public readonly bool GeometryShader, GeometryShaderOcclusionQuery, TessellationShader, ImageCubeArray;
         public readonly bool ShaderFloat64, ShaderInt64;
@@ -68,6 +70,8 @@ namespace S2A.DirectCompiler
             DeviceName = JsonStrict.String(e, "deviceName", where, 127);
             DriverName = JsonStrict.String(e, "driverName", where, 127);
             SubgroupSize = JsonStrict.Int(e, "subgroupSize", where, 1, 128);
+            SubgroupStages = e.TryGetProperty("subgroupSupportedStages", out _)
+                ? JsonStrict.UInt32(e, "subgroupSupportedStages", where, 0, uint.MaxValue) : uint.MaxValue;
 
             JsonElement limits = JsonStrict.Object(e, "limits", where);
             string lw = where + ".limits";
@@ -197,7 +201,7 @@ namespace S2A.DirectCompiler
                 throw new DirectCompileException("INVALID_JSON", where + " is not an object");
             JsonStrict.OnlyKeys(e, where, "schema", "apiVersion", "driverVersion", "vendorId", "deviceId",
                 "deviceType", "deviceName", "driverName", "limits", "features", "formats", "memory",
-                "enabledExtensions", "subgroupSize", "descriptorIndexing");
+                "enabledExtensions", "subgroupSize", "subgroupSupportedStages", "descriptorIndexing");
             if (JsonStrict.String(e, "schema", where) != Schema)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE", where + ".schema is not " + Schema);
             return new DirectDeviceCaps(e, where);

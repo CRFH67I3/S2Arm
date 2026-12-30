@@ -36555,3 +36555,4 @@ step	cf31353714388065	522b81ea927aae9e	2	宽屏几何求值 SpirvPosSlice.Eval �
 step	522b81ea927aae9e	9aa930894200fe61	1	#3391 分块画布复用双轴几何求值，补充 32 位位域提取。苹果端一款 19612 个键新旧均翻译成功，逐键核对产物无变化。
 step	9aa930894200fe61	a499518356c5ea82	2	冷车（变基到含 #3391 的 main）：计算阶段无绑定存储图像池（#3497）、无绑定常量缓冲 cx（#3505）、ATex/ATxq cbufSlot（#3504）、GMEM 查表循环与 cx 窗口合并（#3507）、宽子组 REDUX / MATCH.ALL 按 warp 规约（#3444）
 step	a499518356c5ea82	ca3c161bf85fcc63	1	D-R6AZ 片元屏蔽写开关 S2A_NOWR：写设备内存的片元拆块加特化常量 107，缺省与改前同义
+step	ca3c161bf85fcc63	a1fba2dda54a2083	1	子组阶段严格的驱动（设备能力位 subgroup_stages_strict）上缺位阶段的子组按单通道 / 片元 2×2 交换翻译；能力位不置位的设备（苹果 / 安卓）翻译输出不变：一款 19592 键离线 Vulkan 产物、28 份现编请求（含片元 SHFL 子组程序）新旧逐字节相同（去掉 xfp / closure），0 键变
