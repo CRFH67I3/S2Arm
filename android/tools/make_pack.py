@@ -797,6 +797,9 @@ def synthetic_root(tmp):
            os.path.join(root, 'exefs', 'main')]
     if os.environ.get('S2A_SYNTHETIC_SDK') == '1':
         nso.append('--sdk-entries')
+    # S2A_SYNTHETIC_HOMEBREW=1：main 换成非 SDK 程序夹具（#3631，android/tools/homebrew_fixture.c）：起局从模块入口起，走通用 GPU 路径。
+    if os.environ.get('S2A_SYNTHETIC_HOMEBREW') == '1':
+        nso.append('--homebrew')
     subprocess.run(nso, check=True)
     with open(os.path.join(root, 'exefs', 'main.npdm'), 'wb') as f:
         meta = bytearray(0x98); meta[:4] = b'META'
