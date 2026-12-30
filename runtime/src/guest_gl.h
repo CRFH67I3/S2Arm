@@ -21,6 +21,11 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *source, const cha
 int s2a_loader_source_guest_vk(const struct s2a_loader_source *source, const char *const *names, int n,
                                unsigned *skip_mask, int *vulkan, char *why, size_t why_n);
 
+// 返回 1 = 程序不是用官方 SDK 编的（#2998 / #3631）：第一个模块是 main、没有 sdk 模块、各模块都不定义 7 个 SDK 入口（guest_main.h s2a_sdk_entry）。
+//   这类程序没有 NVN 前端，GPU 命令自己经 nvdrv 系统服务提交，起局走通用 GPU 路径。任一模块读不出 / 没有动态符号表回 0（不猜）。
+int s2a_loader_source_guest_nosdk(const struct s2a_loader_source *source, const char *const *names, int n,
+                                  char *why, size_t why_n);
+
 #ifdef __cplusplus
 }
 #endif

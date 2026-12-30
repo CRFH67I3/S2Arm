@@ -27,14 +27,14 @@ direct = [root / "android/native/direct" / name for name in
           ("selection.c", "attempt.c", "graphics.c", "json.c", "s2a_direct_abi.c")] + [root / "runtime/src/s2a_sha256.c"]
 exe = out / "runtime_test"
 subprocess.run(base + [str(test), str(runtime), str(guest)] + [str(p) for p in direct] + ["-o", str(exe)], check=True)
-cases = ["invalid", "long-path", "window", "selfcheck", "signals", "writers-init", "track-prepare", "vm-prepare", "unresolved", "stack", "identity", "sdk-missing", "sdk-none",
+cases = ["invalid", "long-path", "window", "selfcheck", "signals", "writers-init", "track-prepare", "vm-prepare", "unresolved", "stack", "identity", "sdk-missing", "sdk-none", "sdk-none-nobase",
          "service-fail", "false-ready", "service-session", "service-size", "service-version",
          "service-error", "stop-load", "stop-services", "vk-prepare", "ready", "args", "source-ready", "source-no-npdm", "source-relative-npdm",
          "v2-invalid", "v2-generic", "v2-direct", "v2-direct-manual", "v2-leftover",
          "v2-frontend-missing", "v2-manual-direct-no-descriptor", "v2-bad-descriptor", "v2-manual-bad-descriptor",
          "v2-title-mismatch", "v2-manual-title-mismatch", "v2-closure-stale", "v2-closure-same", "v2-program",
          "v2-source-gl", "v2-source-gl-direct", "v2-source-vk-old", "v2-source-vk-old-direct",
-         "v2-source-vk-generic", "v2-source-vk-generic-direct", "v2-dir-gl", "v2-source-gl-pack", "v2-source-nvn-pack"]
+         "v2-source-vk-generic", "v2-source-vk-generic-direct", "v2-source-nosdk", "v2-dir-gl", "v2-source-gl-pack", "v2-source-nvn-pack"]
 results = []
 for case in cases:
     r = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=10)
@@ -57,11 +57,13 @@ results.append(dict(case="v2-closure-nostub", returncode=r.returncode, stdout=r.
 print(f"v2-closure-nostub: {'PASS' if r.returncode == 0 else 'FAIL'}")
 # 期望值手写：过期时 stderr 必须有这行【红】，其余两例不能有。
 RED = "【红】graphics descriptor closure ryujinx-2026.10-dsh1 is not this engine's compiler (s2a-dc1-engine-new)"
-# SDK 入口缺失（#2998）：日志点名缺哪几个；七个全无时判「非任天堂 SDK 程序」。期望行手写。
+# SDK 入口缺一部分（#2998）：日志点名缺哪几个、停局。七个全无 = 非 SDK 程序（#3631）：不停局，打一行说从 main 模块入口起；
+#   只有 main 模块基址未知才停。期望行手写。
 SDK_RED = {
     "sdk-missing": "【红】runtime failed -106 (services 0): required SDK entry missing: nninitStartup, _init_libc2\n",
-    "sdk-none": "【红】runtime failed -106 (services 0): required SDK entry missing: none of the 7 SDK entries exist "
-                "(非任天堂 SDK 程序：不是用官方 SDK 编的，起局方式不同，目前不支持)\n",
+    "sdk-none": "[s2a] 非任天堂 SDK 程序（7 个 SDK 入口都没有）：从 main 模块入口起局\n",
+    "sdk-none-nobase": "【红】runtime failed -106 (services 0): program built without the official SDK "
+                       "(none of the 7 SDK entries) and the main module base is unknown\n",
 }
 # 程序本体号与起局请求号不同（D-PTVW）：照常起局、stderr 打一行【红】点名两个号；其余例不许有这行。期望行手写（桩里本体号 = 请求号 + 1）
 ID_RED = "【红】程序本体号 "

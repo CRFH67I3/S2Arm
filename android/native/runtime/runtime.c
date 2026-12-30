@@ -44,6 +44,9 @@ void load_modules(const char *, const char **, int);
 void load_modules_from_source(const struct s2a_loader_source *, const char **, int);
 int s2a_loader_source_guest_gl(const struct s2a_loader_source *, const char *const *, int, char *, size_t) __attribute__((weak));
 int s2a_loader_source_guest_vk(const struct s2a_loader_source *, const char *const *, int, unsigned *, int *, char *, size_t) __attribute__((weak));
+// 非 SDK 程序判定（guest_gl.c，#3631）：返回 1 = 没有 sdk 模块、各模块都不定义 7 个 SDK 入口——没有 NVN 前端，起局走通用 GPU 路径。
+int s2a_loader_source_guest_nosdk(const struct s2a_loader_source *, const char *const *, int, char *, size_t) __attribute__((weak));
+uint64_t s2a_main_base(void) __attribute__((weak));   // loader.c：main 模块装载基址（非 SDK 程序的入口；只链 runtime.c 的宿主单测没有）
 int s2a_android_vk_guest_derived(unsigned, const char *) __attribute__((weak));   // direct_session.c
 void s2a_caps_apply(const char *);   // runtime/src/caps.c
 int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n) __attribute__((weak));   // runtime/src/caps.c：清单里一项出包结论，旧包没有 → -1；
@@ -303,6 +306,12 @@ static int run_common(const struct s2a_android_runtime_request *r,
         const int gl_direct = gl_guest && s2a_gles_egl_entry != NULL;
         if (gl_guest) fprintf(stderr, "[s2a] graphics selection: OpenGL guest -> %s (%s)\n",
                               gl_direct ? "GL direct (GLES layer + Vulkan present)" : "generic GPU (GLES layer not linked)", gl_why[0] ? gl_why : "detected");
+        // 非 SDK 程序（自制工具链编的，#2998 / #3631）：不导入 nvnBootstrapLoader、没有 NVN 前端，GPU 命令由程序自己经 nvdrv 系统服务提交，
+        //   只有托管 GPU 接得住；照描述选成 NVN 直连就是没人接（D-3HPH 那局 direct committed before relocation）。读不出照原路径，不猜。
+        char nosdk_why[192] = "";
+        const int nosdk_guest = !vk_guest && !vk_generic && !gl_guest && gl_probe && s2a_loader_source_guest_nosdk
+            && s2a_loader_source_guest_nosdk(gl_probe, r->module_names, (int)r->module_count, nosdk_why, sizeof nosdk_why);
+        if (nosdk_guest) fprintf(stderr, "[s2a] graphics selection: 非任天堂 SDK 程序（%s），走通用 GPU 路径，不进 NVN 直连\n", nosdk_why[0] ? nosdk_why : "-");
         int32_t selected = vk_guest
             ? s2a_direct_select_generic(r->services.session_id, vk_pack ? "Vulkan guest (direct-vulkan.txt): NVN direct not frozen"
                                         : "Vulkan guest (module symbols, no direct-vulkan.txt): NVN direct not frozen", &selection)
@@ -312,6 +321,8 @@ static int run_common(const struct s2a_android_runtime_request *r,
             ? s2a_direct_select_gl(r->services.session_id, r->services.state_dir, s2a_direct_provider_default(), &selection, why, sizeof why)
             : gl_guest
             ? s2a_direct_select_generic(r->services.session_id, "OpenGL guest on Android: no direct GL frontend, automatic generic GPU path", &selection)
+            : nosdk_guest
+            ? s2a_direct_select_generic(r->services.session_id, "program built without the official SDK (no NVN frontend): generic GPU path, not NVN direct", &selection)
             : s2a_direct_select(descriptor, mode_preference, r->services.session_id,
                 r->services.state_dir, s2a_direct_provider_default(), &selection, why, sizeof why);
         if (selected < 0) return failed(S2A_RUNTIME_DIRECT, selected,
@@ -450,22 +461,21 @@ static int run_common(const struct s2a_android_runtime_request *r,
 #else
     s2a_fps_start(data_dir);
 #endif
-    // 在执行任何 SDK 指令前解析全部必需入口。DT_INIT 仍由共享 loader 按逆依赖顺序遍历。
-    static const char *const sdk[] = {"_init_libc0", "nnosInitialize", "_init_libc1",
-        "nninitInitializeSdkModule", "nninitStartup", "_init_libc2", "nnMain"};
-    //   缺了就点名缺哪几个；七个一个都没有＝程序不是用任天堂 SDK 编的（自制工具链移植，#2998），起局方式不同、目前不支持。
-    enum { SDK_ENTRIES = sizeof sdk / sizeof sdk[0] };
+    // 在执行任何 SDK 指令前解析全部必需入口（名单 guest_main.h s2a_sdk_entry）。DT_INIT 仍由共享 loader 按逆依赖顺序遍历。
+    //   缺一部分＝SDK 程序残缺，点名缺哪几个、停局；七个一个都没有＝程序不是用官方 SDK 编的（自制工具链，#2998 / #3631）：
+    //   起局层照 Horizon 从 main 模块入口起（guest_main.c nonsdk_entry），这里只核入口地址在。
     static char sdk_why[256];
     size_t absent = 0, used = 0;
-    for (size_t i = 0; i < SDK_ENTRIES; i++) {
-        if (guest_sym(sdk[i])) continue;
-        int n = snprintf(sdk_why + used, sizeof sdk_why - used, "%s%s", absent++ ? ", " : "required SDK entry missing: ", sdk[i]);
+    for (int i = 0; i < S2A_SDK_ENTRY_COUNT; i++) {
+        if (guest_sym(s2a_sdk_entry(i))) continue;
+        int n = snprintf(sdk_why + used, sizeof sdk_why - used, "%s%s", absent++ ? ", " : "required SDK entry missing: ", s2a_sdk_entry(i));
         if (n > 0) used = used + (size_t)n < sizeof sdk_why ? used + (size_t)n : sizeof sdk_why - 1;
     }
-    if (absent == SDK_ENTRIES)
-        snprintf(sdk_why, sizeof sdk_why, "required SDK entry missing: none of the %d SDK entries exist "
-                 "(非任天堂 SDK 程序：不是用官方 SDK 编的，起局方式不同，目前不支持)", (int)SDK_ENTRIES);
-    if (absent) return failed(S2A_RUNTIME_SDK, 0, sdk_why);
+    if (absent == S2A_SDK_ENTRY_COUNT) {
+        if (!s2a_main_base || !s2a_main_base())
+            return failed(S2A_RUNTIME_SDK, 0, "program built without the official SDK (none of the 7 SDK entries) and the main module base is unknown");
+        fprintf(stderr, "[s2a] 非任天堂 SDK 程序（%d 个 SDK 入口都没有）：从 main 模块入口起局\n", S2A_SDK_ENTRY_COUNT);
+    } else if (absent) return failed(S2A_RUNTIME_SDK, 0, sdk_why);
     if (stop_requested()) return failed(S2A_RUNTIME_STOP, 0, "stop before services");
     struct s2a_android_services_status services = {sizeof services, S2A_ANDROID_SERVICES_ABI, r->services.session_id, 0, 0};
     // 调用 Start 前就置 attempted（main 的时机）：一旦调用过，收局就要核验 managed 清理结果（含部分成功的 Start）。
