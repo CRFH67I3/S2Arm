@@ -67,11 +67,13 @@ namespace S2A.DirectCompiler
         // the physical limit remains separately in Caps for the spill decision.
         public readonly Capabilities TranslationCaps;
         public readonly SupportLayout Support = SupportLayout.Compile();
+        // Vulkan shader stage bits that may use subgroup operations (device supportedStages); absent = every stage
+        public readonly uint SubgroupStages;
 
-        private DirectProfile(string hash, string closure, string compilerAbi, uint directAbi, Capabilities caps, Capabilities translationCaps, bool tessellationShader)
+        private DirectProfile(string hash, string closure, string compilerAbi, uint directAbi, Capabilities caps, Capabilities translationCaps, bool tessellationShader, uint subgroupStages)
         {
             ProfileHash = hash; TranslatorClosure = closure; RuntimeCompilerAbi = compilerAbi;
-            DirectAbi = directAbi; Caps = caps; TranslationCaps = translationCaps; TessellationShader = tessellationShader;
+            DirectAbi = directAbi; Caps = caps; TranslationCaps = translationCaps; TessellationShader = tessellationShader; SubgroupStages = subgroupStages;
         }
 
         private sealed class CachedProfile
@@ -93,7 +95,7 @@ namespace S2A.DirectCompiler
                     return cached.Profile;
             }
             JsonStrict.OnlyKeys(e, where, "schema", "profileHash", "directABI", "translatorClosure",
-                "runtimeCompilerABI", "apiVersion", "spirvVersion", "targetEnv", "capabilities", "supportLayout");
+                "runtimeCompilerABI", "apiVersion", "spirvVersion", "targetEnv", "capabilities", "supportLayout", "subgroupStages");
             if (JsonStrict.String(e, "schema", where) != Schema)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE", where + ".schema must be " + Schema);
             string hash = JsonStrict.String(e, "profileHash", where, 80);
@@ -251,7 +253,8 @@ namespace S2A.DirectCompiler
                 parsed.S2AVertexPull || parsed.RequiresLinkedVaryingInterface)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE",
                     cw + " enables a stage/feature the first direct backend does not implement");
-            var result = new DirectProfile(hash, closure, compilerAbi, directAbi, parsed, translation, JsonStrict.OptionalBool(caps, "supportsTessellationShader", cw, false));
+            uint subgroupStages = e.TryGetProperty("subgroupStages", out _) ? JsonStrict.UInt32(e, "subgroupStages", where, 0, uint.MaxValue) : uint.MaxValue;
+            var result = new DirectProfile(hash, closure, compilerAbi, directAbi, parsed, translation, JsonStrict.OptionalBool(caps, "supportsTessellationShader", cw, false), subgroupStages);
             if (raw != null)
                 Volatile.Write(ref s_lastProfile, new CachedProfile(raw, result));
             return result;

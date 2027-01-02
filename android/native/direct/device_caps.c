@@ -264,7 +264,11 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
         if (put_text(out, cap, &used, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)) return -1;
         first = 0;
     }
-    PUT("],\"subgroupSize\":%u}", sg.subgroupSize);
+    PUT("],\"subgroupSize\":%u", sg.subgroupSize);
+    // 子组阶段严格的驱动（vk_device.h subgroup_stages_strict）才写 supportedStages：编译器在缺位阶段按单通道翻译。
+    //   别的设备不写这个键，caps 与 profile 字节和不带这一位时相同
+    if (d->subgroup_stages_strict) PUT(",\"subgroupSupportedStages\":%u", (unsigned)sg.supportedStages);
+    PUT("}");
     if (len) *len = used;
     return 0;
 }

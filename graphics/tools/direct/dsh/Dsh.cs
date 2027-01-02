@@ -160,6 +160,8 @@ namespace S2A.Dsh
             return (rc, err);
         }
 
+        /// <summary>出库目标档案「全阶段有子组」（原行为）：Ctx.SubgroupStages 的缺省值</summary>
+        public const uint AllSubgroupStages = 0x7FFFFFFFu;
         internal sealed class Ctx
         {
             public string Key, Out, W; public ISpvCross Xc; public DshTables T;
@@ -169,6 +171,10 @@ namespace S2A.Dsh
             // 这份 SPIR-V 交 Vulkan（DshVk 出包 Vulkan 库），不交 MSL 后端：不给 fadd_native（OpAtomicFAddEXT 指向 uint 不是合法 Vulkan SPIR-V）
             public bool VulkanSpv;
             bool FAddNative => !VulkanSpv && Xc is { FAddBits: true };
+            // 出库目标档案的子组阶段（Vulkan VkShaderStageFlags 位：vs 0x1 / gs 0x8 / ps 0x10 / cs 0x20；job subgroup_stages）：
+            //   缺省全阶段 = 原行为。设备只在部分阶段有子组（实测有一款移动 GPU 只有计算阶段）时，其余阶段的子组操作按单通道翻（dmsh_xlate Accessor 答问，
+            //   同直连现编 DirectGpuAccessor 的 profile subgroupStages），不发 OpGroupNonUniform*——驱动编译器遇到会直接 abort
+            public uint SubgroupStages = AllSubgroupStages;
             public readonly List<string> Written = new();
             string Spv => Path.Combine(W, Key + ".spv");
 
@@ -192,6 +198,7 @@ namespace S2A.Dsh
                 string cp = Path.Combine(W, Key + ".bin"); XIo.WriteAllBytes(cp, code);
                 var tf = stage == "vs" ? TfLayout(Key, ctl) : null;
                 var j = new JsonObject { ["key"] = Key, ["stage"] = stage, ["code"] = cp, ["tex"] = new JsonObject(), ["img"] = new JsonObject(), ["attr"] = new JsonObject(), ["fout"] = new JsonObject(), ["c1"] = Convert.ToHexStringLower(c1), ["imgload_raw"] = ImageLoadRaw };
+                if (SubgroupStages != AllSubgroupStages) j["subgroup_stages"] = SubgroupStages;   // 只有部分阶段时才写：全阶段目标的作业与原先逐字节相同（翻译缓存键不动）
                 if (tf != null) j["tf"] = TfJson(tf);
                 if (stage == "gs" && TfLayout(Key, ctl) is { } gtf) j["gs_tf"] = TfJson(gtf);   // 几何着色器的变换反馈由宿主按输出记录写（同 dmsh_build.py tf_entries → geometry_finish geo_tf，审计 P2-40）
                 // S2Arm 曲面细分：域着色器的模式在控制段 +0x738 / +0x73c / +0x744（GL 枚举，TessCtl.Nvn1）；外壳没有自己的模式，取本款第一种域的，其余域在 TessFinish 里重翻
@@ -235,6 +242,7 @@ namespace S2A.Dsh
                 code = Sl(code, 0, (int)ilen);
                 string cp = Path.Combine(W, Key + ".bin"); XIo.WriteAllBytes(cp, code);
                 var j = new JsonObject { ["key"] = Key, ["stage"] = stage, ["code"] = cp, ["arch"] = "sm86", ["tex"] = new JsonObject(), ["img"] = new JsonObject(), ["attr"] = new JsonObject(), ["fout"] = new JsonObject(), ["c1"] = Convert.ToHexStringLower(c1), ["imgload_raw"] = ImageLoadRaw };
+                if (SubgroupStages != AllSubgroupStages) j["subgroup_stages"] = SubgroupStages;   // 只有部分阶段时才写：全阶段目标的作业与原先逐字节相同（翻译缓存键不动）
                 if (stage == "cs") j["tensor_mma_count"] = DshTensor.Count(code);
                 // 计算阶段的驱动常量在 c[0] 里按程序排（推送常量字数 +0xa9，uniform / storage / 纹理项数 +0xb1..+0xb3，分离纹理 / 分离采样器项数 +0xb4 / +0xb5（图像在它们之后，上游参考实现（MIT）67f1d0055），大小 +0xba），翻译器按它映射（InstEmitAmpere.cs AMapC0）
                 //   推常量块 1（+0xaa 字数，排在推常量块 0 之后、uniform 项之前）：游戏推进来的 {地址, 大小} 存储缓冲项或 8 字节句柄，翻译器映射到推常量槽 1 = c[25]（上游参考实现（MIT）nvn2_cs[7]）。
@@ -282,6 +290,7 @@ namespace S2A.Dsh
                 if (mi.Threads == 0 || mi.Threads > 1024) throw new DshError("mesh stage failed", $"{stage}: 控制段 +0x58 每组线程数 {mi.Threads}");
                 string cp = Path.Combine(W, Key + ".bin"); XIo.WriteAllBytes(cp, code);
                 var j = new JsonObject { ["key"] = Key, ["stage"] = "cs", ["code"] = cp, ["arch"] = "sm86", ["tex"] = new JsonObject(), ["img"] = new JsonObject(), ["attr"] = new JsonObject(), ["fout"] = new JsonObject(), ["c1"] = Convert.ToHexStringLower(c1), ["imgload_raw"] = ImageLoadRaw };
+                if (SubgroupStages != AllSubgroupStages) j["subgroup_stages"] = SubgroupStages;   // 只有部分阶段时才写：全阶段目标的作业与原先逐字节相同（翻译缓存键不动）
                 j["stage_memory"] = new JsonArray(lay.Select(v => (JsonNode)JsonValue.Create((long)v)).ToArray());
                 j["local"] = new JsonArray(JsonValue.Create((long)mi.Threads), JsonValue.Create(1L), JsonValue.Create(1L));
                 j["shared"] = JsonValue.Create((long)size);

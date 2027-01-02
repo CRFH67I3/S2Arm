@@ -116,7 +116,7 @@ struct SGradeUpgradeBody: View {
                                 .font(LauncherTheme.TypeStyle.detail).monospacedDigit().launcherProcessing().accessibilityIdentifier("sgrade.upgrade.batchProgress")
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton
-                            Button(x("stop"), icon: "stop.fill") { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).controllerID("sgrade.upgrade.stop")
+                            Button(x("stop"), icon: "stop.fill") { stop() }.controllerButtonStyle(LauncherSecondaryButtonStyle(accent: LauncherPalette.danger)).controllerID("sgrade.upgrade.stop")
                         } else {
                             Spacer(minLength: LauncherTheme.Space.medium)
                             closeButton

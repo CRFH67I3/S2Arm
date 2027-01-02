@@ -33,7 +33,7 @@ class FakeClient:
 class FakePhone:
     """手机上这款的存档 = self.saves（相对路径 → 字节）；每次 backup 拉成一个新目录（名字按次序，同真的按时刻）"""
     def __init__(self, c, key="PHONE-1"):
-        self.c, self.key, self.saves, self.n, self.fail, self.running = c, key, {}, 0, None, False
+        self.c, self.key, self.bid, self.saves, self.n, self.fail, self.running = c, key, None, {}, 0, None, False
         self.cl = FakeClient()
 
     def backup(self, g):
@@ -112,7 +112,7 @@ class PhoneSaves(unittest.TestCase):
 
     def restore(self, ph, name):
         self.c.r.update(gameId=G, backup=name)
-        with patch.object(install, "phone_for", lambda c: ph), \
+        with patch.object(install, "push_phone", lambda c: ph), \
                 patch.object(install, "trace", lambda *a, **k: None):
             return install.restore_phone_save(self.c)
 
@@ -123,7 +123,7 @@ class PhoneSaves(unittest.TestCase):
         self.c.catalog = lambda: {"games": [{"id": G, "name": "甲"}]}
         run = lambda: install.backup_phone_save(self.c)
         # 这台还连着（拉不回不是断开）：钉住在线设备，不读本机真连着的设备——机器上插着别的手机时会判成断开
-        with patch.object(install, "phone_for", lambda c: ph), patch.object(install, "online_devices", lambda c: {ph.key}):
+        with patch.object(install, "push_phone", lambda c: ph), patch.object(install, "online_devices", lambda c: {ph.key}):
             self.assertEqual(run()["backup"], "")
             ph.saves = {"a.dat": b"v1"}
             first = run()["backup"]
@@ -260,7 +260,7 @@ class PhoneSaves(unittest.TestCase):
         """和上一份一样时不新增：界面写已是最新，不写已备份"""
         ph = FakePhone(self.c); ph.bid = "x.s2arm"; ph.saves = {"a.dat": b"v1"}
         self.c.r = dict(self.c.r, gameId=G)
-        with patch.object(install, "phone_for", lambda c: ph):
+        with patch.object(install, "push_phone", lambda c: ph):
             self.assertEqual([install.backup_phone_save(self.c)["added"] for _ in range(2)], [True, False])
             ph.saves["a.dat"] = b"v2"
             self.assertTrue(install.backup_phone_save(self.c)["added"])
@@ -271,7 +271,7 @@ class PhoneSaves(unittest.TestCase):
         ph = FakePhone(self.c); ph.bid = "x.s2arm"; ph.fail = "拉不回"
         self.c.r = dict(self.c.r, gameId=G)
         for online, code in (({"PHONE-2"}, "device_disconnected"), ({"PHONE-1"}, "job_failed"), (set(), "job_failed")):
-            with patch.object(install, "phone_for", lambda c: ph), patch.object(install, "online_devices", lambda c: online), self.assertRaises(Failure) as e:
+            with patch.object(install, "push_phone", lambda c: ph), patch.object(install, "online_devices", lambda c: online), self.assertRaises(Failure) as e:
                 install.backup_phone_save(self.c)
             self.assertEqual(e.exception.code, code)
 

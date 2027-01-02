@@ -1,0 +1,43 @@
+diff --git a/src/Ryujinx.HLE/HOS/Services/Fs/IFileSystemProxy.cs b/src/Ryujinx.HLE/HOS/Services/Fs/IFileSystemProxy.cs
+index 235350f9a139f5bc94038fd22ce7c61136946f38..2fa026f13b58e59bfa75c3a52e01ea9c31b02d3f 100644
+--- a/src/Ryujinx.HLE/HOS/Services/Fs/IFileSystemProxy.cs
++++ b/src/Ryujinx.HLE/HOS/Services/Fs/IFileSystemProxy.cs
+@@ -910,12 +910,15 @@ namespace Ryujinx.HLE.HOS.Services.Fs
+         {
+             byte programIndex = context.RequestData.ReadByte();
+ 
+-            if (context.Device.Processes.GetProcess(_pid).Identity.ProgramIndex != programIndex && programIndex != S2AHooks.DataStorageAliasIndex)
++            LibHac.Fs.IStorage storage = context.Device.Processes.GetProcess(_pid).Identity.ProgramIndex == programIndex
++                ? context.Device.FileSystem.GetRomFs(_pid)
++                : S2AHooks.OtherProgramData?.Invoke(programIndex);
++
++            if (storage == null)
+             {
+                 throw new NotImplementedException($"Accessing storage from other programs is not supported (program index = {programIndex}).");
+             }
+ 
+-            LibHac.Fs.IStorage storage = context.Device.FileSystem.GetRomFs(_pid);
+             using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(storage);
+             using SharedRef<IStorage> sfStorage = new(new StorageInterfaceAdapter(ref sharedStorage.Ref));
+ 
+diff --git a/src/Ryujinx.HLE/S2AHooks.cs b/src/Ryujinx.HLE/S2AHooks.cs
+index 75a7ce3d19a7016971ee6643562783a4626dcf62..2caa8386fa90da6a46b060830f015746ff636b1e 100644
+--- a/src/Ryujinx.HLE/S2AHooks.cs
++++ b/src/Ryujinx.HLE/S2AHooks.cs
+@@ -14,11 +14,11 @@ namespace Ryujinx.HLE
+         // 游戏是 Switch 2 程序（NPDM 是 Switch 2 的 ACID 布局；services Application.Register 按 NpdmCompat 设）。只给语义随机型变的命令分派用
+         public static bool Switch2;
+ 
+-        // OpenDataStorageWithProgramIndex (fs 205) for a program index other than the caller's own: answer with the caller's own data storage
+-        // when the index equals this (-1 = never; upstream throws "Accessing storage from other programs is not supported").
+-        // services Application.Register sets 0 for a standalone program n (n >= 1) that is the only program in its package: the package
+-        // carries a single RomFS, and a Switch 2 Edition program 1 also reads index 0 (#1567).
+-        public static int DataStorageAliasIndex = -1;
++        // OpenDataStorageWithProgramIndex (fs 205) for a program index other than the caller's own: the data storage of that program in the
++        // same application (null = none; upstream throws "Accessing storage from other programs is not supported"). services Application.Register
++        // sets it: in a multi-program package, program m's RomFS (a program without a data section of its own reads program 0's, #3254);
++        // for a standalone program n (n >= 1, the only program in its package) index 0 is the caller's own RomFS (#1567).
++        public static System.Func<byte, LibHac.Fs.IStorage> OtherProgramData;
+ 
+         // GetDesiredLanguage when the game does not support the system language: try these in order before upstream's "first supported"
+         // (the host passes the system's preferred languages, then Simplified / Traditional Chinese, then English). Null = upstream.

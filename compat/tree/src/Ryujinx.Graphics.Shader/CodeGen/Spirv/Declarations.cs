@@ -447,6 +447,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     continue; // S2Arm: computed instead of declared (see Instructions.LaneIdEmulated)
                 }
 
+                if (ioDefinition.StorageKind == StorageKind.Input && Instructions.SingleLaneInput(context, ioDefinition.IoVariable))
+                {
+                    continue; // S2Arm: constants of a one-lane subgroup (see Instructions.SingleLane)
+                }
+
                 bool isOutput = ioDefinition.StorageKind.IsOutput();
                 bool isPerPatch = ioDefinition.StorageKind.IsPerPatch();
 

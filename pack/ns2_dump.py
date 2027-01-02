@@ -52,6 +52,31 @@ def red(msg):
     sys.exit(1)
 
 
+# 进程内 nx_unpack（手机出包：iOS 起不了子进程，pack/ns2_nup.py to_extract(nxu=…) 设成原生库入口 s2a_nx_unpack_main 的封装）：
+#   参数（不含程序名）→ (退出码, 标准错误文本)；None = 照旧起 S2A_NX_UNPACK 子进程。ZBIC 解压与建 romfs.std 两处都经 run_nxu，不各写一份
+NXU = None
+
+
+def nxu_ready(nxu=None):
+    if NXU and not nxu:
+        return True
+    p = nxu or os.environ.get('S2A_NX_UNPACK')
+    return bool(p and os.path.isfile(p))
+
+
+def run_nxu(args, nxu=None, quiet=False):
+    """nx_unpack <args> → (退出码, 标准错误)。quiet：标准输出也收住（并进返回的文本，ZBIC 那一路照旧只要一句原因）；
+    否则标准输出透传进日志（建镜像的进度行）。显式给 nxu（程序路径）时总起子进程"""
+    if NXU and not nxu:
+        return NXU(list(args))
+    prog = nxu or os.environ.get('S2A_NX_UNPACK')
+    if quiet:
+        r = subprocess.run([prog, *args], capture_output=True, text=True)
+        return r.returncode, (r.stderr or r.stdout)
+    r = subprocess.run([prog, *args], stderr=subprocess.PIPE, text=True)
+    return r.returncode, r.stderr or ''
+
+
 def clear_dir(path):
     """删掉上次留下的目录（<out>.tmp / 旧 <out>），删不掉就报红点名，不吞（#3556 D-A7M8）。
     Windows 上停下的出包留下只读文件时，shutil.rmtree(ignore_errors=True) 悄悄留下半棵目录，紧接着 os.makedirs 报 FileExistsError（WinError 183），
@@ -222,14 +247,13 @@ def normalize_exefs(exsrc, dst, tid, nxu=None):
             if not fl & 0x80:   # 解不开在这里就点名报（不等到后面找符号名时抛 Python 栈，#1522）；哈希对不上记黄照常用
                 nso_segments(src, lambda n, s: print(f'🟡 程序文件 {n} 的 {s} 段数据和文件头记录的哈希对不上（多半是打过补丁 / mod，或个别块损坏），照常用'))
             if fl & 0x80:
-                nxu = nxu or os.environ.get('S2A_NX_UNPACK')
-                if not nxu or not os.path.isfile(nxu):
+                if not nxu_ready(nxu):
                     raise FileNotFoundError(f'{src}：NSO 标志 0x{fl:x} 带 ZBIC（0x80）压缩，要 nx_unpack 解：设 S2A_NX_UNPACK=<nx_unpack 程序>（一键出包会给）')
                 target = os.path.join(dst, rel)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                r = subprocess.run([nxu, '--nso-normalize', src, target], capture_output=True, text=True)
-                if r.returncode:
-                    raise RuntimeError(f'{src}：ZBIC 解不开（nx_unpack 退出 {r.returncode}）：{(r.stderr or r.stdout).strip()[-300:]}')
+                rc, why = run_nxu(['--nso-normalize', src, target], nxu, quiet=True)
+                if rc:
+                    raise RuntimeError(f'{src}：ZBIC 解不开（nx_unpack 退出 {rc}）：{why.strip()[-300:]}')
                 print(f'   {rel}：ZBIC 压缩，已用 nx_unpack 解成段不压缩')
                 continue
         clone(src, os.path.join(dst, rel))
@@ -402,8 +426,7 @@ def fsize(v):
 
 def write_image(rom, out):
     """镜像形态：rom（相对路径 → 来源）交 nx_unpack --romfs-image 建 out（标准 RomFS，与先克隆成 romfs/ 再 services/romfs_index.sh --std 逐字节相同）"""
-    nxu = os.environ.get('S2A_NX_UNPACK')
-    if not nxu or not os.path.isfile(nxu):
+    if not nxu_ready():
         red('镜像形态（缺省，S2A_ROMFS_IMAGE=0 关）由 nx_unpack 建 romfs.std：设 S2A_NX_UNPACK=<nx_unpack 程序>（一键出包会给）')
     lst = out + '.list'
     with open(lst, 'w', encoding='utf-8', newline='\n') as f:
@@ -419,14 +442,14 @@ def write_image(rom, out):
     # 标准输出（进度行、黄字）透传进出包日志，只收标准错误做报红原因（#1612：原先整段收住，玩家日志在这一步一行没有，4 小时分不清在跑还是卡住）
     sys.stdout.flush()
     try:
-        r = subprocess.run([nxu, '--romfs-image', lst, out], stderr=subprocess.PIPE, text=True)
+        rc, err = run_nxu(['--romfs-image', lst, out])
     finally:
         os.unlink(lst)
-    if r.returncode:
+    if rc:
         # nx_unpack 自己失败的每条路径都先往标准错误写一行红字；非 0 又一个字节都没有 = 刚启动就被外部结束（#3081 Windows：退出码 5、0 字节，再跑就好）
-        why = (r.stderr or '').strip()[-300:] or ('没有任何输出：刚启动就被结束，不是 nx_unpack 自己退出的；'
-                                                  '装了安全软件的话，把 S2Arm 安装目录和游戏库目录加进信任后再试')
-        red(f'建 romfs.std 失败（nx_unpack 退出 {r.returncode}）：{why}')
+        why = err.strip()[-300:] or ('没有任何输出：刚启动就被结束，不是 nx_unpack 自己退出的；'
+                                     '装了安全软件的话，把 S2Arm 安装目录和游戏库目录加进信任后再试')
+        red(f'建 romfs.std 失败（nx_unpack 退出 {rc}）：{why}')
 
 
 def same_file(rb, ru, limit=64):

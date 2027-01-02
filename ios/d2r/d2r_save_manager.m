@@ -3,6 +3,7 @@
 
 #import "d2r_save_manager.h"
 #import "../s2a_l10n.h"
+#import "../files_where.h"   // 「文件」App 里的位置，LiveContainer 装法另给说法（#3514）
 #import "d2r_saves.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -62,7 +63,8 @@
     location.adjustsFontForContentSizeCategory = YES;
     location.textColor = UIColor.secondaryLabelColor;
     location.numberOfLines = 0;
-    location.text = [S2AL(@"d2r.location")
+    NSString *where = s2a_files_where(NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"S2Arm");   // 句中用的说法，单独成行首字母大写
+    location.text = [[[where substringToIndex:1].uppercaseString stringByAppendingString:[where substringFromIndex:1]]
         stringByAppendingFormat:@"\n%@", S2AD2RSaveLocation];
     [stack addArrangedSubview:location];
 

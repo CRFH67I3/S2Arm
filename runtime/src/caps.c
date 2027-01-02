@@ -96,6 +96,25 @@ static void patch_cap(const char *cap, const char *val, const char *why, int exc
     apply_cap(cap, val, why, except ? "补丁例外" : "补丁");
 }
 
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n) {
+    if (why && why_n) why[0] = 0;
+    if (!dir || !dir[0] || !cap) return -1;
+    char path[1100]; snprintf(path, sizeof path, "%s/s2a_caps.tsv", dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[512]; int got = -1;
+    while (got < 0 && fgets(line, sizeof line, f)) {   // 同 s2a_caps_apply 的读法：# 起是原因；值只认 1 / 0
+        char *h = strchr(line, '#'), r[512] = "";
+        if (h) { *h = 0; snprintf(r, sizeof r, "%s", h + 1 + (h[1] == ' ')); r[strcspn(r, "\r\n")] = 0; }
+        char c[64], v[64];
+        if (sscanf(line, "%63s %63s", c, v) != 2 || strcmp(c, cap) || (strcmp(v, "1") && strcmp(v, "0"))) continue;
+        got = v[0] == '1';
+        if (why && why_n) snprintf(why, why_n, "%s", r);
+    }
+    fclose(f);
+    return got;
+}
+
 void s2a_caps_apply(const char *dir) {
     if (!dir || !dir[0]) return;
     g_npkeys = 0;

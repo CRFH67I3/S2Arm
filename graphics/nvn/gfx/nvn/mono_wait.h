@@ -33,3 +33,19 @@ static inline int mono_cond_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, 
 #endif
     return rc == ETIMEDOUT && mono_now_ns() < deadline_ns ? 0 : rc;
 }
+// 带等待类的版本（长帧等待拆账，runtime/include/s2a_hlock.h S2A_HLW_*）：直连路径等 GPU / 等编译 / 等上屏这些点用它标类。
+//   上面那个不改：出包翻译路径（graphics/metal）编进它，改它的代码会变着色器阶段键的翻译代码分量（graphics/tools/shbake/xc_key.sh）
+static inline int mono_cond_wait_until_k(pthread_cond_t *cv, pthread_mutex_t *mu, uint64_t deadline_ns, int kind) {
+    const uint64_t now = mono_now_ns();
+    if (now >= deadline_ns) return ETIMEDOUT;
+#ifdef __APPLE__
+    const uint64_t left = deadline_ns - now;
+    const struct timespec rel = {(time_t)(left / 1000000000ull), (long)(left % 1000000000ull)};
+    const int rc = hl_cond_timedwait_relative_k(cv, mu, &rel, kind);
+#else
+    (void)kind;
+    const struct timespec at = {(time_t)(deadline_ns / 1000000000ull), (long)(deadline_ns % 1000000000ull)};
+    const int rc = pthread_cond_clockwait(cv, mu, CLOCK_MONOTONIC, &at);
+#endif
+    return rc == ETIMEDOUT && mono_now_ns() < deadline_ns ? 0 : rc;
+}

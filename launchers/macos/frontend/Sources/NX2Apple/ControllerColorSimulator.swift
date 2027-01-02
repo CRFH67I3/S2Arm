@@ -449,7 +449,7 @@ private struct SimRow: View {
                 }
             }
             Button(connected ? SimText.pick("斷開", "断开", "Disconnect") : SimText.pick("連上", "连上", "Connect")) { sim.toggleConnected(row) }
-            Button { sim.remove(row) } label: { Image(systemName: "xmark") }.help(SimText.pick("移除", "移除", "Remove"))
+            Button { sim.remove(row) } label: { Image(systemName: "xmark") }.launcherTooltip(SimText.pick("移除", "移除", "Remove"))
         }
         .foregroundStyle(connected ? .primary : .secondary)
         .padding(.horizontal, 8)

@@ -38,6 +38,9 @@ struct EnvironmentView: View {
     /// 组的顺序同旧启动器 ToolChecks。
     private static let groups = ["system", "apple", "engine", "bundled", "storage"]
 
+    /// 从这一页开过登录：底栏左边先写登录的状态
+    @State private var loginNote = false
+
     var body: some View {
         // iOS 平台组件只有出 iOS 包才要，不算「缺」：装没装都在工具链那一组里有自己的一行
         let failing = model.checks.filter { !$0.ok && $0.id != "ios_platform" }
@@ -76,12 +79,16 @@ struct EnvironmentView: View {
             .onChange(of: model.settingsFocus) { f in if let f { selectedTab = .iphone; DispatchQueue.main.async { withAnimation { land(f, proxy) } } } }
             }
             LauncherSheetFooter {
-                if selectedTab == .environment {
+                if showsLogin {
+                    loginStatus.frame(maxWidth: .infinity, alignment: .leading)
+                } else if selectedTab == .environment {
                     environmentStatus(fine: failing.isEmpty && model.environmentState != .unknown)
-                    Button(loc.t("s2arm.env.recheck"), icon: "arrow.clockwise") { model.checkEnvironment() }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.checking || model.busy).controllerShortcut(.secondary)
                 } else {
                     Spacer()
+                }
+                if selectedTab == .environment {
+                    Button(loc.t("s2arm.env.recheck"), icon: "arrow.clockwise") { model.checkEnvironment() }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(model.checking || model.busy).controllerShortcut(.secondary)
                 }
                 Button(loc.t("action.close"), icon: "xmark") { dismiss() }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle())
@@ -90,13 +97,19 @@ struct EnvironmentView: View {
         }
         .onAppear { if model.checks.isEmpty { model.checkEnvironment() } }
         .appleLoginSheet(model, host: "settings")
+        .task(id: model.appleLoginHost) {
+            if model.appleLoginHost == "settings" { loginNote = true; return }
+            guard loginNote else { return }
+            if loginDone { try? await Task.sleep(for: .seconds(Self.loginNoteSeconds)) }
+            if !Task.isCancelled { loginNote = false }
+        }
         .onDisappear {
             model.settingsFocus = nil
             if model.appleLoginHost == "settings" { model.closeAppleLogin() }
             if model.inlineFailure?.kind == .keys { model.clearInlineFailure() }
             if model.showKeys { model.showKeys = false }
         }
-        .launcherSheet(.settings)
+        .launcherSheet(height: LauncherTheme.Metrics.tallHeight)
         .onExitCommand { dismiss() }
     }
 
@@ -232,6 +245,21 @@ struct EnvironmentView: View {
         CardRow(title, detail: loc.t(failed ? "s2arm.env.unsaved" : detail), tone: failed ? LauncherPalette.warning : .secondary, accessory: accessory, toggles: true, trailing: control)
     }
 
+    /// 登录成功、面板关掉以后，左下角那句再留多久
+    private static let loginNoteSeconds: Double = 5
+    private var loginDone: Bool { if case .done = model.appleLoginPhase { return true }; return false }
+    /// 按了登录才算；停在验证码那一页（在等、输错了要重发）也算。还在填账号密码、被退回重填都不算
+    private var loginRunning: Bool { model.appleLoginPhase == .signingIn || model.appleLoginPrompt != nil }
+    private var showsLogin: Bool { model.appleLoginHost == "settings" ? loginRunning || loginDone : loginNote && loginDone }
+    /// 左下角先写登录：登录面板比设置窄，盖在上面时这里露得出来。登录中流光；成功后留几秒，再换回这一页自己的状态；取消就马上换回
+    @ViewBuilder private var loginStatus: some View {
+        Group {
+            if loginDone { Label(loc.t("login.done.title"), systemImage: "checkmark").font(LauncherTheme.TypeStyle.detail).foregroundStyle(LauncherPalette.ready) }
+            else { HStack(spacing: LauncherTheme.Space.small) { LauncherSpinner(); Text(loc.t("login.running")).font(LauncherTheme.TypeStyle.detail).launcherProcessing() } }
+        }
+        .accessibilityElement(children: .combine).accessibilityIdentifier("settings.login.status")
+    }
+
     /// 运行环境现在怎样：放在这一页底栏左边，滚到哪里都看得到
     private func environmentStatus(fine: Bool) -> some View {
         let unknown = model.environmentState == .unknown
@@ -255,37 +283,35 @@ struct EnvironmentView: View {
                     row(check)
                     if check.id != items.last?.id { CardDivider() }
                 }
-                if group == "apple", xcodeMissing(failing), let metal = passed.first(where: { $0.id == "metal" }) {
-                    if !items.isEmpty { CardDivider() }
+                if group == "apple", let metal = passed.first(where: { $0.id == "metal" }) {
+                    if !items.isEmpty || !xcodeMissing(failing) { CardDivider() }
                     row(metal)
                 }
                 if group == "apple", let check = model.checks.first(where: { $0.id == "ios_platform" }) {
-                    if !items.isEmpty || !xcodeMissing(failing) { CardDivider() }
+                    if !items.isEmpty || !xcodeMissing(failing) || passed.contains(where: { $0.id == "metal" }) { CardDivider() }
                     iosPlatformRow(check)
                 }
             }
         }
         let refused = model.xcodeChooseError != nil
-        // 上面已经写着的不在清单里再数一次：没装 Xcode 时的 Metal、选错了的 Xcode
-        let listed = passed.filter { !(xcodeMissing(failing) && $0.id == "metal") && !(refused && $0.id == "xcode") }
+        // 上面已经写着的不在清单里再数一次：Apple 工具链里的 Metal、选错了的 Xcode
+        let listed = passed.filter { $0.id != "metal" && !(refused && $0.id == "xcode") }
         if model.environmentError != nil, !model.checking {   // 检查本身没跑完：没有清单可以展开
             CardGroup(loc.t("s2arm.env.passedGroup")) {
                 state(loc.t("s2arm.env.checkFailed"), LauncherPalette.danger, id: "env.checkFailed").launcherGroupLine().launcherRow()
             }
         } else if !listed.isEmpty {
             let passedOpen = showPassed ?? failing.isEmpty
-            let missing = shownFailing(failing).count + model.checks.filter { $0.id == "ios_platform" && !$0.ok }.count + (refused ? 1 : 0)   // 上面写黄字的有几列就几项
             CardGroup(loc.t("s2arm.env.passedGroup")) {
                 Button { withAnimation(.easeInOut(duration: 0.18)) { showPassed = !passedOpen } } label: {
                     HStack(spacing: LauncherTheme.Space.large) {
                         state(String(format: loc.t("s2arm.env.passed"), listed.count), LauncherPalette.ready, id: "env.passed.count")
-                        if missing > 0 { state(String(format: loc.t("s2arm.env.failed"), missing), LauncherPalette.warning, id: "env.failed.count") }
                         Spacer(minLength: 0)
                         LauncherDisclosureArrow(open: passedOpen)
                     }
                     .foregroundStyle(LauncherTheme.Colors.secondary).launcherGroupLine().launcherRow(interactive: true)
                 }
-                .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius).controllerID("env.passed")
+                .controllerButtonStyle(.launcherRow).controllerID("env.passed")
                 if passedOpen {
                     VStack(spacing: LauncherTheme.Space.small) { ForEach(listed) { passedRow($0) } }
                         .padding(.horizontal, LauncherTheme.Metrics.rowInset).padding(.vertical, LauncherTheme.Space.medium)   // 离标题那一行的亮框远一点
@@ -435,7 +461,7 @@ struct EnvironmentView: View {
         CardGroup(s("update.settings.group")) {
             // 版本号（三端同号：Windows 启动器、iPhone 上的 S2Arm 显示同一个，装机时写进 iPhone 那份）
             CardRow("S2Arm " + current, detail: statusDetail, dot: failed ? LauncherPalette.warning : nil, symbol: "exclamationmark.triangle") {
-                Button(manualButtonTitle, icon: "arrow.clockwise") {
+                Button(manualButtonTitle, icon: foundVersion != nil && !isWorking && model.updateState != .ready && !model.isCheckingForUpdates ? "arrow.down.circle" : "arrow.clockwise") {
                     if model.updateState == .ready {
                         model.showEnvironment = false
                         model.restartToUpdate()
@@ -531,7 +557,7 @@ struct EnvironmentView: View {
         let setup = check.id == "metal" && check.action == "openXcode"
         let word = check.ok ? "s2arm.env.action.downloaded" : check.id == "xcode" ? "s2arm.env.state.notInstalled" : check.id == "metal" && !setup ? "s2arm.env.state.notDownloaded"
             : check.id == "apple_team" ? "s2arm.sign.noAccount" : "s2arm.env.state.unusable"
-        CardRow(setup ? "Xcode" : checkName(check), detail: setup ? loc.t("s2arm.env.fix.xcode.setup") : check.ok ? loc.t("s2arm.env.fix.xcode.prepare") : fix(check),
+        CardRow(setup ? "Xcode" : checkName(check), detail: setup ? loc.t("s2arm.env.fix.xcode.setup") : check.ok ? loc.t(check.required(for: "prepare") ? "s2arm.env.fix.xcode.prepare" : "s2arm.env.fix.xcode.ipa") : fix(check),
                 status: status(word, check.ok, check.id)) {
             LauncherRowActions {
                 if check.id == "xcode", model.chosenXcode == nil { xcodeChooseButton }

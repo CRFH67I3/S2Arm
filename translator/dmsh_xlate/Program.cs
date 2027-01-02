@@ -165,6 +165,10 @@ static class SwshXlate
         //   （DirectGpuAccessor 按设备真能力答）同口径。缺省 false = 最低档案：只读非缓冲图像声明具体格式，任何设备都合法；
         //   声明与设备不配时出库件在绑定核时被拒、退回现编（#1850 的 rp_shader_lib_reject），不出库成死件（#1774 ②）。
         public bool QueryHostSupportsImageLoadFormattedRaw() => _job["imgload_raw"] is JsonNode n && (bool)n;
+        // 按出库目标档案答（job subgroup_stages，Vulkan 阶段位；没有 = 全阶段）：同直连现编 DirectGpuAccessor 按 profile subgroupStages 答
+        public bool QueryHostSupportsSubgroupOperations(ShaderStage stage) => _job["subgroup_stages"] is not JsonNode m ||
+            ((uint)m & (stage switch { ShaderStage.Vertex => 0x1u, ShaderStage.TessellationControl => 0x2u, ShaderStage.TessellationEvaluation => 0x4u,
+                ShaderStage.Geometry => 0x8u, ShaderStage.Fragment => 0x10u, ShaderStage.Compute => 0x20u, _ => 0u })) != 0;
         public bool QueryBindlessPhiSeeThrough() => true;
         public bool QueryS2ARuntimeState() => false;   // 直连宿主不填 s2a_flags / s2a_point（compat/tree IGpuAccessor.QueryS2ARuntimeState）
         public bool QueryHostSpirvLayerExt() => true; // Metal conversion consumes the legacy EXT form.

@@ -6,6 +6,7 @@
 // 随包表：cpatch.tsv（出包组装 pack/ship_ext.py 从产物根拷进 App，runtime/build.mk 按这行自动收清单；
 //   安卓 android/tools/make_pack.py 按安卓改写器出表放进 modules/，APK 起局经资源读面交 s2a_cpatch_load_source）
 // 随包表：cheat-src.*.txt
+#include "../include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include <dlfcn.h>
 #include "native.h"
 #include <errno.h>
@@ -397,7 +398,7 @@ int s2a_cheat_seed_action(const char *packed, const char *deleted, const char *n
     if (exists && !ours) return 1;
     return 0;
 }
-#if TARGET_OS_IPHONE || defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+#if TARGET_OS_IPHONE || S2A_LINUX_HOST || defined(S2A_UNIT_TEST)
 // 一次放原文的状态：目标目录、两份记录（.packed 上次随包放的名字、.deleted 玩家删过的），这次随包放的名单
 struct cheat_seed { char cd[1024], rec[1100], drec[1100], have[8192], gone[8192], list[8192]; int gone_changed, n; };
 // 目标目录：起局方给了 S2A_CHEATS_DIR 就用它（安卓 :game 设；同 loader.c s2a_cheats_dir 的取法），否则文档根 cheats/（iOS 不设，同原来）。建好目录、读两份记录；失败回 -1
@@ -468,7 +469,7 @@ static void seed_cheats(const char *dir) {
 // 安卓起局（loader.c load_modules_from_source 调一次）：验签读面不能列目录，按出包写的名单 cheat-src.list 逐份读 cheat-src.<原文件名>
 //   （android/tools/make_pack.py：每行「原文件名<TAB>SHA-256<TAB>字节」，# 开头是表头；字节由读面按包索引验签）。没有名单 = 这款没带金手指原文
 void s2a_cheats_seed_source(const struct s2a_loader_source *source) {
-#if TARGET_OS_IPHONE || defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+#if TARGET_OS_IPHONE || S2A_LINUX_HOST || defined(S2A_UNIT_TEST)
     struct s2a_loader_blob list = {0};
     int rc = source->read(source->context, "cheat-src.list", &list);
     if (rc == ENOENT) return;

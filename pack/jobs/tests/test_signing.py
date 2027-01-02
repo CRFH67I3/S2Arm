@@ -289,6 +289,37 @@ class Settings(PhoneCase):
             self.c.device_sign = "appleId"
             self.assertFalse(devcert.active(self.c))
 
+    def test_named_account_is_the_one_delivered(self):
+        """传送证书点名了账号：不换成导入的证书，不改用手机上原来那个团队"""
+        self.c.operation = "phoneIdentity"
+        with patch.object(devcert, "store", return_value=dict(active=True, entries=dict(E={}), devices={})):
+            self.ask(account="b@example.com")
+            signing.adopt(self.c, KEY)
+            self.assertFalse(devcert.active(self.c))
+        W = install.win_install_mod(self.c)
+        self.assertEqual((W.impactor.selected_account(), W.impactor.selected_team(), self.c.device_team), ("b@example.com", T2, T2))
+        self.assertIsNone(install.keep_installed_team(self.c, W, KEY), "手机上那份是甲团队的，也不换")
+        self.assertEqual(self.on_disk(), self.store)
+        self.ask(account="nobody@example.com")
+        with self.assertRaises(Failure) as e:
+            signing.adopt(self.c, KEY)
+        self.assertEqual(e.exception.code, "apple_not_signed_in", "没登录过它：报错，不换成别的账号")
+
+    def test_info_names_the_certificate_that_would_be_delivered(self):
+        self.ask(account=None)
+        self.assertIsNone(signing.info(self.c)["identity"], "没有私钥：没有能交的")
+        for t in (T1, T2):
+            (self.place / "keys" / t).mkdir(); (self.place / "keys" / t / "key.pem").write_text(t)
+        self.assertEqual(signing.info(self.c)["identity"], "甲团队")
+        self.ask(mode="appleId", account="b@example.com", team=T2, teamName="乙团队")
+        signing.apply(self.c)
+        self.ask(account=None)
+        self.assertEqual(signing.info(self.c)["identity"], "甲团队", "套用了、手机上还没换签：交的还是原来那张")
+        store = dict(active=True, entries=dict(E=dict(teamId="TEAMFIXC", teamName="证书团队")), devices={})
+        layout.save_device(self.c, KEY, dict(signed=dict(mode="external")))
+        with patch.object(devcert, "store", return_value=store), patch.object(devcert, "listing", return_value=[]), patch.object(devcert, "resolve", return_value="E"):
+            self.assertEqual(signing.info(self.c)["identity"], "证书团队")
+
     def test_new_device_default_is_the_shared_choice(self):
         self.ask(default=True, device=None)
         got = signing.info(self.c)
@@ -384,6 +415,21 @@ class Settings(PhoneCase):
         rows = {a["bundleId"]: a for a in signing.apps(self.c, KEY, self.rec())}
         self.assertEqual((rows[MINE]["mine"], rows[MINE]["using"], rows[MINE]["games"]), (True, True, 2))
         self.assertEqual((rows[OTHER]["mine"], rows[OTHER]["using"], rows[OTHER]["games"]), (False, False, 1))
+
+    def test_apps_inside_livecontainer_are_listed_and_can_be_switched_both_ways(self):
+        import livecontainer
+        lc = dict(id="lc:one", displayName="LiveContainer / S2Arm / one")
+        rec = dict(self.rec(), **{livecontainer.KEY: [lc], livecontainer.SELECTED: lc, "chosenBundleId": MINE,
+                                  livecontainer.STATE: {"lc:one": dict(ledger={G: dict(state="present"), H: dict(state="removed")})}})
+        rows = {a["bundleId"]: a for a in signing.apps(self.c, KEY, rec)}
+        self.assertEqual({b: a["using"] for b, a in rows.items()}, {MINE: False, OTHER: False, "lc:one": True}, "用着里面的：外面的都不算使用中")
+        self.assertEqual((rows["lc:one"]["mine"], rows["lc:one"]["games"], rows["lc:one"]["name"]), (False, 1, lc["displayName"]))
+        rec.pop(livecontainer.SELECTED)
+        self.assertEqual([a["bundleId"] for a in signing.apps(self.c, KEY, rec) if a["using"]], [MINE], "换回外面选过的那个")
+        rec.pop("chosenBundleId"); rec.pop(livecontainer.STATE)
+        rows = signing.apps(self.c, KEY, rec)
+        self.assertEqual([a["bundleId"] for a in rows if a["using"]], [], "都没选过：和总览一样，还要选")
+        self.assertIsNone(rows[-1]["games"], "没读过里面的清单：不写几款")
 
     def test_switching_app_carries_each_games_record(self):
         r = signing.switch_app(self.rec(), OTHER)

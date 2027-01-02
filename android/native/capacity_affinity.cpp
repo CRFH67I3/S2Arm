@@ -27,7 +27,7 @@ static bool s2a_debug_entries_open() { const char *v=std::getenv("S2A_TEST_DEBUG
 #include <cstdarg>
 #include <chrono>
 #include <climits>
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：直接用 NDK 日志接口
 #include <android/log.h>
 #endif
 #include <map>
@@ -52,7 +52,7 @@ bool stopping=false;
 bool topology_failed=false;
 void placement_log(const char *fmt, ...) {
     va_list args; va_start(args,fmt);
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：直接用 NDK 日志接口
     __android_log_vprint(ANDROID_LOG_INFO,"S2Arm",fmt,args);
 #else
     std::vfprintf(stderr,fmt,args); std::fputc('\n',stderr);

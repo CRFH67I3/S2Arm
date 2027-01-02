@@ -37,7 +37,8 @@ SRCS = ['ios/d2r_route.m', 'ios/d2r/embedded_d2r.m', 'ios/d2r/d2r_save_manager.m
         'ios/textinput.m', 'ios/touch_config.m', 'ios/game_options.m', 'ios/sgrade_style.m', 'ios/sgrade_line.m', 'ios/warm_line.m', 'ios/cert_import.m', 'ios/cert_callback.m', 'ios/sign_state.m',
         'ios/keyboard.m', 'ios/keyboard_settings.m',   # iPad 外接键盘（#1869）
         'ios/player_assign.m',   # 游戏内「分配玩家」（#1606 ④）
-        'ios/onphone_pack.m', 'ios/onphone_pack_ui.m']   # 手机出包（0.8.0）
+        'ios/onphone_pack.m', 'ios/onphone_pack_ui.m',
+        'ios/files_where.h']   # 「文件」App 里的位置说法（#3514，头文件内联：下游 D2R 构建也用）   # 手机出包（0.8.0）
 # 语言按目录自己找（11-13 加繁中 zh-Hant，维护者「任何一种语言缺键就报红」）：ios/l10n/<语言>.lproj 每一种都要有两张表；en 是基准（开发区域），别的语言逐项与 en 比
 LANGS = sorted(d.name[:-len('.lproj')] for d in (H / 'ios/l10n').glob('*.lproj'))
 TABLES = {l: f'ios/l10n/{l}.lproj/S2ArmHost.strings' for l in LANGS}

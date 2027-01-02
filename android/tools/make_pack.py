@@ -699,6 +699,22 @@ def game_resource_entries(root, staging, sysdata=None):
     return out
 
 
+def caps_with_gl(root, caps, out_dir):
+    """进包的能力清单 = caps（产物根那份或 recaps 重判那份）+ 出包对图形接口的结论 gl_guest 一行（graphics/nvn/tools/gfx_api.py manifest_line，
+    与本次出包分流同一判法）→ 写 <out_dir>/s2a_caps.tsv、返回路径。安卓运行时按这一行选 OpenGL 款的图形路径，不再自己另判（#3594）；
+    判不出接口时不写这一行，运行时照旧现场判"""
+    sys.path.insert(0, os.path.join(REPO, 'graphics', 'nvn', 'tools'))
+    import gfx_api
+    line = gfx_api.manifest_line(gfx_api.features(os.path.join(root, 'exefs'), os.path.join(root, 'romfs')))
+    with open(caps, encoding='utf-8', errors='replace') as f:
+        content = ''.join(l for l in f.read().splitlines(True) if not l.startswith('gl_guest\t'))
+    out = os.path.join(out_dir, 's2a_caps.tsv')
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:   # 同 recaps：Windows 上也写 LF
+        f.write(content + ('' if not content or content.endswith('\n') else '\n') + line)
+    if line: print('能力清单：出包图形接口结论 ' + line.split('\t# ', 1)[0].replace('\t', '='))
+    return out
+
+
 def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_entries=None):
     """(pack path, source) pairs, as pack/ipa.sh chooses them, plus modules/."""
     out = game_resource_entries(root, staging, sysdata) if game_entries is None else list(game_entries)
@@ -724,6 +740,7 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
     if table:   # 能力清单要按进包的社区补丁表判（同苹果：改写阶段先出 cpatch.tsv、能力阶段后判）；安卓的表这里才出，出完重判一次
         caps = recaps(root, table, os.path.dirname(staging))
         out = [(name, caps if name == 's2a_caps.tsv' else src) for name, src in out]
+    out = [(name, caps_with_gl(root, src, os.path.dirname(staging)) if name == 's2a_caps.tsv' else src) for name, src in out]
     # Reuse the Apple NRO export survey, not replacement SDK implementations.
     nro_table = os.path.join(os.path.dirname(staging), 'nro_exports.tsv')
     result = subprocess.run([sys.executable, os.path.join(REPO, 'tools/nro_exports.py'),
@@ -780,6 +797,9 @@ def synthetic_root(tmp):
            os.path.join(root, 'exefs', 'main')]
     if os.environ.get('S2A_SYNTHETIC_SDK') == '1':
         nso.append('--sdk-entries')
+    # S2A_SYNTHETIC_HOMEBREW=1：main 换成非 SDK 程序夹具（#3631，android/tools/homebrew_fixture.c）：起局从模块入口起，走通用 GPU 路径。
+    if os.environ.get('S2A_SYNTHETIC_HOMEBREW') == '1':
+        nso.append('--homebrew')
     subprocess.run(nso, check=True)
     with open(os.path.join(root, 'exefs', 'main.npdm'), 'wb') as f:
         meta = bytearray(0x98); meta[:4] = b'META'

@@ -305,6 +305,22 @@ namespace S2A.DirectCompiler
             _requiresLinkedVaryingInterface ? true : _profile.Caps.RequiresLinkedVaryingInterface,
             _requiresLinkedVaryingInterface ? "request:requiresLinkedVaryingInterface" : ProfileSource);
         public bool QueryHostGlobalMemoryTableRelative() => Record("QueryHostGlobalMemoryTableRelative", "", true, "direct-v1:relative pool offsets with exact ends");
+        // VkShaderStageFlagBits of the stage; the vertex-as-compute path translates as compute and asks for the compute bit.
+        //   A profile without subgroupStages (every device but the strict-driver ones, see DirectProfileCompose) answers true with no
+        //   dependency row: the compile result stays byte-identical to the one from before this query existed
+        public bool QueryHostSupportsSubgroupOperations(ShaderStage stage)
+        {
+            if ((_profile.SubgroupStages & 0x3Fu) == 0x3Fu)
+            {
+                return true;
+            }
+
+            return Record("QueryHostSupportsSubgroupOperations", "stage=" + stage, (_profile.SubgroupStages & stage switch
+            {
+                ShaderStage.Vertex => 0x1u, ShaderStage.TessellationControl => 0x2u, ShaderStage.TessellationEvaluation => 0x4u,
+                ShaderStage.Geometry => 0x8u, ShaderStage.Fragment => 0x10u, _ => 0x20u,
+            }) != 0, ProfileSource);
+        }
         public bool QueryHostSupportsSpirv15() => Record("QueryHostSupportsSpirv15", "", _profile.Caps.S2ASpirv15, ProfileSource);
         public bool QueryHostSpirvLayerExt() => Record("QueryHostSpirvLayerExt", "", _profile.Caps.S2ASpirvLayerExt, ProfileSource);
         public bool QueryHostSpirvLayerNv() => Record("QueryHostSpirvLayerNv", "", _profile.Caps.S2ASpirvLayerNv, ProfileSource);

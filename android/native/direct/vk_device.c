@@ -8,6 +8,7 @@
 #define VK_USE_PLATFORM_ANDROID_KHR 1
 #define S2A_VK_PLATFORM_SURFACE "VK_KHR_android_surface"
 #endif
+#include "../../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "vk_device.h"
 #include "gs_path.h"
 #include "../capprobe/capprobe.h"
@@ -259,6 +260,9 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
         vkGetPhysicalDeviceProperties2(out->physical, &props2);
     }
     snprintf(out->driver_name, sizeof out->driver_name, "%.120s", driver.driverName);
+    // 子组阶段严格的驱动（vk_device.h subgroup_stages_strict）：名单按设备事实，目前只有 vendorID 0x19E5 的自研 GPU 一族
+    //   （只报计算阶段，片元 / 顶点用子组指令时驱动编译器直接中止；这个厂商 ID 只出现在它自研的这一族上）。别的驱动在不报的阶段实测照样跑对，不进名单
+    out->subgroup_stages_strict = out->properties.vendorID == 0x19E5u;
     snprintf(out->driver_info, sizeof out->driver_info, "%.120s", driver.driverInfo);
     out->driver_id = (int)driver.driverID;
 
@@ -356,7 +360,7 @@ static int device_create_once(struct s2a_vk_device *out, char *why, size_t why_s
     //   现在组合只决定 gs_occlusion_ok：不安全时后端在带几何阶段的绘制前结束遮挡查询、按可见处理（backend_vulkan.c）。
     //   s2a_vk_gs_path（native/direct/gs_path.c，含 debug.s2a.gs_path 双门强制开关）返回组合是否安全；弱引用为空 = 没有判定 = 不安全。
     VkBool32 hw_gs = features.geometryShader;
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     if (getenv("S2A_VK_TEST_HIDE_GS")) hw_gs = VK_FALSE;   // 宿主单测：模拟设备没有 geometryShader（lavapipe 本身有）
 #endif
     const char *gs_why = "no-provider";

@@ -62,6 +62,27 @@ final class LauncherStyleTests: XCTestCase {
         }
     }
 
+    /// 焦点框与流光由 NXLauncher 共用原型管理，业务页不再手工拼装 PadRingBox / LauncherFocusRing / launcherHoverEdge 或手写行圆角
+    func testFocusRingsUseSharedPrimitives() throws {
+        let rules: [(String, Set<String>, String)] = [
+            (#"\bPadRingBox\("#, ["HomeSearchControl.swift"],
+             "整列带右侧按钮用 LauncherActionRow / launcherRowRingBox，不在业务页直接拼 PadRingBox"),
+            (#"\bLauncherFocusRing\("#, ["LauncherPadNavigation.swift", "LauncherView+Home.swift", "CreditsRows.swift", "HomeSearchControl.swift"],
+             "焦点框由导航层与共用按钮样式统一绘制，不在业务页直接画 LauncherFocusRing"),
+            (#"\.launcherHoverEdge\("#, ["ConsoleButtonStyles.swift", "HomeSearchControl.swift", "BatchExportView.swift", "DevCertViews.swift"],
+             "悬停流光由共用按钮样式或 launcherRow / launcherTile / launcherControlHover 提供，不在业务页零散手写"),
+            (#"\.controllerButtonStyle\(\.launcherSteady\)\.controllerRingRadius\("#, ["SGradeCard.swift"],
+             "改用 .controllerButtonStyle(.launcherRow) 或 .controllerButtonStyle(.launcherTile)，圆角内置于样式"),
+            (#"\bLauncherTabUnderline\("#, [],
+             "分页标签一律用 LauncherTabs，不手写 LauncherTabUnderline（否则焦点框会包住下划线）"),
+        ]
+        for (pattern, except, advice) in rules {
+            let raw = try NSRegularExpression(pattern: pattern)
+            let bad = try lines(in: ["frontend/Sources/NX2Apple"], except: except) { raw.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
+            XCTAssertEqual(bad, [], advice)
+        }
+    }
+
     /// 背景柔光有亮度上限：全白的封面也不能把背景照亮到看不清字
     func testGlowStaysDarkBehindText() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),

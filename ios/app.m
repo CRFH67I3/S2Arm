@@ -4,6 +4,7 @@
 #include "cloud_seed.h"   // 云端管线种子（s2arm_open / library_play_now）
 #include <dlfcn.h>
 #import "s2a_l10n.h"
+#import "files_where.h"   // 「文件」App 里的位置，LiveContainer 装法另给说法（#3514）
 #import <UIKit/UIKit.h>
 #import "picker_present.h"   // 选文件界面弹出 + 日志（#1939）
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -1754,7 +1755,7 @@ static void library_pack_help_show(NSString *gid, BOOL again, int st) {   // 主
     LOG("游戏库：%s 资源包%s，给导入说明%s", gid.UTF8String, broken ? "不完整" : "不在机上", again ? "（重新检查后仍不行）" : "");
     NSString *body = broken
         ? S2AL(@"app.library.packBroken")
-        : S2AL(@"app.library.packMissing");
+        : [NSString stringWithFormat:S2AL(@"app.library.packMissing"), s2a_files_where(NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"S2Arm")];
     if (again) body = [S2AL(@"app.library.stillMissing") stringByAppendingString:body];
     UIViewController *top = lib_top();
     if (!top) { LOG("【红】游戏库：没有窗口，导入说明画不出来"); return; }

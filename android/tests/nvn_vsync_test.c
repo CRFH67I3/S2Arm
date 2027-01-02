@@ -148,7 +148,9 @@ static void *fire_plan(void *arg) {
 static pthread_t g_plan_th; static int g_plan_live;
 static void plan_join(void) {
     if (g_plan_live) { pthread_join(g_plan_th, NULL); g_plan_live = 0; }
-    for (int i = 0; i < 1000; i++) {
+    // 上限按墙钟算（1 秒），不按轮数：进程在后台调度档（macOS taskpolicy -b）时一次 1 毫秒的睡会被拉到约 40 毫秒，
+    //   1000 轮就是 40 秒，撑爆 CTest 的 30 秒（Mac 实机实测 39.5 秒）
+    for (const uint64_t end = t_now() + 1000000000ull; t_now() < end; ) {
         pthread_mutex_lock(&fk.mu); int pending = fk.pending; pthread_mutex_unlock(&fk.mu);
         if (!pending) break;
         t_sleep_ms(1);
@@ -279,6 +281,8 @@ int main(void) {
     int calls = usr.calls;
     fire_at(atomic_load(&g_last_target) + 20000000); t_sleep_ms(20);
     T(usr.calls == calls);                                           // 停后不再调 fn
+    // 这一拍是停后故意发的、没有节拍线程收：清掉，不留给重启后的线程当成一拍，也不让下一个计划空等它被消费
+    pthread_mutex_lock(&fk.mu); fk.pending = 0; pthread_mutex_unlock(&fk.mu);
     PLAN({1, 0});
     T(s2a_android_link_wait_tick(0, 500000000ull) == 1);            // 懒重启：拍又来了
     t_sleep_ms(30);

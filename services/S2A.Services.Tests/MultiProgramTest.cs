@@ -18,6 +18,8 @@ namespace S2A.Services.Tests
     //   ④ 重启入口拒绝（-3）：报红 1、登记两次（1，再改回当前 0）、重启调 1 次、通道不变
     //   ⑤ 正常：不报红、登记 1、重启 1 次、通道 Previous 0 / Index 1 / ShouldRestart 真
     //   ⑥ SubApplicationProgram：报红 1、不登记、不重启
+    //   ⑦ fs 205 跨程序（#3254：程序 1 没有自己的数据分区，按序号 0 读程序 0 的资源；Ryujinx 上游抛「不支持」）：序号 m 给包里程序 m 的 RomFS——
+    //      序号 0 那份有根下 p0.bin（40×0x50）、没有 p1.bin；序号 1 那份有 p1.bin（24×0x51）；再要序号 0 是同一份；连续段外的序号 2、3 为 null；不报红
     public static unsafe partial class Program
     {
         [SoloTest("--multi-program")]
@@ -80,6 +82,16 @@ namespace S2A.Services.Tests
                 ui.ExecuteProgram(Host.Device, ProgramSpecifyKind.SubApplicationProgram, 0);
                 Row("⑥ SubApplicationProgram：报红 / 登记 / 重启 / Index", "+1 / 无 / 2 / 1",
                     $"+{Red.Total - red0} / {Sel()} / {restarts} / {ch.Index}");
+
+                RomFsModsFixture.Put(Path.Combine(game, "romfs"), "p0.bin", 40, 0x50);
+                RomFsModsFixture.Put(Path.Combine(game, "programs", "1", "romfs"), "p1.bin", 24, 0x51);
+                red0 = Red.Total;
+                Func<byte, LibHac.Fs.IStorage> other = Application.OtherProgramData(Host.Device, FakeNative.GamePid, game, 0x010019D01D736000UL, false);
+                LibHac.Fs.IStorage d0 = other(0);
+                Row("⑦ 跨程序读：序号 0 的 p0.bin / 序号 0 的 p1.bin / 序号 1 的 p1.bin / 再要序号 0 同一份 / 序号 2 / 序号 3 / 报红",
+                    "40×0x50 / 没有 / 24×0x51 / True / null / null / +0",
+                    $"{RomRead(d0, "/p0.bin")} / {RomRead(d0, "/p1.bin")} / {RomRead(other(1), "/p1.bin")} / {ReferenceEquals(d0, other(0))} / " +
+                    $"{(other(2) == null ? "null" : "有")} / {(other(3) == null ? "null" : "有")} / +{Red.Total - red0}");
             }
             catch (Exception e) { ok = false; Console.WriteLine($"抛出 {e.GetType().Name}: {e.Message}"); }
             finally { Host.RestartHook = null; Host.SelectProgramHook = null; Application.GameDir = null; try { Directory.Delete(root, true); } catch { } }

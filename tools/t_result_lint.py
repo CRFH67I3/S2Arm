@@ -4,15 +4,34 @@
   ① 源码里有字面「✓ t_<名>」；② 用共用宏 S2A_T_RESULT("t_<名>", …)（runtime/include/s2a_t_result.h）；
   ③ 源码里有「"✓"」字面（三元式 bad ? "✗" : "✓"）且格式串里有 t_<名>；④ runtime/ 或 graphics/ 下某个 .mk 里 echo「✓ t_<名>」
 找不到 → 打「<文件>: 没有门禁结论行…」并退 1。没改到的老文件不查。
+基准不存在 / 与 HEAD 找不到分叉点 → 当场退 1 并写明基准与 HEAD（不再退回去扫全仓，12-29）。
   python3 tools/t_result_lint.py [--base <提交>]（缺省 origin/main）；--files <文件…> 只查给的（单测用）"""
 import os, re, subprocess, sys
 
 PAT = re.compile(r'^(runtime/tests|graphics/nvn/tests)/(.*/)?t_[^/]*\.(c|m)$')
 
 
+class NoBase(Exception):
+    pass
+
+
+def git(*a):
+    return subprocess.run(['git', *a], capture_output=True, text=True)
+
+
 def changed(base):
-    r = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=AMR', f'{base}...HEAD'], capture_output=True, text=True)
-    if r.returncode: r = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=AMR', base, 'HEAD'], capture_output=True, text=True)
+    """本支相对基准改到的单测。基准不存在、或与 HEAD 找不到分叉点 → NoBase（12-29：原先静默退回两点 diff，
+    基准是别的历史时把全仓几百个老单测都当改动查、误报；基准不存在时查 0 个照样判过——基准错了要直说）"""
+    head = git('rev-parse', '--short=10', 'HEAD').stdout.strip() or '?'
+    b = git('rev-parse', '--verify', '-q', '--short=10', f'{base}^{{commit}}')
+    if b.returncode:
+        raise NoBase(f'基准 {base} 不存在（HEAD {head}），核不了本支改了哪些单测：先 git fetch 对齐公开仓 main，或 --base <main 提交>')
+    if git('merge-base', base, 'HEAD').returncode:
+        raise NoBase(f'基准 {base}（{b.stdout.strip()}）与 HEAD（{head}）找不到分叉点（不是同一段历史），核不了本支改了哪些单测：'
+                     f'先把基准对齐公开仓 main（git fetch），或 --base <main 提交>')
+    r = git('diff', '--name-only', '--diff-filter=AMR', f'{base}...HEAD')
+    if r.returncode:
+        raise NoBase(f'git diff {base}...HEAD 失败（HEAD {head}）：{r.stderr.strip()[:200]}')
     return [f for f in r.stdout.split('\n') if PAT.match(f)]
 
 
@@ -37,7 +56,11 @@ def ok(path, mk):
 
 def main(a):
     base = a[a.index('--base') + 1] if '--base' in a else 'origin/main'
-    fs = a[a.index('--files') + 1:] if '--files' in a else changed(base)
+    try:
+        fs = a[a.index('--files') + 1:] if '--files' in a else changed(base)
+    except NoBase as e:
+        print(f't_result_lint：🔴 {e}')
+        return 1
     mk = mk_text(); bad = [f for f in fs if PAT.match(f) and not ok(f, mk)]
     for f in bad:
         n = os.path.splitext(os.path.basename(f))[0]

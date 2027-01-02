@@ -5,7 +5,8 @@
 #ifndef S2A_ARCHANGEL_WINGS_01001B300B9BE000_H
 #define S2A_ARCHANGEL_WINGS_01001B300B9BE000_H
 
-#if defined(__ANDROID__)
+#include "../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
+#if S2A_LINUX_HOST
 #if __has_include(<android/log.h>)
 #include <android/log.h>
 #else   // 宿主侧 APK 装载单测（android/core-link/runtime-tests/apk-loader/run.py）在 macOS 上按安卓分支编 module.c，没有 NDK 头：日志改走 stderr

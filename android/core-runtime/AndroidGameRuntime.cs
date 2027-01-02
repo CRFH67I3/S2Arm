@@ -308,6 +308,7 @@ namespace S2A.Android.Aot
                         throw new InvalidOperationException($"direct owner control loop failed to start ({ownerRc})");
                     Console.Error.WriteLine("[s2a] direct owner loop started: provider.poll is driven by the managed owner");
                     Exports.RendererFactory = () => _directRenderer ??= new DirectRenderer();
+                    Host.ManagedGpu = false;   // 游戏自己提交的 GPFIFO / vi 帧没有托管 GPU 接：当场到达、直接放回（#3594）
                     Console.Error.WriteLine("[s2a] direct composition: managed GPU disabled, guest graphics go through the native direct table");
                 }
                 else if (_direct)
@@ -316,6 +317,7 @@ namespace S2A.Android.Aot
                     int registered = s2a_android_vk_set_layer_query(&DirectLayer);
                     if (registered != 0) throw new InvalidOperationException("Direct HLE layer callback rejected: " + registered);
                     Exports.RendererFactory = static () => new DirectServiceRenderer();
+                    Host.ManagedGpu = false;
                 }
                 else
                 {
@@ -331,6 +333,7 @@ namespace S2A.Android.Aot
                     _gpu.FramePresented += PresentCounter.Observe;
                     _gpu.FramePresented += _ => s2a_present_fps_note(PresentFpsGeneric);
                     Exports.RendererFactory = _gpu.CreateRenderer;
+                    Host.ManagedGpu = true;
                 }
                 Exports.AfterBoot = (device, tracking) =>
                 {

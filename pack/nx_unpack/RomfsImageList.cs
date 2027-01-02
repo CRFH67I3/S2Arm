@@ -22,7 +22,6 @@ using LibHac.Fs;
 using LibHac.Fs.Fsa;
 using LibHac.Tools.FsSystem.RomFs;
 using Microsoft.Win32.SafeHandles;
-using ZstdSharp;
 using Path = System.IO.Path;
 
 static class RomfsImageList {
@@ -119,8 +118,54 @@ static class RomfsImageList {
             if (s.Codec == "file") return fs;
             if (s.Off + s.Len > fs.Length) throw new InvalidDataException($"RomFS 文件 {s.Rel} 的来源一段越出 {s.From} 末尾");
             Stream part = new Slice(fs, s.Off, s.Len);
-            return s.Codec == "raw" ? part : new DecompressionStream(part, 1 << 20, checkEndOfStream: true, leaveOpen: false);
+            return s.Codec == "raw" ? part : new OneFrame(part, s);
         } catch { fs.Dispose(); throw; }
+    }
+
+    // zstd 段只解一帧（清单编码 zstd = 单帧 zstd 一段），帧完即止、这一段里帧后的字节不读：
+    //   NUP 容器把每个文件的起点对齐到 16 字节，有的打包工具把补齐的 0 也算进这一段的长度。
+    //   ZstdSharp 的 DecompressionStream 帧完会接着把 0 当下一帧的帧头解，报「Unknown frame descriptor」整单出包失败；
+    //   展开那一路（pack/ns2_nup.py Nup.copy）帧完即止、余下的放着不管，同一个容器两条路结论不同（D-A88J）。
+    //   这一段读完了帧还没完 = 来源截断，照旧报红；报错都点名是哪个文件、来源哪一段。
+    sealed unsafe class OneFrame : Stream {
+        readonly Stream inner; readonly Src s; readonly byte[] inBuf = new byte[1 << 20];
+        ZstdSharp.Unsafe.ZSTD_DCtx_s* dctx; int inPos, inLen; bool done;
+        public OneFrame(Stream inner, Src s) {
+            this.inner = inner; this.s = s; dctx = ZstdSharp.Unsafe.Methods.ZSTD_createDCtx();
+            if (dctx == null) throw new OutOfMemoryException("zstd 解码上下文建不出");
+        }
+        public override int Read(byte[] buffer, int offset, int count) {
+            if (done || count == 0) return 0;
+            fixed (byte* o = buffer) fixed (byte* i = inBuf) {
+                var output = new ZstdSharp.Unsafe.ZSTD_outBuffer_s { dst = o + offset, size = (nuint)count, pos = 0 };
+                while (true) {
+                    if (inPos == inLen) {
+                        inLen = inner.Read(inBuf, 0, inBuf.Length); inPos = 0;
+                        if (inLen <= 0) throw new InvalidDataException($"RomFS 文件 {s.Rel} 的 zstd 帧没完、来源一段就到头了（{s.From} 偏移 {s.Off} 长 {s.Len}；原件不完整或损坏）");
+                    }
+                    var input = new ZstdSharp.Unsafe.ZSTD_inBuffer_s { src = i, size = (nuint)inLen, pos = (nuint)inPos };
+                    nuint r = ZstdSharp.Unsafe.Methods.ZSTD_decompressStream(dctx, &output, &input);
+                    inPos = (int)input.pos;
+                    if (ZstdSharp.Unsafe.Methods.ZSTD_isError(r)) {
+                        string why = ZstdSharp.Unsafe.Methods.ZSTD_getErrorName(r);
+                        throw new InvalidDataException($"RomFS 文件 {s.Rel} 的 zstd 数据解不开：{why}（{s.From} 偏移 {s.Off} 长 {s.Len}；原件不完整或损坏）");
+                    }
+                    if (r == 0) done = true;   // 一帧解完（帧后余下的字节不读）
+                    if (output.pos > 0 || done) return (int)output.pos;
+                }
+            }
+        }
+        protected override void Dispose(bool disposing) {
+            if (dctx != null) { ZstdSharp.Unsafe.Methods.ZSTD_freeDCtx(dctx); dctx = null; }
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException(); public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     static void Check(Src s, long n, byte[] got) {
@@ -145,9 +190,8 @@ static class RomfsImageList {
             => ResultFs.NotImplemented.Value;
     }
 
-    // 来源文件里 [start, start+len) 一段；关闭时连底层文件一起关。底层可 seek（普通文件）时本段也可 seek：
-    //   zstd 段交给 DecompressionStream(checkEndOfStream: true)，它会问 Length / 位置，不支持就给每个压缩文件抛
-    //   “Stream does not support seeking.”（NUP 镜像形态的真机回归，2026-12-10）。
+    // 来源文件里 [start, start+len) 一段；关闭时连底层文件一起关。底层可 seek（普通文件）时本段也可 seek
+    //   （当初 zstd 段交 DecompressionStream，它会问 Length / 位置，NUP 镜像形态的真机回归 2026-12-10；现交 OneFrame，只顺序读）。
     sealed class Slice : Stream {
         readonly Stream inner; readonly long start; readonly long len; long pos;
         public Slice(Stream inner, long start, long len) { this.inner = inner; this.start = start; this.len = len; }

@@ -93,6 +93,13 @@ extension Stage {
             try await s.press("export.download.metal"); try await s.until("装好", seconds: 30) { s.model.missingMetal == nil && !s.model.checking }
             try await s.press("export.start"); try await s.idle(); try s.expect("完成", s.model.tasks.contains { $0.kind == .export && $0.state == .completed })
         },
+        Flow(id: "metal-ios", title: "两个组件都缺：一起点，iOS 排队，Metal 好了自动接着下载") { s in
+            s.platforms([.ios]); s.model.exportFor = "fixture-3"; try await s.until("发现缺组件") { s.model.missingMetal != nil && s.model.missingIOS != nil && !s.model.checking }
+            try await s.press("export.download.metal"); try await s.press("export.download.ios_platform")
+            try s.expect("iOS 排队", s.model.repairQueue.map(\.id) == ["ios_platform"])
+            try await s.until("自动接着下载 iOS", seconds: 30) { s.model.missingMetal == nil && s.model.componentJob(.downloadIosPlatform) != nil }
+            try await s.until("都装好", seconds: 30) { s.model.missingIOS == nil && !s.model.checking }
+        },
         Flow(id: "delete", title: "还有任务时删除游戏：选先停下，再删", data: ready) { s in
             s.platforms([.ios]); s.model.exportFor = "fixture-3"; try await s.pause(400); s.hold(0.4); try await s.press("export.start"); try await s.until("出包到一半") { s.runner.holding }
             s.model.closeTasks(); try await s.select("fixture-3"); try await s.press("hero.more"); try await s.press("more.delete"); try await s.opened()
@@ -162,12 +169,12 @@ extension Stage {
             try s.expect("内容一样，没有多一份", d.phoneBackups("D1").count == once.count)
             try await s.press("saves.backup.mac"); try await s.until("Mac 备份好") { if case .done = d.backing["mac"] { true } else { false } }
         },
-        Flow(id: "save-delete", title: "存档：选两份，先取消，再删除", data: cloud("fine")) { s in
+        Flow(id: "save-delete", title: "存档：选一份，先取消，再删除", data: cloud("fine")) { s in
             try await saves(s); let n = s.runner.scene.saves.mac.count
-            for id in ["saves.select", "saves.row.mac.m1", "saves.row.mac.m2", "saves.delete"] { try await s.press(id) }
+            try await s.press("saves.row.mac.m1.trash")
             try await s.opened(2); try await s.press("saves.delete.cancel"); try await s.shut(1); try s.expect("取消后都还在", s.runner.scene.saves.mac.count == n)
-            try await s.press("saves.delete"); try await s.opened(2); try await s.press("saves.delete.confirm"); try await s.shut(1)
-            try await s.until("删掉两份") { s.runner.scene.saves.mac.count == n - 2 }
+            try await s.press("saves.row.mac.m1.trash"); try await s.opened(2); try await s.press("saves.delete.confirm"); try await s.shut(1)
+            try await s.until("删掉一份") { s.runner.scene.saves.mac.count == n - 1 }
         },
         Flow(id: "save-to-phone", title: "存档：Mac 备份恢复到 iPhone，原来的先留一份", data: cloud("fine")) { s in
             try await saves(s); try await restore(s, .mac("m1"), "D1"); try await s.until("恢复好", seconds: 30) { s.model.saveDesk("fixture").restore?.live == false }
@@ -206,8 +213,8 @@ extension Stage {
             try await s.until("停在游戏上") { nav.focus("card.fixture"); return nav.focusedID == "card.fixture" }; nav.handle(.confirm)
             try await s.until("开始游戏") { s.model.playSession != nil }; s.model.stop()
         },
-        Flow(id: "credits", title: "致谢名单：顶栏打开、点名字先问、取消、免责声明、关闭") { s in
-            try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.opened(2); try await s.press("credits.ask.cancel"); try await s.shut(1)
+        Flow(id: "credits", title: "致谢名单：顶栏打开、点名字没有动作、免责声明、关闭") { s in
+            try await s.press("top.credits"); try await s.opened(); try await s.press(try s.shown("credits.person.")); try await s.pause(300); try s.expect("点名字没有动作", s.sheets == 1)
             try await s.press("credits.disclaimer"); try await s.opened(2); try await s.press("disclaimer.close"); try await s.shut(1); try await s.press("credits.close"); try await s.shut()
         },
     ]

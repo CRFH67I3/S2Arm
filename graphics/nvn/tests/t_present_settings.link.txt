@@ -146,6 +146,8 @@ hdr runtime/include/s2a_emul_ld.h
 hdr runtime/include/s2a_emul_st.h
 hdr runtime/include/s2a_funcstart.h
 hdr runtime/include/s2a_gfx_mode.h
+hdr runtime/include/s2a_hlock.h
+hdr runtime/include/s2a_hlw.h
 hdr runtime/include/s2a_home_quit.h
 hdr runtime/include/s2a_host_abi.h
 hdr runtime/include/s2a_hud.h
@@ -154,6 +156,7 @@ hdr runtime/include/s2a_input_config.h
 hdr runtime/include/s2a_lan_discovery.h
 hdr runtime/include/s2a_lan_elect.h
 hdr runtime/include/s2a_launch_ctx.h
+hdr runtime/include/s2a_linux_host.h
 hdr runtime/include/s2a_loadprog.h
 hdr runtime/include/s2a_lowva.h
 hdr runtime/include/s2a_mac_focus.h
@@ -405,7 +408,6 @@ lib graphics/third_party/spirv_cross/spirv_glsl.cpp
 lib graphics/third_party/spirv_cross/spirv_msl.cpp
 lib graphics/third_party/spirv_cross/spirv_parser.cpp
 lib graphics/widen/export/s2a_widen.h
-lib runtime/include/s2a_hlock.h
 dyn _S2A_LdnSetServer
 dyn _S2A_SnapAudioFp
 dyn _S2A_SnapAudioRestore

@@ -784,3 +784,6 @@
 20261223-1244-ampere-wide-redux-reduce.patch
 20261223-1607-ampere-wide-match-all-reduce.patch
 20261228-0445-audio-recover-hook-until-verdict.patch
+20261227-1817-fs205-other-program-data.patch
+20261229-0345-android-direct-managed-gpu-declaration.patch
+20261228-1353-shader-subgroup-stages.patch

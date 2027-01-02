@@ -179,10 +179,17 @@ import TestPixels
                                "Switch 2 连接 / 断开不给手柄按（只给鼠标）；齿轮、蓝牙标题旁的 ⓘ、蓝牙设置、玩家选择与它那一行的四键方钮、分配玩家（四键编辑收在子页面）")
                 XCTAssertEqual(host.bounds.width, 380, accuracy: 0.5)
                 XCTAssertGreaterThanOrEqual(frames.count, 2, "必须测到齿轮和蓝牙设置按钮")
-                // 手柄停在 ⓘ 上就显示说明，离开就收起
+                // 手柄停在 ⓘ 上不自动展开；按确认打开，再按一次确认或移开焦点收起
                 if name != "DualSense Wireless Controller" {
                     func tip() -> NSWindow? { UIStage.shared.children(of: window).first { $0.identifier?.rawValue == "launcher.tooltip" && UIStage.shared.isShown($0) } }
                     navigation.source.controllers = { [] }; navigation.attach(window); navigation.focus("controller.system.motionHint")
+                    try await Task.sleep(for: .milliseconds(260))
+                    XCTAssertNil(tip(), "仅导航停在 ⓘ 上时不自动展开")
+                    navigation.handle(.confirm)
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); return tip() != nil }
+                    navigation.handle(.confirm)
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); return tip() == nil }
+                    navigation.handle(.confirm)
                     try await waitUntil { host.layoutSubtreeIfNeeded(); return tip() != nil }
                     navigation.focus("controller.system.settings")
                     try await waitUntil { host.layoutSubtreeIfNeeded(); return tip() == nil }

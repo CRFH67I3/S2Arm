@@ -1,7 +1,7 @@
 // S2Arm（不是上游文件）：启动游戏页（11-11 维护者：原来的跳转页「太丑、太不 S2Arm」——红点 + 大标题 + 一大块黑框铺英文原始日志）。
-// 版式同出包页（ExportSessionView）：左边这款游戏的封面卡（GameInfoPanel），右边状态与两个阶段（验证运行文件 → 游戏运行中，作业层 build.launch 的 c.begin），
+// 版式同出包页（ExportSessionView）：左边这款游戏的封面卡（GameInfoPanel），右边状态与步骤（开了 iCloud 存档时先同步 → 验证运行文件 → 游戏运行中，后两步是作业层 build.launch 的 c.begin），
 //   结束后一张结果卡。失败只写一句人话（按作业层错误码取共享规格 errors.items 的标题）+ 下一步（errors.py RECOVERY，诊断里的 suggestion），
-//   原始日志不上屏：进「上传给开发者」（上传没成退回导出诊断包）。底栏：在跑 = 停止游戏；结束 = 游戏库（主按钮）和再玩一次。
+//   原始日志不上屏：进「上传给开发者」（上传没成退回导出诊断包）。底栏：同步存档时 = 取消；在跑 = 停止游戏；结束 = 游戏库（主按钮）和再玩一次。
 import AppKit
 import SwiftUI
 import NXCore
@@ -23,6 +23,9 @@ struct PlaySessionView: View {
     /// 作业层的两段（build.launch）：顺序固定；当前段 = 最近的 stage 事件
     private static let stages = ["验证运行文件", "游戏运行中"]
     private var currentStage: Int? { Self.stages.firstIndex(of: session.stage) }
+
+    /// 开局前正在同步 iCloud 存档，游戏还没起
+    private var checking: Bool { finished == nil && session.cloud == .checking }
 
     private var statusText: String {
         switch session.phase {
@@ -49,10 +52,11 @@ struct PlaySessionView: View {
             LauncherScroll {
                 HStack(alignment: .top, spacing: 48) {
                     if let game { GameInfoPanel(covers: covers, game: game).frame(width: 270) }
-                    VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: session.cloud == nil ? LauncherTheme.Space.section : LauncherTheme.Space.xLarge) {
                         heading
                         if finished != nil, let start = session.gameStarted, let end = session.ended { summary(from: start, to: end) }
-                        if failed { failureCard } else if finished == nil { stages }   // 结束了不再列「游戏运行中」这种步骤
+                        if finished != nil, let cloud = session.cloud { upload(cloud) }
+                        if failed { failureCard } else if finished == nil { if let cloud = session.cloud { cloudStages(cloud) } else { stages } }   // 结束了不再列「游戏运行中」这种步骤
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -84,7 +88,7 @@ struct PlaySessionView: View {
         let clock = max(0, Int(end.timeIntervalSince(start)))
         let played = total > session.playedBefore ? min(clock, total - session.playedBefore) : clock   // 累计由运行时记（切到别的窗口不算）；还没读到时先按起止时刻
         return HStack(alignment: .top, spacing: LauncherTheme.Space.page) {
-            fact("s2arm.play.session", duration(played)).help(timeRange(start, end)).accessibilityIdentifier("play.summary.session")   // 几点到几点：停上去看
+            fact("s2arm.play.session", duration(played)).launcherTooltip(timeRange(start, end)).accessibilityIdentifier("play.summary.session")   // 几点到几点：停上去看
             if total > 0 { fact("s2arm.play.total", duration(total)) }
         }
         .padding(.leading, ResultLayout.indent)   // 和标题「已结束」的字同一条左缘
@@ -107,6 +111,45 @@ struct PlaySessionView: View {
         let f = DateIntervalFormatter()
         f.locale = Locale(identifier: loc.lang.sharedCode); f.dateStyle = .none; f.timeStyle = .short
         return f.string(from: start, to: end)
+    }
+
+    // ---- 结束后上传 iCloud 存档 ----
+
+    /// 一行，几种结局同样高，换字时下面不跳
+    private func upload(_ cloud: JobSession.CloudSync) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: LauncherTheme.Space.small) {
+            Group {
+                switch cloud {
+                case .checking, .uploading: LauncherSpinner()
+                case .done: mark("checkmark", LauncherPalette.ready)
+                case .conflict: mark("exclamationmark.triangle", LauncherPalette.warning)
+                case .failed: mark("exclamationmark.triangle", LauncherPalette.danger)
+                }
+            }
+            .frame(width: 16, height: 16).alignmentGuide(.firstTextBaseline) { $0.height - 3 }
+            switch cloud {
+            case .checking, .uploading: Text(loc.t("s2arm.cloud.uploading")).launcherProcessing()
+            case .done: Text(loc.t("s2arm.cloud.uploaded")).foregroundStyle(LauncherTheme.Colors.secondary)
+            case .conflict, .failed: problem(cloud)
+            }
+        }
+        .font(LauncherTheme.TypeStyle.detail)
+        .frame(minHeight: 24)
+        .padding(.leading, ResultLayout.indent)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("play.cloud")
+    }
+
+    private func mark(_ symbol: String, _ color: Color) -> some View {
+        Image(systemName: symbol).font(.system(size: LauncherTheme.IconSize.button, weight: .semibold)).foregroundStyle(color)
+    }
+
+    /// 没同步成的一句：本机的存档没有动；两边不同要玩家去选，用警告色
+    @ViewBuilder private func problem(_ cloud: JobSession.CloudSync) -> some View {
+        switch cloud {
+        case .conflict: Text(loc.t("s2arm.cloud.conflict.title")).foregroundStyle(LauncherPalette.warning).launcherWrap()
+        case .failed(let why): Text(LauncherCopy.note(why)).foregroundStyle(LauncherPalette.danger).launcherWrap()
+        default: EmptyView()
+        }
     }
 
     // ---- 两个阶段（在跑 / 正常结束 / 取消）----
@@ -142,6 +185,62 @@ struct PlaySessionView: View {
         .accessibilityElement(children: .combine)
     }
 
+    // ---- 开了 iCloud 存档：前面多一步同步 ----
+
+    private func cloudStages(_ cloud: JobSession.CloudSync) -> some View {
+        VStack(alignment: .leading, spacing: LauncherTheme.Space.xLarge) {
+            cloudStep(cloud)
+            // 同步完、作业还没报阶段：接着就是第一步，中间不空一拍
+            let at = currentStage ?? (checking ? nil : 0)
+            ForEach(Array(Self.stages.enumerated()), id: \.offset) { k, label in
+                let running = at == k
+                step(running ? .running : at.map { k < $0 } == true ? .done : .waiting, loc.backend(label)) {
+                    if k == 1, running { Text(loc.t("s2arm.play.windowHint")).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap() }
+                }
+            }
+        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.72), value: session.cloud)
+        .animation(.spring(response: 0.42, dampingFraction: 0.72), value: currentStage)
+    }
+
+    private func cloudStep(_ cloud: JobSession.CloudSync) -> some View {
+        let look: StepLook
+        switch cloud {
+        case .checking: look = .running
+        case .conflict: look = .trouble(LauncherPalette.warning)
+        case .failed: look = .trouble(LauncherPalette.danger)
+        case .uploading, .done: look = .done
+        }
+        return step(look, loc.t("s2arm.play.step.cloud"), moving: true) {
+            if cloud == .checking { Text(loc.t("s2arm.play.step.cloud.note")).foregroundStyle(LauncherTheme.Colors.secondary).launcherWrap() } else { problem(cloud) }
+        }
+        .accessibilityIdentifier("play.step.cloud")
+    }
+
+    private enum StepLook: Equatable { case waiting, running, done, trouble(Color) }
+
+    /// `moving`：做的时候标题走流光；游戏一开几小时，那一步不动
+    private func step<Note: View>(_ look: StepLook, _ title: String, moving: Bool = false, @ViewBuilder note: () -> Note) -> some View {
+        HStack(alignment: .top, spacing: LauncherTheme.Space.medium) {
+            Group {
+                switch look {
+                case .running: LauncherSpinner()
+                case .done: mark("checkmark", LauncherPalette.ready)
+                case .trouble(let color): mark("exclamationmark.triangle", color)
+                case .waiting: Circle().strokeBorder(LauncherTheme.Colors.tertiary, lineWidth: 1.5).frame(width: 12, height: 12)
+                }
+            }
+            .frame(width: 21, height: 20)
+            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
+                Text(title).font(look == .running ? LauncherTheme.TypeStyle.detailStrong : LauncherTheme.TypeStyle.detail)
+                    .launcherProcessing(look == .running && moving, idle: look == .running ? LauncherTheme.Colors.text : look == .waiting ? LauncherTheme.Colors.tertiary : LauncherTheme.Colors.secondary)
+                    .launcherWrap().frame(minHeight: 20)
+                note().font(LauncherTheme.TypeStyle.caption)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     // ---- 失败：一句人话 + 下一步，原文只进摘要 / 诊断包 ----
 
     private var reasonTitle: String {
@@ -162,6 +261,7 @@ struct PlaySessionView: View {
                         Label(loc.t("s2arm.play.again"), systemImage: "play.fill")
                     }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle()).disabled(!model.canPlay(game.id))   // 开局判据：出别的款时也能再开
+                    .launcherTooltip(againHint, placement: .above)
                     .controllerID("play.again").controllerShortcut(.rightTrigger, focused: true)
                 }
                 CopyReportButton(model: model, gameID: session.gameID, operations: ["launch"], fallback: session.message)
@@ -175,18 +275,25 @@ struct PlaySessionView: View {
 
     // ---- 底栏 ----
 
+    /// 正在上传存档时「再玩一次」按不了：停上去看原因；传完就没有这句
+    private var againHint: String { model.cloudSyncing ? loc.t("s2arm.play.again.wait") : "" }
+
     private var actionBar: some View {
         HStack(spacing: LauncherTheme.Space.small) {
             Spacer(minLength: 0)
-            if finished == nil {
+            if checking {
+                Button { model.stopPlay() } label: { Label(loc.t("task.cancel"), systemImage: "xmark") }
+                    .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
+                    .keyboardShortcut(".", modifiers: .command).controllerID("play.cancel")
+            } else if finished == nil {
                 Button { model.stopPlay() } label: { Label(loc.t("s2arm.play.stop"), systemImage: "stop.fill") }
                     .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(session.phase == .stopping)
-                    .keyboardShortcut(".", modifiers: .command).controllerID("play.stop").controllerShortcut(.rightTrigger)
+                    .keyboardShortcut(".", modifiers: .command).controllerID("play.stop")
             } else {
                 if !failed, let game {   // 失败时「再玩一次」在上面的失败说明里；这里是次要按钮，确认键仍是回游戏库，不会误开
                     Button { model.play(game, uiLanguage: uiLanguage) } label: { Label(loc.t("s2arm.play.again"), systemImage: "play.fill") }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)).disabled(!model.canPlay(game.id))
-                        .controllerID("play.again")
+                        .launcherTooltip(againHint, placement: .above).controllerID("play.again")
                 }
                 // Match the titlebar/B action even before a newly started session has redrawn this footer.
                 let back = Button { model.goToLibrary() } label: { Label(loc.t("s2arm.play.back"), systemImage: "square.grid.2x2") }

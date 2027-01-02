@@ -146,7 +146,7 @@ class DevcertDelivery(unittest.TestCase):
 
     def test_strict_reports_real_reason(self):
         ph, cl = self.mac_phone()
-        for kw, code in ((dict(active=False), "devcert_missing"), (dict(ident=None), "job_failed")):
+        for kw, code in ((dict(active=False), "devcert_missing"), (dict(ident=None), "identity_unavailable")):
             with self.assertRaises(Failure) as e:
                 self.run_deliver(ph, strict=True, **kw)
             self.assertEqual(e.exception.code, code)

@@ -23,7 +23,7 @@ package struct LauncherPasteField<Field: View>: View {
                         .frame(width: 28, height: 28).contentShape(Rectangle())
                 }
                 .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small).controllerID(id)
-                .help(title).accessibilityLabel(title)
+                .launcherTooltip(title).accessibilityLabel(title)
                 .padding(.trailing, LauncherTheme.Space.xSmall)
             }
     }

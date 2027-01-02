@@ -4,6 +4,7 @@
 //      且 ExeFS 另一个模块是 GL 驱动（定义 glShaderSource 或 eglGetProcAddress；除它和 NVIDIA 多媒体库外没有模块导入 NVN）。
 //   只用于 Android 直连缺 GL 前端时自动改走通用路径；读不出 / 看不懂回 0，不猜。
 #include "guest_gl.h"
+#include "guest_main.h"   // s2a_sdk_entry：7 个 SDK 入口名单
 #include "loader.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -201,8 +202,9 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *source, const cha
                                    has_glsrc ? "glShaderSource" : "eglGetProcAddress", names[drv]);
         return 1;
     }
-    // ① GLSL 在主程序映像里：只需在可能靠它成立时扫映像（NVN 且不导入 glShaderSource 的款不扫，避免全量读大映像）
-    if (mainm->main_nvn && !has_glsrc) return 0;
+    // ① GLSL 在主程序映像里：同 gfx_api.py ①，不看 main 导入不导入 NVN，glShaderSource 认导入也认名字串。
+    //   #3594：main 导入 nvnBootstrapLoader、经 eglGetProcAddress 按名取 glShaderSource 的 OpenGL 款，原先在这里跳过不扫，
+    //   出包判 gl（不出直连库）、运行时却冻结成 NVN 直连，游戏自己的 GL 驱动提交没人接，0 帧
     int has_glsrc_str = 0, has_glsl = 0;
     if (!scan_main_image(source, &has_glsrc_str, &has_glsl)) return 0;
     if (!has_glsrc && has_glsrc_str) has_glsrc = 1;
@@ -397,4 +399,29 @@ out:
     for (int i = 0; i < n; i++) { free(mods[i].syms); free(mods[i].strs); }
     free(driver_only);
     return result;
+}
+
+// 非 SDK 程序判定（#2998 / #3631）：见 guest_gl.h。只认三件事都成立——第一个模块是 main、没有 sdk 模块、
+//   每个模块的动态符号表都读得出且都不定义 7 个 SDK 入口（名单 guest_main.h）；任一模块读不出 / 没有动态符号表都回 0，不猜。
+int s2a_loader_source_guest_nosdk(const struct s2a_loader_source *source, const char *const *names, int n,
+                                  char *why, size_t why_n) {
+    if (why && why_n) why[0] = 0;
+    if (!source || !source->read_at || !source->size || !names || n < 1 || n > GG_MAX_MOD) return 0;
+    if (!names[0] || strcmp(names[0], "main")) return 0;
+    for (int i = 0; i < n; i++) if (!names[i] || !strcmp(names[i], "sdk") || strlen(names[i]) >= 64 - 12) return 0;
+    for (int i = 0; i < n; i++) {
+        char fname[64];
+        snprintf(fname, sizeof fname, "%s.patched.bin", names[i]);
+        gg_sym *syms; char *strs; unsigned nsym; size_t strsz;
+        if (!load_symtab(source, fname, &syms, &nsym, &strs, &strsz)) return 0;
+        int defines = 0;
+        for (unsigned k = 1; k < nsym && !defines; k++)
+            if (syms[k].st_shndx != 0)
+                for (int e = 0; e < S2A_SDK_ENTRY_COUNT && !defines; e++)
+                    defines = name_eq(strs, strsz, syms[k].st_name, s2a_sdk_entry(e));
+        free(syms); free(strs);
+        if (defines) return 0;
+    }
+    if (why && why_n) snprintf(why, why_n, "%d 个模块都不定义 %d 个 SDK 入口、没有 sdk 模块", n, S2A_SDK_ENTRY_COUNT);
+    return 1;
 }

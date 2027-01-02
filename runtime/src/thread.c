@@ -1068,7 +1068,7 @@ static void set_qos(qos_class_t want) {
     pthread_get_qos_class_np(pthread_self(), &got, &rp);
     if (rc || got != want) { static _Atomic int n; if (!atomic_fetch_add(&n, 1)) LOG("【红】游戏线程 QoS 设 %#x 失败：rc=%d 读回 %#x", want, rc, got); }
 }
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
 int s2a_android_set_thread_nice(int nice_value) __attribute__((weak));
 #endif
 #if defined(__APPLE__)
@@ -1117,7 +1117,7 @@ static void *thread_main(void *p) {
     thr_t *t = p;
 #if defined(__APPLE__)
     set_qos(guest_qos(0, t->mask));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->mask == (1ull << 3) ? 4 : 2);
 #endif
     thread_bind_host(t);
@@ -1421,7 +1421,7 @@ uint32_t s2a_thread_main_init(void) {
     set_qos(guest_qos(1, 7));
     atomic_store(&g_main_mach, pthread_mach_thread_np(pthread_self()));   // 心跳读它的调度档 / 当前优先级（s2a_guest_main_sched）
     if (wg_on() && g_wg_mode != 2) s2a_wg_member_tick("游戏主线程");   // 1 / 3 档当场进组；4 档按读数（线程类系统调用入口再看）
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(0);
 #endif
     thread_bind_host(t);
@@ -2094,14 +2094,25 @@ __attribute__((noinline)) void s2a_core_block_end(void) {
 //   宿主线程没有核账，直接返回、不计数；信号处理器返回直接回游戏代码、不经回客体钩子，放了就取不回；
 //   惰性取核关着时 block_end 当场取核 = 拿着刚到手的宿主锁去等核（10-30 那类 ABBA），这两种照旧持核阻塞，只计数
 #define S2A_HLOCK_STRONG   // 本单元有强定义：之后同单元再 #include s2a_hlock.h 只拿声明
+#include "s2a_hlock.h"   // 只拿声明与等待类 S2A_HLW_*（上一行已定义 S2A_HLOCK_STRONG）
 static _Atomic uint64_t g_hl_rel, g_hl_keep;
-int s2a_core_hl_begin(void) {
+// 等待拆账（长帧行，graphics/nvn/gfx/nvn/hle_nvn.c）：慢路径从进到出的墙钟按类记进本线程的账，读的是自己线程（提交线程在提交前后各读一次取差）。
+//   宿主线程、游戏线程都记；一次阻塞只有一对 begin / end（原语里不会再套原语），不嵌套
+static __thread uint64_t t_hlw_t0; static __thread int t_hlw_k; static __thread unsigned long long t_hlw[S2A_HLW_N];
+static uint64_t hlw_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+int s2a_core_hl_begin_k(int kind) {
+    t_hlw_k = kind >= 0 && kind < S2A_HLW_N ? kind : S2A_HLW_OTHER; t_hlw_t0 = hlw_now();
     thr_t *t = thread_current_or_null(); if (!t) return 0;
     if (atomic_load_explicit(&t->in_fault, memory_order_relaxed) || !lazy_core()) { atomic_fetch_add_explicit(&g_hl_keep, 1, memory_order_relaxed); return 0; }
     atomic_fetch_add_explicit(&g_hl_rel, 1, memory_order_relaxed);
     s2a_core_block_begin(); return 1;
 }
-void s2a_core_hl_end(int released) { if (released) s2a_core_block_end(); }
+int s2a_core_hl_begin(void) { return s2a_core_hl_begin_k(S2A_HLW_OTHER); }   // 不带类的老入口（出包翻译路径用的那个原语）：记「其他」
+void s2a_core_hl_end(int released) {
+    if (t_hlw_t0) { t_hlw[t_hlw_k] += hlw_now() - t_hlw_t0; t_hlw_t0 = 0; }   // 先记账再取核：等核的时间不算这次等待（另有核账）
+    if (released) s2a_core_block_end();
+}
+void s2a_hl_wait_read(unsigned long long out[S2A_HLW_N]) { for (int i = 0; i < S2A_HLW_N; i++) out[i] = t_hlw[i]; }
 // direct_host.c 在缺页钩子前后调（信号处理器里：只碰本线程原子）
 void s2a_thread_fault_scope(int d) { thr_t *t = thread_current_or_null(); if (t) atomic_fetch_add_explicit(&t->in_fault, d, memory_order_relaxed); }
 void s2a_test_hl_stats(uint64_t *rel, uint64_t *keep) { if (rel) *rel = atomic_load(&g_hl_rel); if (keep) *keep = atomic_load(&g_hl_keep); }
@@ -3164,7 +3175,7 @@ static void *snap_thread_main(void *arg) {
     snap_thr_rec *r = &g_snap_thr[(uintptr_t)arg]; thr_t *t = g_snap_t[(uintptr_t)arg];
 #if defined(__APPLE__)
     set_qos(guest_qos(t->is_main, t->mask));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：实现在安卓平台件 plat_android.c
     if (s2a_android_set_thread_nice) s2a_android_set_thread_nice(t->is_main ? 0 : (t->mask == (1ull << 3) ? 4 : 2));
 #endif
     if (pthread_setspecific(g_keythr, t)) die("恢复线程 TSD 失败");

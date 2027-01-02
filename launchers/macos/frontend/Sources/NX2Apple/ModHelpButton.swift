@@ -20,7 +20,7 @@ struct ModHelpButton: View {
                 .foregroundStyle(hovered || shown ? LauncherTheme.Colors.text : LauncherTheme.Colors.secondary)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .controllerButtonStyle(.plain).controllerRingRadius(.infinity, outset: -2)
+        .controllerButtonStyle(.launcherInfoGlyph)
         .onHover { hovered = $0; if $0 { shown = true } }
         // 从图标移到说明要经过一点空隙，等一下再收
         .task(id: hovered || inside) {
@@ -28,14 +28,19 @@ struct ModHelpButton: View {
             shown = false
         }
         .onChange(of: shown) { if !$0 { pinned = false; inside = false } }
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            LauncherFadingScroll { ModHelpText(loc: loc) }
-            .frame(width: 440).frame(maxHeight: 620).background(LauncherSheetGlass()).launcherText().preferredColorScheme(.dark)
+        .launcherPopover(isPresented: $shown) {
+            ModHelpPanel(loc: loc).background(LauncherSheetGlass()).launcherText().preferredColorScheme(.dark)
             .onHover { inside = $0 }
             .launcherPopoverEscape { shown = false }
         }
         .accessibilityLabel(label).controllerID(id)
     }
+}
+
+private struct ModHelpPanel: View {
+    let loc: Localizer
+    @Environment(\.launcherPopoverRoom) private var room
+    var body: some View { LauncherFadingScroll { ModHelpText(loc: loc) }.frame(width: 440).frame(maxHeight: min(620, room)) }
 }
 
 struct ModHelpText: View {

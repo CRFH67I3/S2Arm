@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
 """每款各部分大小（game.json sizes）+ 存储总览（storageOverview）：合成文件，期望值按文件大小手写。"""
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -280,6 +281,26 @@ class Sizes(JobCase):
         self.assertEqual(set(g[GID]["sizes"]), set(sizes.PARTS) | {"measured", "categories"})
         self.assert_mib(g[GID]["sizes"]["saves"], 2)
         self.assertFalse(g[OTHER]["sizes"]["measured"])
+
+    def test_quick_overview_skips_the_scan_until_something_changes(self):
+        """启动器打开存储总览带 quick：上次量完后目录没变 → 不重扫，结果和上次一样；多了文件、或不带 quick（重新整理）→ 照样全扫。
+        走真作业进程：每个作业自己会写 jobs/、logs/，这些不能算「变了」，否则永远省不下来"""
+        def run(**extra):
+            result, event = self.worker("storageOverview", **extra)
+            self.assertEqual((result.returncode, event["state"]), (0, "succeeded"), result.stderr)
+            return event["result"], sum(1 for line in result.stdout.splitlines() if json.loads(line).get("game"))
+        first, n = run(quick=True)
+        self.assertGreater(n, 0, "没量过：照样全扫")
+        again, n = run(quick=True)
+        self.assertEqual(n, 0, "没变：不重扫")
+        self.assertEqual([(r["gameId"], r["sizes"]) for r in again["games"]], [(r["gameId"], r["sizes"]) for r in first["games"]])
+        self.assertEqual(again["shared"], first["shared"])
+        self.assertEqual([r.get("usedBytes") for r in again["locations"]], [r.get("usedBytes") for r in first["locations"]])
+        self.assertGreater(run()[1], 0, "重新整理：全扫")
+        write(self.c.library / "S2Arm.ipa", 3 * MIB)
+        changed, n = run(quick=True)
+        self.assertGreater(n, 0, "库里多了文件：重扫")
+        self.assert_mib({r["id"]: r["bytes"] for r in changed["shared"]}["ipa"], 3)
 
     def test_worker_overview(self):
         result, event = self.worker("storageOverview")

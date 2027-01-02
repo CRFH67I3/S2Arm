@@ -9,12 +9,7 @@ import S2ArmAppleAdapter
 private func size(_ bytes: Int64) -> String { FreeSpaceView.size(bytes) }
 
 /// 一款的四项大小 + 原件（共用的按款数平摊）。没量过显示「未统计」。
-struct GameSizesList: View {
-    @EnvironmentObject var loc: Localizer
-    let sizes: GameSizes
-
-    private func t(_ id: String) -> String { BackendText.launcherText("library.sizes." + id, language: loc.lang.sharedCode) }
-
+enum GameSizesList {
     /// 0.6.0 四类（作业层带了 categories）：资源、程序、玩家数据、缓存 + 原件；没带照旧五项
     static func rows(_ s: GameSizes) -> [(id: String, bytes: Int64)] {
         if let c = s.categories { return GameSizes.categoryOrder.map { ($0, c[$0] ?? 0) } + [("sources", s.sources)] }
@@ -27,20 +22,6 @@ struct GameSizesList: View {
         return BackendText.launcherText("library.sizes." + id + "Note", language: language)
     }
     static func total(_ s: GameSizes) -> Int64 { rows(s).reduce(0) { $0 + $1.bytes } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-            ForEach(Self.rows(sizes), id: \.id) { row in
-                HStack {
-                    Text(t(row.id)).foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    Text(row.bytes > 0 ? size(row.bytes) : "-").monospacedDigit()
-                }
-                .help(Self.note(row.id, sizes, language: loc.lang.sharedCode))
-            }
-        }
-        .font(LauncherTheme.TypeStyle.caption)
-    }
 }
 
 /// 一组里没有内容：写淡色「-」，看得出是没有，不是没画出来
@@ -69,7 +50,7 @@ struct GameUsageRow: View {
             }
             .contentShape(Rectangle())
         }
-        .controllerButtonStyle(.launcherSteady).controllerRingRadius(LauncherTheme.Focus.rowRadius)
+        .controllerButtonStyle(.launcherRow)
     }
 }
 
@@ -84,10 +65,11 @@ struct GameUsageSection: View {
             if !sizes.measured { CardRow(loc.t("s2arm.space.unmeasured")) { EmptyView() } }
             else {
                 ForEach(rows, id: \.id) { row in
-                    CardRow(BackendText.launcherText("library.sizes." + row.id, language: language)) {
+                    let note = GameSizesList.note(row.id, sizes, language: language)
+                    CardRow(BackendText.launcherText("library.sizes." + row.id, language: language),
+                            accessory: note.isEmpty ? nil : AnyView(LauncherInfoTip(text: note, id: "space.size." + row.id))) {
                         Text(size(row.bytes)).font(LauncherTheme.TypeStyle.detail).monospacedDigit().foregroundStyle(.secondary)
                     }
-                    .help(GameSizesList.note(row.id, sizes, language: language))
                     if row.id != rows.last?.id { CardDivider() }
                 }
             }

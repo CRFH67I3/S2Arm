@@ -13,6 +13,23 @@ static _Thread_local const struct s2a_guest_main_args *g_start;
 
 static void *req(const char *n) { void *p = guest_sym(n); if (!p) die("SDK 缺符号 %s", n); return p; }
 typedef void (*fn0)(void); typedef void (*fn2)(uint64_t, uint64_t); typedef void (*fnp)(void *);
+uint64_t s2a_main_base(void) __attribute__((weak));   // loader.c：main 模块装载基址（只链本文件的单测没有）
+// 收局原因：SDK 程序是 nnMain 返回，非 SDK 程序是 main 模块入口返回（真机上自制程序的启动代码收尾调 ExitProcess，走不到这里）
+static const char *g_end_why = "nnMain 返回";
+
+// 非 SDK 程序（7 个 SDK 入口一个都没有，自制工具链编的，#2998 / #3631）：照 Horizon 装载 NSO 的约定，
+//   从 main 模块入口（text 段开头）起，x0 = 0、x1 = 主线程句柄；程序自带的启动代码自己清 bss、重定位、初始化、调 main、收尾。
+//   不跑 SDK 那一串、也不跑各模块 DT_INIT——构造函数由程序自己的启动代码跑，这里再跑一遍就是两遍。
+static void nonsdk_entry(uint32_t hmain) {
+    uint64_t entry = s2a_main_base ? s2a_main_base() : 0;
+    if (!entry) die("非 SDK 程序（%d 个 SDK 入口都没有）：main 模块装载基址未知，进不了程序入口", S2A_SDK_ENTRY_COUNT);
+    LOG(">>> 非 SDK 程序（%d 个 SDK 入口都没有）：照 Horizon 从 main 模块入口 %#llx 起，x0 = 0、x1 = 主线程句柄 %#x",
+        S2A_SDK_ENTRY_COUNT, (unsigned long long)entry, hmain);
+    s2a_boot_mark("非 SDK 程序：进 main 模块入口");
+    ((fn2)(uintptr_t)entry)(0, hmain);
+    LOG("main 模块入口返回");
+    g_end_why = "程序入口返回";
+}
 
 static void guest_main_body(void) {
     // 在宿主栈先登记，启动方看到 entered 后才接受重启。
@@ -24,6 +41,8 @@ static void guest_main_body(void) {
     s2a_boot_mark("游戏主线程起");
     // 出包期 Oodle 工具模式（oodle_tool.c，DM_OODLE_SERVE / DM_OODLE_JOB）：游戏主线程已登记、已在客体主栈上，SDK 还没起——Oodle 解码在这里做完就退出
     { void s2a_oodle_tool_maybe(int); s2a_oodle_tool_maybe(0); }
+    { int absent = 0; for (int i = 0; i < S2A_SDK_ENTRY_COUNT; i++) absent += !guest_sym(s2a_sdk_entry(i));
+      if (absent == S2A_SDK_ENTRY_COUNT) { nonsdk_entry(hmain); return; } }
     ((fn0)req("_init_libc0"))();
     LOG(">>> nnosInitialize"); ((fn2)req("nnosInitialize"))(hmain, 0);
     ((fn0)req("_init_libc1"))();
@@ -48,7 +67,7 @@ static void guest_main_body(void) {
 static void main_returned_host(void) {
 #if defined(__APPLE__) && (!defined(__ANDROID__) && !defined(__OHOS__))
     void s2a_session_park_guest_end(const char *);
-    s2a_session_park_guest_end("nnMain 返回");
+    s2a_session_park_guest_end(g_end_why);
 #endif
     // 正常收局：Android 的 s2a_host_shutdown 会在本 guest 线程里直接 _exit(0)，pthread_join 永远不返回，
     // runtime.c 里 join 之后的 s2a_direct_finish 在 Android 上到不了。这里在 _exit 之前清 direct
@@ -56,7 +75,7 @@ static void main_returned_host(void) {
 #if defined(__ANDROID__) || defined(__OHOS__)   // Apple 不引用安卓专有符号：ld64 对未定义的弱引用照样报错，不靠逐条链接行 -U 放行
     { void s2a_direct_finish(int) __attribute__((weak)); if (s2a_direct_finish) s2a_direct_finish(1); }
 #endif
-    void s2a_host_shutdown(const char *why); s2a_host_shutdown("nnMain 返回");
+    void s2a_host_shutdown(const char *why); s2a_host_shutdown(g_end_why);
 }
 #if defined(__APPLE__) && (!defined(__ANDROID__) && !defined(__OHOS__))
 static void thread_returned_host(void) {

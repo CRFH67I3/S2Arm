@@ -31,7 +31,10 @@ public struct DeviceSigning: Equatable {
         /// 这台电脑的启动器装的；using = 传游戏用的那个
         public let mine: Bool, using: Bool
         public let games: Int?
+        /// 只有 LiveContainer 里的有：装在哪个 LiveContainer、哪个容器
+        public var name = ""
         public var id: String { bundleId }
+        public var source: PhoneOverview.Source { .init(bundleId: bundleId, team: team, mine: mine) }
     }
     public var mode: PhoneOverview.SignMode
     public var account: String, team: String, teamName: String
@@ -40,6 +43,8 @@ public struct DeviceSigning: Equatable {
     public var cert: String, certs: [DevCertEntry]
     /// 向苹果问团队没问成的原因（apple_session_expired = 登录过期）
     public var problem: String
+    /// 现在按传送会交出去的那张证书是哪个团队的；空 = 没有能交的
+    public var identity: String
     /// 只有电视有：装着、免费团队签不了的几款
     public var needsPaid: [String]
     /// 只有电视有：装过 S2Arm
@@ -53,9 +58,10 @@ public struct DeviceSigning: Equatable {
             (t["id"] as? String).map { Team(id: $0, name: s(t, "name").isEmpty ? $0 : s(t, "name"), free: t["free"] as? Bool) }
         }
         apps = (r["apps"] as? [[String: Any]] ?? []).compactMap { a in
-            (a["bundleId"] as? String).map { App(bundleId: $0, version: s(a, "version"), team: s(a, "team"), mine: a["mine"] as? Bool == true, using: a["using"] as? Bool == true, games: (a["games"] as? NSNumber)?.intValue) }
+            (a["bundleId"] as? String).map { App(bundleId: $0, version: s(a, "version"), team: s(a, "team"), mine: a["mine"] as? Bool == true, using: a["using"] as? Bool == true, games: (a["games"] as? NSNumber)?.intValue, name: s(a, "name")) }
         }
         certs = (r["certs"] as? [[String: Any]] ?? []).map(DevCertEntry.init(result:))
+        identity = s(r, "identity")
         installed = r["installed"] as? Bool == true
         needsPaid = r["needsPaid"] as? [String] ?? []
     }

@@ -166,7 +166,7 @@ struct PhoneJobPanel: View {
                     Text(t("phone.done.export").replacingOccurrences(of: "{0}", with: (o.exportFolder as NSString).abbreviatingWithTildeInPath))
                         .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).underline()
                 }
-                .controllerButtonStyle(.plain).help(o.exportFolder).controllerID("phone.export.path")
+                .controllerButtonStyle(.plain).launcherTooltip(o.exportFolder).controllerID("phone.export.path")
             }
             if o.exportReused > 0 {
                 Text(LauncherCopy.note(o.exportFresh.isEmpty ? t("phone.done.export.same")
@@ -243,7 +243,7 @@ struct PhoneJobPanel: View {
                     Text(t("app.export.folder").replacingOccurrences(of: "{0}", with: (a.gameFolder as NSString).abbreviatingWithTildeInPath))
                         .font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).underline().launcherWrap().multilineTextAlignment(.leading)
                 }
-                .controllerButtonStyle(.plain).help(a.gameFolder).controllerID("app.export.folder")
+                .controllerButtonStyle(.plain).launcherTooltip(a.gameFolder).controllerID("app.export.folder")
             }
             if !stats.isEmpty {
                 VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {

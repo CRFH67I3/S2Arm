@@ -53,16 +53,17 @@ extension LauncherView {
 
     /// 显示的是上次的列表（刷新失败）：标明是上次的、说原因、给重试。后台正常刷新时只在顶栏转轻菊花，避免首屏横幅占位导致封面排下移再上跳。
     @ViewBuilder var staleToast: some View {
-        if model.showingSnapshot && !model.games.isEmpty && model.libraryError != nil {
-            HStack(spacing: 12) {
-                ToastIcon("exclamationmark.arrow.triangle.2.circlepath", LauncherPalette.danger)
-                Text(txt("library.stale.failed").replacingOccurrences(of: "{0}", with: loc.backend(model.staleLibraryError ?? ""))).font(LauncherTheme.TypeStyle.section)
-                    .launcherWrap()
-                Spacer(minLength: 12)
-                Button { model.refresh() } label: { Label(txt("library.stale.retry"), systemImage: "arrow.clockwise") }.controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.retry")
+        if let error = model.staleLibraryError, !model.staleHidden {
+            let title = loc.t("s2arm.notice.library.failed"), reason = loc.backend(error)
+            ToastLayout(title: title, reason: reason, note: loc.t("s2arm.notice.library.note"),
+                        close: ToastCloseButton(label: txt("notice.close"), id: "library.stale.close") { model.staleHidden = true }) {
+                ToastIcon("xmark", LauncherPalette.danger)
+            } below: {
+                ToastCopyButton(text: title + "\n" + reason)
+                Button(txt("library.stale.retry"), icon: "arrow.clockwise") { model.refresh() }.controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).accessibilityIdentifier("library.stale.retry")
                 if model.libraryOffline {   // 游戏库离线：直接打开选库面板（同设置里「选择游戏库」），选了就换库、照常读新库
-                    Button { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } } label: { Label(txt("library.stale.chooseFolder"), systemImage: "folder") }
-                        .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("library.stale.chooseFolder")
+                    Button(loc.t("s2arm.notice.library.folder"), icon: "folder") { if let url = LibraryPanel.choose(loc) { model.changeLibrary(to: url) } }
+                        .controllerButtonStyle(LauncherSecondaryButtonStyle(size: .compact)).accessibilityIdentifier("library.stale.chooseFolder")
                 }
             }
             .toastCard()
@@ -72,6 +73,7 @@ extension LauncherView {
     func moreMenu(_ game: GameSummary) -> some View {
         MoreMenu(model: model, game: game) { moreFor = nil; menuAction($0, game) }
             .controllerBackAction("home.more.close") { moreFor = nil }
+            .environmentObject(loc)
     }
 
     /// 游戏卡片右键菜单：各项都来自 model.cardMenuRows（0.7.3，离屏核对图 CardMenuPreview 用同一份），这里只接动作
@@ -311,25 +313,27 @@ struct MoreMenu: View {
     let game: GameSummary
     let act: (String) -> Void
     @EnvironmentObject var loc: Localizer
+    @Environment(\.launcherPopoverRoom) private var room
 
     private func txt(_ id: String) -> String { BackendText.launcherText(id, language: loc.lang.sharedCode) }
 
     var body: some View {
+        LauncherFadingScroll { list }.frame(width: 260).frame(maxHeight: room)
+            .font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var list: some View {
         let reachable = S2ArmLauncherModel.reachable(game)
         // 出包、启动设置、移动等和右键菜单同一处定（cardMenuRows）：用不了的两边都不放
         let card = Dictionary(uniqueKeysWithValues: model.cardMenuRows(game).map { ($0.id, $0) })
         VStack(alignment: .leading, spacing: 2) {
-            if game.sizes.measured {   // 没统计过就整块不放：全是「-」没有用
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: LauncherTheme.Space.small) {
-                        Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
-                        Spacer(minLength: LauncherTheme.Space.small)
-                        Text(loc.t("home.menu.total").replacingOccurrences(of: "{0}", with: FreeSpaceView.size(GameSizesList.total(game.sizes)))).monospacedDigit()
-                    }
-                    .font(LauncherTheme.TypeStyle.captionStrong)
-                    GameSizesList(sizes: game.sizes)
+            if game.sizes.measured {   // 没统计过就整块不放：全是「-」没有用。只写总计，明细在释放空间里
+                HStack(spacing: LauncherTheme.Space.small) {
+                    Text(txt("library.sizes.title")).foregroundStyle(LauncherTheme.Colors.secondary)
+                    Spacer(minLength: LauncherTheme.Space.small)
+                    Text(FreeSpaceView.size(GameSizesList.total(game.sizes))).monospacedDigit()
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
+                .font(LauncherTheme.TypeStyle.captionStrong).padding(.horizontal, 12).padding(.vertical, 6).accessibilityElement(children: .combine)
                 menuLine
             }
             let results = model.tasks.contains { $0.kind == .export && $0.gameID == game.id }
@@ -358,7 +362,7 @@ struct MoreMenu: View {
             }
             cardRow(card["delete"])
         }
-        .padding(8).frame(width: 260).font(LauncherTheme.TypeStyle.detail).preferredColorScheme(.dark)
+        .padding(8)
     }
 
     @ViewBuilder private func cardRow(_ r: CardMenuRow?) -> some View {

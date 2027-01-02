@@ -2988,6 +2988,7 @@ def owner_for_push(c, udid, key):
     选好自动重推。判出来不是 choose：清掉过时的 pendingChoice"""
     rec = layout.load_device(c, key)
     who, bid = s2arm_owner(c, udid, rec)
+    c.s2arm_in_use = bid   # 判出来在用的那个（save_phone 读）；列不出已装 App 时为 None
     rec = forget_gone_shell(c, key, rec, (getattr(c, "_s2arm_apps", None) or {}).get(udid) if who is not None else None)   # 现查时已列过，不再调设备
     if who == "choose":
         cands = s2arm_candidates(c, udid, rec)
@@ -3557,13 +3558,40 @@ def write_save_index(c, ph, gid, src):
     return True
 
 
-def save_app(c, ph, gid):
-    """这台设备上这款的存档在哪个 S2Arm 里（通用的，还是这款的独立 App）→ 对着那个 App 的手机对象"""
-    rec = layout.load_device(c, ph.key)
+def save_app_bid(c, key, gid):
+    """这台设备上这款的存档在它的独立 App 里 → 那个 App 的包名；在通用的 S2Arm 里 → None"""
+    rec = layout.load_device(c, key)
     app = (rec.get("apps") or {}).get(gid)
     if isinstance(app, dict) and app.get("bundleId") and (gid not in (rec.get("games") or {}) or chosen_layout(c, gid) == "standalone"):
-        return app_phone(ph, app["bundleId"])
-    return ph
+        return app["bundleId"]
+    return None
+
+
+def save_app(c, ph, gid):
+    """这台设备上这款的存档在哪个 S2Arm 里（通用的，还是这款的独立 App）→ 对着那个 App 的手机对象"""
+    bid = save_app_bid(c, ph.key, gid)
+    return app_phone(ph, bid) if bid else ph
+
+
+SAVE_IN_LIVECONTAINER = "装在 LiveContainer 里的 S2Arm 还不能在电脑上备份或恢复存档：在签署管理里改选这台 {0} 上的另一个 S2Arm，再试一次。"
+
+
+def save_phone(c, gid, standalone=True):
+    """备份、恢复存档对着哪个 S2Arm：这款装成独立 App 的照旧对着那个 App（standalone=False 时不看），别的都对着玩家选用的那个，和推游戏同一个判断
+    （push_phone：装着不止一个、还没选 → phone_app_choice_required；别的工具装的不要 Apple ID）。现查列不出时照记下的选择，不悄悄换成启动器装的那个"""
+    key = str(c.r.get("device") or "").strip()
+    if standalone and key and save_app_bid(c, key, gid):
+        return save_app(c, phone_for(c), gid)
+    if host_platform() == "mac":
+        import livecontainer
+        if livecontainer.selected(c):
+            raise Failure(on_device(SAVE_IN_LIVECONTAINER, device_of(c)), code="job_failed")
+    ph = push_phone(c)
+    ph.bid = phone_bid(ph)
+    used = getattr(c, "s2arm_in_use", None) or layout.load_device(c, ph.key).get("chosenBundleId")
+    if used and used.lower() != str(ph.bid or "").lower():
+        ph = app_phone(ph, used, standalone=False)
+    return save_app(c, ph, gid) if standalone else ph
 
 
 def save_backup_error(c, ph, e, text):
@@ -3575,13 +3603,11 @@ def save_backup_error(c, ph, e, text):
 
 
 def backup_phone_save(c):
-    """玩家点「备份」：把手机上这款的存档拉回电脑一份（作业 phoneSaveBackup：gameId、device）。装成独立 App 的备份那个 App 的。
+    """玩家点「备份」：把手机上这款的存档拉回电脑一份（作业 phoneSaveBackup：gameId、device）。对着哪个 S2Arm 见 save_phone。
     → backup = 留下的那份的 id（内容没变就是上一份）、added = 这次有没有新增；手机上还没有存档 → 空串。拉不回照实报（snapshot_phone_saves 只记日志，那是推游戏途中顺手做的）"""
     gid = (c.r.get("gameId") or "").upper()
     c.begin("找 iPhone", 1, 2)
-    ph = phone_for(c)
-    ph.bid = phone_bid(ph)
-    ph = save_app(c, ph, gid)
+    ph = save_phone(c, gid)
     c.begin("备份这款的存档", 2, 2)
     root = layout.path(c, gid, "save_backup", create=False)
     before = {d.name for d in root.iterdir()} if root.is_dir() else set()
@@ -3634,8 +3660,8 @@ def restore_phone_save(c):
     来源是这台设备自己的：把文件写回、删掉备份里没有的；存档索引和手机上的一样或没带就不动索引。
     来源是别处的，或索引不一样：存档文件、索引、用户资料整组换（只换文件的话存档号对不上，游戏读不到进度），中途失败就放回原来的。
     手机上 S2Arm 明确在运行就停下（边玩边换存档会写坏）；判不清照常恢复。
-    恢复到哪个 App：请求带 bundleId 就是它；备份是这台设备自己的，按记号里的包名（独立 App 的备份还原回那个独立 App，不写进通用壳）；
-    是别处的，包名可能按另一个团队签，用这台设备上这款所在的 S2Arm。都没有照旧通用壳。
+    恢复到哪个 App：请求带 bundleId 就是它；这台设备上独立 App 的备份还原回那个独立 App，不写进通用壳；别的都恢复到玩家选用的那个 S2Arm（save_phone）。
+    备份来自同一台设备上的另一个 S2Arm，和来自别的设备一样整组换；没带索引的只能放回原来那个。
     重试时带 kept = 上一次留的那份：手机上可能是写了一半的，不再拿它当恢复前的备份"""
     import save_shelf
     gid = (c.r.get("gameId") or "").upper()
@@ -3643,14 +3669,17 @@ def restore_phone_save(c):
     own = not any(c.r.get(k) for k in ("macBackup", "current", "path"))
     src = phone_backup(c, gid, name) if own else None
     c.begin("把存档还原到 iPhone", 1, 2)
-    ph = phone_for(c)
     m = (_marked(src) or {}) if own else {}
-    other = not own or bool(m.get("device")) and m["device"] != ph.key
-    want = (c.r.get("bundleId") or ("" if other else m.get("bundleId")) or "").strip()
-    if other and not want:
-        ph = save_app(c, ph, gid)
-    elif want and want.lower() != str(getattr(ph, "bid", None) or "").lower():
+    here = lambda key: own and (not m.get("device") or m["device"] == key)
+    want = str(c.r.get("bundleId") or "").strip()
+    ph = phone_for(c) if want or m.get("standalone") else save_phone(c, gid, standalone=bool(c.r.get("device")) and not here(c.r["device"]))
+    if not want and m.get("standalone") and here(ph.key):
+        want = str(m.get("bundleId") or "")
+    elif not want and not here(ph.key):   # 没说哪一台时，认出来才知道
+        ph = save_phone(c, gid) if m.get("standalone") else save_app(c, ph, gid)
+    if want and want.lower() != str(getattr(ph, "bid", None) or "").lower():
         ph = app_phone(ph, want, standalone=bool(m.get("standalone")) or want.lower() in standalone_bids(layout.load_device(c, ph.key)))
+    other = not here(ph.key) or bool(m.get("bundleId")) and not _same_app(m, ph)
     if own and other and not has_save_index(src):
         raise Failure(save_shelf.NO_INDEX, code="save_no_index")
     try:
@@ -3661,7 +3690,7 @@ def restore_phone_save(c):
         raise Failure(on_device("先在 {0} 上退出 S2Arm，再还原存档。", device_of(c)), code="phone_app_running")
     cannot = "没能先备份 {0} 上现在的存档，没有恢复：确认它连着、已解锁，再试一次。"
     kept = phone_backup(c, gid, c.r["kept"]) if c.r.get("kept") else None
-    if not kept or (_marked(kept) or {}).get("device") != ph.key:
+    if not kept or (_marked(kept) or {}).get("device") != ph.key or not _same_app(_marked(kept), ph):   # 重试前换了用哪个 S2Arm 的，也重新留
         try:
             kept = backup_with_index(c, ph, gid, name, before=True)   # 恢复前手机上的存档也留一份
         except Failure as e:   # 没留底就不覆盖
@@ -3895,6 +3924,7 @@ def _identity_source(c, ph):
     return team, fp, plume, "appleId"
 
 
+IDENTITY_IN_LIVECONTAINER = "装在 LiveContainer 里的 S2Arm 不能从电脑接收证书：LiveContainer 已有证书时会直接用；没有的话，从安装 LiveContainer 的工具导出证书，再到手机上的 S2Arm 导入。"
 S2ARM_BID_PREFIX = "io.s2arm.games"   # 启动器装的包名前缀；AltStore / SideStore 等会在后面加一段（常见 .<团队号>），前缀不变
 IDENTITY_TEAM_MISMATCH = ("手机上的 S2Arm 是用另一个 Apple ID 或证书签的（团队 {0}），和这台电脑上的签名身份（团队 {1}）不是同一个团队，交过去也签不了游戏："
                           "请在启动器里登录装 S2Arm 用的那个 Apple ID，或选用同一团队的证书。")
@@ -4068,15 +4098,22 @@ def external_s2arm(c, udid, rec):
     return bid if who == "external" else None
 
 
-def identity_target(c, ph, team):
+def identity_target(c, ph, team, want=None):
     """交签名身份交给手机上的哪个 S2Arm（11-19 维护者：不管 App 是谁装的，团队号对上就交）→ 包名。
-    启动器自己的包名装着且团队对得上（或读不到团队）优先；否则挑团队相同的那个；都不是这个团队 → identity_team_mismatch（照实说是哪个团队）。
+    点名了哪个（want）、或玩家给这台选过用哪个（chosenBundleId，还装着）→ 就是它，团队对不上照实报，不改交给另一个。
+    都没有 → 启动器自己的包名装着且团队对得上（或读不到团队）优先；否则挑团队相同的那个；都不是这个团队 → identity_team_mismatch（照实说是哪个团队）。
     列不出已装 App（工具旧 / 断开）→ 照旧用启动器的包名；一个都没装 → shell_install_required"""
     apps = installed_s2arm(c, ph)
+    pick = want or layout.load_device(c, ph.key).get("chosenBundleId")
     if apps is None:
-        return ph.bid
+        return pick or ph.bid
     if not apps:
         raise Failure(SHELL_INSTALL_FIRST, code="shell_install_required")
+    if pick:
+        one = [a for a in apps if a["bundleId"].lower() == pick.lower()]
+        if want and not one:
+            raise Failure(on_device(PHONE_APP_GONE, device_of(c)), code="phone_app_gone")
+        apps = one or apps
     ok = [a for a in apps if a["team"] in (team, None)]
     mine = [a for a in ok if ph.bid and a["bundleId"].lower() == ph.bid.lower()]
     known = [a for a in ok if a["team"] == team]
@@ -4113,7 +4150,7 @@ def deliver_identity(c, ph, strict=False, force=False):
         ident = get()
         if not ident:
             if strict:
-                raise Failure(on_device("苹果的证书列表里找不到这台电脑签名用的那张证书，没能交给 {0} 上的 S2Arm：先在电脑上「安装 S2Arm」一次。", device_of(c)), code="job_failed")
+                raise Failure(on_device("苹果的证书列表里找不到这台电脑签名用的那张证书，没能交给 {0} 上的 S2Arm：先在电脑上「安装 S2Arm」一次。", device_of(c)), code="identity_unavailable")
             trace(c, "私钥没交给 App：苹果列表里没有本机私钥对应的证书（或列不出），照旧在电脑签")  # 非玩家句
             return None
         sha1 = hashlib.sha1(ident["cert"]).hexdigest()
@@ -4150,13 +4187,17 @@ def deliver_identity(c, ph, strict=False, force=False):
 
 def phone_identity(c):
     """作业 phoneIdentity（总控台「把证书交给 App」，证书签名用户）：连着的这台手机，把证书交给 App 保存，以后手机上自己签游戏。
+    请求可带 bundleId（交给哪一个）、account（一定用这个 Apple ID 的证书，signing.adopt）。
     交过了（同一张证书、手机上已导入或还等着导入）不重交，delivered = False；请求带 force 照样重交。通用壳开关关着 → {enabled: False}"""
     with packer_phone_lock(c):   # 装机类作业一次一个（ipa.phone_lock）
         c.begin(on_device("把证书交给 {0} 上的 S2Arm", device_of(c)), 1, 1)   # 阶段名显示给玩家；这时还没认设备，多半填「iPhone / iPad」（#1962）
+        want = (c.r.get("bundleId") or "").strip()
+        if want.startswith("lc:") or c.r.get("device") and layout.load_device(c, c.r["device"]).get("liveContainerTarget"):   # 选用的在 LiveContainer 里：写不进去，也不改交给外面的另一个
+            raise Failure(IDENTITY_IN_LIVECONTAINER, code="identity_unavailable")
         ph = phone_for(c)
         src = _identity_source(c, ph)
-        if src:   # 别的工具装的 S2Arm（包名被改过）也交：按手机上实际装着、团队对得上的那个（identity_target）
-            ph.bid = identity_target(c, ph, src[0])
+        if src:   # 别的工具装的 S2Arm（包名被改过）也交：点名的、选用的那个，都没有就按团队挑（identity_target）
+            ph.bid = identity_target(c, ph, src[0], want or None)
         return dict(deliver_identity(c, ph, strict=True, force=c.r.get("force") is True), device=ph.key, bundleId=ph.bid)
 
 

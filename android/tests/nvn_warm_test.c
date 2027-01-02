@@ -391,7 +391,11 @@ void nvk_prog_warm_stats(struct nvk_prog_warm_stats *o) {
 
 int nvk_pipe_warm_load(void) { return g_pipe_total; }
 static atomic_int g_pipe_pending_reads;   // 预热线程读管线预算的次数：nvn_warm.c 只在开局冻结预算时读一次（紧跟程序预算之后）
-int nvk_pipe_warm_pending(void) { atomic_fetch_add(&g_pipe_pending_reads, 1); return g_pipe_total - g_pipe_taken; }
+int nvk_pipe_warm_pending(void) {
+    atomic_fetch_add(&g_pipe_pending_reads, 1);
+    pthread_mutex_lock(&g_take_mu); const int n = g_pipe_total - g_pipe_taken; pthread_mutex_unlock(&g_take_mu);
+    return n;
+}
 int nvk_pipe_warm_plan_compute(void) { return g_gate_mode ? GATE_CS : 0; }
 int nvk_pipe_warm_take_upto(struct nvk_pipe_rec *out, uint32_t limit) {
     pthread_mutex_lock(&g_take_mu);
@@ -449,7 +453,8 @@ void nvk_pipe_warm_stats(struct nvk_pipe_warm_stats *o) {
     o->save_ok = 2; o->saved_bytes = 808; o->saved_entries = 2;
     o->loaded = (uint64_t)g_pipe_total;
     o->built = (uint64_t)atomic_load(&g_pipe_built);
-    o->pending = (uint64_t)(g_pipe_total - g_pipe_taken);
+    // 同生产（nvn_vk_pipe_warm.c 持 g.mu 读剩余）：首帧门的帮手线程在锁里取配方，预热线程的成批落盘同时来读统计
+    pthread_mutex_lock(&g_take_mu); o->pending = (uint64_t)(g_pipe_total - g_pipe_taken); pthread_mutex_unlock(&g_take_mu);
     o->recorded = atomic_load(&g_pipe_recorded);
 }
 
@@ -570,10 +575,18 @@ static void t_order_and_counts(void) {
         assert(nvk_warm_active() == 1);   // 清单完成后线程仍在（等 Stop + 定期落盘）
     }
     if (getenv("NVK_TEST_PERIODIC")) {
-        const int64_t deadline = now_ms() + 15000;
-        while (!atomic_load(&g_periodic_pipe_calls) && now_ms() < deadline) usleep(10000);
-        assert(atomic_load(&g_periodic_prog_calls) == 1);
-        assert(atomic_load(&g_periodic_pipe_calls) == 1);
+        // 只证三件事，不数次数：走到这里之前已经过了几次周期由墙钟定（门禁满载时上面几段按次数 × usleep 的等待被拉长到一分多钟，
+        //   周期落盘已做过 2～3 次，原判「恰好 1 次」假红；宿主后台 QoS（taskpolicy -b）复现读到 2～3 次）。
+        //   ① 清单做完后线程还在定期落盘：从这里起必须再落一次（最长等一个周期 30 秒 + 余量）；
+        //   ② 程序与管线同一次落盘里成对调（读的那一刻可能正落在一次落盘中间：程序先、管线后，允许程序多 1）；③ 不走停局入口
+        const int prog0 = atomic_load(&g_periodic_prog_calls), pipe0 = atomic_load(&g_periodic_pipe_calls);
+        const int64_t deadline = now_ms() + 45000;
+        while (atomic_load(&g_periodic_pipe_calls) == pipe0 && now_ms() < deadline) usleep(10000);
+        const int prog = atomic_load(&g_periodic_prog_calls), pipe = atomic_load(&g_periodic_pipe_calls);
+        if (!(pipe > pipe0 && prog > prog0 && (prog == pipe || prog == pipe + 1))) {
+            fprintf(stderr, "FAIL periodic: 期望 这里之后再定期落盘、程序与管线成对；读到 程序 %d→%d 管线 %d→%d\n", prog0, prog, pipe0, pipe);
+            abort();
+        }
         assert(atomic_load(&g_saved) == 0);   // 定期调度不能提前走停局入口
     }
     // Stop 有界：清单早已跑完，stop 只等线程退出 + 静默 + 等落盘完成（落盘在预热线程上做），必须很快返回。
@@ -586,7 +599,7 @@ static void t_order_and_counts(void) {
     assert(atomic_load(&g_saved) == 2);          // 两个 owner 都走停局入口
     if (getenv("NVK_TEST_PERIODIC")) {
         assert((atomic_load(&g_periodic_lane_logs) > 0) == diag_on(NVN_DIAG_LONGFRAME));
-        assert(atomic_load(&g_periodic_save_logs) == (getenv("NVK_TEST_PERIODIC_PUBLISH") != NULL));
+        assert((atomic_load(&g_periodic_save_logs) > 0) == (getenv("NVK_TEST_PERIODIC_PUBLISH") != NULL));   // 有载荷才打行；行数随周期次数变
     }
     assert(atomic_load(&g_quiesced) >= 1);
     assert(atomic_load(&g_red_seen) == 0);       // 快路径不打红

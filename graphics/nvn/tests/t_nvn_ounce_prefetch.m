@@ -8,6 +8,9 @@
 //   ① 代码在已登记的池里：预取收到键 291eb4556e0fcc0c
 //   ② 代码地址不在任何池里（还没映射）：预取不被叫到（没有可哈希的代码，不猜）
 // 反证：去掉 hle_nvn.c SetShaders 循环里 keys_hash_early 那一行 → ① 红
+// 判据读 g_shpre_seen 前先停住预取道（12-30 偶发红根因）：空表下后台那块查不到阶段，会把键从 g_shpre_seen 删掉（nvn_mtl.m「不把这个键永久记成见过」）。
+//   平常主线程先读、后台后跑所以绿；门禁机高负载时后台先跑完，① 读到没叫到、② 读到 0 个。键是 SetShaders 里同步加进去的（nvn_be_shader_prefetch 持锁 addObject），
+//   道停住后块只排不跑，读到的就是「叫没叫到」本身。先用一个垫底键把道建起来、shpre_sync 等它跑完（空表下它自己删掉），再挂起各道，读完恢复
 #include "nvn_protos.h"
 #import <Foundation/Foundation.h>
 #include <stdint.h>
@@ -53,6 +56,12 @@ int main(void) { @autoreleasepool {
     REQUIRE(API(nvnMemoryPoolInitialize)(&pool, &pb));
     for (int i = 0; i < 64; i++) memory[CODE_OFF + i] = (uint8_t)(i * 13 + 5);   // t_nvn2.c K 段的代码字节
 
+    // 建道并停住：垫底键入队 → shpre_sync 等齐（空表下自删）→ 挂起各道，此后的预取块只排队不执行
+    static const uint8_t prime[8] = {0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee};
+    nvn_be_shader_prefetch(prime); REQUIRE(g_shpre.n > 0); shpre_sync();
+    os_unfair_lock_lock(&g_shpre_mu); NSUInteger n0 = g_shpre_seen.count; os_unfair_lock_unlock(&g_shpre_mu); REQUIRE(n0 == 0);
+    for (int i = 0; i < g_shpre.n; i++) dispatch_suspend(g_shpre.q[i]);
+
     // ① 代码在池里
     static uint8_t ctl[0xe0]; nvn2_control(ctl);
     NVNshaderData sd = {API(nvnMemoryPoolGetBufferAddress)(&pool) + CODE_OFF, ctl};
@@ -64,6 +73,8 @@ int main(void) { @autoreleasepool {
     NVNshaderData sd2 = {API(nvnMemoryPoolGetBufferAddress)(&pool) + POOL_SIZE + 0x100000, ctl2};
     static NVNprogram prog2; REQUIRE(API(nvnProgramInitialize)(&prog2, &device)); REQUIRE(API(nvnProgramSetShaders)(&prog2, 1, &sd2));
     os_unfair_lock_lock(&g_shpre_mu); NSUInteger n_seen = g_shpre_seen.count; os_unfair_lock_unlock(&g_shpre_mu);
+    for (int i = 0; i < g_shpre.n; i++) dispatch_resume(g_shpre.q[i]);
+    shpre_sync();
 
     int bad = 0;
     printf("%s ① 代码在池里：期望 预取收到 291eb4556e0fcc0c → %s\n", a1 ? "✓" : "✗", a1 ? "收到" : "没被叫到（SetShaders 跳过了 Switch 2 阶段的预取）"); bad |= !a1;

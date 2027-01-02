@@ -19,7 +19,7 @@
 //      因为失败终止用 F = 0 表示「没有失败」，无信号段一旦失败无法表达。等契约属主定稿后同批改。
 
 #define _POSIX_C_SOURCE 200809L
-
+#include "../../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "../../../runtime/include/s2a_mono_wait.h"
 #include <assert.h>
 #include <errno.h>
@@ -33,7 +33,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：NDK 系统属性头
 #include <sys/system_properties.h>
 #endif
 
@@ -476,6 +476,7 @@ struct shader_modules {
     VkShaderModule mod_no_ps;   // 鸿蒙顶点阶段：去掉 gl_PerVertex.PointSize 的同一模块（nvn_vk_point_size.h）；不画点的管线用它，安卓恒空
     struct nvn_vk_blend_shader *blend_guard;
     uint8_t spirv_digest[32];
+    uint32_t *vp_src, vp_words;          // 通用 varying ≥ VP_KEEP_MIN 个的顶点 / 片元：留一份交给 Vulkan 的原文，建管线报内存不足时接口打包重试（nvn_vk_varying_pack.h）
     uint32_t *lw_src; size_t lw_words;   // 写 / 读 BuiltIn Layer 的原始模块字（layer_wrap_module 按层数改写用）；其余阶段为 NULL
     uint8_t lw_role, lw_mu_ok;           // nvk_layer_wrap_role：1 = VS 写 Layer，2 = FS 读 Layer
     long lw_loc_end;                     // 顶点输出（角色 1）/ 片元输入（角色 2）已占位置号的上界（nvk_lw_next_location；-1 = 认不出）
@@ -3556,7 +3557,7 @@ static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
 // ---------------------------------------------------------------- worker
 
 static uint32_t g_occl_declared_miss;   // 宿主用例（nvn_gpu_vk_test_occl_declared_miss）：声明槽那一段读回时当作没回来；0 = 不干预
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 static int g_gsocc_no_force;   // 宿主用例负控（nvn_gpu_vk_test_gsocc_no_force）：读回不做「强制可见至少 1」（#3033）
 void nvn_gpu_vk_test_gsocc_no_force(int on);
 void nvn_gpu_vk_test_gsocc_no_force(int on) { g_gsocc_no_force = on; }
@@ -3825,7 +3826,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
 void nvn_vk_frame_log_gpu_segment(uint64_t gpu_ns) __attribute__((weak));
 void nvn_vk_frame_log_gpu_frame_end(void) __attribute__((weak));
 // ADPF 复用实际完成段的时钟。只链后端的夹具和其他平台可以不提供这些入口。
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
 void s2a_adpf_completion_self(int active) __attribute__((weak));
 #endif
 uint64_t s2a_adpf_gpu_session(void) __attribute__((weak));
@@ -4254,7 +4255,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
 
 static void *worker_main(void *arg) {
     struct nvn_gpu_vk *vk = arg;
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
     const int hint = s2a_adpf_completion_self && nvn_plat_flag("nvk_done_adpf", 1);
     if (hint) s2a_adpf_completion_self(1);
 #endif
@@ -4292,7 +4293,7 @@ static void *worker_main(void *arg) {
         pthread_cond_timedwait(&g_cv, &g_mu, &ts);
     }
     pthread_mutex_unlock(&g_mu);
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：ADPF 是安卓性能提示接口
     if (hint) s2a_adpf_completion_self(0);
 #endif
     return NULL;
@@ -5351,7 +5352,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     g.desc_range_bind = nvn_plat_flag("nvk_desc_range_bind", 1) != 0;
     g.vbuf_batch = nvn_plat_flag("nvk_replay_cpu_cuts", 1) != 0;
     // 鸿蒙与宿主也编译这一份后端，只有安卓默认启用收窄与段间交接。
-#ifdef __ANDROID__
+#ifdef __ANDROID__   // 只给安卓：收窄与段间交接只在安卓实测后默认开
     const int sync_default = 1;
 #else
     const int sync_default = 0;
@@ -6968,7 +6969,7 @@ static void pd_pass_begin(struct nvn_gpu_cmd_s *c, int occlusion) {
         pd_vertex_barrier(c, c->pd_reopen_bar ? (pend | NVK_PD_W_ATTACH) : pend); pend = 0; c->pd_reopen_bar = 0;
     }
     c->pd_begin = pend;
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     // 不变量（宿主用例守门）：遮挡通道延迟屏障时，留到通道里的只能有附件写。图像传输写（清图 / 上传）之后的
     // 通道附件 LOAD 读没有别的屏障覆盖，必须开通道前补；留着即记一次，--pd-occl-defer 的传输写档据此判定。
     if (occlusion && g.pd_occl_defer && c->feedback_on && (c->pd_begin & ~(uint32_t)NVK_PD_W_ATTACH))
@@ -7832,6 +7833,7 @@ static void destroy_shader_modules(VkDevice dev, struct shader_modules *m) {
         free(v);
         v = nx;
     }
+    free(m->vp_src);
     free(m->lw_src);
     if (m->lw_mu_ok) pthread_mutex_destroy(&m->lw_mu);
     if (m->blend_guard) {
@@ -8097,6 +8099,14 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
                         s2a_spv_req_name(req), d.caps[i],
                         s->key[0], s->key[1], s->key[2], s->key[3], s->key[4], s->key[5], s->key[6], s->key[7]);
     }
+    // 按阶段「用」子组（只声明能力不算，翻译器每个阶段都声明）：设备 supportedStages 不含这个阶段时，子组指令会让驱动编译器
+    //   直接 abort（实测一款只有计算阶段的移动 GPU，片元 shuffle 实测 LLVM ERROR），不是 VK 错误码——在交给驱动之前拒收，库件退回现编
+    //   只对子组阶段严格的驱动（vk_device.h subgroup_stages_strict）；别的驱动交给下面 nvn_vk_subgroup_stage.h 在机上降单通道
+    if (d.subgroup_uses && g.dev->subgroup_stages_strict && !(g.subgroup_stages & (uint32_t)vk_shader_stage(s->stage)))
+        return spv_dev_fail(err,
+                    "spv compliance: 本机这个阶段没有子组（supportedStages %#x，阶段 %#x；用到子组 %u 处；程序键 %02x%02x%02x%02x%02x%02x%02x%02x）",
+                    g.subgroup_stages, (unsigned)vk_shader_stage(s->stage), d.subgroup_uses,
+                    s->key[0], s->key[1], s->key[2], s->key[3], s->key[4], s->key[5], s->key[6], s->key[7]);
     for (unsigned i = 0; i < d.n_ext; i++) {
         int req = s2a_spv_ext_req(d.exts[i]);
         if (req == SPV_REQ_CORE) continue;
@@ -8159,6 +8169,8 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 #include "nvn_vk_barrier_uniform.h"  // 「分支里的 barrier」提到包住它的最外层选择头之前 / 换成 OpNop（屏障不支配出口 = 非一致控制流里的 barrier；nvk_barrier_uniform=1/2 开）
 #include "nvn_vk_hmma_gather.h"
 #include "nvn_vk_sg_inline.h"
+#include "nvn_vk_varying_pack.h"   // 建管线报内存不足时顶点 / 片元接口打包重试
+#define VP_KEEP_MIN 9
 // 数组采样层坐标改写（nvn_vk_array_query.h）的缺省值按设备定：规范要求驱动自己把层号夹到视图的层范围，合规驱动上这段改写结果不变、
 //   只是每次数组采样多一次尺寸查询和一次夹取，所以只对实测需要的驱动缺省开。目前只有华为 Maleoon 一族（vendorID 0x19E5、驱动名以 Maleoon 开头；
 //   实测 Maleoon 920，驱动名 "Maleoon 920"、driverID 9、驱动版本 3104880233）。nvk_array_query 显式设 0 / 1 仍能强制。
@@ -8262,6 +8274,11 @@ static nvn_gpu_rc shader_modules_create(const struct nvn_gpu_shader_s *sh, VkSha
         s2a_sha256_init(&hash);
         s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
         s2a_sha256_final(&hash, m->spirv_digest);
+    }
+    // 接口打包重试要两端原文：只留通用 varying 多的顶点 / 片元（实测 11 个建不出、10 个能建的驱动，留到 9 个起有余量；多数着色器不留）
+    if ((sh->stage == NVN_GPU_SH_VS || sh->stage == NVN_GPU_SH_FS) && ci.codeSize / 4 <= UINT32_MAX &&
+        nvn_vk_vpack_count(ci.pCode, (uint32_t)(ci.codeSize / 4), sh->stage == NVN_GPU_SH_VS) >= VP_KEEP_MIN && (m->vp_src = malloc(ci.codeSize))) {
+        memcpy(m->vp_src, ci.pCode, ci.codeSize); m->vp_words = (uint32_t)(ci.codeSize / 4);
     }
     {   // 层号回绕的改写源：只对写 BuiltIn Layer 的模块（顶点阶段）/ 读它的模块（片元阶段）留一份字；其余阶段不留。
         const size_t lw_n = ci.codeSize / sizeof(uint32_t);
@@ -10456,6 +10473,55 @@ static nvn_gpu_rc pipe_gpl_prepare_states(const nvn_gpu_pipe_desc *d, const stru
     return rc(NVN_GPU_OK);
 }
 
+// 建管线报 OUT_OF_HOST_MEMORY 时：两端通用 varying 按片元实际读到的分量打包进更少的 Location 再建一次（只动这一条失败的管线）。
+//   有的驱动（实测一款移动 GPU）重顶点把 11 个 vec4 输出槽全给片元时建不出，同样分量打包成 9–10 槽就能建（见 nvn_vk_varying_pack.h）。
+//   只认两阶段（VS+FS）、两端模块是装载时那份（顶点可以是去掉点大小那份，打包后同样去掉；片元混合保护 / 深度替换 / 层号回绕变体不打包）；
+//   认不出的形状原样返回失败。
+static VkResult pipe_retry_packed(const nvn_gpu_pipe_desc *d, const struct pipe_gpl_lay_ctx *lay, const VkGraphicsPipelineCreateInfo *gp, VkPipeline *out) {
+    const struct shader_modules *vm = d->st[NVN_GPU_SH_VS].sh ? lay->modules[NVN_GPU_SH_VS] : NULL, *fm = d->st[NVN_GPU_SH_FS].sh ? lay->modules[NVN_GPU_SH_FS] : NULL;
+    if (!vm || !fm || !vm->vp_src || !fm->vp_src || gp->stageCount != 2) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkPipelineShaderStageCreateInfo st[2];
+    int vs_no_ps = 0;
+    for (uint32_t k = 0; k < 2; k++) {
+        st[k] = gp->pStages[k];
+        if (st[k].stage == VK_SHADER_STAGE_VERTEX_BIT) {
+            if (st[k].module == vm->mod_no_ps && vm->mod_no_ps) vs_no_ps = 1;
+            else if (st[k].module != vm->mod) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        } else if (st[k].stage != VK_SHADER_STAGE_FRAGMENT_BIT || st[k].module != fm->mod) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    uint32_t *nv = NULL, *nf = NULL, nvw = 0, nfw = 0; int before = 0; const char *why = "";
+    int after = nvn_vk_vpack_link(vm->vp_src, vm->vp_words, fm->vp_src, fm->vp_words, &nv, &nvw, &nf, &nfw, &before, &why);
+    if (after > 0 && vs_no_ps) {   // 顶点原先用的是去掉点大小那份：打包后的顶点同样去掉，去不掉就不重试
+        uint32_t ps_words = 0; int ps_status = NVK_PS_UNCHANGED; const char *ps_why = "";
+        uint32_t *ps = nvn_vk_drop_point_size(nv, nvw, &ps_words, &ps_status, &ps_why);
+        if (ps) { free(nv); nv = ps; nvw = ps_words; } else { after = -1; why = "打包后的顶点去不掉点大小"; }
+    }
+    VkResult r = VK_ERROR_OUT_OF_HOST_MEMORY, mr = VK_SUCCESS;
+    if (after > 0) {
+        VkShaderModule m[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+        for (int k = 0; k < 2 && mr == VK_SUCCESS; k++) {
+            VkShaderModuleCreateInfo mi = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)(k ? nfw : nvw) * 4, .pCode = k ? nf : nv };
+            mr = vkCreateShaderModule(g.d, &mi, NULL, &m[k]);
+        }
+        if (mr == VK_SUCCESS) {
+            for (uint32_t k = 0; k < 2; k++) st[k].module = m[st[k].stage == VK_SHADER_STAGE_VERTEX_BIT ? 0 : 1];
+            VkGraphicsPipelineCreateInfo t = *gp; t.pStages = st;
+            r = plc_vk_gfx(g.d, g_plc, 1, &t, NULL, out);
+        }
+        for (int k = 0; k < 2; k++) if (m[k] != VK_NULL_HANDLE) vkDestroyShaderModule(g.d, m[k], NULL);
+    }
+    free(nv); free(nf);
+    static unsigned logs;
+    if (__atomic_fetch_add(&logs, 1, __ATOMIC_RELAXED) < 32) {
+        const uint8_t *vk = d->st[NVN_GPU_SH_VS].sh->src_key, *fk = d->st[NVN_GPU_SH_FS].sh->src_key;
+        char line[260];
+        snprintf(line, sizeof line, "%s接口打包重试 vs %02x%02x%02x%02x fs %02x%02x%02x%02x：槽 %d→%d%s%s 模块 %d 管线 %d", r == VK_SUCCESS ? "" : "【红】",
+                 vk[0], vk[1], vk[2], vk[3], fk[0], fk[1], fk[2], fk[3], before, after, *why ? " " : "", why, (int)mr, (int)r);
+        nvn_plat_log(r == VK_SUCCESS ? NVN_PLAT_LOG_INFO : NVN_PLAT_LOG_RED, "pipe", line);
+    }
+    return r;
+}
+
 static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreateFlags extra_flags,
                                      struct nvn_gpu_pipe_s **out, nvn_gpu_err *err, int *compile_required,
                                      enum pipe_canon_mode canon) {
@@ -10912,6 +10978,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         else if (!t_warm_scope) draw_create_begin();
         const uint64_t c0 = thread_cpu_ns(), w0 = now_ns();
         gvr = plc_vk_gfx(g.d, g_plc, 1, &gp, NULL, &p->pipe);
+        if (gvr == VK_ERROR_OUT_OF_HOST_MEMORY && !cache_probe) gvr = pipe_retry_packed(d, &lay, &gp, &p->pipe);
         const uint64_t w1 = now_ns(), c1 = thread_cpu_ns();
         if (canon) atomic_fetch_sub_explicit(&g_canon_creating, 1, memory_order_relaxed);
         else if (!t_warm_scope) draw_create_end();
@@ -12608,7 +12675,7 @@ static void pass_record_begin_impl(struct nvn_gpu_cmd_s *c, const VkRenderPassBe
     }
     if (dyn_ri) vkCmdBeginRendering(c->cb, dyn_ri);
     else        vkCmdBeginRenderPass(c->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     // 不变量（宿主用例守门）：
     // 遮挡通道延迟屏障时，留到通道里的只能有附件写。图像传输写之后的通道附件 LOAD 读必须开通道前补。
     if (d->occlusion && g.pd_occl_defer && c->feedback_on && (c->pd_begin & ~(uint32_t)NVK_PD_W_ATTACH))
@@ -13278,7 +13345,7 @@ static void occl_begin(struct nvn_gpu_cmd_s *c, VkQueryPool pool, uint32_t idx) 
 }
 static uint32_t g_occl_query_max = OCC_QUERY_SPARE_MAX;   // 一个声明槽名下最多几个续段槽；只有宿主用例（nvn_gpu_vk_test_occl_query_max）改小，免得为了碰到保险丝要画几万笔
 static uint32_t g_occl_skip_begin;   // 宿主用例（nvn_gpu_vk_test_occl_skip_begin）：每段第 N 个续段槽（从 1 数）不开，让它读回时「没回来」；0 = 不干预
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 static uint32_t g_occl_reserve_fail;   // 宿主用例：强制续段预留失败
 #endif
 // 这个查询续不下去了：记下（q_used 的 2 位）、计入 nvn_unimpl，返回 0——调用方照常拆通道，只是这个查询不再续数。
@@ -13293,7 +13360,7 @@ static int occl_spare_reserve(struct nvn_gpu_cmd_s *c, int32_t slot, struct occl
     const uint32_t j = c->qspare_used;
     k->fresh = 0;
     if (c->q_used[slot] & 2) return 0;   // 这个查询已经记过丢，不重复计
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
     if (g_occl_reserve_fail) return occl_lost(c, slot);
 #endif
     if (j == 0 || c->q_owner[j - 1] != (uint32_t)slot) c->q_run_start = j;   // 换了查询：新的一串
@@ -13617,7 +13684,7 @@ uint32_t nvn_gpu_vk_test_push_capacity(nvn_gpu_cmd ch, nvn_gpu_stage st) {
 uint32_t nvn_gpu_vk_test_occl_chunk(void) { return OCC_CHUNK; }
 uint32_t nvn_gpu_vk_test_occl_query_max(uint32_t n) { const uint32_t old = g_occl_query_max; g_occl_query_max = n ? n : OCC_QUERY_SPARE_MAX; return old; }
 uint32_t nvn_gpu_vk_test_occl_skip_begin(uint32_t n) { const uint32_t old = g_occl_skip_begin; g_occl_skip_begin = n; return old; }
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 void nvn_gpu_vk_test_occl_reserve_fail(uint32_t n) { g_occl_reserve_fail = n; }
 #endif
 uint32_t nvn_gpu_vk_test_occl_declared_miss(uint32_t on) { const uint32_t old = g_occl_declared_miss; g_occl_declared_miss = on; return old; }

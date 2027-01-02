@@ -331,7 +331,7 @@
 "app.library.cantOpen.storage" = "This phone couldn’t create a folder for this game, most likely because storage is full. Free up space in Settings > General > iPhone Storage, then swipe the app away and open it again.";
 "app.library.missing.title" = "Game resources are missing";
 "app.library.packBroken" = "Only part of this game’s resources were copied — the copy was probably interrupted. In S2Arm on your computer, click “Export…” for this game, tick this phone and start to add what’s missing. When it’s done, tap “Check again”.";
-"app.library.packMissing" = "This game’s resources aren’t on the phone yet. In S2Arm on your computer, click “Export…” for this game, tick this phone and start, and the resources are copied over automatically. You can also export without ticking a device and put both of its files from the “S2Arm Game Packs” folder, the .s2arm and the .img, in this app’s “Import Here” folder in the Files app. Then tap “Check again”.";
+"app.library.packMissing" = "This game’s resources aren’t on the phone yet. In S2Arm on your computer, click “Export…” for this game, tick this phone and start, and the resources are copied over automatically. You can also export without ticking a device and put both of its files from the “S2Arm Game Packs” folder, the .s2arm and the .img, in the “Import Here” folder in %@. Then tap “Check again”.";
 "app.library.reopen.message" = "You can play only one game each time the app is opened. Swipe the app away in the app switcher, open it again, then choose this game.";
 "app.library.reopen.title" = "Close and reopen the app";
 "app.library.stillMissing" = "Checked just now — the complete resources still aren’t there.\n\n";
@@ -498,10 +498,10 @@
 "notice.batch" = "Batch %d of %d";
 "notice.cable" = "Cable";
 "notice.imgFile" = "GameName.img";
-"notice.step.img" = "Or export this game on your computer, put both of its files from the “S2Arm Game Packs” folder, the .s2arm and the .img, in the “Import Here” folder of “%@” in the Files app, and open “%@” again. It’s picked up automatically.";
-"notice.step.imgApp" = "Or export this game on your computer and put the .s2arm from this game’s folder on the computer (and the .img, if there is one) in the “Import Here” folder of “%@” in the Files app, then tap “I’ve copied it — check again” below.";
+"notice.step.img" = "Or export this game on your computer, put both of its files from the “S2Arm Game Packs” folder, the .s2arm and the .img, in the “Import Here” folder in %1$@, and open “%2$@” again. It’s picked up automatically.";
+"notice.step.imgApp" = "Or export this game on your computer and put the .s2arm from this game’s folder on the computer (and the .img, if there is one) in the “Import Here” folder in %@, then tap “I’ve copied it — check again” below.";
 "notice.step.auto" = "In S2Arm on your computer, click “Export…” for this game, tick this phone and start; the resources are copied over automatically — the easiest way.";
-"save.blocked" = "%@\n\nCopy your data somewhere safe before deciding: open the Files app → “On My iPhone” (“On My iPad” on iPad) → “%@”, and copy the whole “S2A” folder somewhere else. Unfinished operations are recorded in S2A/save-transfer/save-transactions. You can also select this device in Finder on a Mac → “Files”, and drag out the “S2A” folder under this app.\n\nAfter copying, you can repackage and install to try again, or tap “Start game anyway…”.";
+"save.blocked" = "%1$@\n\nCopy your data somewhere safe before deciding: open %2$@, and copy the whole “S2A” folder somewhere else. Unfinished operations are recorded in S2A/save-transfer/save-transactions. You can also select this device in Finder on a Mac → “Files”, and drag out the “S2A” folder under “%3$@”.\n\nAfter copying, you can repackage and install to try again, or tap “Start game anyway…”.";
 "save.busy" = "The previous save operation is still running. Try again when it finishes.";
 "save.checking" = "Checking saves…";
 "save.deviceSave" = "Device save";
@@ -518,7 +518,7 @@
 "save.inspected" = "Backup checked. Waiting for your confirmation.";
 "save.intro" = "The game hasn’t started yet. You can export your save to Files, import a .s2asave backup from a Mac or another device, or import a save folder or zip from another emulator or tool (JKSV, Checkpoint, Ryujinx, yuzu and so on). Your current save is kept before restoring.";
 "save.journalUnreadable" = "Can’t read the save operation records folder (%@), so there’s no way to tell whether the last import / restore finished.\n%@";
-"save.location" = "Save location: open the Files app → On My iPhone (On My iPad on iPad) → %@ → %@\n\nPut a save folder in its original format there (exported from a console, JKSV / Checkpoint and similar tools, or copied from the same game's SaveData on your computer) and the game uses it the next time you start. When you quit, it's updated with your latest progress; copy the whole folder to the same place on your computer or another device to keep playing.\n\nA .s2asave backup exported here doesn't go in this folder: tap \"Choose a backup to check…\" to restore it.\n\nCopying from a computer: on a Mac, select this device in the Finder sidebar → Files, drag the folder onto \"%@\", then use the Files app to move it into the location above.";
+"save.location" = "Save location: open %1$@ → %2$@\n\nPut a save folder in its original format there (exported from a console, JKSV / Checkpoint and similar tools, or copied from the same game's SaveData on your computer) and the game uses it the next time you start. When you quit, it's updated with your latest progress; copy the whole folder to the same place on your computer or another device to keep playing.\n\nA .s2asave backup exported here doesn't go in this folder: tap \"Choose a backup to check…\" to restore it.\n\nCopying from a computer: on a Mac, select this device in the Finder sidebar → Files, drag the folder onto \"%3$@\", then use the Files app to move it into the location above.";
 "save.location.problem" = "The save you put there last time wasn't loaded: %@. Your current save is unchanged.";
 "save.players" = "Player: %@. The save location below holds this player’s saves only. Exports, imports and iCloud sync cover every player’s saves for this game together.";
 "save.player.first" = "Player 1";
@@ -823,7 +823,10 @@
 "d2r.simulator" = "The simulator supports touch-view wiring checks only.";
 "d2r.title" = "Diablo II";
 "d2r.manage" = "Diablo II Save Management";
-"d2r.location" = "Files → On My iPad → S2Arm";
+"files.where" = "the Files app → “On My iPhone” (“On My iPad” on iPad) → “%@”";
+"files.where.lc" = "LiveContainer → touch and hold “%@” → “Open Data Folder” → “Documents”";
+"files.where.lcShared" = "LiveContainer → settings of “%1$@” → “Convert to Private App”, then touch and hold “%1$@” → “Open Data Folder” → “Documents”";
+"files.where.lcOther" = "the data folder LiveContainer set for “%@” → “Documents”";
 "d2r.import" = "Import Character Folder…";
 "d2r.export" = "Export Save Folder…";
 "d2r.play" = "Play";

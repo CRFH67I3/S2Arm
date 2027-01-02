@@ -46,7 +46,7 @@ struct InputSettingsSheet: View {
 
     /// 弹窗高度；出图用例给高一点，整页一次看完
     let height: CGFloat
-    init(model: S2ArmLauncherModel, gameID: String, height: CGFloat = LauncherTheme.Metrics.settingsHeight) {
+    init(model: S2ArmLauncherModel, gameID: String, height: CGFloat = LauncherTheme.Metrics.tallHeight) {
         self.height = height
         self.model = model
         self.gameID = gameID
@@ -177,21 +177,27 @@ struct InputSettingsSheet: View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
             LauncherSheetHeading(loc.t("input.sheet.title"), game: game?.name ?? gameID)
             // 玩家选择（本地最多 4 位玩家）：每位玩家一份键位、各自保存；切玩家不丢没保存的改动
+            // 右侧放状态（沿用玩家 1 / 玩家 1 的来源标签），切页签时页头高度不变，不把下面内容往下挤
+            HStack(alignment: .center, spacing: LauncherTheme.Space.large) {
                 LauncherTabs(options: (1...4).map { (value: String($0), label: t("player\($0)")) },
                                   selection: String(player), idPrefix: "input.player.", choose: { value in
                     guard let p = Int(value), p != player, !saving else { return }
                     configs[player] = config   // 保险：切之前把这位的改动先记下（平时 onChange(of: config) 已记）
                     player = p
                 })
+                    .fixedSize()
                     .disabled(saving)
-            // 这位还没单独保存过：显示的就是玩家 1 的键位（与起局一致），保存后单独生效
-            if inherited {
-                Text(t("player.inherit")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(LauncherPalette.warning).launcherWrap()
-            }
-            // #1987：页内标玩家 1 这款用的是哪一套（同 iPad 页顶）：单独存过的 = 自定义，跟着所有游戏的默认 = 默认；初始状态（标准键位）不标
-            if player == 1, let tag = sourceTag {
-                Text(tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("input.source")
+                Spacer(minLength: 0)
+                if player > 1, inherited {
+                    let note = loc.t("input.player.inheritShort")
+                    Text(note).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
+                        .launcherTooltip(t("player.inherit"))
+                } else if player == 1, let tag = sourceTag {
+                    Text(tag).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityIdentifier("input.source")
+                }
             }
         }
         .launcherSheetHeader(.tabs)
@@ -331,7 +337,7 @@ struct InputSettingsSheet: View {
             Button { config.keyboard[selected] = nil; recording = nil } label: {
                 Image(systemName: "xmark.circle").frame(width: 24, height: 24).contentShape(Rectangle())
             }
-            .controllerButtonStyle(.plain).controllerRingRadius(.infinity).foregroundStyle(.secondary).accessibilityLabel(t("key.clear"))
+            .controllerButtonStyle(.launcherGlyph).foregroundStyle(.secondary).accessibilityLabel(t("key.clear"))
             .controllerID("input.keyboard.clear")
             .launcherWideClick(6, vertical: 6) { config.keyboard[selected] = nil; recording = nil }.padding(.trailing, 6)
         }
@@ -541,7 +547,7 @@ struct InputSettingsSheet: View {
             .disabled(saving).launcherTooltip(t("preset.help"))
             Spacer(minLength: 0)
             status()
-            Button(t("cancel"), icon: "xmark") { cancel() }
+            Button(changes(all: true) > 0 ? t("cancel") : loc.t("action.close"), icon: "xmark") { cancel() }
                 .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(saving).controllerShortcut(.back)
             let changed = changes(all: false)
             Button(changed > 0 ? count("input.save.count", changed) : t("save"), icon: "checkmark") { save() }
@@ -774,7 +780,7 @@ struct InputControllerMap: View {
                     .font(.system(size: right ? LauncherTheme.IconSize.tiny : LauncherTheme.IconSize.small, weight: .medium)).foregroundStyle(LauncherTheme.Colors.text)
                     .frame(width: 20, height: 20)
                     .background(JoyConGeometry.ink, in: right ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4)))
-                    .opacity(0.65).contentShape(Rectangle()).help(text(right ? "map.home" : "map.capture"))
+                    .opacity(0.65).contentShape(Rectangle()).launcherTooltip(text(right ? "map.home" : "map.capture"))
                     .position(x: right ? 38 : w - 38, y: JoyConGeometry.auxiliaryY).accessibilityHidden(true)
             }
             .frame(width: w, height: h)
@@ -822,7 +828,7 @@ struct InputControllerMap: View {
         .controllerID("input.map." + target)
         .accessibilityLabel(names.target(target)).accessibilityValue(names.short(config, target))
         .accessibilityAddTraits(active ? [.isSelected] : [])
-        .help(names.target(target) + " · " + names.short(config, target))
+        .launcherTooltip(names.target(target) + " · " + names.short(config, target))
     }
 
     private func key(_ target: String, wide: Bool = false, onStick: Bool = false, auxiliary: Bool = false) -> some View {
@@ -860,6 +866,6 @@ struct InputControllerMap: View {
                     .contentShape(Rectangle()).onTapGesture { pick(target) }.launcherHandCursor().accessibilityHidden(true)
             }
         }
-        .help(names.target(target) + " · " + names.short(config, target))
+        .launcherTooltip(names.target(target) + " · " + names.short(config, target))
     }
 }

@@ -181,10 +181,10 @@ class IdentityTarget(unittest.TestCase):
         self.c = types.SimpleNamespace(r={}, private=self.tmp.name, library=Path(self.tmp.name))
         self.ph = types.SimpleNamespace(udid="UDID1", key="UDID1", bid="io.s2arm.games.team1")
 
-    def target(self, rows, team="TEAM1"):
+    def target(self, rows, team="TEAM1", want=None):
         cl = types.SimpleNamespace(apps=lambda: rows)
         with patch.object(install, "devpush_client", lambda c, udid, bid, w: cl), patch.object(install, "main_executable", lambda c: "S2Arm"):
-            return install.identity_target(self.c, self.ph, team)
+            return install.identity_target(self.c, self.ph, team, want)
 
     def test_altstore_renamed_bundle_same_team(self):
         rows = [("com.example.other", "Other", "TEAM1"), ("io.s2arm.games.team1.TEAM1", "S2Arm", "TEAM1")]
@@ -203,6 +203,21 @@ class IdentityTarget(unittest.TestCase):
             self.target([("io.s2arm.games.team9.TEAM9", "S2Arm", "TEAM9")])
         self.assertEqual(e.exception.code, "identity_team_mismatch")
         self.assertIn("团队 TEAM9", str(e.exception)); self.assertIn("团队 TEAM1", str(e.exception))
+
+    def test_the_app_in_use_is_never_swapped_for_another(self):
+        """选用的、点名的那个：两个同团队时不挑启动器装的；它是别的团队签的就照实报"""
+        own, alt = ("io.s2arm.games.team1", "S2Arm", "TEAM1"), ("com.alt.s2arm", "S2Arm", "TEAM1")
+        install.layout.save_device(self.c, "UDID1", dict(chosenBundleId="com.alt.s2arm"))
+        self.assertEqual(self.target([own, alt]), "com.alt.s2arm")
+        self.assertEqual(self.target([own, alt], want="io.s2arm.games.team1"), "io.s2arm.games.team1", "点名的先于记着的")
+        self.assertEqual(self.target(None), "com.alt.s2arm", "列不出：照选用的")
+        with self.assertRaises(install.Failure) as e:
+            self.target([own, ("com.alt.s2arm", "S2Arm", "TEAM9")])
+        self.assertEqual(e.exception.code, "identity_team_mismatch")
+        self.assertEqual(self.target([own]), "io.s2arm.games.team1", "记着的那个已经不在：照旧按团队挑")
+        with self.assertRaises(install.Failure) as e:
+            self.target([own], want="com.alt.s2arm")
+        self.assertEqual(e.exception.code, "phone_app_gone")
 
     def test_none_installed_and_cannot_list(self):
         with self.assertRaises(install.Failure) as e:
@@ -224,6 +239,19 @@ class DevpushApps(unittest.TestCase):
             self.assertEqual(d.apps(), [("com.acme.one", "S2Arm", "QB6", "0.6.11", "standalone", "1", "Game One")], "七列：类别 S2AKind、有壳号、主屏名")
         with patch.object(d, "call", lambda *a: (1, "不认识的操作 apps")):
             self.assertIsNone(d.apps(), "工具太旧：None，调用方照旧用启动器的包名")
+
+
+class InsideLiveContainer(unittest.TestCase):
+    def test_never_delivered_to_another_app(self):
+        """选用的在 LiveContainer 里：照实报，不碰手机、不改交给外面的另一个"""
+        import contextlib
+        c = types.SimpleNamespace(r=dict(device="UDID1"), begin=lambda *a: None)
+        with patch.object(install, "packer_phone_lock", lambda c: contextlib.nullcontext()), patch.object(install, "device_of", lambda c: "iPhone"), \
+                patch.object(install.layout, "load_device", lambda c, k: dict(liveContainerTarget=dict(id="lc:one"), chosenBundleId="x")), \
+                patch.object(install, "phone_for", lambda c: self.fail("不该碰手机")):
+            with self.assertRaises(install.Failure) as e:
+                install.phone_identity(c)
+        self.assertEqual(e.exception.code, "identity_unavailable"); self.assertIn("LiveContainer", str(e.exception))
 
 
 class FreeAccountGuide(unittest.TestCase):

@@ -1017,6 +1017,7 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.SessionExitEvidenceTest
 s2a_gate_step "$PY" "$android_dir/tests/job_contract_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/sysdata_pack_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/pack_layout_test.py"
+s2a_gate_step "$PY" "$android_dir/tests/caps_gl_guest_test.py"   # #3594：进包清单带出包的 gl_guest 结论
 s2a_gate_step "$PY" "$android_dir/tests/direct_pack_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/direct_library_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/shader_pack_test.py"
@@ -1024,6 +1025,7 @@ s2a_gate_step "$PY" "$android_dir/tests/direct_qa_compare_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/mutex_timedlock_test.py"   # macOS 无 pthread_mutex_timedlock：可移植实现的超时 / 获锁 / 不空转
 s2a_gate_step bash "$android_dir/tests/mono_wait_test.sh"   # 等待按单调钟：墙钟前跳不提前醒（带负对照）；源码扫描在 tests/wallclock_wait_lint_test.sh
 s2a_gate_step "$PY" "$android_dir/tests/vulkan_modules_test.py"
+s2a_gate_step "$PY" "$android_dir/tests/homebrew_fixture_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/filecopy_test.py"
 
 # 拆线程主机套件（PR #498）：counter/audio/metrics/Runtime.Tests 跨平台；run_lifecycle 仅 Linux。

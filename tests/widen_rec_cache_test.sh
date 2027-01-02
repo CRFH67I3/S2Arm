@@ -3,7 +3,8 @@
 #   ① 缓存里已有同内容那份、文件时间是 3 小时前 → rec_get 复用（不重解）、软链指向它、文件时间刷新到 1 分钟内
 #   ② 缓存里没有 → 解压进缓存、本局那份与缓存同一份数据（硬链接）
 #   ③ 建好后缓存条目被清理删掉 → 本局那份照样能读（硬链接，不是软链；12-11：只刷新时间仍有「刚建链就被删」的竞态）
-# 反证：去掉 rec_get 里的 touch → ① 的文件时间仍是 3 小时前；改回软链 → ③ 读不到
+#   ④ 12-29 rec_live：本局 rec/ 落在缓存目录下（缓存同卷，硬链不跨卷、不退回复制进临时目录所在盘）；退出随 trap 删 live 目录；6 小时前的 live.* 被收、刚建的不动
+# 反证：去掉 rec_get 里的 touch → ① 的文件时间仍是 3 小时前；改回软链 → ③ 读不到；去掉 rec_live → ④ 的 rec/ 在 $T 下
 set -u
 H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
@@ -21,4 +22,12 @@ rec_get g2 "$RECS/g1/two.rec.zst"
 ck "② 缓存没有：解压进缓存、本局那份不是软链" '[ "$(cat "$T/rec/g2.rec")" = REC-TWO ] && [ ! -L "$T/rec/g2.rec" ]'
 rm -f "$cf"
 ck "③ 缓存条目被删后本局那份照样能读" '[ "$(cat "$T/rec/g1.rec" 2> /dev/null)" = REC-ONE ]'
+# ④ rec_live：放一个 7 小时前的旧 live 目录、一个刚建的；在子 shell 里跑（trap 退出删 live）
+C=$T/c4; mkdir -p "$C/live.1" "$C/live.2" "$C/rec" "$T/t4/rec"; touch -t "$(date -v-7H +%Y%m%d%H%M.%S 2> /dev/null || date -d '-7 hours' +%Y%m%d%H%M.%S)" "$C/live.1"
+eval "$(sed -n '/^rec_live() {/,/^}/p' "${WRC_SH:-$H/tests/visual/widen_gate.sh}")"
+( T=$T/t4; LIVE=; trap 'rm -rf ${LIVE:+"$LIVE"}' EXIT; rec_live && echo "$LIVE" > "$T/../live4" && readlink "$T/rec" > "$T/../link4"; RECC=$C/rec; rec_get g4 "$RECS/g1/two.rec.zst" && { stat -c %i "$T/rec/g4.rec" 2> /dev/null || stat -f %i "$T/rec/g4.rec"; } > "$T/../ino4" )
+lv=$(cat "$T/live4" 2> /dev/null)
+ck "④ 本局 rec/ 是指向缓存目录下 live.<pid> 的软链" '[ -n "$lv" ] && [ "$(cat "$T/link4")" = "$lv" ] && case $lv in "$C"/live.*) true;; *) false;; esac'
+ck "④ 录像在 live 目录里是缓存那份的硬链（同 inode）" '[ -s "$T/ino4" ] && [ "$(cat "$T/ino4")" = "$(stat -c %i "$C/rec"/g1_two.rec.*.rec 2> /dev/null || stat -f %i "$C/rec"/g1_two.rec.*.rec 2> /dev/null)" ]'
+ck "④ 退出后 live 目录删掉、7 小时前的 live.1 被收、刚建的 live.2 还在" '[ ! -e "$lv" ] && [ ! -e "$C/live.1" ] && [ -d "$C/live.2" ]'
 [ $bad = 0 ] && echo "widen_rec_cache 单测全过" || { echo "widen_rec_cache 单测有不通"; exit 1; }

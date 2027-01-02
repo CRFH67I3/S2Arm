@@ -101,6 +101,44 @@ static int detect_vk(unsigned *skip, int *vulkan, char *why, size_t why_n) {
     return s2a_loader_source_guest_vk(&src, names, 4, skip, vulkan, why, why_n);
 }
 
+static int detect_nosdk(const char *const *names, int n, char *why, size_t why_n) {
+    struct s2a_loader_source src = {.context = NULL, .read = NULL, .release = NULL, .read_at = fake_read_at, .size = fake_size};
+    return s2a_loader_source_guest_nosdk(&src, names, n, why, why_n);
+}
+// 非 SDK 程序判定（s2a_loader_source_guest_nosdk，#3631）：期望值手写——只有「第一个是 main、没有 sdk 模块、谁都不定义 7 个 SDK 入口」回 1。
+static int run_nosdk_cases(void) {
+    char why[192]; int n = 0;
+    static const char *const only_main[] = {"main"};
+    static const char *const main_sub[] = {"main", "subsdk0"};
+    static const char *const with_sdk[] = {"main", "sdk"};
+    static const char *const sub_first[] = {"subsdk0", "main"};
+    // S1 自制程序：只有 main，动态符号表只有空符号（静态链接、只带相对重定位，D-3HPH 那类）→ 1
+    reset(); add_module("main", NULL, 0, NULL, 0, NULL, 0);
+    assert(detect_nosdk(only_main, 1, why, sizeof why) == 1 && strstr(why, "SDK")); printf("ok nosdk S1 (%s)\n", why); n++;
+    // S2 自制程序带两个模块、各有无关导出 → 1
+    reset(); { const char *e0[] = {"main"}; const char *e1[] = {"SDL_Init"};
+      add_module("main", NULL, 0, e0, 1, NULL, 0); add_module("subsdk0", NULL, 0, e1, 1, NULL, 0); }
+    assert(detect_nosdk(main_sub, 2, why, sizeof why) == 1); printf("ok nosdk S2\n"); n++;
+    // S3 main 定义 nnMain（SDK 程序的常态）→ 0
+    reset(); { const char *e[] = {"nnMain"}; add_module("main", NULL, 0, e, 1, NULL, 0); }
+    assert(detect_nosdk(only_main, 1, why, sizeof why) == 0 && !why[0]); printf("ok nosdk S3\n"); n++;
+    // S4 别的模块定义 nninitStartup → 0
+    reset(); { const char *e[] = {"nninitStartup"}; add_module("main", NULL, 0, NULL, 0, NULL, 0); add_module("subsdk0", NULL, 0, e, 1, NULL, 0); }
+    assert(detect_nosdk(main_sub, 2, why, sizeof why) == 0); printf("ok nosdk S4\n"); n++;
+    // S5 只是导入（未定义）_init_libc0、没人定义 → 1（判的是「有没有定义」）
+    reset(); { const char *i[] = {"_init_libc0"}; add_module("main", i, 1, NULL, 0, NULL, 0); }
+    assert(detect_nosdk(only_main, 1, why, sizeof why) == 1); printf("ok nosdk S5\n"); n++;
+    // S6 有 sdk 模块：不论符号表 → 0
+    reset(); add_module("main", NULL, 0, NULL, 0, NULL, 0); add_module("sdk", NULL, 0, NULL, 0, NULL, 0);
+    assert(detect_nosdk(with_sdk, 2, why, sizeof why) == 0); printf("ok nosdk S6\n"); n++;
+    // S7 第一个模块不是 main → 0
+    reset(); add_module("main", NULL, 0, NULL, 0, NULL, 0); add_module("subsdk0", NULL, 0, NULL, 0, NULL, 0);
+    assert(detect_nosdk(sub_first, 2, why, sizeof why) == 0); printf("ok nosdk S7\n"); n++;
+    // S8 有一个模块读不出（文件缺）→ 0，不猜
+    reset(); add_module("main", NULL, 0, NULL, 0, NULL, 0);
+    assert(detect_nosdk(main_sub, 2, why, sizeof why) == 0); printf("ok nosdk S8\n"); n++;
+    return n;
+}
 // 一个用例的模块串：<名>=<导入,…>/<导出,…>，分号隔开（格式见 vk_guest_cases.tsv 头注释）
 static void add_spec_module(const char *spec_name, char *imports, char *exports, int has_name) {
     const char *imp[64], *exp[64]; int ni = 0, ne = 0;
@@ -169,6 +207,41 @@ int main(int argc, char **argv) {
       add_module("subsdk0", drvimp, 1, drvexp, 2, NULL, 0);
       add_module("sdk", NULL, 0, exp, 1, NULL, 0); }
     assert(detect(why, sizeof why) == 0); printf("ok sdl-nvn (%s)\n", why);
+
+    // 2b. rule1，main 同时导入 nvnBootstrapLoader（#3594）：glShaderSource 只是名字串（经 eglGetProcAddress 取），映像里带 GLSL，
+    //     GL 驱动模块自己也导入 NVN。出包 gfx_api.py ① 不看 NVN 导入、判 gl、不出直连库；运行时也必须认成 OpenGL 款，否则落进 NVN 直连、0 帧
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader", "eglCreateWindowSurface", "eglGetProcAddress"};
+      const char *drvimp[] = {"nvnBootstrapLoader"}; const char *drvexp[] = {"glShaderSource", "eglGetProcAddress"};
+      const char *mmimp[] = {"nvnBootstrapLoader"}; const char *mmexp[] = {"NvMMBufMgrInit"};
+      static const char body[] = "glShaderSource\0#version 320 es\nprecision highp float;\n";   // 那款 main 里 37 段都是这样开头
+      add_module("main", imp, 3, NULL, 0, body, sizeof body - 1);
+      add_module("subsdk0", drvimp, 1, drvexp, 2, NULL, 0);
+      add_module("subsdk1", mmimp, 1, mmexp, 1, NULL, 0);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 1 || !strstr(why, "GLSL")) {
+        fprintf(stderr, "FAIL nvn-import-gl: 期望 判 OpenGL 款（rule1，GLSL），读到 %d（%s）\n", detect(why, sizeof why), why);
+        return 1;
+    }
+    printf("ok nvn-import-gl (%s)\n", why);
+
+    // 2c / 2d. 去掉「导入 NVN 又不导入 glShaderSource 就判否」之后，graphics/nvn/tests/t_gfx_api.py 里判 nvn 的两个样本走回退判法仍判 0（期望手写）：
+    //   2c 为 SDL 导入 EGL 的 NVN 款：带 SDL GLES 渲染器（映像有 glShaderSource 名字串），着色器不写 #version → 缺 GLSL
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader", "eglCreateWindowSurface"};
+      static const char body[] = "glShaderSource\0attribute vec4 a_position;\n";
+      add_module("main", imp, 2, NULL, 0, body, sizeof body - 1);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 0) { fprintf(stderr, "FAIL sdl-gles-nvn: 期望 0（没有 #version），读到 1（%s）\n", why); return 1; }
+    printf("ok sdl-gles-nvn\n");
+    //   2d glslc 现编 GLSL 的 NVN 款：main 里 5 处 #version、导入 glShaderSource 名字串，但不建 EGL 窗口表面 → 缺 ①
+    reset();
+    { const char *imp[] = {"nvnBootstrapLoader"};
+      static const char body[] = "glShaderSource\0#version 450\n#version 450\n#version 450\n#version 450\n#version 450\n";
+      add_module("main", imp, 1, NULL, 0, body, sizeof body - 1);
+      add_module("sdk", NULL, 0, (const char *const[]){"nvnBootstrapLoader"}, 1, NULL, 0); }
+    if (detect(why, sizeof why) != 0) { fprintf(stderr, "FAIL glslc-nvn: 期望 0（不建 EGL 窗口表面），读到 1（%s）\n", why); return 1; }
+    printf("ok glslc-nvn\n");
 
     // 3. rule1：main 导入 eglCreateWindowSurface + glShaderSource，主程序映像里带 GLSL（无 GL 驱动模块也能认）
     reset();
@@ -242,7 +315,8 @@ int main(int argc, char **argv) {
 
     // ---- Vulkan 客体判定（s2a_loader_source_guest_vk，#3328）：用例与出包侧（vulkan_modules_test.py）同一份 vk_guest_cases.tsv ----
     int nvk = run_vk_cases(argc > 1 ? argv[1] : NULL);
+    int nns = run_nosdk_cases();
     reset();
-    printf("PASS guest_gl: 10 cases + guest_vk: %d cases\n", nvk);
+    printf("PASS guest_gl: 10 cases + guest_vk: %d cases + guest_nosdk: %d cases\n", nvk, nns);
     return 0;
 }

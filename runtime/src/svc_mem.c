@@ -2,6 +2,7 @@
 // vawin.c + layout.c 持有宿主地址窗口；Apple 可用远端影子，Android 暂沿用窗口内布局。
 // 4 KB 游戏页按 16 KB 分组记账；Android 映射原语使用实际宿主页，Apple 共享内存保留 16 KB 对齐。
 // 随包表：addr_need.tsv（出包组装 pack/ship_ext.py 从产物根拷进 App，runtime/build.mk 按这行自动收清单）
+#include "../include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include <sys/stat.h>
 #include <dlfcn.h>
 #include "s2a_init_fail.h"
@@ -117,7 +118,7 @@ const s2a_layout *s2a_layout_get(void) { return &L; }
 // 窗口里一段第一次放开成可读写之前调（vawin.c s2a_guest_commit）：客体内存文件后备溢出模式按块定后备（预算内匿名、超出的块换文件）。
 //   只登记匿名占位 → 读写的放开点；vm_remap 别名盖上去的（alias_map、MapMemory 对齐路径、MapSharedMemory）不调——那段的页是源的，不占这边的后备。
 //   不进 native.h（出包抽取阶段的键）；安卓窗口另有实现（vawin_android.inc），不调
-#ifndef __ANDROID__
+#if !S2A_LINUX_HOST
 void s2a_guest_commit(uint64_t a, uint64_t n);
 #define GUEST_COMMIT(a, n) s2a_guest_commit((uint64_t)(a), (uint64_t)(n))
 #else
@@ -161,7 +162,7 @@ int s2a_loader_store64(uint64_t *where, uint64_t v) {
     prot_changed(lo, page);
     return e ? -1 : 0;
 }
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__)   // 只给安卓：nn::ro 补绑导入，只有安卓装 NRO
 // 安卓同一语义（loader.c 安卓 s2a_nro_map 补绑）：页权限从 /proc/self/maps 读（tracking/platform.c s2a_track_platform_protection）；
 //   可写就直接写，只读的数据页经跟踪器同一钩子临时加写、写入、恢复，可执行页不写。导入表连续、一次补绑上千个槽落在少数几页：
 //   同一次补绑里按页记住权限（s2a_loader_store64_begin 清掉，每次 s2a_nro_map 补绑前调；补绑在 g_nro_mu 锁内、单线程）
@@ -389,7 +390,7 @@ void s2a_mem_test_host_avail(uint64_t v) { g_test_host_avail = v; g_pool_grown =
 void s2a_mem_test_host_meminfo(int ok, uint64_t avail, uint64_t total, uint64_t avphys) { s2a_mem_test_host_avail(s2a_host_avail_pick(ok, avail, total, avphys)); }
 void s2a_mem_test_headroom_div(uint64_t d) { g_pool_headroom_div = d ? d : 8; }
 static uint64_t host_avail(void) { return g_test_host_avail; }
-#elif defined(__ANDROID__)
+#elif S2A_LINUX_HOST
 // 安卓按 MemAvailable 算宿主余量（宿主接口 meminfo：/proc/meminfo，ActivityManager 同口径；开局自检「当前可用」也读它）。
 //   原先用 sysconf(_SC_AVPHYS_PAGES)：只数完全空闲的页、不算可回收的页缓存，安卓把大部分内存拿去做页缓存，它常年只有几百 MB——
 //   D-BW2D（16 GB 机，起局即按池上限挂物理内存的一款）：开局自检「当前可用 4961 MB」，超池那一刻这里读到 632 MB，扣掉留的 512 MB 池只扩了 4 MB 就拒，
@@ -807,7 +808,7 @@ uint64_t s2a_mem_init(const char *npdm) {
     if (g_npdm_ounce) { void s2a_guest_tick_hz_set(uint64_t); s2a_guest_tick_hz_set(31250000); LOG("NPDM 是 Switch 2 布局：系统计数器按 31.25 MHz"); }
     LOG("布局：程序号 %016llx 类型 %u SystemResourceSize %#llx｜别名 %#llx+%#llx 堆 %#llx+%#llx 栈 %#llx+%#llx TLS/IO %#llx+%#llx 可随机 %#llx+%#llx",
         (unsigned long long)g_program_id, t, (unsigned long long)sr, (unsigned long long)L.alias_base, (unsigned long long)L.alias_size, (unsigned long long)L.heap_base, (unsigned long long)L.heap_size, (unsigned long long)L.stack_base, (unsigned long long)L.stack_size, (unsigned long long)L.tlsio_base, (unsigned long long)L.tlsio_size, (unsigned long long)L.aslr_base, (unsigned long long)L.aslr_size);
-#if defined(__ANDROID__) && !defined(S2A_UNIT_TEST)
+#if S2A_LINUX_HOST && !defined(S2A_UNIT_TEST)
     host_avail_report();
 #endif
 #if !defined(__ANDROID__) && !defined(__OHOS__)

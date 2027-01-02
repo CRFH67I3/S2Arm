@@ -3834,7 +3834,7 @@ static int nvn_be_wait_ex(uint64_t fence, uint64_t timeout_ns, int strict) {
     const uint64_t dl = mono_now_ns() + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     hl_mutex_lock(&g_mu);
     int r = 0, blk = !fence_reached_locked(fence, strict); if (blk) { pthread_mutex_unlock(&g_mu); DM_BLOCK_BEGIN(); hl_mutex_lock(&g_mu); atomic_fetch_add(&g_be_wait_blocked, 1); atomic_store(&g_be_wait_last_fence, fence); }
-    while (!fence_reached_locked(fence, strict) && !dm_gfx_session_stopping()) if ((r = mono_cond_wait_until(&g_cv, &g_mu, dl))) break;
+    while (!fence_reached_locked(fence, strict) && !dm_gfx_session_stopping()) if ((r = mono_cond_wait_until_k(&g_cv, &g_mu, dl, S2A_HLW_GPU))) break;
     int ok = fence_reached_locked(fence, strict);
     if (blk) atomic_fetch_sub(&g_be_wait_blocked, 1);
     pthread_mutex_unlock(&g_mu);
@@ -5390,7 +5390,7 @@ static void up_wake(void) { hl_mutex_lock(&g_up_wmu); pthread_cond_broadcast(&g_
 static void up_wait_zero(_Atomic int *v) {
     if (!atomic_load(v)) return;
     DM_BLOCK_BEGIN(); hl_mutex_lock(&g_up_wmu);
-    while (atomic_load(v)) mono_cond_wait_until(&g_up_wcv, &g_up_wmu, mono_now_ns() + 10000000ull);
+    while (atomic_load(v)) mono_cond_wait_until_k(&g_up_wcv, &g_up_wmu, mono_now_ns() + 10000000ull, S2A_HLW_GPU);
     pthread_mutex_unlock(&g_up_wmu); DM_BLOCK_END();
 }
 static unsigned g_up_seq;
@@ -13783,7 +13783,7 @@ static NvArena *arena_new(size_t minimum) {   // caller holds g_mu
         for (NvArena *it in g_arenas) { if (it->fence > g_done && it->fence < wf) wf = it->fence; if (it->sfence > g_seg_done && it->sfence < ws) ws = it->sfence; }
         if (wf == UINT64_MAX && ws == UINT64_MAX) break;   // all blocks are this segment's own: nothing to wait for
         const uint64_t dl = mono_now_ns() + (uint64_t)ARENA_WAIT_S * 1000000000ull; int late = 0;
-        while (!(wf != UINT64_MAX && g_done >= wf) && !(ws != UINT64_MAX && g_seg_done >= ws)) if (mono_cond_wait_until(&g_cv, &g_mu, dl)) { late = 1; break; }
+        while (!(wf != UINT64_MAX && g_done >= wf) && !(ws != UINT64_MAX && g_seg_done >= ws)) if (mono_cond_wait_until_k(&g_cv, &g_mu, dl, S2A_HLW_GPU)) { late = 1; break; }
         g_arena_waits++; if (late && !g_arena_wait_late++) MLOG("【红】 frame scratch: waited %d s for the GPU to give a block back, made a new one (%llu MB of blocks; first case)", ARENA_WAIT_S, (unsigned long long)(g_arena_bytes >> 20));
     }
     NvArena *a = [NvArena new]; a->buf = [g_dev newBufferWithLength:need options:MTLResourceStorageModeShared];
@@ -15410,7 +15410,7 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k, int *timed_out
     if (at >= 0 && g_pp[at].stuck && !g_pp[at].done) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 1; return nil; }
     if (at >= 0) { blk = !g_pp[at].done; if (blk) { DM_BLOCK_BEGIN(); g_pp_wait_n++; } uint64_t w0 = bp_now();
         const uint64_t dl = mono_now_ns() + (uint64_t)ms * 1000000ull;
-        while (!g_pp[at].done) if (ms ? mono_cond_wait_until(&g_pp_cv, &g_pp_mu, dl) == ETIMEDOUT : hl_cond_wait(&g_pp_cv, &g_pp_mu)) break;
+        while (!g_pp[at].done) if (ms ? mono_cond_wait_until_k(&g_pp_cv, &g_pp_mu, dl, S2A_HLW_BUILD) == ETIMEDOUT : hl_cond_wait_k(&g_pp_cv, &g_pp_mu, S2A_HLW_BUILD)) break;
         if (blk && bp_now() - w0 > (uint64_t)PSO_WAIT_LONG_MS * 1000000ull) { static unsigned n; if (n++ < 8) MLOG("【红】 a first use waited %.0f ms for its pipeline to compile%s", (bp_now() - w0) / 1e6, g_pp[at].done ? "" : ": past the stuck-compiler cap DM_NVN_PSO_UNSAFE_WAIT_MS, skipped after all (the picture may be wrong until the pipeline arrives)"); }
         if (g_pp[at].done) { ps = g_pp[at].ps; g_pp[at].ps = nil; g_pp[at].used = 0; }
         else { *timed_out = 1; g_pp[at].stuck = 1; g_pp_timeouts++; } }
@@ -15694,7 +15694,7 @@ static int advb_gate(const prog_t *p, NvShader *vs, NvShader *fs) {
     int ms = pso_unsafe_wait_ms(), busy; uint64_t w0 = bp_now();
     const uint64_t dl = mono_now_ns() + (uint64_t)ms * 1000000ull;
     hl_mutex_lock(&g_advb_mu);
-    while ((busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY)) if (ms ? mono_cond_wait_until(&g_advb_cv, &g_advb_mu, dl) == ETIMEDOUT : hl_cond_wait(&g_advb_cv, &g_advb_mu)) { busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY; break; }
+    while ((busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY)) if (ms ? mono_cond_wait_until_k(&g_advb_cv, &g_advb_mu, dl, S2A_HLW_BUILD) == ETIMEDOUT : hl_cond_wait_k(&g_advb_cv, &g_advb_mu, S2A_HLW_BUILD)) { busy = advb_state(fs, mode, NULL, NULL) == ADVB_BUSY; break; }
     pthread_mutex_unlock(&g_advb_mu);
     fuw_note(FUW_ADVB, bp_now() - fw0);
     if (!busy) return 0;
@@ -16437,24 +16437,44 @@ static uint64_t g_warm_mps;   // task / mesh pipelines the prewarm built (M line
 static id mtk_warm(const pso_skey *sk, NSString *mkey, NSString *fkey, NSString *tkey, uint32_t pad, NSData **key);   // nvn_geometry.inc
 static void mtk_warm_claim(NSData *key, id ps);
 static void warm_task(WarmTask *t) { atomic_fetch_add(&g_warm_busy, 1); par_write_in_place = 1; warm_hold_begin(); warm_task_(t); warm_hold_end(); par_write_in_place = 0; atomic_fetch_sub(&g_warm_busy, 1); }   // the prewarm writes what it compiles into the archive (pso_archive.h)
+// 逐键追踪：DM_PSO_TRACE=<键,键,…>（程序键前 16 位十六进制，逗号 / 空格分隔）时，预热里这些键的着色器行（S 行、C 行）各打一行结局：
+//   建好 / 库里没有、跳过 / 载入失败（计算行再报管线建没建成）。不设不打。预热建成功本不打逐键日志、库里没有时只计数，
+//   要核「点名的这几条在机上建出来了没有」只能看总数，分不到键（一次着色器修复的真机验证就卡在这里）
+static int warm_traced(NSString *key) {
+    static NSSet<NSString *> *keys; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableSet<NSString *> *s = [NSMutableSet set]; const char *e = getenv("DM_PSO_TRACE");
+        for (NSString *k in [@(e ? e : "") componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@", \t"]])
+            if (k.length >= 16) [s addObject:[k substringToIndex:16].lowercaseString];
+        keys = s;
+        if (s.count) MLOG("pipeline prewarm trace: %lu shader keys named in DM_PSO_TRACE, each one's prewarm outcome is logged", (unsigned long)s.count);
+    });
+    return keys.count && key.length >= 16 && [keys containsObject:[key substringToIndex:16].lowercaseString];
+}
+static const char *warm_trace_miss(int had) { return had ? "【红】 its library failed to load" : "not in the shader library: skipped"; }
 static void warm_task_(WarmTask *t) {
     @autoreleasepool {
         if (t->kind == 0) {
+            int tr = warm_traced(t->key), had = tr && shader_loadable(t->key);
             NvShader *sh = warm_shader(t->key, t->stage);
+            if (tr) MLOG("pipeline prewarm trace: shader %s stage %d: %s", t->key.UTF8String, t->stage, sh ? "built" : warm_trace_miss(had));
             if (sh) { WarmItem *item = [WarmItem new]; item->kind = 0; item->key = t->key; item->shader = sh; warm_enqueue(item); g_warm_shaders++; }
             g_warm_done++; return;
         }
         // 出包预建（g_pb_only）不判这道线：建完即放、什么都不常驻，按「建了没认领」记数会把覆盖面砍掉（预编覆盖面不缩），还把没活着的条数写进地址额度（g_pb_unclaimed）
-        if ((t->kind == 1 || t->kind == 2) && !g_pb_only && pb_warm_full((g_warm_rps + g_warm_cps) - (g_warm_claim_rps + g_warm_claim_cps))) { g_warm_done += t->kind == 1 ? (long)t->rs.count : 1; return; }   // 管线额度：到预热线就停，剩下的首遇时建
+        if ((t->kind == 1 || t->kind == 2) && !g_pb_only && pb_warm_full((g_warm_rps + g_warm_cps) - (g_warm_claim_rps + g_warm_claim_cps))) { if (t->kind == 2 && warm_traced(t->key)) MLOG("pipeline prewarm trace: compute shader %s: not built, the prewarm pipeline budget is used up", t->key.UTF8String); g_warm_done += t->kind == 1 ? (long)t->rs.count : 1; return; }   // 管线额度：到预热线就停，剩下的首遇时建
         if (t->kind == 2) {
+            int tr = warm_traced(t->key), had = tr && shader_loadable(t->key);
             NvShader *cs = warm_shader(t->key, 5); NSError *e = nil;
-            if (cs && cs->tensor == 1) { g_warm_skip_fz++; g_warm_done++; return; }   // a tensor-core network program: never dispatched (nvn_tensor.inc), no pipeline
+            if (tr && !cs) MLOG("pipeline prewarm trace: compute shader %s: %s", t->key.UTF8String, warm_trace_miss(had));
+            if (cs && cs->tensor == 1) { if (tr) MLOG("pipeline prewarm trace: compute shader %s: built, a tensor-core program: no pipeline", t->key.UTF8String); g_warm_skip_fz++; g_warm_done++; return; }   // a tensor-core network program: never dispatched (nvn_tensor.inc), no pipeline
             id<MTLFunction> fn = cs && t->fc ? se_warm(cs, t->fc) : cs ? cs->fn : nil;   // S2Arm #800: a C line's emulation bits (warm_parse): the variant a run before made, else made at its first use
-            if (cs && !fn) { g_warm_skip_fz++; g_warm_done++; return; }
+            if (cs && !fn) { if (tr) MLOG("pipeline prewarm trace: compute shader %s: built, its sampler-emulation variant is made at first use: no pipeline yet", t->key.UTF8String); g_warm_skip_fz++; g_warm_done++; return; }
             t_par_msl_note = !cs ? NULL : (t->fc ? [@"sampler-emulation variant of " stringByAppendingString:cs->mslnote ?: @"?"] : cs->mslnote).UTF8String; t_par_msl_src = cs && !t->fc ? cs->mslsrc.fileSystemRepresentation : NULL;
             id ps = fn ? par_compute(fn, par_ckey(cs, t->fc), &e) : nil;
             t_par_msl_note = t_par_msl_src = NULL;
             if (cs && !ps) MLOG("【红】 background compute pipeline creation failed: %s", e.localizedDescription.UTF8String);
+            if (tr && cs) MLOG("pipeline prewarm trace: compute shader %s: %s", t->key.UTF8String, ps ? "built, compute pipeline built" : "built, 【红】 compute pipeline creation failed (see above)");
             if (ps) { WarmItem *item = [WarmItem new]; item->kind = 2; item->fc = t->fc; item->key = t->key; item->shader = cs; item->object = ps; warm_enqueue(item); g_warm_cps++; }
             g_warm_done++; return;
         }

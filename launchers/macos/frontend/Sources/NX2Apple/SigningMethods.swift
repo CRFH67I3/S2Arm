@@ -24,7 +24,6 @@ struct SigningMethods: View {
         var importTitle = ""
     }
     let mode: PhoneOverview.SignMode, account: Account, cert: Certificate
-    let externalNote: String
     /// 控件号开头
     let id: String
     let pick: (PhoneOverview.SignMode) -> Void
@@ -39,9 +38,11 @@ struct SigningMethods: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LauncherTheme.Space.medium) {
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.small) {
-                SigningOption(selected: mode == .appleId, title: "Apple ID", note: loc.t("sign.appleId.note"), id: id + ".appleId", strong: true) { pick(.appleId) }
-                if mode == .appleId { panel.padding(.leading, SigningOption<EmptyView>.indent).padding(.bottom, LauncherTheme.Space.xSmall) }
+            VStack(alignment: .leading, spacing: 0) {
+                SigningOption(selected: mode == .appleId, title: "Apple ID", note: accountNote, id: id + ".appleId", strong: true) { pick(.appleId) }
+                LauncherReveal(mode == .appleId) {
+                    panel.padding(.leading, SigningOption<EmptyView>.indent).padding(.top, LauncherTheme.Space.small).padding(.bottom, LauncherTheme.Space.xSmall)
+                }
             }
             SigningOption(selected: mode == .devCert, title: loc.t("s2arm.sign.cert"), note: cert.note, color: cert.color, id: id + ".devCert", strong: true) {
                 if cert.imported { pick(.devCert) } else { openCert() }
@@ -51,8 +52,13 @@ struct SigningMethods: View {
                 else { button(cert.importTitle, "square.and.arrow.down", ".importCert", action: openCert) }
             }
             .controllerRowLead(id + ".devCert")
-            SigningOption(selected: mode == .external, title: loc.t("exportsheet.sign.none.title"), note: externalNote, id: id + ".external", strong: true) { pick(.external) }
+            SigningOption(selected: mode == .external, title: loc.t("exportsheet.sign.none.title"), note: loc.t(mode == .external ? "s2arm.sign.externalNote" : "exportsheet.sign.none.note"), id: id + ".external", strong: true) { pick(.external) }
         }
+    }
+
+    /// 没选它的时候写登没登录；选了照旧写它是什么，账号在下面那块
+    private var accountNote: String {
+        mode == .appleId || account.name.isEmpty ? loc.t("sign.appleId.note") : loc.t(account.expired ? "sign.appleId.expired" : "sign.appleId.in").replacingOccurrences(of: "{0}", with: account.name)
     }
 
     /// 两列不能按，只有里面的按钮会亮

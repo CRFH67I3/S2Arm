@@ -427,6 +427,8 @@ def android_known_inactive(src):
                     if simple:
                         value = (simple.group(2) or simple.group(3)) == "__ANDROID__"
                         if simple.group(1): value = not value
+                    elif re.fullmatch(r"!?\s*S2A_LINUX_HOST", expr):   # runtime/include/s2a_linux_host.h：安卓为 1
+                        value = not expr.startswith("!")
                     elif "||" not in expr and re.match(r"defined\s*\(\s*__APPLE__\s*\)\s*&&", expr):
                         value = False
                 stack.append((active, value))

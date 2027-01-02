@@ -216,7 +216,7 @@ struct lp_prepared;
 #define FACT_PROBE_HARD 4096   // 探查记录按程序真实需要动态长度存；这是防异常的硬顶（远超实测，超了打红计数、整程序不进复用），不是容量（12-12）
 struct fact_probe { uint32_t handle; int32_t cb; uint8_t st; };   // cb 可为打包值（用户常量缓冲里的分离句柄，如 0x11000F）
 struct fact_probes { uint16_t n; uint8_t on; const struct fact_probe *p; };
-struct entry { struct rp_prog prog; struct nvk_prog_note_proof note_proof; struct nvk_warm_draw draw; struct lp_prepared *prepared; int failed; uint8_t transient_fail; int warm; int warm_hit; uint8_t nowindow_seed; uint8_t nowindow_reused; uint8_t numeric_checked; uint8_t link_padded; struct s2a_frag_outputs outputs; uint8_t outputs_unknown; uint8_t fact_ok; uint32_t fact_mask[4]; struct fact_probes fact_probes; uint8_t res_ok; uint8_t res_key[32]; uint8_t seen; };   // res_key：这份程序的结果合并比对键（结果摘要 / 负载长度 / 阶段数 / c1 的 SHA-256，见 alias_key_hash；结果合并 #1355）；seen：rp_shader_reset 按「同一 entry 只释放一次」去重时的临时标记   // fact_*：结果字节里读出的「编译器实际读了哪些绑定事实」（nvk_shader_fact_cache.h），work_run 里算好，发布后由提交线程入表   // warm：预热带发布；warm_hit：已被真实 draw 采用过一次（验收计数口径）
+struct entry { struct rp_prog prog; struct nvk_prog_note_proof note_proof; struct nvk_warm_draw draw; struct lp_prepared *prepared; int failed; uint8_t transient_fail; uint8_t lanes_refused; int warm; int warm_hit; uint8_t nowindow_seed; uint8_t nowindow_reused; uint8_t numeric_checked; uint8_t link_padded; struct s2a_frag_outputs outputs; uint8_t outputs_unknown; uint8_t fact_ok; uint32_t fact_mask[4]; struct fact_probes fact_probes; uint8_t res_ok; uint8_t res_key[32]; uint8_t seen; };   // res_key：这份程序的结果合并比对键（结果摘要 / 负载长度 / 阶段数 / c1 的 SHA-256，见 alias_key_hash；结果合并 #1355）；seen：rp_shader_reset 按「同一 entry 只释放一次」去重时的临时标记   // fact_*：结果字节里读出的「编译器实际读了哪些绑定事实」（nvk_shader_fact_cache.h），work_run 里算好，发布后由提交线程入表   // warm：预热带发布；warm_hit：已被真实 draw 采用过一次（验收计数口径）
 // 只要绑定反射（rp_shader_reflect_compute，张量核超分网络顶替）：置位期间 build_compute 只解析绑定、不装着色器，resolve_compute_slow 只取在手的结果字节（离线库 / 跨局缓存 / 出包预编库）、
 //   不现编、不发布进 g_progs（同 iOS nvn_mtl.m t_refl_only）。出包预编库按 reflect_only 取（libpack_fetch）：只要绑定表，不核存储窗口变体 / 能力 / 共享内存这些执行闸。只在提交线程上置位
 static _Thread_local int t_cs_refl;
@@ -2467,7 +2467,8 @@ static void lp_note_keys(const uint8_t keys[6][8], int nst, uint32_t stages) {  
         if (!nvn_hm_get(&g_lp_stagekeys, k)) nvn_hm_put(&g_lp_stagekeys, k, (void *)1);
     }
 }
-enum { LPBAD_BUILD = 1 };   // 取到了库程序、build 不过（绑定映射 / 解析不认 / 绑定数超限 / 绑定核对回退）
+enum { LPBAD_BUILD = 1,    // 取到了库程序、build 不过（绑定映射 / 解析不认 / 绑定数超限 / 绑定核对回退）
+       LPBAD_LANES };      // 只是本机子组宽度跑不了这份计算库件：绑定表是好的，只要反射（t_cs_refl）时照取
 static _Atomic uint64_t g_n_libpack, g_n_libpack_bad, g_lp_unaligned_refused;
 // 计算程序「为什么没走出包预编库」的备忘（只作诊断，不影响取程序）：按计算阶段键记最近 64 个，回放层的 spill 派发行与调查用。
 //   命中库的键撤掉旧备忘；备忘满了按轮转覆盖。查表的是回放线程、写表的是提交线程 / 预热线程，一把小锁。
@@ -2939,7 +2940,8 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
     // 这个身份取过库程序但 build 不过、已记坏：不再取，但把原因写进备忘（原先这里直接返回，备忘还是上次命中时的「没有」，
     //   spill 派发行会报「没有出库记录」）。按记坏原因归类，不是按文本。
     void *bad = nvn_hm_get(&g_lp_bad, identity);
-    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD ? CSN_BUILD : CSN_REJECT);
+    if ((uintptr_t)bad == LPBAD_LANES && ckey && t_cs_refl) bad = NULL;
+    if (bad && ckey) cs_note_set(ckey, (uintptr_t)bad == LPBAD_BUILD || (uintptr_t)bad == LPBAD_LANES ? CSN_BUILD : CSN_REJECT);
     struct s2a_libpack *lp = bad ? NULL : libpack_for_locked(root);
     if (lp) {
         nvn_gpu_caps caps;
@@ -3051,11 +3053,12 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
 }
 // 库件取用失败：记住，下次直接走现编（不再取一遍、拼一遍）。
 // 「不可用」按程序身份计：首遇并行时几条线程会各标同一份程序，只有第一次进坏表的那次计数和打印。
-static void libpack_mark_bad(const uint8_t identity[32], const uint8_t *ckey) {
+static void libpack_mark_bad_why(const uint8_t identity[32], const uint8_t *ckey, uintptr_t why) {
     int fresh = 0;
     pthread_mutex_lock(&g_lp_mu);
     if (!g_lp_bad_init) { nvn_hm_init(&g_lp_bad, 32); g_lp_bad_init = 1; }
-    if (!nvn_hm_get(&g_lp_bad, identity)) { nvn_hm_put(&g_lp_bad, identity, (void *)(uintptr_t)LPBAD_BUILD); fresh = 1; }
+    const uintptr_t had = (uintptr_t)nvn_hm_get(&g_lp_bad, identity);
+    if (!had || (had == LPBAD_LANES && why == LPBAD_BUILD)) { nvn_hm_put(&g_lp_bad, identity, (void *)why); fresh = !had; }
     pthread_mutex_unlock(&g_lp_mu);
     if (ckey) cs_note_set(ckey, CSN_BUILD);   // 计算：当场写进备忘（调用方知道阶段键）；不知道键的路径由下一次取库命中记坏表时补
     if (!fresh) return;
@@ -3063,6 +3066,7 @@ static void libpack_mark_bad(const uint8_t identity[32], const uint8_t *ckey) {
     if (n <= 4) { char b[200]; snprintf(b, sizeof b, "出包预编程序不可用、退回现编（第 %llu 个，身份 %02x%02x%02x%02x…）", (unsigned long long)n,
         identity[0], identity[1], identity[2], identity[3]); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }
 }
+static void libpack_mark_bad(const uint8_t identity[32], const uint8_t *ckey) { libpack_mark_bad_why(identity, ckey, LPBAD_BUILD); }
 #ifdef S2A_TEST_MARK_BAD
 void nvk_test_libpack_mark_bad(const uint8_t identity[32]) { libpack_mark_bad(identity, NULL); }
 uint64_t nvk_test_libpack_bad_count(void) { return atomic_load(&g_n_libpack_bad); }
@@ -3978,7 +3982,7 @@ static struct entry *warm_work_run(const struct nvk_prog_rec *rec, int nst) {
             }
             warm_diag("程序预热：片元输出与配方不相容（身份 %02x%02x%02x%02x…，写掩码 %#x），留给首绘核对",
                       rec->identity[0], rec->identity[1], rec->identity[2], rec->identity[3], writes);
-        } else libpack_mark_bad(rec->identity, compute ? rec->keys[0] : NULL);
+        } else libpack_mark_bad_why(rec->identity, compute ? rec->keys[0] : NULL, le && le->lanes_refused ? LPBAD_LANES : LPBAD_BUILD);
         if (!compute) lp_diag_add(LP_WARM_REJECT);
         if (le) entry_free(le);
     }
@@ -5123,11 +5127,13 @@ static struct entry *build_compute(const uint8_t *bytes, size_t len, const struc
         e->failed = 1; return e;
     }
     e->prog.support_bytes = cp.support_bytes; e->prog.spill_bytes = cp.spill_bytes;
-    const uint32_t host_lanes = nvn_vk_subgroup_size ? nvn_vk_subgroup_size() : 0;
+    // 只要反射（t_cs_refl，张量核网络顶替）时只读绑定表、模块不执行：下面两条按本机宽度判的执行闸不核（同 reflect_only）。
+    //   原先照核：窄子组设备（Mali 为 16）上网络层的库件整份作废，顶替取不到绑定、网络输出没人写，3D 画面全黑。
+    const uint32_t host_lanes = nvn_vk_subgroup_size && !t_cs_refl ? nvn_vk_subgroup_size() : 0;
     if (lib && nvn_vk_cs_lib_warp_scan(cp.stage.spirv, cp.stage.spirv_bytes, host_lanes))
-        e->failed = 1;   // 便携库的逐道交换序列要按本机宽度重新编译，预热和首用共用这条判定。
+        e->failed = e->lanes_refused = 1;   // 便携库的逐道交换序列要按本机宽度重新编译，预热和首用共用这条判定。
     if (host_lanes && host_lanes < 32 && nvn_vk_spirv_native_lanes(cp.stage.spirv, cp.stage.spirv_bytes)) {
-        if (lib) e->failed = 1;   // 便携库件按 32 道编、在窄子组上算错：不用，改由本机翻译器按本机宽度编（那边会模拟 32 道）
+        if (lib) e->failed = e->lanes_refused = 1;   // 便携库件按 32 道编、在窄子组上算错：不用，改由本机翻译器按本机宽度编（那边会模拟 32 道）
         else warp_narrow_note(bytes, len, identity, "计算");
     }
     for (int i = 0; i < cp.binding_count && !e->failed; i++) {
@@ -5433,7 +5439,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
             free(bytes); bytes = NULL; len = 0;
             if (lpe) lpe->prog.lib_sourced = 1;
             if (lpe && !lpe->failed && lib_sampled_numeric(lpe, tex, ntex)) { libpack_note_hit(rq.identity, "cs", unaligned ? LIBPACK_SSBO_WINDOW : LIBPACK_ALIGNED); }
-            else { entry_free(lpe); lpe = NULL; libpack_mark_bad(rq.identity, rp_S.skey[5]); }
+            else { libpack_mark_bad_why(rq.identity, rp_S.skey[5], lpe && lpe->lanes_refused ? LPBAD_LANES : LPBAD_BUILD); entry_free(lpe); lpe = NULL; }
         }
         if (!bytes && !lpe && t_cs_refl) { nvk_compute_request_release(&rq); return -1; }   // 只要反射：在手的来源里没有，不现编
         if (!bytes && !lpe) {

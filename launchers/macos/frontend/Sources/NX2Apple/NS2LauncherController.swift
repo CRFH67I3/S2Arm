@@ -796,7 +796,8 @@ final class NS2LauncherController: ObservableObject {
     }
     /// 分配玩家中，手柄按键转成界面导航（面板设）：分配中 Switch 2 不走中继（relayAllowed = !assigning），
     ///   要靠认手柄的按键回报让 Joy-Con 2 也能按「完成」(A) / 「取消」(B)、移焦点
-    var onAssignNavigate: ((LauncherPadAction) -> Void)?
+    /// 第二个参数：横握的是哪一侧（0 左 / 1 右），不是单只横握 = nil
+    var onAssignNavigate: ((LauncherPadAction, Int?) -> Void)?
     /// Switch 2 原始按键（连接程序报的、未转横握）→ 导航动作（纯函数）。sideways = 单只横握：面键与摇杆照 NS2JoyCon.c 的横握转法
     nonisolated static func padAction(ns2Buttons b: UInt64, kind: Int, sideways: Bool) -> LauncherPadAction? {
         func has(_ bit: Int) -> Bool { b & (1 << UInt64(bit)) != 0 }
@@ -847,7 +848,7 @@ final class NS2LauncherController: ObservableObject {
                 default: break
                 }
             }
-            if let action = Self.padAction(ns2Buttons: buttons, kind: kind, sideways: sideways) { onAssignNavigate(action) }
+            if let action = Self.padAction(ns2Buttons: buttons, kind: kind, sideways: sideways) { onAssignNavigate(action, sideways ? kind - 2 : nil) }
         }
         // 单只当一位 = 横握（图示也横着画），键名照横握写；一对 / Pro 照竖着拿的写
         var shown = buttons

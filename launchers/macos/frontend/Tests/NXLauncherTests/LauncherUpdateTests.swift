@@ -109,6 +109,13 @@ import S2ArmAppleAdapter
         XCTAssertTrue(model.showEnvironment)
         XCTAssertEqual(model.appleLoginHost, "settings")
         XCTAssertEqual(model.updatePopup?["version"] as? String, "9.9.9")
+        XCTAssertEqual(model.availableUpdate?["version"] as? String, "9.9.9", "设置页的按钮跟着换成「查看更新」")
+        // 没在登录：收起设置页，新版弹窗马上看得到
+        model.appleLoginHost = nil; model.updatePopup = nil
+        model.checkForUpdatesManually()
+        await model.updateCheckTask?.value
+        XCTAssertFalse(model.showEnvironment)
+        XCTAssertEqual(model.updatePopup?["version"] as? String, "9.9.9")
     }
 
     func testManualFailuresUseCheckErrorAndStartupFailureIsSilent() async {

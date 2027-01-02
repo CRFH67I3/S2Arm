@@ -69,14 +69,14 @@ extension S2ArmLauncherModel {
     }
 
     /// 插上哪种手机，总控台就换到哪种；拔掉正在看的那种，回到按连着谁判断。
-    ///   刚插上时手机还没准备好（要点「信任」/「允许调试」），隔一阵再读几次。没开着总控台时只记下来，点进去那次现查再换
+    ///   刚插上时手机还没准备好（要点「信任」/「允许调试」），隔一阵再读几次。总控台、签署管理都没开着时只记下来，点进去那次现查再换
     func phoneCable(_ kind: ConsolePlatform, attached: Bool, waits: [Double] = [1.2, 3, 5, 8, 12]) {
         if attached { consoleArrived = kind } else {
             if consoleArrived == kind { consoleArrived = nil }
             if consolePlatform == kind { consolePlatform = nil }
         }
         consoleArrivalTask?.cancel()
-        guard consoleSelected else { return }
+        guard consoleSelected || signingFor != nil else { return }
         consoleArrivalTask = Task { [weak self] in
             for wait in waits {
                 try? await Task.sleep(for: .seconds(wait))
@@ -212,6 +212,15 @@ extension S2ArmLauncherModel {
         case .liveContainer: return "sign.app.liveContainer"
         case .tools: return "sign.app.tools"
         }
+    }
+
+    /// 总览里那台的签署方式；选用 LiveContainer 里的时总览写的是自签，外面那几个照这台自己的设置
+    static func signMode(_ phone: PhoneOverview.Phone?) -> PhoneOverview.SignMode? {
+        phone.flatMap { source(of: $0) == .liveContainer ? $0.signing?.mode ?? $0.signMode : $0.signMode }
+    }
+    /// 这个 S2Arm 里有几款游戏；不知道为空
+    static func gamesText(_ count: Int?, _ loc: Localizer) -> String {
+        count.map { loc.t($0 == 1 ? "sign.app.game" : "sign.app.games").replacingOccurrences(of: "{0}", with: "\($0)") } ?? ""
     }
 
     /// 「选用哪个 S2Arm」：作业 phoneChooseApp 核对它确在这台手机上后记进设备记录；成没成都重新现查总览（选的已不在 → 列表跟着变）。
@@ -403,16 +412,17 @@ extension S2ArmLauncherModel {
 
     /// 「把签名身份交给手机」：作业 phoneIdentity 把这台电脑的签名身份交给总控台这台手机上的 S2Arm（别的工具装的团队对得上也交），
     ///   以后手机上自己签导入的游戏包。成功记下 delivered（完成提示分「交好了」/「已经有了」）；失败走手机作业的失败页（PhoneJobPanel）
-    func phoneIdentity(device: String? = nil, force: Bool = false) {
+    ///   bundleId：交给哪个 S2Arm（不给 = 选用的那个）；account：一定用这个 Apple ID 的证书
+    func phoneIdentity(device: String? = nil, bundleId: String? = nil, account: String? = nil, force: Bool = false) {
         guard let device = device ?? consolePhone?.device else { return }
         guard !phoneBusy else { 
-            phoneQueue.append(QueuedPhone(gameID: nil, kind: .phoneIdentity, name: "S2Arm", device: taskDevice(device)) { [weak self] in self?.phoneIdentity(device: device, force: force) }); return
+            phoneQueue.append(QueuedPhone(gameID: nil, kind: .phoneIdentity, name: "S2Arm", device: taskDevice(device)) { [weak self] in self?.phoneIdentity(device: device, bundleId: bundleId, account: account, force: force) }); return
         }
         identityDelivered = nil
         var session = JobSession(kind: .phoneIdentity, gameID: nil, name: BackendText.launcherText("phone.title.phoneIdentity", language: dynamicLanguage))
-        session.device = taskDevice(device)
+        session.device = taskDevice(device); session.app = bundleId; session.account = account
         start(session) { [weak self] sink in
-            let r = try await self?.provider.phoneIdentity(device: device, force: force, events: sink)
+            let r = try await self?.provider.phoneIdentity(device: device, bundleId: bundleId, account: account, force: force, events: sink)
             self?.identityDelivered = r?.delivered
             return nil
         }

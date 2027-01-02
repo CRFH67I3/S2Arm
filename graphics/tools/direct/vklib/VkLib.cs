@@ -58,14 +58,16 @@ namespace S2A.DshVkLib
         }
 
         /// <summary>本工具身份（同一款重出包时键对上的前提，任一项变就全款重翻）；tools = 调用方给的原生工具身份（libdsx、SPIRV-Cross 的 ToolLib.Fp）</summary>
-        public static string ToolId(string profile, bool imgLoadRaw, string tools) => Sha(string.Join("\0", "dshvk-cache 1", Fp, DshCompiler.Chain, imgLoadRaw ? "1" : "0",
+        public static string ToolId(string profile, bool imgLoadRaw, string tools, uint subgroupStages = DshCompiler.AllSubgroupStages) => Sha(string.Join("\0", "dshvk-cache 1", Fp, DshCompiler.Chain, imgLoadRaw ? "1" : "0",
+            subgroupStages == DshCompiler.AllSubgroupStages ? "" : "subgroup_stages=" + subgroupStages,
             "strip_interlock=" + Environment.GetEnvironmentVariable("S2A_DIRECT_STRIP_INTERLOCK"), "bf=" + Environment.GetEnvironmentVariable("DMSH_BF"),
             ProfileDigest(profile), tools ?? ""));
 
         /// <summary>整批：返回逐键结果（ok / skipped / failed），产物写进 outDir。
         /// imgLoadRaw = 出库目标档案的 shaderStorageImageReadWithoutFormat：false = 最低档案（只读非缓冲图像声明具体格式，
         /// 任何设备都合法的 SPIR-V；不配设备的库取件在绑定核被拒、退回现编——#1850）。</summary>
-        public static List<Row> Build(string pkg, string profile, string outDir, ISpvCross xc, string work, bool imgLoadRaw = false, string cas = null, string tools = null, int jobs = 1)
+        public static List<Row> Build(string pkg, string profile, string outDir, ISpvCross xc, string work, bool imgLoadRaw = false, string cas = null, string tools = null, int jobs = 1,
+            uint subgroupStages = DshCompiler.AllSubgroupStages)
         {
             Directory.CreateDirectory(outDir); Directory.CreateDirectory(work);
             // 逐键互不依赖：键按名排好后并行翻（jobs 路，同 dsh_batch 的并行翻译）；结果按原顺序写回 rows，vk_build.tsv 与单路逐字节相同。
@@ -79,7 +81,7 @@ namespace S2A.DshVkLib
             bool pack0 = DshCompiler.PackOut; DshCompiler.PackOut = true;
             CacheHits = CacheMisses = 0;
             string tid = null;
-            if (cas != null) { Store.Open(Path.Combine(cas, "dshb")); tid = ToolId(profile, imgLoadRaw, tools); }
+            if (cas != null) { Store.Open(Path.Combine(cas, "dshb")); tid = ToolId(profile, imgLoadRaw, tools, subgroupStages); }
             // 逐键进度（#2816：Windows 出安卓包 7908 键这一段原先没有计数，界面停在「编译着色器库 2/5」、日志 8 分钟只有心跳，玩家当成卡死）：
             //   每键（缓存拿来 / 翻完 / 失败 / 跳过都算）计一格，按出包进度协议写 S2A_PROGRESS「直连库·翻译成 Vulkan 已完成/总数」，界面与任务日志都读它
             var tick = new VkProgress("直连库·翻译成 Vulkan", map.Count);   // 写端在 VkProgress.cs（不进 VkFp：只报进度、不改产物）
@@ -117,10 +119,10 @@ namespace S2A.DshVkLib
                     try
                     {
                         if (stage == "gs")
-                            foreach (var (name, bytes) in DshVk.CompileGeometry(key, cc.Value.Code, cc.Value.Ctl, xc, profile, imgLoadRaw, work)) made[name] = bytes;
+                            foreach (var (name, bytes) in DshVk.CompileGeometry(key, cc.Value.Code, cc.Value.Ctl, xc, profile, imgLoadRaw, work, subgroupStages)) made[name] = bytes;
                         else
                         {
-                            DshVk.CompileWithSpv(key, stage, cc.Value.Code, cc.Value.Ctl, outDir, xc, profile, imgLoadRaw, work);
+                            DshVk.CompileWithSpv(key, stage, cc.Value.Code, cc.Value.Ctl, outDir, xc, profile, imgLoadRaw, work, subgroupStages);
                             made[key + "_b.json"] = Encoding.UTF8.GetBytes(DshCompiler.PackFiles[key + "_b.json"]);
                             made[key + "_b.spv"] = DshVk.PackSpv[key + "_b.spv"];
                         }
@@ -180,6 +182,15 @@ namespace S2A.DshVkLib
             if (a.ContainsKey("--lib") != a.ContainsKey("--chain")) { Console.Error.WriteLine("--lib 与 --chain 要一起给"); return 2; }
             // --imgload-raw 1 = 出库目标档案有 shaderStorageImageReadWithoutFormat（只读非缓冲图像声明 Unknown）；缺省 0 = 最低档案，声明具体格式
             bool imgLoadRaw = a.GetValueOrDefault("--imgload-raw", "0") == "1";
+            // --subgroup-stages <掩码> = 出库目标设备的 VkPhysicalDeviceSubgroupProperties.supportedStages（十进制或 0x 十六进制）：
+            //   不在掩码里的阶段，子组操作按单通道翻、不发子组指令；缺省全阶段（原行为）
+            uint subgroupStages = DshCompiler.AllSubgroupStages;
+            if (a.TryGetValue("--subgroup-stages", out var sgs))
+            {
+                bool hex = sgs.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+                if (!uint.TryParse(hex ? sgs[2..] : sgs, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None, null, out subgroupStages))
+                { Console.Error.WriteLine("--subgroup-stages 要一个非负整数（十进制或 0x 十六进制）：" + sgs); return 2; }
+            }
             string dsx = a["--dsx"];
             NativeLibrary.SetDllImportResolver(typeof(NxgalSpvCross).Assembly, (name, asm, path) => name == "dsx" ? NativeLibrary.Load(dsx) : IntPtr.Zero);
             string work = a.GetValueOrDefault("--work", Path.Combine(a["--out"], ".work"));
@@ -188,7 +199,7 @@ namespace S2A.DshVkLib
             int jobs = a.TryGetValue("--jobs", out var js) && int.TryParse(js, out var jn) && jn > 0 ? jn : 1;   // 缺省单路（出包由 direct_lib.py 按本单核数给）
             // SPIR-V → MSL 走 libdsx 进程内 SPIRV-Cross（NxgalSpvCross，iOS 设备与苹果出库同一条）。原先每次外起命令行 spirv-cross（写临时文件 + 起进程），
             //   大款抽 2378 键单路实测 2736 次共 86 秒、占整段 49%；换进程内后 174.6 → 99.2 秒，产物 4757 个逐字节相同
-            var rows = VkLib.Build(a["--pkg"], a["--profile"], a["--out"], new NxgalSpvCross(), work, imgLoadRaw, cas, tools, jobs);
+            var rows = VkLib.Build(a["--pkg"], a["--profile"], a["--out"], new NxgalSpvCross(), work, imgLoadRaw, cas, tools, jobs, subgroupStages);
             Console.WriteLine(VkLib.Summary(rows));
             if (cas != null) Console.WriteLine($"dsh_vklib cache: hit {VkLib.CacheHits}, translated {VkLib.CacheMisses} (store {Path.Combine(cas, "dshb")})");
             // 个别键翻不了不拒绝整库：失败的键记在 vk_build.tsv（出库脚本按它报 🟡 缺口、keys.tsv 不列它们），运行时对缺的键现编；成功的照常打库发布。

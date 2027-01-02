@@ -35,6 +35,15 @@ int s2a_android_vk_session_prepare(const struct s2a_wsi_api *api, const char *ga
 int s2a_android_vk_skip_module(const char *name) { assert(name); return 0; }
 void s2a_nro_table_load(const char *dir) { assert(dir); }
 void s2a_caps_apply(const char *dir) { assert(dir); data_dir_is(dir); }
+// 包内能力清单 gl_guest（出包 gfx_api 的结论，#3594）：只有两例写了这一行，其余例是没有这一行的旧包（-1，runtime 照旧现场判）。
+//   gl-pack：清单 1、现场判法回 0（#3594 那款：main 导入 nvnBootstrapLoader、glShaderSource 只是名字串）→ 必须走 OpenGL；
+//   nvn-pack：清单 0、现场判法回 1 → 按清单不当 OpenGL 款，照描述进 NVN 直连。期望值手写
+int s2a_caps_value(const char *dir, const char *cap, char *why, size_t why_n) {
+    assert(dir && !strcmp(cap, "gl_guest")); data_dir_is(dir);
+    if (!is("v2-source-gl-pack") && !is("v2-source-nvn-pack")) return -1;
+    if (why && why_n) snprintf(why, why_n, "fixture pack conclusion");
+    return is("v2-source-gl-pack");
+}
 void s2a_game_defaults_apply(const char *dir, const char *caps) { (void)dir; (void)caps; }
 void s2a_fps_start(const char *dir) { assert(dir); }
 // 12-02 补齐 runtime.c 后来接上的外部件（原先这里没有替身，本单测在 main 上链接不过）：一律回中性值、不加行为
@@ -89,7 +98,7 @@ void load_modules(const char *dir, const char **names, int n) {
     record("load"); if (is("stop-load")) assert(!s2a_android_runtime_request_stop(session));
 }
 void load_modules_from_source(const struct s2a_loader_source *source, const char **names, int count) {
-    assert((is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct")) &&
+    assert((is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct") || is("v2-source-gl-pack") || is("v2-source-nvn-pack") || is("v2-source-nosdk")) &&
            source==(const struct s2a_loader_source *)0x789 && count==2 && !strcmp(names[0],"main"));
     record("load");
 }
@@ -112,7 +121,7 @@ int s2a_loader_source_guest_gl(const struct s2a_loader_source *source, const cha
         if (why && why_n) snprintf(why, why_n, "fixture OpenGL guest from module dir");
         return 1;
     }
-    if (!is("v2-source-gl") && !is("v2-source-gl-direct")) return 0;
+    if (!is("v2-source-gl") && !is("v2-source-gl-direct") && !is("v2-source-nvn-pack")) return 0;
     if (why && why_n) snprintf(why, why_n, "fixture OpenGL guest");
     return 1;
 }
@@ -143,7 +152,7 @@ int s2a_android_vk_guest_derived(unsigned skip_mask, const char *why) {
 }
 unsigned s2a_unresolved_count(void) { return is("unresolved"); }
 uint64_t s2a_mem_init(const char *npdm) {
-    assert(!strcmp(npdm, (is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct"))
+    assert(!strcmp(npdm, (is("source-ready") || is("v2-source-gl") || is("v2-source-gl-direct") || is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct") || is("v2-source-gl-pack") || is("v2-source-nvn-pack") || is("v2-source-nosdk"))
                          ? "/verified/input/main.npdm" : !strcmp(g_mod_dir, "/frozen/modules") ? "/frozen/modules/main.npdm" : g_dir_npdm));
     record("memory"); return is("stack") ? 3 : 0x10000;
 }
@@ -187,10 +196,27 @@ static void nnmain(void) {
     if (!is("args")) { assert(!pthread_equal(pthread_self(),boot_thread)); struct s2a_android_runtime_status s; assert(!s2a_android_runtime_status(session,&s) && s.state==S2A_RUNTIME_GUEST_RUNNING); }
     guest_calls++; record("nnMain");
 }
-void s2a_host_shutdown(const char *why) { assert(!strcmp(why,"nnMain 返回")); record("shutdown"); }
+void s2a_host_shutdown(const char *why) { assert(!strcmp(why, is("sdk-none") ? "程序入口返回" : "nnMain 返回")); record("shutdown"); }
+// 非 SDK 程序（#3631）：7 个 SDK 入口全无时 guest_main 照 Horizon 进 main 模块入口，x0 = 0、x1 = 主线程句柄（71）。
+//   sdk-none 给入口；sdk-none-nobase 基址未知 → 起局预检仍回 -106。其余例不该问到基址。
+static void hb_entry(uint64_t x0, uint64_t x1) {
+    assert(is("sdk-none") && x0 == 0 && x1 == 71 && !pthread_equal(pthread_self(), boot_thread));
+    guest_calls++; record("entry");
+}
+uint64_t s2a_main_base(void) {
+    assert(is("sdk-none") || is("sdk-none-nobase"));
+    return is("sdk-none") ? (uint64_t)(uintptr_t)hb_entry : 0;
+}
+// 非 SDK 程序判定桩（真实判法由 android/tests/guest_gl_test.c 覆盖）：只有 v2-source-nosdk 回 1，runtime 要选通用 GPU。
+int s2a_loader_source_guest_nosdk(const struct s2a_loader_source *source, const char *const *names, int n, char *why, size_t why_n) {
+    assert(source && n == 2 && names && !strcmp(names[0], "main"));
+    if (!is("v2-source-nosdk")) return 0;
+    if (why && why_n) snprintf(why, why_n, "fixture: no module defines the SDK entries");
+    return 1;
+}
 void *guest_sym(const char *name) {
     if (is("sdk-missing") && (!strcmp(name,"nninitStartup") || !strcmp(name,"_init_libc2"))) return NULL;
-    if (is("sdk-none") && (!strcmp(name,"_init_libc0") || !strcmp(name,"nnosInitialize") || !strcmp(name,"_init_libc1") ||
+    if ((is("sdk-none") || is("sdk-none-nobase")) && (!strcmp(name,"_init_libc0") || !strcmp(name,"nnosInitialize") || !strcmp(name,"_init_libc1") ||
         !strcmp(name,"nninitInitializeSdkModule") || !strcmp(name,"nninitStartup") || !strcmp(name,"_init_libc2") || !strcmp(name,"nnMain"))) return NULL;
     if (!strcmp(name,"_init_libc0")) return libc0;
     if (!strcmp(name,"nnosInitialize")) return nnos;
@@ -358,6 +384,26 @@ int main(int argc,char **argv) {
             expect_gl = 1; g_frontend_ready = 0;
             { const char *f = getenv("S2A_TEST_GL_PREPARE_FAIL"); g_v2_seen_direct = !(f && *f == '1'); }
 #endif
+        } else if (is("v2-source-gl-pack")) {
+            // 清单说 OpenGL 款、现场判法说不是（#3594）：以清单为准，不冻结 NVN 直连
+            r2.module_dir = NULL; r2.module_source = (const struct s2a_loader_source *)0x789;
+            r2.npdm_path = "/verified/input/main.npdm";
+            r2.graphics.json = (const uint8_t *)descriptor_json;
+            r2.graphics.bytes = descriptor_bytes;
+            g_provider_available = 1; g_frontend_ready = 1;
+            expect_generic = 1; g_v2_seen_direct = 0;
+#ifdef S2A_TEST_GLES_LAYER
+            expect_gl = 1; g_frontend_ready = 0;
+            { const char *f = getenv("S2A_TEST_GL_PREPARE_FAIL"); g_v2_seen_direct = !(f && *f == '1'); }
+#endif
+        } else if (is("v2-source-nvn-pack")) {
+            // 清单说不是 OpenGL 款、现场判法说是：以清单为准，照描述进 NVN 直连
+            r2.module_dir = NULL; r2.module_source = (const struct s2a_loader_source *)0x789;
+            r2.npdm_path = "/verified/input/main.npdm";
+            r2.graphics.json = (const uint8_t *)descriptor_json;
+            r2.graphics.bytes = descriptor_bytes;
+            g_provider_available = 1; g_frontend_ready = 1;
+            expect_generic = 0; g_v2_seen_direct = 1;
         } else if (is("v2-source-vk-old") || is("v2-source-vk-old-direct") || is("v2-source-vk-generic") || is("v2-source-vk-generic-direct")) {
             // vk-generic：Vulkan 款但驱动换不掉（混 EGL / 驱动带非图形导出）。同样不许冻结 NVN 直连（游戏自带驱动的 nvgpu 通道只有托管 GPU 接得住），
             //   也不登记 vk 直连，选通用 GPU。手动直连同样。
@@ -369,6 +415,15 @@ int main(int argc,char **argv) {
             r2.graphics.bytes = descriptor_bytes;
             g_provider_available = 1; g_frontend_ready = 1;
             if (is("v2-source-vk-old-direct") || is("v2-source-vk-generic-direct")) r2.mode_preference = S2A_DIRECT_MODE_DIRECT;
+            expect_generic = 1; g_v2_seen_direct = 0;
+        } else if (is("v2-source-nosdk")) {
+            // #3631：非 SDK 程序（没有 NVN 前端）。NVN 描述有效、前端就绪、默认直连也不许冻结 NVN 直连，选通用 GPU。
+            r2.module_dir = NULL; r2.module_source = (const struct s2a_loader_source *)0x789;
+            r2.npdm_path = "/verified/input/main.npdm";
+            r2.graphics.json = (const uint8_t *)descriptor_json;
+            r2.graphics.bytes = descriptor_bytes;
+            g_provider_available = 1; g_frontend_ready = 1;
+            r2.mode_preference = S2A_DIRECT_MODE_DIRECT;
             expect_generic = 1; g_v2_seen_direct = 0;
         } else if (is("v2-generic") || is("v2-program")) {
             // AUTO + 无描述：不大意创建 provider。
@@ -491,6 +546,8 @@ int main(int argc,char **argv) {
                            strstr(sel->reason, "module symbols, no direct-vulkan.txt"));
                 else if (is("v2-source-vk-generic") || is("v2-source-vk-generic-direct"))
                     assert(g_vk_derived_mask == ~0u && strstr(sel->reason, "driver modules can't be replaced: generic GPU path"));
+                else if (is("v2-source-nosdk"))
+                    assert(g_vk_derived_mask == ~0u && strstr(sel->reason, "without the official SDK (no NVN frontend): generic GPU path"));
                 else assert(g_vk_derived_mask == ~0u);   // 其余例不许登记
             } else {
                 assert(sel->decision == S2A_DIRECT_DECISION_DIRECT && g_provider_prepares == 1);
@@ -534,7 +591,11 @@ int main(int argc,char **argv) {
             assert(s2a_android_runtime_status(session+1,&s)==S2A_RUNTIME_ARGUMENT);
             assert(s2a_android_runtime_run(&r)==S2A_RUNTIME_ALREADY_USED && stop_calls==1);
             // 未解析导入不拦起局（同苹果）；程序本体号与起局请求号不同也不拦（D-PTVW 拼装转包，只报红，run.py 核红行）：照常起到 nnMain
-            if (is("ready") || is("source-ready") || is("unresolved") || is("identity")) {
+            // 非 SDK 程序（#3631）：不拦，服务起好后进 main 模块入口（不跑 SDK 那一串、不跑 DT_INIT），入口返回即收局
+            if (is("sdk-none")) {
+                assert(rc==S2A_RUNTIME_RETURNED && service_calls==1 && guest_calls==1 && !argc_calls);
+                assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services thread xstack ordinal acquire switch entry shutdown "));
+            } else if (is("ready") || is("source-ready") || is("unresolved") || is("identity")) {
                 assert(rc==S2A_RUNTIME_RETURNED && service_calls==1 && guest_calls==1 && !argc_calls);
                 #ifdef S2A_ENTRY_FIXTURE
                 assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services thread xstack ordinal acquire switch libc0 nnos libc1 sdk startup libc2 inits nnMain shutdown "));
@@ -548,7 +609,7 @@ int main(int argc,char **argv) {
                 else if (is("writers-init") || is("track-prepare") || is("vm-prepare")) assert(rc==S2A_RUNTIME_TRACKING && !service_calls);
                 else if (is("signals")) assert(rc==S2A_RUNTIME_SIGNALS && !service_calls && !strstr(trace,"load"));
                 else if (is("stack")) assert(rc==S2A_RUNTIME_MEMORY && !service_calls);
-                else if (is("sdk-missing") || is("sdk-none")) assert(rc==S2A_RUNTIME_SDK && !service_calls);
+                else if (is("sdk-missing") || is("sdk-none-nobase")) assert(rc==S2A_RUNTIME_SDK && !service_calls);
                 else if (is("stop-load") || is("stop-services")) assert(rc==S2A_RUNTIME_STOP && s.state==S2A_RUNTIME_STOP_REQUESTED);
                 else if (is("vk-prepare")) assert(rc==S2A_RUNTIME_SERVICES && s.state==S2A_RUNTIME_FAILED && s.services_error==EINVAL &&
                                                   !service_calls && !strstr(trace,"load"));

@@ -86,19 +86,17 @@ package enum LauncherTheme {
         package static let compactWidth: CGFloat = 560
         /// 弹窗上再弹的小表单（备份、恢复存档）：宽、高都固定，换步骤不跳
         package static let smallWidth: CGFloat = 520
-        /// 储存空间：清单、恢复两区都放得下
-        package static let storageHeight: CGFloat = 769
         /// 只问一句的确认窗
         package static let confirmWidth: CGFloat = 360
         package static let smallHeight: CGFloat = 360
-        /// 启动设置里的金手指子弹窗：全部、启用中两页一样高，换页不跳动
-        package static let layerHeight: CGFloat = 600
         /// 整页内容（作业进度、手机总控台）的最大宽度：大窗口里进度条和说明不拉成一整条
         package static let pageWidth: CGFloat = 860
         package static let settingsHeight: CGFloat = 700
+        /// 设置、导出、储存空间、启动设置、手柄与操作：一页内容多，比一般弹窗高；窗口或屏幕矮时照样压矮、内容可滚动
+        package static let tallHeight: CGFloat = 894
         /// 签署管理：三种签名方式、手机上的 S2Arm 和传送身份都放得下
         package static let signingHeight: CGFloat = 709
-        package static let readingPaneHeight: CGFloat = 320
+        package static let readingPaneHeight: CGFloat = 640
         package static let readingPaneMinHeight: CGFloat = 80
         /// 更新说明只有几条时，弹窗也不缩成一小条
         package static let updateNotesHeight: CGFloat = 280
@@ -149,6 +147,8 @@ package enum LauncherTheme {
     /// 手柄焦点框的统一主题令牌：全站线宽、外扩、圆角与留白均从此处取用
     package enum Focus {
         package static let lineWidth: CGFloat = 1.5
+        /// 首页的大封面：面积大，用一般的线宽看起来太细
+        package static let cardWidth: CGFloat = 3
         /// 鼠标指到时的亮框，比手柄焦点框细一点
         package static let hoverWidth: CGFloat = 1.25
         package static let creamOutset: CGFloat = 3
@@ -350,6 +350,8 @@ private struct LauncherSheetPresentation: ViewModifier {
             .launcherSystemFocusRingHidden()
             .labelStyle(LauncherLabelStyle())
             .launcherDropdownHost()
+            .environment(\.launcherGroupLabelWidth, nil)
+            .environment(\.launcherPlainRows, false)
         if #available(macOS 13.3, *) {
             page.presentationBackground { LauncherSheetGlass() }
         } else {   // 换不掉系统的弹窗底：沿用不透明的柔光底
@@ -541,13 +543,13 @@ package struct LauncherSheetHeading: View {
         VStack(alignment: .leading, spacing: 2) {   // 副标题贴着标题、小得多：两行是一件事
             HStack(spacing: LauncherTheme.Space.medium) {   // 字号不同的中文按基线对会一高一低，这里上下居中
                 Group {
-                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).help(title) } }
+                    if let titleMax { LauncherCapped(width: titleMax) { Text(title).lineLimit(1).truncationMode(.tail).launcherTooltip(title) } }
                     else { Text(title).launcherWrap() }
                 }
                 .font(LauncherTheme.TypeStyle.panelTitle).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 badge
                 if !game.isEmpty {
-                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(game)
+                    Text(game).font(LauncherTheme.TypeStyle.body).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).launcherTooltip(game)
                 }
             }
             if !subtitle.isEmpty {   // 自成一行、放不下就折行：不和标题抢宽度，也不截断
@@ -973,6 +975,19 @@ package struct LauncherTextFieldStyle: TextFieldStyle {
     }
 }
 
+package extension View {
+    /// 输入框的提示字，直接接在输入框后面。系统的 prompt 会和毛玻璃底混色，弹出面板里会变成看不清的深色，所以自己画。
+    /// `inset`：文字离框左边多远；没有外框的输入框传 0
+    func launcherPrompt(_ text: String, shown: Bool, inset: CGFloat = LauncherTheme.Space.medium) -> some View {
+        overlay(alignment: .leading) {
+            if shown {
+                Text(text).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).padding(.horizontal, inset)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
+
 private struct LauncherFocusableField: ViewModifier {
     @FocusState private var focused: Bool
     func body(content: Content) -> some View {
@@ -1009,9 +1024,7 @@ package struct LauncherSearchField: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .frame(width: LauncherTheme.Metrics.icon).accessibilityHidden(true)
             TextField("", text: $text)
-                .overlay(alignment: .leading) {   // 自己画提示字：输入框的 prompt 会被外层的文字颜色盖成和正文一样亮
-                    if text.isEmpty { Text(title).foregroundStyle(LauncherTheme.Colors.placeholder).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true) }
-                }
+                .launcherPrompt(title, shown: text.isEmpty, inset: 0)
                 .textFieldStyle(.plain).focused($focused).accessibilityLabel(title).controllerTextField(radius: LauncherTheme.Metrics.controlRadius)
                 // 焦点框圈整个外框：左边放大镜，右边留白，有清除钮再加它的位置
                 .environment(\.padRingBox, PadRingBox(height: LauncherTheme.Metrics.controlHeight, leading: LauncherTheme.Space.medium + LauncherTheme.Metrics.icon + LauncherTheme.Space.small,
@@ -1136,7 +1149,7 @@ package struct LauncherWebLink: View {
             .font(font).contentShape(Rectangle())
         }
         .controllerButtonStyle(.plain).controllerRingRadius(LauncherTheme.Radius.small, outset: LauncherTheme.Space.xSmall).launcherHandCursor()   // 框和字隔开
-        .accessibilityAddTraits(.isLink).accessibilityRemoveTraits(.isButton).help(url.absoluteString)
+        .accessibilityAddTraits(.isLink).accessibilityRemoveTraits(.isButton).launcherTooltip(url.absoluteString)
     }
 }
 

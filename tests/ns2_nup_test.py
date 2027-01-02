@@ -22,135 +22,7 @@ PY = sys.executable
 NUP = os.path.join(ROOT, 'pack', 'ns2_nup.py')
 DUMP = os.path.join(ROOT, 'pack', 'ns2_dump.py')
 APP = 0x0400486024DEC000
-SUPER = struct.Struct('<4sHHQQ32sQQII16s32s')
-TOC = struct.Struct('<4sIQQQQQ')
-PKG = struct.Struct('<QIIIIBBHIQI20x')
-DIR = struct.Struct('<IIIIQ')
-FILE = struct.Struct('<IIQQQ32sBBH12x')
-TLV = struct.Struct('<HHI')
-NO_DIR = 0xFFFFFFFF
-
-try:
-    from compression import zstd as Z
-
-    def zc(b):
-        return Z.compress(b)
-except ImportError:
-    import zstandard
-
-    def zc(b):
-        return zstandard.ZstdCompressor().compress(b)
-
-
-def npdm(pid):   # 最小 META：0x70 处 ACI0 偏移 / 大小，ACI0+0x10 程序号
-    b = bytearray(0x100)
-    b[:4] = b'META'
-    struct.pack_into('<II', b, 0x70, 0x80, 0x40)
-    b[0x80:0x84] = b'ACI0'
-    struct.pack_into('<Q', b, 0x90, pid)
-    return bytes(b)
-
-
-def build(path, pkgs, corrupt=False):
-    """pkgs = [(kind, title_id, version, flags, exefs{名: 字节} 或 None, romfs{相对路径: 字节} 或 None, meta{类型: 字节})]；
-    romfs 里名字以 .z 结尾的文件用 zstd 存（存进容器时去掉 .z 后缀）。"""
-    dirs, files, slots_of = [], [], {}   # dirs: [名字, 子项列表]；files: [名字, 原始字节, 编码]
-
-    def mkdir(name):
-        dirs.append([name, []])
-        return len(dirs) - 1
-
-    def tree(d, mapping):
-        for rel, data in sorted(mapping.items()):
-            parts = rel.split('/')
-            cur = d
-            for p in parts[:-1]:
-                hit = next((x for x in dirs[cur][1] if x[0] == 'd' and dirs[x[1]][0] == p.encode()), None)
-                if hit is None:
-                    nd = mkdir(p.encode())
-                    dirs[cur][1].append(('d', nd))
-                    cur = nd
-                else:
-                    cur = hit[1]
-            fn = parts[-1]
-            codec = 1 if fn.endswith('.z') else 0
-            files.append([fn[:-2].encode() if codec else fn.encode(), data, codec])
-            dirs[cur][1].append(('f', len(files) - 1))
-    recs = []
-    for kind, tid, ver, flags, exefs, romfs, meta in pkgs:
-        root = mkdir(b'')
-        e = r = NO_DIR
-        if exefs is not None:
-            e = mkdir(b'exefs')
-            dirs[root][1].append(('d', e))
-            tree(e, exefs)
-        if romfs is not None:
-            r = mkdir(b'romfs')
-            dirs[root][1].append(('d', r))
-            tree(r, romfs)
-        recs.append([tid, root, e, r, ver, kind, flags, meta])
-    ndirs, nfiles = len(dirs), len(files)
-    pool = bytearray()
-
-    def pname(b):
-        o = len(pool)
-        pool.extend(b)
-        return o, len(b)
-    slots = []
-    dir_recs = []
-    for name, kids in dirs:
-        o, n = pname(name)
-        first = len(slots)
-        for t, i in kids:
-            slots.append(i if t == 'd' else ndirs + i)
-        dir_recs.append((o, n, first, len(kids)))
-    file_names = [pname(f[0]) for f in files]
-    head = 0x80
-    toc_fixed = TOC.size + len(recs) * PKG.size + ndirs * DIR.size + nfiles * FILE.size + 4 * len(slots)
-    # 元数据块放在目录表后、数据区前
-    metas = []
-    for rec in recs:
-        blob = b''.join(TLV.pack(t, 0, len(v)) + v for t, v in sorted(rec[7].items()))
-        metas.append(blob)
-    pool_off = toc_fixed
-    toc_size = pool_off + len(pool)
-    meta_off = head + toc_size
-    meta_total = sum(len(m) for m in metas)
-    blob_start = (meta_off + meta_total + 15) & ~15
-    data = bytearray()
-    frecs = []
-    for (o, n), (name, raw, codec) in zip(file_names, files):
-        stored = zc(raw) if codec else raw
-        if raw:
-            pad = (-(blob_start + len(data))) % 16
-            data.extend(b'\0' * pad)
-            eoff = blob_start + len(data)
-            data.extend(stored)
-            frecs.append((o, n, len(raw), eoff, len(stored), hashlib.sha256(raw).digest(), codec))
-        else:
-            frecs.append((o, n, 0, 0, 0, hashlib.sha256(b'').digest(), 0))
-    toc = bytearray(TOC.pack(b'TOC\x01', len(recs), ndirs, nfiles, pool_off, len(pool), 0))
-    mo = meta_off
-    for rec, m in zip(recs, metas):
-        tid, root, e, r, ver, kind, flags, _ = rec
-        toc += PKG.pack(tid, root, e, r, ver, kind, flags, 0, 0, mo if m else 0, len(m))
-        mo += len(m)
-    for o, n, first, count in dir_recs:
-        toc += DIR.pack(o, n, first, count, 0)
-    for o, n, size, eoff, esz, sha, codec in frecs:
-        toc += FILE.pack(o, n, size, eoff, esz, sha, codec, 0, 0)
-    toc += struct.pack(f'<{len(slots)}I', *slots)
-    toc += pool
-    assert len(toc) == toc_size
-    fsize = blob_start + len(data)
-    sup = SUPER.pack(b'NUP\x01', 0x80, 0, head, toc_size, hashlib.sha256(toc).digest(), blob_start, fsize, len(recs), 0, b'\0' * 16, b'\0' * 32)
-    body = bytearray(sup + toc + b''.join(metas))
-    body += b'\0' * (blob_start - len(body))
-    body += data
-    if corrupt:   # 改坏最后一个原样文件的一个字节（数据区尾部）
-        body[-1] ^= 0xFF
-    with open(path, 'wb') as f:
-        f.write(body)
+from nup_fixture import build, npdm  # 合成容器的拼法（与 tests/onphone_nup_test.py 共用）
 
 
 def run(*a):   # ①–⑩ 按目录形态写期望：S2A_ROMFS_IMAGE=0 在这里钉死，不靠调用方给（12-23 直接 python3 跑本文件时继承缺省镜像形态，①② 误红）
@@ -249,8 +121,8 @@ with tempfile.TemporaryDirectory() as t:
     shutil.copy(src2, os.path.join(two, 'b.nup'))
     chk('⑥ --detect', [run(NUP, '--detect', p).returncode for p in (src, one, plain, two)], [0, 0, 1, 1])
     # ⑦ 写出时出错（11-06 Windows 出包机时之笛：并发出包把 T 盘写满，OSError 28 被 with 退出时关映射的 BufferError 盖掉，日志只见 BufferError）：
-    #   进程内调 Nup.copy，写入对象一写就抛「磁盘已满」→ 抛出来的必须是原来的 OSError 28，映射已关；原样 / zstd 两条路都核。
-    #   另：with 块里还留着导出的视图又抛了别的错 → 关映射失败不得盖掉原异常（原异常照抛、带一句关映射失败的说明）
+    #   进程内调 Nup.copy，写入对象一写就抛「磁盘已满」→ 抛出来的必须是原来的 OSError 28，原件句柄已关；原样 / zstd 两条路都核。
+    #   （12-28 起不再映射整文件、按偏移读，关句柄不会再抛 BufferError，原「留着视图关映射失败」那条随之去掉）
     sys.path.insert(0, os.path.join(ROOT, 'pack'))
     import ns2_nup as N
 
@@ -269,20 +141,8 @@ with tempfile.TemporaryDirectory() as t:
                 nn.copy(first(codec), Full())
         except BaseException as e:
             err = e
-        chk(f'⑦ {what}文件写出时磁盘满：抛原异常 OSError 28（不是 BufferError）、映射已关',
-            (type(err).__name__, getattr(err, 'errno', None), bool(nn and nn.mm.closed)), ('OSError', 28, True))
-    err, keep = None, None
-    try:
-        with N.Nup(src) as nn:
-            keep = memoryview(nn.mm)
-            raise ValueError('with 块里的原异常')
-    except BaseException as e:
-        err = e
-    chk('⑦ 关映射失败不盖原异常：抛 ValueError、带关映射失败的说明',
-        (type(err).__name__, any('关闭' in x or 'close' in x for x in getattr(err, '__notes__', []))), ('ValueError', True))
-    if keep is not None:
-        keep.release()
-    nn.close()   # 上面故意留着视图让关映射失败：放掉视图后补关，不然映射一直占着原件，Windows 删临时目录报 WinError 32（产品代码各路径都关了，见 ⑦ 前两条）
+        chk(f'⑦ {what}文件写出时磁盘满：抛原异常 OSError 28、原件句柄已关',
+            (type(err).__name__, getattr(err, 'errno', None), bool(nn and nn.f.closed)), ('OSError', 28, True))
     # ⑦b 没有 zstd 模块时走仓库唯一的 zstd 解压入口 zstd_lib（进程内 ctypes 调 libzstd；手机 / 鸿蒙 App 内出包环境的 Python 可能不带 compression.zstd，
     #   鸿蒙 App 内也起不了子进程）：解出的内容同模块路径；写出时磁盘满照样抛原 OSError 28、映射关得上
     from unittest import mock
@@ -299,8 +159,8 @@ with tempfile.TemporaryDirectory() as t:
                 nn.copy(zi, Full())
         except BaseException as e:
             err = e
-        chk('⑦b zstd_lib 写出时磁盘满：抛原异常 OSError 28、映射已关',
-            (type(err).__name__, getattr(err, 'errno', None), bool(nn and nn.mm.closed)), ('OSError', 28, True))
+        chk('⑦b zstd_lib 写出时磁盘满：抛原异常 OSError 28、原件句柄已关',
+            (type(err).__name__, getattr(err, 'errno', None), bool(nn and nn.f.closed)), ('OSError', 28, True))
     # ⑧ 共用入口（11-07：启动器作业层 / 共享解包阶段都走它）：--inspect 出认包行（路径 字节 修改时间 程序号）；
     #   --to-extract 一步出解包目录（同 ① ② 两步的结果），中间的 <解包目录>.ns2_dump 不留；没给 --name、没控制分区时标题 = 文件名去掉「 [程序号][版本]」
     r8 = run(NUP, '--inspect', one)
@@ -358,7 +218,7 @@ with tempfile.TemporaryDirectory() as t:
 # ⑪ 镜像形态（缺省；S2A_ROMFS_IMAGE=1 同，pack/ns2_nup.py + pack/ns2_dump.py + nx_unpack --romfs-image）：
 #   期望 = 目录形态（S2A_ROMFS_IMAGE=0，照旧展开散文件）出的 romfs/ 交 services/romfs_index.sh --std（旧路径的建镜像工具）建的镜像；镜像形态的 romfs.std 与它逐字节相同，
 #   其余产物（exefs / ctl / aoc / unpack.tsv）逐字节相同、文件集合相同；展开目录里没有 romfs 散文件（只有 romfs.nupmap）；
-#   全量更新 / 差量更新 / 无本体三种都核；容器里 romfs 文件的数据坏一个字节 → 报红、不留产物（SHA-256 在 nx_unpack 写镜像时核）。
+#   全量更新 / 差量更新 / 无本体 / zstd 存储长度含帧后补齐四种都核；容器里 romfs 文件的数据坏一个字节 → 报红、不留产物（SHA-256 在 nx_unpack 写镜像时核）。
 #   要真 nx_unpack 与 romfs_index：tests/ns2_nup_test.sh 编好后经 S2A_TEST_NXU / S2A_TEST_ROMFS_INDEX 给；没给 = 不通（不静默跳过）
 NXU, RIDX = os.environ.get('S2A_TEST_NXU'), os.environ.get('S2A_TEST_ROMFS_INDEX')
 if not (NXU and RIDX):
@@ -389,7 +249,9 @@ else:
                       (1, APP | 0x800, 131072, 0, {'main': MAIN_U, 'main.npdm': npdm(APP)}, {'a.bin': b'upd-a', 'new/n.bin': b'N' * 33}, {2: NACP})])
         nobase = os.path.join(t, 'nobase.nup')
         build(nobase, [(1, APP | 0x800, 131072, 1, {'main': MAIN_U, 'main.npdm': npdm(APP)}, {'a.bin': b'upd-a', 'z/e.bin': b''}, {})])
-        for name, s in (('全量', src), ('差量', delta), ('无本体', nobase)):
+        padded = os.path.join(t, 'padded.nup')   # D-A88J：zstd 文件的存储长度含帧后补齐的 0 → 两种形态都出得来、镜像同参照（改前镜像形态报 Unknown frame descriptor）
+        build(padded, pk, pad_esz=True)
+        for name, s in (('全量', src), ('差量', delta), ('无本体', nobase), ('zstd 长度含补齐', padded)):
             a, b = os.path.join(t, name + '-dir'), os.path.join(t, name + '-img')
             ra, rb = extract(s, a, False), extract(s, b, True)
             ref = os.path.join(t, name + '-ref.std')
@@ -580,5 +442,26 @@ with tempfile.TemporaryDirectory() as t:
                 err = str(e)
         chk('⑮ 负对照：去掉 zstd_lib 这一档 → 报红「读 NUP 要 zstd」', bool(err and '读 NUP 要 zstd' in err), True)
 
+# ⑭ 不整文件映射（12-28 手机出包 25.6 GB 的 .nup：iOS 进程地址空间放不下整文件 mmap，识别段报 [Errno 12] Cannot allocate memory）：
+#    子进程里把 mmap.mmap 换成一律抛 ENOMEM，再开容器读包元数据、原样文件与 zstd 文件，期望 = 写进去的字节
+with tempfile.TemporaryDirectory() as t:
+    src = os.path.join(t, 'nommap.nup')
+    build(src, [(0, APP, 0, 0, {'main': MAIN_B, 'main.npdm': npdm(APP)}, {'a.bin': b'base-a', 'dir/c.bin.z': BIG}, {2: NACP})])
+    drv = ("import errno, mmap, sys\n"
+           "def no_map(*a, **k): raise OSError(errno.ENOMEM, 'Cannot allocate memory')\n"
+           "mmap.mmap = no_map\n"
+           f"sys.path.insert(0, {os.path.join(ROOT, 'pack')!r})\n"
+           "import ns2_nup, hashlib\n"
+           "with ns2_nup.Nup(sys.argv[1]) as n:\n"
+           "    got = {}\n"
+           "    for i, f in enumerate(n.files): got[f[0].decode()] = hashlib.sha256(n.read(i)).hexdigest()\n"
+           "    print('META', hashlib.sha256(n.packages[0].meta().get(2, b'')).hexdigest())\n"
+           "    for k in sorted(got): print('FILE', k, got[k])\n")
+    r = subprocess.run([PY, '-c', drv, src], capture_output=True, text=True)
+    chk('⑭ 不映射整文件：退出 0', (r.returncode, r.stderr.strip().splitlines()[-1:] if r.returncode else []), (0, []))
+    h = lambda b: hashlib.sha256(b).hexdigest()
+    chk('⑭ 包元数据（控制分区）', f'META {h(NACP)}' in r.stdout, True)
+    chk('⑭ 原样文件 a.bin', f'FILE a.bin {h(b"base-a")}' in r.stdout, True)
+    chk('⑭ zstd 文件 c.bin（7 万字节随机）', f'FILE c.bin {h(BIG)}' in r.stdout, True)
 print(f'{"✓" if not bad else "✗"} ns2_nup：{ok} 过 / {bad} 不过')
 sys.exit(1 if bad else 0)

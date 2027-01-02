@@ -88,7 +88,24 @@ static void case_scan_positive(void) {
     for (unsigned i = 0; i < sizeof caps / sizeof caps[0]; i++) CHECK(has_cap(&d, caps[i]));
     // 全表逐项可判：每个声明都有 CORE 或映射需求（真库集不该有 UNLISTED）
     for (unsigned i = 0; i < d.n_caps; i++) CHECK(s2a_spv_cap_req(d.caps[i]) != SPV_REQ_UNLISTED);
+    CHECK(d.subgroup_uses == 0);   // 只声明子组能力、没有指令：不算「用」（翻译器每个阶段都这样声明，单通道回退的阶段照样合规）
     printf("case_scan_positive ok\n");
+}
+
+// 子组「用」：OpGroupNonUniformShuffle（345）一条 + SubgroupLocalInvocationId 内建装饰一处 = 2；SPV_KHR 指令 OpSubgroupBallotKHR（4421）也算
+static void case_subgroup_uses(void) {
+    uint32_t w[64]; uint32_t *p = spv_head(w, 0x10300u, 64);
+    p[0] = W32(SpvOpCapability, 2); p[1] = SpvCapabilityGroupNonUniformShuffle; p += 2;
+    p[0] = W32(SpvOpDecorate, 4); p[1] = 7; p[2] = SpvDecorationBuiltIn; p[3] = SpvBuiltInSubgroupLocalInvocationId; p += 4;
+    p[0] = W32(SpvOpDecorate, 4); p[1] = 8; p[2] = SpvDecorationBuiltIn; p[3] = SpvBuiltInPosition; p += 4;   // 普通内建不算
+    p[0] = W32(SpvOpGroupNonUniformShuffle, 6); p[1] = 2; p[2] = 10; p[3] = 3; p[4] = 11; p[5] = 12; p += 6;
+    struct s2a_spv_decl d;
+    CHECK(s2a_spv_scan(w, (p - w) * 4, &d) == NULL);
+    CHECK(d.subgroup_uses == 2);
+    p[0] = W32(4421u, 4); p[1] = 2; p[2] = 13; p[3] = 14; p += 4;   // OpSubgroupBallotKHR
+    CHECK(s2a_spv_scan(w, (p - w) * 4, &d) == NULL);
+    CHECK(d.subgroup_uses == 3);
+    printf("case_subgroup_uses ok\n");
 }
 
 static void case_scan_ext_and_unlisted(void) {
@@ -156,6 +173,7 @@ static void case_malformed(void) {
 int main(void) {
     case_caps_table();
     case_scan_positive();
+    case_subgroup_uses();
     case_scan_ext_and_unlisted();
     case_push_bytes();
     case_workgroup_bytes();

@@ -68,9 +68,11 @@ loads=$(for k in $(seq 0 $((nfx - 1))); do S2A_SIM_TIER=no_bc S2A_VK_PART=fixtur
 ck "⑦ 模拟档 fixtures ${nfx} 份负载（秒/档，第 2 列）${loads}：最重 / 平均 = $(skew "$loads")% ≤ 125%" '[ "$(skew "$loads")" -le 125 ]'
 gloads=$(for k in $(seq 0 $((nfx - 1))); do env -u S2A_SIM_TIER S2A_VK_PART=fixtures:$k/$nfx bash "$here/run.sh" --list | load 3; done | tr '\n' ' ')
 ck "⑦ 门禁 / 基线 fixtures ${nfx} 份负载（秒，第 3 列）${gloads}：最重 / 平均 = $(skew "$gloads")% ≤ 110%" '[ "$(skew "$gloads")" -le 110 ]'
-# 负对照：按旧规则（序号 % n）分，同一张表下最重一份远超 125%
-old=$(i=0; for f in "$here"/standalone/*.sh; do b=${f##*/}; echo "$((i % nfx)) ${b%.sh}"; i=$((i + 1)); done)
-oldloads=$(for k in $(seq 0 $((nfx - 1))); do awk -v k=$k '$1 == k { print $2 }' <<< "$old" | load 2; done | tr '\n' ' ')
-echo '【负对照开始】'; echo "按序号分的负载：${oldloads}（最重 / 平均 = $(skew "$oldloads")%）"; echo '【负对照结束】'
-ck "⑦ 负对照：按序号 % n 分的最重 / 平均 > 125%" '[ "$(skew "$oldloads")" -gt 125 ]'
+# 负对照：把第 1 份并进第 0 份（第 1 份空着）——份数不变、总量不变，最重一份约为平均的 2 倍，⑦ 必须红。
+#   12-29 改：原负对照按旧规则（序号 % n）算，红不红取决于夹具名单与用时表的偶然排布（当时 129%，
+#   离 125% 只差 4 点；再加 6 个夹具就成 122%，负对照自己报假红），改成与名单无关的构造
+merged=$( { S2A_SIM_TIER=no_bc S2A_VK_PART=fixtures:0/$nfx bash "$here/run.sh" --list; S2A_SIM_TIER=no_bc S2A_VK_PART=fixtures:1/$nfx bash "$here/run.sh" --list; } | load 2)
+oldloads="$merged 0 $(cut -d' ' -f3- <<< "$loads")"
+echo '【负对照开始】'; echo "第 1 份并进第 0 份的负载：${oldloads}（最重 / 平均 = $(skew "$oldloads")%）"; echo '【负对照结束】'
+ck "⑦ 负对照：第 1 份并进第 0 份的最重 / 平均 > 125%" '[ "$(skew "$oldloads")" -gt 125 ]'
 [ $bad = 0 ] && echo "✓ sim_shard_test" || { echo "✗ sim_shard_test"; exit 1; }

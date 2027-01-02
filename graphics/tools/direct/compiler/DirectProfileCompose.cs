@@ -47,7 +47,7 @@ namespace S2A.DirectCompiler
             Capabilities capabilities = Map(caps);
             SupportLayout layout = SupportLayout.Compile();
 
-            byte[] body = WriteBody(translatorClosure, layout, capabilities, caps.TessellationShader);
+            byte[] body = WriteBody(translatorClosure, layout, capabilities, caps.TessellationShader, caps.SubgroupStages);
             string hash = "sha256-" + Convert.ToHexStringLower(Sha256.HashData(body));
             byte[] profile = InsertHash(body, hash);
 
@@ -182,7 +182,7 @@ namespace S2A.DirectCompiler
         }
 
         // 规范化 body：字段顺序固定、无空白，唯一不含 profileHash。profileHash = sha256(这份字节)。
-        private static byte[] WriteBody(string closure, SupportLayout layout, Capabilities caps, bool tessellationShader)
+        private static byte[] WriteBody(string closure, SupportLayout layout, Capabilities caps, bool tessellationShader, uint subgroupStages)
         {
             using var stream = new MemoryStream();
             using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false, SkipValidation = false }))
@@ -195,6 +195,8 @@ namespace S2A.DirectCompiler
                 w.WriteString("apiVersion", "1.1");
                 w.WriteString("spirvVersion", DirectProfile.SpirvVersion);
                 w.WriteString("targetEnv", DirectProfile.TargetEnv);
+                // 只在翻译器用到的六个阶段（顶点、两个细分、几何、片元、计算 = 0x3F）有缺位时写：其余设备的 profile 字节（和 profileHash）不变
+                if ((subgroupStages & 0x3Fu) != 0x3Fu) w.WriteNumber("subgroupStages", subgroupStages & 0x3Fu);
                 w.WriteStartObject("supportLayout");
                 w.WriteNumber("requiredSize", layout.RequiredSize);
                 w.WriteNumber("binding", layout.Binding);

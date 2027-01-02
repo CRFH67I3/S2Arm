@@ -7,6 +7,8 @@
 #   ① 负对照：不经 process_pool_size 直接起池 → 起不来，报 errno 45 / 95（不支持）——证明这个盘真复现得出
 #   ② 经 process_pool_size 再起池 → 2 个任务都跑完；套接字目录（multiprocessing.util.get_temp_dir）在 /tmp 下、不在 exFAT 上；
 #      tempfile.gettempdir() 仍是 exFAT 上那个目录（大临时文件照旧落工作盘）
+#   ④ 只要 1 路（手机上出包：起不了进程，调用方给 J=1 走本进程顺序路）：TMPDIR 放不了套接字、系统临时目录也建不了（iOS 沙盒 /tmp 不让写，
+#      12-28 iPhone 上手机出包宽屏候选扫描报 PermissionError '/tmp/pymp-…'）→ process_pool_size(1) 照样回 1、不去建套接字目录
 #   ③ TMPDIR 在能放套接字的盘上（/tmp 下的短路径；路径太长时 Python 自己就退回 /tmp，测不出「不挪」）：套接字目录照旧在 TMPDIR 下，不挪
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); S=$(mktemp -d /tmp/s2a_ok.XXXXXX); bad=0; MNT=
 [ "$(uname -s)" = Darwin ] && command -v hdiutil > /dev/null || { echo "pool_socket_dir：要 macOS 的 hdiutil 现建 exFAT 卷，本机 $(uname -s) 没跑（环境未就绪）"; exit 75; }
@@ -46,6 +48,16 @@ s=${o#*套接字目录 }; s=${s%% 临时目录*}; t=${o##*临时目录 }
 ck "② exFAT 上经 process_pool_size 起池" 跑完 "$(echo "$o" | awk '{print $2}')"
 ck "② 套接字目录在系统临时目录下" "$SYS" "$(dirname "$s")"
 ck "② TMPDIR 不动（大文件仍落工作盘）" "$X" "$t"
+
+o=$(TMPDIR="$MNT/tmp" PYTHONPATH="$H/tools" python3 - 2>&1 <<'PY' | tail -1
+import multiprocessing.util as mu, pool_workers
+def deny(*a, **k): raise PermissionError(1, 'Operation not permitted', 'pymp-test')   # 同 iOS 沙盒：/tmp 下建不了目录
+mu.get_temp_dir = deny
+try: print(f'回 {pool_workers.process_pool_size(1)}')
+except OSError as e: print(f'报错 {type(e).__name__}')
+PY
+); echo "  ④ $o"
+ck "④ 只要 1 路、套接字目录哪儿都建不了：照样回 1" "回 1" "$o"
 
 o=$(run 1 "$S"); echo "  ③ $o"
 s=${o#*套接字目录 }; s=${s%% 临时目录*}

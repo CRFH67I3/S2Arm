@@ -1,3 +1,4 @@
+#include "../../runtime/include/s2a_linux_host.h"   // S2A_LINUX_HOST
 #include "module.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -339,7 +340,7 @@ int s2a_module_map_mem(const char *what, const char *fixups, size_t fixups_len, 
         e = s2a_module_gen_upgrade(what, l, m->base, patch, patch_bytes, l2 ? m->base + l->patch2_off : NULL, (size_t)l2, err, n);
         if (e) { s2a_module_unmap(m); return e; }
     }
-#if defined(__ANDROID__)
+#if S2A_LINUX_HOST
     // 单款补丁按当前代的代码改：放在补改之后（出包时改写器的 pac_strip 也在一切改写之前）
     s2a_01001b300b9be000_apply_archangel_wings(what, m->base, far ? (uint64_t)l->file_image_len : (uint64_t)sz);
 #endif

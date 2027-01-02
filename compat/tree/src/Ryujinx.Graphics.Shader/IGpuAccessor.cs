@@ -478,6 +478,17 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
+        /// S2Arm: queries whether the host runs subgroup operations in the given stage (VkPhysicalDeviceSubgroupProperties.supportedStages).
+        /// When false, the stage is translated as if each invocation were its own one-lane subgroup.
+        /// </summary>
+        /// <param name="stage">Stage being translated</param>
+        /// <returns>True if subgroup operations are supported in the stage</returns>
+        bool QueryHostSupportsSubgroupOperations(ShaderStage stage)
+        {
+            return true;
+        }
+
+        /// <summary>
         /// Queries host GPU shader support for barrier instructions on divergent control flow paths.
         /// </summary>
         /// <returns>True if the GPU supports barriers on divergent control flow paths, false otherwise</returns>

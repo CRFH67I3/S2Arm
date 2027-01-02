@@ -1250,7 +1250,8 @@ namespace Ryujinx.Graphics.Shader.Translation
                 GpuAccessor.QueryHostSpirvLayerExt(),
                 GpuAccessor.QueryHostSpirvLayerNv(),
                 GpuAccessor.QueryHostSupportsLayerVertexTessellation(),
-                GpuAccessor.QueryHostSupportsViewportIndexVertexTessellation());
+                GpuAccessor.QueryHostSupportsViewportIndexVertexTessellation(),
+                GpuAccessor.QueryHostSupportsSubgroupOperations(definitions.Stage));
 
             CodeGenParameters parameters = new CodeGenParameters(attributeUsage, definitions, resourceManager.Properties, hostCapabilities, GpuAccessor, Options.TargetApi);
 
